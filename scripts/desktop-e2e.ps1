@@ -1093,9 +1093,59 @@ try {
     Add-Check $checks "its status bar says that the download is at work and shows its rate, and the download went on while the page was away" (
         [bool]$countedAnew -and [bool]$rateAnew -and $servedAfterReload -gt $servedBeforeReload) "$countedAnew; $rateAnew; $($servedAfterReload - $servedBeforeReload) bytes meanwhile"
 
+
+    # Exercise the same quit request as the tray. A cancelled request keeps the engine alive.
+    $null = Request-ProgramQuit
+    $backButton = Wait-PageElement -Window $window -Name 'Go back' -Kind 'Button'
+    $activeMessage = Wait-PageText -Window $window -Pattern 'One download is active'
+    Add-Check $checks 'quit asks about the active download' ($null -ne $backButton -and [bool]$activeMessage)
+    Invoke-PageButton -Window $window -Name 'Go back'
+    $null = Wait-PageElement -Window $window -Name 'Add' -Kind 'Button'
+    $beforeTray = Get-ServedBytes -Server $server
+    Close-Window -Window $window
+    $trayOnly = Wait-Until -TimeoutMilliseconds 10000 -Condition {
+        -not (Get-MainWindow -ProcessId $program.Id) -and @(Get-WebViewProcesses).Count -eq 0
+    }
+    $trayFrom = Get-UnixMilliseconds
+    Start-Sleep -Milliseconds 3500
+    $trayTo = Get-UnixMilliseconds
+    $inTray = Get-ServedBytes -Server $server
+    Add-Check $checks 'with the WebView gone the transfer continues in the same process' (
+        [bool]$trayOnly -and -not $program.HasExited -and $inTray -gt $beforeTray) "$($inTray - $beforeTray) more bytes"
+    $reopenClock = [Diagnostics.Stopwatch]::StartNew()
+    $showAgain = Start-Program
+    $showEnded = $showAgain.WaitForExit((Get-Patient 10000))
+    $window = Wait-MainWindow -ProcessId $program.Id -TimeoutMilliseconds 10000
+    $backFetching = Wait-ListRow -Window $window -Position 0 -Pattern $atWorkRow -TimeoutMilliseconds 15000
+    Add-Check $checks 'reopening the window shows the same download still at work' (
+        $showEnded -and [bool]$backFetching) "$($reopenClock.ElapsedMilliseconds) ms to a row with speed"
+
+    # The other close preference asks first. Choosing the tray is a one-time override.
+    Open-Settings -Window $window
+    Select-PageOption -Window $window -Name 'Quit the application'
+    Close-Settings -Window $window
+    Close-Window -Window $window
+    $trayChoice = Wait-PageElement -Window $window -Name 'Stay in tray' -Kind 'Button'
+    if ($null -eq $trayChoice) {
+        throw 'Quit on close did not offer the tray for active downloads.'
+    }
+    Invoke-PageButton -Window $window -Name 'Stay in tray'
+    $overridden = Wait-Until -TimeoutMilliseconds 10000 -Condition { -not (Get-MainWindow -ProcessId $program.Id) }
+    Add-Check $checks 'Stay in tray overrides quit on close once, without ending the process' (
+        [bool]$overridden -and -not $program.HasExited)
+    $showAgain = Start-Program
+    $null = $showAgain.WaitForExit((Get-Patient 10000))
+    $window = Wait-MainWindow -ProcessId $program.Id -TimeoutMilliseconds 15000
+    $null = Wait-EngineStatus -Window $window
+
     # --- Quit ----------------------------------------------------------------------------------
     $watch.Restart()
     $requestCode = Request-ProgramQuit
+    $confirmQuit = Wait-PageElement -Window $window -Name 'Quit and resume next time' -Kind 'Button'
+    if ($null -eq $confirmQuit) {
+        throw 'No confirmation of quitting with the download at work.'
+    }
+    Invoke-PageButton -Window $window -Name 'Quit and resume next time'
     $quitWithin = Get-Patient 10000
     $quit = $program.WaitForExit($quitWithin)
     Add-Check $checks "--quit ends the program within $($quitWithin / 1000) s, with exit code 0" (
@@ -1134,11 +1184,11 @@ try {
     Add-Check $checks "the program wrote its delivery report when it ended" ([bool]$written)
     if ($written) {
         $report = Get-Content -LiteralPath $deliveryReport -Raw | ConvertFrom-Json
-        Add-Check $checks "the report says that the page asked for its events twice: once each time it was loaded" (
-            [long]$report.subscriptions -eq 2) "times it asked: $($report.subscriptions)"
+        Add-Check $checks "the report says that the page subscribed at launch, reload and both reopens" (
+            [long]$report.subscriptions -eq 4) "times it asked: $($report.subscriptions)"
         $changed = Get-Delivered -Report $report -Name "settings.changed"
-        Add-Check $checks "that the changed setting was handed to the window, once" (
-            $changed.Delivered -eq 1 -and $changed.NotDelivered -eq 0) "handed over: $($changed.Delivered); not handed over: $($changed.NotDelivered)"
+        Add-Check $checks "both changed settings were handed to the window" (
+            $changed.Delivered -eq 2 -and $changed.NotDelivered -eq 0) "handed over: $($changed.Delivered); not handed over: $($changed.NotDelivered)"
         $numbers = Get-Delivered -Report $report -Name "download.progress"
         Add-Check $checks "that the numbers of the download were handed to the window, and none of them could not be" (
             $numbers.Delivered -gt 0 -and $numbers.NotDelivered -eq 0) "handed over: $($numbers.Delivered); not handed over: $($numbers.NotDelivered)"
@@ -1167,6 +1217,9 @@ try {
             [long]$report.delivered_beyond_the_seconds -eq 0) "seconds with an event: $($seconds.Count); events: $inAll"
 
         # Those seconds, beside the moments at which the window was minimised and brought back.
+        $whileClosed = Get-HandedOver -Report $report -From $trayFrom -To $trayTo -Name 'download.progress'
+        Add-Check $checks 'no progress messages delivered to a closed window' (
+            $whileClosed.Seconds -ge 2 -and $whileClosed.Delivered -eq 0) "$($whileClosed.Delivered) in $($whileClosed.Seconds) whole seconds"
         $whileSeen = Get-HandedOver -Report $report -From $seenFrom -To $seenTo -Name "download.progress"
         Add-Check $checks "while the window could be seen, the numbers were handed to it second after second" (
             $whileSeen.Seconds -ge 2 -and $whileSeen.Delivered -ge $whileSeen.Seconds) "$($whileSeen.Delivered) times in $($whileSeen.Seconds) whole seconds"
@@ -1199,6 +1252,33 @@ try {
     }
     Add-Check $checks "the test server was asked for the file of that download, and for nothing an engine must not ask" (
         $null -ne $account -and [long]$account.requests -ge 2 -and [long]$account.violations -eq 0) $asked
+
+
+    # Same loopback resource, no rate limit this time. Only the remaining bytes of the file
+    # should be served, apart from validation probes. Never give this address to a new host.
+    $originalPort = ([uri]$serves.url).Port
+    $server = Start-FaultServer -Path $programs.Server -Arguments @('--size', "$fileSize", '--port', "$originalPort")
+    if ($server.Info.url -ne $serves.url -or $server.Info.sha256 -ne $serves.sha256) {
+        throw 'The same loopback resource was not available for restart.'
+    }
+    $program = Start-Program
+    $window = Wait-MainWindow -ProcessId $program.Id -TimeoutMilliseconds 15000
+    $completeAfterQuit = Wait-ListRow -Window $window -Position 0 -Pattern '^from-the-test-server\.bin 256 MiB 100 % Completed$' -TimeoutMilliseconds 60000
+    $recoveredFile = Join-Path $destination 'from-the-test-server.bin'
+    $savedBeforeQuit = [long](Get-JsonField $left 'bytes')
+    $afterRestart = Get-ServedBytes -Server $server
+    $recoveredHash = if (Test-Path -LiteralPath $recoveredFile) { Get-Sha256 -Path $recoveredFile } else { '' }
+    Add-Check $checks 'restart finishes the saved file and the SHA-256 matches the original source' (
+        [bool]$completeAfterQuit -and $recoveredHash -eq $serves.sha256) "$recoveredHash"
+    Add-Check $checks 'restart did not fetch the saved prefix again' (
+        $savedBeforeQuit -gt 0 -and $afterRestart -ge ($fileSize - $savedBeforeQuit) -and
+        $afterRestart -le ($fileSize - $savedBeforeQuit + 65536)) "$savedBeforeQuit saved, $afterRestart served after restart"
+    $null = Request-ProgramQuit
+    if (-not $program.WaitForExit((Get-Patient 10000))) {
+        throw 'The restarted program did not quit.'
+    }
+    $null = Stop-FaultServer -Server $server
+    $server = $null
 
     # --- A second run of the program, on a long list -------------------------------------------
     # The list of a hundred fits into one window of rows as the page reads them. This one does
@@ -1856,6 +1936,23 @@ try {
     }
     Write-PageDiagnostics -Program $program -Window $shown
 } finally {
+    # Answer only a modal question in the instance this test started. Never apply a
+    # decision to a normal user session or to another test's window.
+    if ($null -ne $program -and -not $program.HasExited) {
+        try {
+            $null = Request-ProgramQuit
+            $ownWindow = Get-MainWindow -ProcessId $program.Id
+            if ($null -ne $ownWindow) {
+                $question = Wait-PageElement -Window $ownWindow -Name 'Quit and resume next time' -Kind 'Button' -TimeoutMilliseconds 2500
+                if ($null -ne $question) {
+                    Invoke-PageButton -Window $ownWindow -Name 'Quit and resume next time'
+                    $null = $program.WaitForExit(5000)
+                }
+            }
+        } catch {
+            Write-Warning 'The test window was not available for cleanup.'
+        }
+    }
     Stop-ProgramQuietly
     if ($null -ne $service) {
         Stop-EngineServiceByForce $service

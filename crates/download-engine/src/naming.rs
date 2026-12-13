@@ -210,8 +210,59 @@ pub fn extension_for(media_type: &str) -> Option<&'static str> {
 /// File types that run when they are opened: programs, scripts, installers and shortcuts. The
 /// one list of the engine for it; [`runs_when_opened`] and [`hides_an_executable`] read it.
 const RUNS_WHEN_OPENED: &[&str] = &[
-    "exe", "scr", "com", "pif", "bat", "cmd", "msi", "msp", "ps1", "vbs", "vbe", "js", "jse", "wsf", "wsh",
-    "hta", "cpl", "lnk", "jar", "reg", "sh", "command", "app", "desktop",
+    "exe",
+    "scr",
+    "com",
+    "pif",
+    "bat",
+    "cmd",
+    "msi",
+    "msp",
+    "ps1",
+    "vbs",
+    "vbe",
+    "js",
+    "jse",
+    "wsf",
+    "wsh",
+    "hta",
+    "cpl",
+    "lnk",
+    "jar",
+    "reg",
+    "sh",
+    "command",
+    "app",
+    "desktop",
+    // Additional packages, interpreter scripts, management files and link types (D81).
+    "appx",
+    "appxbundle",
+    "msix",
+    "msixbundle",
+    "appinstaller",
+    "application",
+    "gadget",
+    "py",
+    "pyw",
+    "pyz",
+    "rb",
+    "pl",
+    "psm1",
+    "psd1",
+    "msh",
+    "sct",
+    "wsc",
+    "vba",
+    "url",
+    "website",
+    "scf",
+    "search-ms",
+    "library-ms",
+    "msc",
+    "inf",
+    "chm",
+    "xll",
+    "xbap",
 ];
 
 /// File types a user expects to be harmless to open.
@@ -569,6 +620,10 @@ mod tests {
             "setup.exe.",
             "setup.exe ",
             "setup.exe. .",
+            "example.appx",
+            "example.MSIXBundle",
+            "example.py",
+            "example.URL",
             "setup. exe",
         ] {
             assert!(runs_when_opened(name), "{name:?}");
@@ -590,7 +645,13 @@ mod tests {
             assert!(!runs_when_opened(name), "{name:?}");
         }
         // Every name that hides a program is one that runs; the other way round it is not so.
-        for name in ["report.pdf.exe", "photo.jpg.scr", "x.zip.lnk"] {
+        for name in [
+            "report.pdf.exe",
+            "photo.jpg.scr",
+            "x.zip.lnk",
+            "x.pdf.URL",
+            "x.txt.pyw",
+        ] {
             assert!(hides_an_executable(name) && runs_when_opened(name), "{name}");
         }
         assert!(runs_when_opened("setup.exe") && !hides_an_executable("setup.exe"));

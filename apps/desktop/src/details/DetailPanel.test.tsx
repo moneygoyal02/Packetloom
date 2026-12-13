@@ -169,3 +169,30 @@ it("does not keep a removed record actionable", async () => {
   expect(await screen.findByText(/This download was removed/)).toBeVisible();
   expect(screen.queryByText("Overwrite")).toBeNull();
 });
+
+it.each(["paused", "completed"] as const)("opens only by number when %s", async (state) => {
+  const engine = new FakeEngine();
+  const row = engine.add({ state });
+  const { downloads } = await startedPageData(engine);
+  downloads.detail.open(row.id);
+  const calls: unknown[][] = [];
+  render(
+    <DetailPanel
+      store={downloads.detail}
+      pickFolder={undefined}
+      openItem={async (...args) => {
+        calls.push(args);
+      }}
+    />,
+  );
+  const file = await screen.findByRole("button", { name: "Open file" });
+  if (state === "paused") {
+    expect(file).toBeDisabled();
+  } else {
+    fireEvent.click(file);
+    await waitFor(() => expect(file).toBeEnabled());
+    expect(calls).toEqual([[row.id, "file"]]);
+  }
+  click("Open folder");
+  await waitFor(() => expect(calls.at(-1)).toEqual([row.id, "folder"]));
+});

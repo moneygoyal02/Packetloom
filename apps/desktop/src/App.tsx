@@ -14,7 +14,8 @@ import {
   showAsTaken,
   type HandedOver,
 } from "./bridge/handedOver";
-import type { ShellBridge } from "./bridge/shell";
+import { QuitDialog } from "./components/QuitDialog";
+import type { QuitQuestion, ShellBridge } from "./bridge/shell";
 import { DiagnosticsPanel } from "./components/DiagnosticsPanel";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { StatusBar } from "./components/StatusBar";
@@ -85,7 +86,8 @@ export interface AppProps {
   downloads: DownloadsData;
   /** The session with the engine, for the dialogs that add: they ask it and are answered. */
   connection: EngineConnection;
-  shell: Pick<ShellBridge, "frontendReady" | "reload" | "pickFolder">;
+  shell: Pick<ShellBridge, "frontendReady" | "reload" | "pickFolder"> &
+    Partial<Pick<ShellBridge, "openItem" | "subscribeQuit" | "answerQuit">>;
   interfaceVersion: string;
   /** The clipboard an address is copied to. Left out: the one the document offers. */
   clipboard?: Clipboard;
@@ -120,6 +122,26 @@ export function App({
   const group = useStore(downloads.list.window, (state) => state.query.group);
   const counts = useStore(downloads.counts.state, (state) => state.counts);
   const [view, setView] = useState<View>("downloads");
+  const [question, setQuestion] = useState<QuitQuestion | null>(null);
+  const [canOpen, setCanOpen] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void shell
+      .subscribeQuit?.((value) => {
+        if (live) setQuestion(value);
+      })
+      .then(
+        (supported) => {
+          if (live) setCanOpen(supported);
+        },
+        () => {
+          if (live) setCanOpen(false);
+        },
+      );
+    return () => {
+      live = false;
+    };
+  }, [shell]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [adding, setAdding] = useState<Adding | null>(null);
   // Downloads are added through an engine that runs downloads, once it has answered.
@@ -304,6 +326,7 @@ export function App({
             <DownloadsView
               downloads={downloads}
               pickFolder={context.pickFolder}
+              openItem={canOpen ? shell.openItem : undefined}
               columns={columns}
               clipboard={theClipboard}
               {...(listHeight === undefined ? {} : { tableHeight: listHeight })}
@@ -352,6 +375,16 @@ export function App({
         }}
       />
 
+      {question && shell.answerQuit && (
+        <QuitDialog
+          key={question.ticket}
+          question={question}
+          answer={shell.answerQuit}
+          dismiss={() =>
+            setQuestion((current) => (current?.ticket === question.ticket ? null : current))
+          }
+        />
+      )}
       <SettingsDialog
         open={settingsOpen}
         settings={settings}

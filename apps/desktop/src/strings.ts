@@ -74,6 +74,22 @@ export const strings = {
     tooLong: (shown: string) =>
       `This list is too long to be laid out to its end: its first ${shown} rows can be scrolled to. A group or a search makes it shorter.`,
   },
+  quit: {
+    title: "Quit while downloads are active?",
+    count: (active: number) =>
+      active === 1 ? "One download is active." : `${String(active)} downloads are active.`,
+    uncertain: "The engine could not confirm how many downloads are active.",
+    note: "Quitting saves progress for the next launch. Servers without resume support may require starting again.",
+    stay: "Stay in tray",
+    cancel: "Go back",
+    quit: "Quit and resume next time",
+  },
+  opening: {
+    file: "Open file",
+    folder: "Open folder",
+    unsupported: "Opening files and folders is only available on Windows.",
+    unfinished: "Complete the download first.",
+  },
   detail: {
     title: "Download details",
     selectOne: "Choose one download to see its details.",

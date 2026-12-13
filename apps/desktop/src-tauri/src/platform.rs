@@ -4,6 +4,8 @@
 //! the operating system are allowed in that crate and in this module, and nowhere else.
 
 use std::io;
+
+pub const OPEN_SUPPORTED: bool = cfg!(windows);
 use std::path::Path;
 
 use tauri::{Manager, Runtime, Url, WebviewWindowBuilder};

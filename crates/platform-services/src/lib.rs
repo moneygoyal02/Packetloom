@@ -17,6 +17,7 @@ mod identity;
 pub mod keys;
 mod lock;
 pub mod moving;
+pub mod opening;
 pub mod origin;
 pub mod paths;
 pub mod proxy;

@@ -1,5 +1,5 @@
 import type { DownloadDetail, HistoryEntry } from "@dlm/protocol";
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useStore } from "zustand";
 import type { DetailStore } from "../state/detailStore";
 import { formatCount, formatBytes, formatMoment } from "../state/format";
@@ -11,10 +11,11 @@ const words = strings.detail;
 export type PickFolder = (title: string, startIn?: string) => Promise<string | null>;
 interface Props {
   store: DetailStore;
+  openItem?: import("../bridge/shell").OpenItem | undefined;
   pickFolder: PickFolder | undefined;
 }
 
-export function DetailPanel({ store, pickFolder }: Props) {
+export function DetailPanel({ store, pickFolder, openItem }: Props) {
   const { id, detail, busy, failure, notice, problem } = useStore(store.state);
   const dialog = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
@@ -86,6 +87,7 @@ export function DetailPanel({ store, pickFolder }: Props) {
                 busy={busy}
                 submit={(change) => void store.change(detail, change)}
               />
+              <Opening detail={detail} openItem={openItem} />
               <Saved detail={detail} />
               <section className="rounded border border-line p-3">
                 <h3 className="font-semibold">{words.integrity}</h3>
@@ -256,6 +258,44 @@ function Facts({ detail }: { detail: DownloadDetail }) {
             ),
         )}
       </dl>
+    </section>
+  );
+}
+
+function Opening({ detail, openItem }: { detail: DownloadDetail; openItem: Props["openItem"] }) {
+  const [problem, setProblem] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const row = detail.download;
+  const labels = strings.opening;
+  const action = (target: "file" | "folder") => {
+    if (!openItem || busy) return;
+    setProblem(null);
+    setBusy(true);
+    void openItem(row.id, target)
+      .catch((error: unknown) => setProblem(String(error)))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <section>
+      <div className="flex gap-2">
+        <button
+          className={button}
+          disabled={!openItem || busy || row.state !== "completed"}
+          title={row.state !== "completed" ? labels.unfinished : undefined}
+          onClick={() => action("file")}
+        >
+          {labels.file}
+        </button>
+        <button className={button} disabled={!openItem || busy} onClick={() => action("folder")}>
+          {labels.folder}
+        </button>
+      </div>
+      {!openItem && <p className="mt-1 text-xs text-content-muted">{labels.unsupported}</p>}
+      {problem && (
+        <p className="text-danger" role="alert">
+          {problem}
+        </p>
+      )}
     </section>
   );
 }

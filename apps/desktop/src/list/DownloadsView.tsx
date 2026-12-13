@@ -32,6 +32,7 @@ export interface DownloadsViewProps {
   /** The clipboard an address is copied to when the user asks for it. */
   clipboard: Clipboard;
   pickFolder?: PickFolder;
+  openItem?: import("../bridge/shell").OpenItem | undefined;
   /** How high the table is, in pixels, where it is told and not measured: a test has no layout. */
   tableHeight?: number;
 }
@@ -54,6 +55,7 @@ export function DownloadsView({
   columns,
   clipboard,
   pickFolder,
+  openItem,
   tableHeight,
 }: DownloadsViewProps) {
   const { list, progress, selection, announcer } = downloads;
@@ -175,7 +177,7 @@ export function DownloadsView({
         onConfirm={commands.confirm}
         onCancel={commands.cancel}
       />
-      <DetailPanel store={downloads.detail} pickFolder={pickFolder} />
+      <DetailPanel openItem={openItem} store={downloads.detail} pickFolder={pickFolder} />
       <Announcements announcer={announcer} />
     </section>
   );

@@ -1,12 +1,13 @@
-//! The nine calls to Windows that have no safe form in Rust's standard library, and the one
+//! The ten calls to Windows that have no safe form in Rust's standard library, and the one
 //! read of what two of them hand out (docs/roadmap.md, decisions D26, D41, D50 and D65).
 //!
 //! This is the only file of the project that contains `unsafe` code. The compiler refuses it in
 //! every other crate, and in every other file of this one; `cargo xtask check-architecture` checks
-//! that this file is the only one that allows it, and that the calls made here are these nine:
+//! that this file is the only one that allows it, and that the calls made here are these ten:
 //!
 //! | Call | For |
 //! |---|---|
+//! | `ShellExecuteW` | Open a verified download or folder (D81) |
 //! | `GetVolumeInformationByHandleW` | Whether the volume of a file supports sparse files, and which filesystem it is |
 //! | `DeviceIoControl` with `FSCTL_SET_SPARSE` | Marking a partial file sparse, so that a write far beyond its data does not zero-fill what lies between |
 //! | `GetDiskFreeSpaceExW` | The free space of a volume, before a file is given its length |
@@ -53,6 +54,7 @@ use windows_sys::Win32::System::IO::{DeviceIoControl, OVERLAPPED};
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_ANY, RegGetValueW};
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::GetProcessTimes;
+use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use zeroize::{Zeroize, Zeroizing};
 
 /// The control code that sets or clears the sparse attribute of a file (`winioctl.h`).
@@ -428,6 +430,25 @@ fn taken_over(handed_out: CRYPT_INTEGER_BLOB) -> Zeroizing<Vec<u8>> {
     // have been wiped.
     let _ = unsafe { LocalFree(memory) };
     copy
+}
+
+/// Open the checked local item, not a command line or a URL. No arguments, no elevation.
+pub(crate) fn open_item(item: &Path) -> io::Result<()> {
+    let wide_path = wide(item.as_os_str())?;
+    let path = wide_path.as_ptr();
+    let verb = windows_sys::w!("open");
+    let owner = std::ptr::null_mut();
+    let none = std::ptr::null();
+    // SAFETY: both strings are NUL-terminated and live throughout this call. The optional
+    // parent, arguments and working directory are null. SW_SHOWNORMAL is 1. The return
+    // value is a status represented as a handle, never dereferenced or freed.
+    let status = unsafe { ShellExecuteW(owner, verb, path, none, none, 1) };
+    if status as isize <= 32 {
+        return Err(io::Error::other(
+            "Windows could not open this item. Check its file association and permissions.",
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

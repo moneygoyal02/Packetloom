@@ -14,6 +14,9 @@ const COMMANDS: &[&str] = &[
     "shell_report_isolation",
     "shell_reload",
     "shell_pick_folder",
+    "shell_open",
+    "shell_subscribe",
+    "shell_quit",
 ];
 
 fn main() {

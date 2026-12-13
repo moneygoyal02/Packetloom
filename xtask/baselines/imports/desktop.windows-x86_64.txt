@@ -79,7 +79,7 @@ crypt32.dll!CryptUnprotectData  # platform-services (windows.rs, the eighth): op
 
 [process]
 kernel32.dll!CreateProcessW  # Rust standard library's way of starting a program, linked because Tauri is able to restart the program (tauri::process::restart, reached from its event loop). This project never asks for a restart, and its own code may not start programs (clippy.toml)
-shell32.dll!ShellExecuteW    # Tauri's message for a machine without the WebView2 Runtime (tauri-runtime-wry, dialog): if the user clicks the link in that message, Microsoft's download page opens in the default browser. Nothing else uses it
+shell32.dll!ShellExecuteW    # Tauri's message for a machine without the WebView2 Runtime (tauri-runtime-wry, dialog): if the user clicks the link in that message, Microsoft's download page opens in the default browser. Also the checked file or folder of a download (D81), without command-line arguments; native confirmation for programs
 
 [dynamic]
 kernel32.dll!GetProcAddress  # Rust standard library, the window libraries (tao, wry, muda, tauri-runtime-wry) and Microsoft's WebView2 loader: look up optional Windows functions by name, such as the ones for display scaling and dark mode

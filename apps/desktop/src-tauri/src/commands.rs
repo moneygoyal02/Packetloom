@@ -25,6 +25,9 @@ pub fn handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'stat
         shell_report_isolation,
         shell_reload,
         shell_pick_folder,
+        shell_open,
+        shell_subscribe,
+        shell_quit,
     ]
 }
 
@@ -106,6 +109,79 @@ pub fn shell_reload<R: Runtime>(window: WebviewWindow<R>) -> Result<(), String> 
 ///
 /// If a dialog is open already, if the dialog could not be shown, or if the path of the folder
 /// is not Unicode text.
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Target {
+    File,
+    Folder,
+}
+
+/// A separate session reads the record independently of any data held by the page.
+#[tauri::command]
+pub async fn shell_open<R: Runtime>(
+    window: WebviewWindow<R>,
+    download_id: u64,
+    target: Target,
+) -> Result<(), String> {
+    use crate::shell::{ask, handshake};
+    use ipc_protocol::{DownloadDetail, DownloadState, method};
+    use platform_services::opening::Item;
+    use std::path::Path;
+    if !crate::platform::OPEN_SUPPORTED {
+        return Err("Opening is only available on Windows.".into());
+    }
+    let state = window.state::<ShellState>();
+    let _guard = state.folder_dialog.begin().ok_or("Another dialog is in use.")?;
+    let client = state.bridge.connect().ok_or("The engine is unavailable.")?;
+    handshake(&client).await.ok_or("The engine did not answer.")?;
+    let params = serde_json::json!({"id":download_id,"history":0});
+    let value = ask(&client, 2, method::DOWNLOADS_GET, &params)
+        .await
+        .ok_or("Download not found.")?;
+    let detail: DownloadDetail = serde_json::from_value(value).map_err(|_| "Invalid download record.")?;
+    drop(client);
+    let row = detail.download;
+    let folder = Path::new(&row.folder);
+    let item = match target {
+        Target::Folder => Item::folder(folder).map_err(|error| error.to_string())?,
+        Target::File => {
+            if row.state != DownloadState::Completed {
+                return Err("Only a completed download can be opened.".into());
+            }
+            let name = row.file_name.as_deref().ok_or("No file name on record.")?;
+            let item = Item::file(folder, name, row.downloaded_size).map_err(|error| error.to_string())?;
+            if (detail.runs_when_opened || detail.hides_an_executable)
+                && !picker::confirm_program(&window, name, detail.hides_an_executable).await
+            {
+                return Ok(());
+            }
+            item
+        }
+    };
+    tauri::async_runtime::spawn_blocking(move || item.open())
+        .await
+        .map_err(|_| "Opening was interrupted.")?
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn shell_subscribe<R: Runtime>(
+    window: WebviewWindow<R>,
+    channel: Channel<crate::shell::Question>,
+) -> bool {
+    window.state::<ShellState>().subscribe_quit(channel);
+    crate::platform::OPEN_SUPPORTED
+}
+
+#[tauri::command]
+pub fn shell_quit<R: Runtime>(
+    window: WebviewWindow<R>,
+    ticket: u64,
+    answer: crate::shell::Decision,
+) -> Result<(), String> {
+    crate::shell::answer_quit(&window, ticket, answer)
+}
+
 #[tauri::command]
 pub async fn shell_pick_folder<R: Runtime>(
     window: WebviewWindow<R>,
@@ -255,6 +331,9 @@ mod tests {
             ("shell_diagnostics", json!({})),
             ("shell_frontend_ready", json!({})),
             ("shell_reload", json!({})),
+            ("shell_open", json!({"downloadId":1,"target":"file"})),
+            ("shell_subscribe", json!({"channel":"__CHANNEL__:1"})),
+            ("shell_quit", json!({"ticket":1,"answer":"quit"})),
             ("shell_pick_folder", json!({ "title": "Choose a folder" })),
         ] {
             let refused = call(&other, BUNDLED_INTERFACE, command, arguments).unwrap_err();

@@ -19,12 +19,12 @@ thiserror = { workspace = true }
 # engine. Since that step every program has the engine, and the feature is gone.
 zeroize = { workspace = true }
 
-# Nine calls to Windows that have no safe form in Rust's standard library (docs/roadmap.md, D26,
+# Ten calls to Windows that have no safe form in Rust's standard library (docs/roadmap.md, D26,
 # D41 and D50): what a volume can do, marking a file sparse, free space, the processor time of
 # this process, the memory of the system, one value of the user's settings in the registry,
 # where the system's proxy setting is kept, and the three with which Windows seals a key for
 # the user, opens it again, and takes back the memory it handed out. They are made in
-# src/windows.rs and nowhere else. A tenth call, or a feature beyond these, needs a new
+# src/windows.rs along with ShellExecuteW (D81). An eleventh call needs a new
 # decision of the owner.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
@@ -35,6 +35,8 @@ windows-sys = { workspace = true, features = [
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 [dev-dependencies]

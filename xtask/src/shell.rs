@@ -412,7 +412,23 @@ fn dialog_problems(code: &str, is_the_picker: bool) -> Vec<(usize, String)> {
         }
     }
     for name in OTHER_DIALOGS {
+        // D81: only the fixed warning in the system-dialog module, never a generic
+        // question exposed by IPC. Synchronous dialogs and file pickers remain refused.
+        if is_the_picker && matches!(*name, "MessageButtons" | "MessageLevel") {
+            continue;
+        }
         for position in own_names(code, name) {
+            if is_the_picker
+                && *name == "AsyncMessageDialog"
+                && code[position..].starts_with("AsyncMessageDialog::new()")
+                && code[position..].split(';').next().is_some_and(|call| {
+                    call.contains(".set_parent(")
+                        && call.contains(".set_buttons(rfd::MessageButtons::YesNo)")
+                        && call.contains(".set_level(rfd::MessageLevel::Warning)")
+                })
+            {
+                continue;
+            }
             problems.push((
                 line_of(code, position),
                 format!(

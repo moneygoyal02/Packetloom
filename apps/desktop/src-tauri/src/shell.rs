@@ -41,6 +41,10 @@ pub struct ShellState {
     preferences: Mutex<GeneralSettings>,
     tray_is_present: AtomicBool,
     quitting: AtomicBool,
+    checking: AtomicBool,
+    pub actions: tauri::async_runtime::Sender<String>,
+    action_queue: Mutex<Option<tauri::async_runtime::Receiver<String>>>,
+    questions: Mutex<Questions>,
     /// Whether the page of the window was told that nobody can see it: its window is minimised
     /// (`window::follow_minimising`).
     page_is_hidden: AtomicBool,
@@ -56,6 +60,7 @@ impl ShellState {
         log_guard: Option<LogGuard>,
         webview_folder: Option<PathBuf>,
     ) -> Self {
+        let (actions, receiver) = tauri::async_runtime::channel(8);
         let deliveries = Arc::new(Deliveries::new(clock, launch.delivery_report.clone()));
         Self {
             bridge: Bridge::new(engine, Arc::clone(&deliveries)),
@@ -67,6 +72,10 @@ impl ShellState {
             preferences: Mutex::new(GeneralSettings::default()),
             tray_is_present: AtomicBool::new(false),
             quitting: AtomicBool::new(false),
+            checking: AtomicBool::new(false),
+            actions,
+            action_queue: Mutex::new(Some(receiver)),
+            questions: Mutex::default(),
             page_is_hidden: AtomicBool::new(false),
             log_guard: Mutex::new(log_guard),
         }
@@ -184,12 +193,14 @@ fn start<R: Runtime>(app: &mut App<R>, launch: &Launch, clock: Clock) {
     app.manage(state);
     let state = handle.state::<ShellState>();
 
-    follow_settings(&handle);
-
     match tray::create(&handle, &window::product_name(&handle), scratch.as_deref()) {
         Ok(()) => state.tray_is_present.store(true, Ordering::SeqCst),
         Err(error) => tracing::warn!(%error, "no tray icon; closing the window will quit"),
     }
+    if let Some(receiver) = lock(&state.action_queue).take() {
+        tray::commands(&handle, receiver);
+    }
+    follow_settings(&handle);
     window::show(&handle);
 }
 
@@ -232,6 +243,8 @@ fn follow_settings<R: Runtime>(app: &AppHandle<R>) {
         Some(settings) => state.remember(settings.general),
         None => tracing::warn!("the shell could not read the settings and uses the defaults"),
     }
+    let updates = tray::watch(app);
+    let _initial = updates.try_send(());
     let Some(mut events) = client.take_events() else {
         return;
     };
@@ -244,6 +257,15 @@ fn follow_settings<R: Runtime>(app: &AppHandle<R>) {
         // The numbers of this session's requests: three were made before this task began.
         let mut asked = 3;
         while let Some(announcement) = events.recv().await {
+            if matches!(
+                announcement.event.as_str(),
+                event::DOWNLOAD_ADDED
+                    | event::DOWNLOAD_UPDATED
+                    | event::DOWNLOAD_REMOVED
+                    | event::EVENTS_LOST
+            ) {
+                let _pending = updates.try_send(());
+            }
             let settings = match announcement.event.as_str() {
                 event::SETTINGS_CHANGED => match serde_json::from_value::<Settings>(announcement.data) {
                     Ok(settings) => Some(settings),
@@ -273,6 +295,16 @@ fn follow_settings<R: Runtime>(app: &AppHandle<R>) {
 }
 
 async fn subscribe_and_read(client: &InProcessClient) -> Option<Settings> {
+    handshake(client).await?;
+    let topics = TopicsParams {
+        topics: vec![Topic::Settings, Topic::Downloads],
+    };
+    ask(client, 2, method::EVENTS_SUBSCRIBE, &topics).await?;
+    let settings = ask(client, 3, method::SETTINGS_GET, &Value::Null).await?;
+    serde_json::from_value(settings).ok()
+}
+
+pub(crate) async fn handshake(client: &InProcessClient) -> Option<Value> {
     let hello = HelloParams {
         protocols: vec![PROTOCOL_VERSION],
         client: ClientInfo {
@@ -281,17 +313,10 @@ async fn subscribe_and_read(client: &InProcessClient) -> Option<Settings> {
             version: env!("CARGO_PKG_VERSION").to_owned(),
         },
     };
-    ask(client, 1, method::ENGINE_HELLO, &hello).await?;
-    // Subscribe before reading, so that no change can fall between the two.
-    let topics = TopicsParams {
-        topics: vec![Topic::Settings],
-    };
-    ask(client, 2, method::EVENTS_SUBSCRIBE, &topics).await?;
-    let settings = ask(client, 3, method::SETTINGS_GET, &Value::Null).await?;
-    serde_json::from_value(settings).ok()
+    ask(client, 1, method::ENGINE_HELLO, &hello).await
 }
 
-async fn ask<P: Serialize>(
+pub(crate) async fn ask<P: Serialize>(
     client: &InProcessClient,
     id: u64,
     method_name: &str,
@@ -314,13 +339,118 @@ fn second_launch<R: Runtime>(app: &AppHandle<R>, arguments: Vec<String>) {
     // Diagnostic arguments belong to the launch that starts the program, never to a later one.
     let launch = Launch::parse(arguments.into_iter().skip(1), false);
     match launch.action {
-        Action::Quit => quit(app),
+        Action::Quit => request_quit(app),
         Action::Show => window::show(app),
     }
 }
 
 /// Quits the program: the window, the tray icon and the engine.
-pub fn quit<R: Runtime>(app: &AppHandle<R>) {
+#[derive(Clone, Copy, Serialize)]
+pub struct Question {
+    ticket: u64,
+    active: Option<u64>,
+    tray: bool,
+}
+
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Decision {
+    Quit,
+    Tray,
+    Cancel,
+}
+
+#[derive(Default)]
+struct Questions {
+    next: u64,
+    waiting: Option<Question>,
+    channel: Option<tauri::ipc::Channel<Question>>,
+}
+
+impl Questions {
+    fn take(&mut self, ticket: u64, answer: Decision) -> Result<(), String> {
+        let question = self
+            .waiting
+            .filter(|q| q.ticket == ticket)
+            .ok_or("This question is no longer current.")?;
+        if matches!(answer, Decision::Tray) && !question.tray {
+            return Err("There is no tray icon.".to_owned());
+        }
+        self.waiting = None;
+        Ok(())
+    }
+}
+
+impl ShellState {
+    pub fn subscribe_quit(&self, channel: tauri::ipc::Channel<Question>) {
+        let mut questions = lock(&self.questions);
+        questions.channel = Some(channel.clone());
+        let waiting = questions.waiting;
+        drop(questions);
+        if let Some(question) = waiting {
+            let _sent = channel.send(question);
+        }
+    }
+}
+
+pub fn answer_quit<R: Runtime>(
+    window: &tauri::WebviewWindow<R>,
+    ticket: u64,
+    answer: Decision,
+) -> Result<(), String> {
+    let state = window.state::<ShellState>();
+    lock(&state.questions).take(ticket, answer)?;
+    match answer {
+        Decision::Quit => quit(window.app_handle()),
+        Decision::Tray => window.destroy().map_err(|error| error.to_string())?,
+        Decision::Cancel => {}
+    }
+    Ok(())
+}
+
+pub fn request_quit<R: Runtime>(app: &AppHandle<R>) {
+    let state = app.state::<ShellState>();
+    if state.checking.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<ShellState>();
+        let client = state.bridge.connect();
+        let active = if let Some(client) = client {
+            if handshake(&client).await.is_some() {
+                tray::counts(&client, 2).await.map(tray::active)
+            } else {
+                None
+            }
+        } else {
+            Some(0)
+        };
+        if active == Some(0) {
+            quit(&app);
+            return;
+        }
+        let (channel, question) = {
+            let mut questions = lock(&state.questions);
+            questions.next += 1;
+            let question = Question {
+                ticket: questions.next,
+                active,
+                tray: state.tray_is_present.load(Ordering::SeqCst),
+            };
+            questions.waiting = Some(question);
+            (questions.channel.clone(), question)
+        };
+        state.checking.store(false, Ordering::SeqCst);
+        if let Some(channel) = channel {
+            let _sent = channel.send(question);
+        }
+        let handle = app.clone();
+        let _shown = app.run_on_main_thread(move || window::show(&handle));
+    });
+}
+
+fn quit<R: Runtime>(app: &AppHandle<R>) {
     if let Some(state) = app.try_state::<ShellState>() {
         state.quitting.store(true, Ordering::SeqCst);
     }
@@ -335,12 +465,21 @@ fn on_run_event<R: Runtime>(app: &AppHandle<R>, event: RunEvent) {
     match event {
         // The last window was closed.
         RunEvent::ExitRequested { code: None, api, .. } => {
-            if state.stays_in_tray() {
+            // Quit-on-close is intercepted before destruction. An explicit stay-in-tray
+            // answer overrides that preference for this close only.
+            if state.tray_is_present.load(Ordering::SeqCst) && !state.quitting.load(Ordering::SeqCst) {
                 api.prevent_exit();
             }
         }
         // A window says that its size changed when it is minimised and when it is brought
         // back, and its page has to hear of both from here.
+        RunEvent::WindowEvent {
+            event: WindowEvent::CloseRequested { api, .. },
+            ..
+        } if !state.stays_in_tray() && !state.quitting.load(Ordering::SeqCst) => {
+            api.prevent_close();
+            request_quit(app);
+        }
         RunEvent::WindowEvent {
             label,
             event: WindowEvent::Resized(_),
@@ -357,6 +496,7 @@ fn on_run_event<R: Runtime>(app: &AppHandle<R>, event: RunEvent) {
         } => {
             // Whether it had a session is nothing anybody waits to hear: a window that is gone
             // has none from here on.
+            lock(&state.questions).channel = None;
             let _had_one = state.bridge.end_session(&label);
             // The window that follows it begins as one that can be seen.
             state.page_is_hidden.store(false, Ordering::SeqCst);
@@ -374,6 +514,21 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quit_requires_a_current_question_and_each_answer_is_used_once() {
+        let mut questions = Questions::default();
+        assert!(questions.take(1, Decision::Quit).is_err());
+        questions.waiting = Some(Question {
+            ticket: 2,
+            active: Some(1),
+            tray: false,
+        });
+        assert!(questions.take(1, Decision::Quit).is_err());
+        assert!(questions.take(2, Decision::Tray).is_err());
+        assert!(questions.take(2, Decision::Cancel).is_ok());
+        assert!(questions.take(2, Decision::Quit).is_err());
+    }
 
     #[test]
     fn the_program_stays_in_the_tray_only_when_the_setting_says_so_and_a_tray_exists() {

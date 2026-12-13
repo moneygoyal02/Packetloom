@@ -143,7 +143,7 @@ const EXCEPTIONS: &[Exception] = &[
     Exception {
         path: UNSAFE_FILE,
         lint: "unsafe_code",
-        reason: "the one file with `unsafe` code: nine calls to Windows that have no safe form, each behind a safe function, and the one read of what two of them hand out (docs/roadmap.md, D26, D41, D50 and D65)",
+        reason: "the one file with `unsafe` code: ten calls to Windows that have no safe form, each behind a safe function, and the one read of what two of them hand out (docs/roadmap.md, D26, D41, D50 and D65)",
     },
     Exception {
         path: "tests/support/src/sockets.rs",
@@ -369,7 +369,7 @@ pub fn own_lint_table_problems(workspace_manifest: &str, crate_manifest: &str) -
 }
 
 // ---------------------------------------------------------------------------------------------
-// Rule 10: `unsafe` code in one file, and nine calls and one read in it
+// Rule 10: `unsafe` code in one file, and ten calls and one read in it
 // ---------------------------------------------------------------------------------------------
 
 /// The one file that may contain `unsafe` code (docs/roadmap.md, decisions D26, D41, D50 and
@@ -382,7 +382,7 @@ pub const UNSAFE_CRATE_MANIFEST: &str = "crates/platform-services/Cargo.toml";
 /// The calls that file may make: the five of D26; the one of D41 that reads a value of the
 /// user's settings in the registry; and the three of D50, with which Windows seals the key of
 /// the stored credentials for the user, opens it again, and takes back the memory in which the
-/// two hand out their result. A tenth needs a decision of the owner, and then a line here.
+/// two hand out their result. D81 adds ShellExecuteW for checked downloads only.
 pub const UNSAFE_CALLS: &[&str] = &[
     "GetVolumeInformationByHandleW",
     "DeviceIoControl",
@@ -393,6 +393,7 @@ pub const UNSAFE_CALLS: &[&str] = &[
     "CryptProtectData",
     "CryptUnprotectData",
     "LocalFree",
+    "ShellExecuteW",
 ];
 
 /// The one block of that file that is not a call to Windows (docs/roadmap.md, D65): the read of
@@ -412,7 +413,7 @@ enum Approved {
 
 pub fn unsafe_code(workspace: &Workspace) -> Check {
     let mut check = Check::new(
-        "`unsafe` code is in one file, which makes the nine approved calls and the one approved read, and nothing else",
+        "`unsafe` code is in one file, which makes the ten approved calls and the one approved read, and nothing else",
     );
     let mut sources: Vec<(&str, String)> = Vec::new();
     for path in workspace.files_ending_with(&[".rs"]) {
@@ -1509,9 +1510,9 @@ mod tests {
                 "fn f() {{\n    let _ = unsafe {{\n        {call}(\n            handle,\n            &raw mut output,\n        )\n    }};\n}}\n"
             )
         };
-        // The list is the nine calls the owner approved, by name: a call that is added here
+        // The list is the ten calls the owner approved, by name: a call that is added here
         // without a decision changes this number.
-        assert_eq!(UNSAFE_CALLS.len(), 9);
+        assert_eq!(UNSAFE_CALLS.len(), 10);
         let calls: String = UNSAFE_CALLS.iter().map(|call| block(call)).collect();
         let approved = format!("{calls}{THE_READ}");
         assert!(unsafe_code_problems([(UNSAFE_FILE, approved.as_str())]).is_empty());

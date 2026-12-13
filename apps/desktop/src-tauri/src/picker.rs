@@ -101,6 +101,26 @@ pub fn ask<R: Runtime>(
     })
 }
 
+/// A native question only the user can answer. The caller cannot supply buttons or
+/// instruction text. A dismissed or unavailable dialog is never consent.
+pub async fn confirm_program<R: Runtime>(window: &WebviewWindow<R>, name: &str, disguised: bool) -> bool {
+    let warning = if disguised {
+        "The name hides a program behind another extension."
+    } else {
+        "Opening this file can run a program or change your computer."
+    };
+    let message = format!("{warning} Only continue if you trust the source.\n\n{name}\n\nOpen this file?");
+    let choice = rfd::AsyncMessageDialog::new()
+        .set_parent(window)
+        .set_title("Open a downloaded program?")
+        .set_buttons(rfd::MessageButtons::YesNo)
+        .set_level(rfd::MessageLevel::Warning)
+        .set_description(message)
+        .show()
+        .await;
+    choice == rfd::MessageDialogResult::Yes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
