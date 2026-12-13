@@ -24,12 +24,15 @@ use crate::arguments::{Action, Launch, REFUSED_EXIT_CODE};
 use crate::bridge::Bridge;
 use crate::diagnostics::{Clock, Deliveries, IsolationTest, Moment, Timeline};
 use crate::folders::{self, RunFolders};
+use crate::picker::OneDialog;
 use crate::{commands, tray, window};
 
 pub struct ShellState {
     pub bridge: Bridge,
     pub timeline: Timeline,
     pub isolation: IsolationTest,
+    /// The one dialog of the system the shell shows at a time: the one for choosing a folder.
+    pub folder_dialog: OneDialog,
     /// What the bridge hands to the windows, counted in a run that was asked for the count.
     deliveries: Arc<Deliveries>,
     /// The folder the system WebView keeps its own files in.
@@ -58,6 +61,7 @@ impl ShellState {
             bridge: Bridge::new(engine, Arc::clone(&deliveries)),
             timeline: Timeline::new(clock, launch.timing_report.clone()),
             isolation: IsolationTest::new(launch.isolation_test_port, launch.isolation_report.clone()),
+            folder_dialog: OneDialog::default(),
             deliveries,
             webview_folder,
             preferences: Mutex::new(GeneralSettings::default()),

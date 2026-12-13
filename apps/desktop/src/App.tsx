@@ -1,7 +1,19 @@
+import type { DownloadSummary } from "@dlm/protocol";
 import { useEffect, useMemo, useState } from "react";
 import { useStore } from "zustand";
 
+import { AddDialog, type AddingContext, type OneAddress } from "./add/AddDialog";
+import { AddManyDialog, type ManyAddresses } from "./add/AddManyDialog";
 import { createClipboard, type Clipboard } from "./bridge/clipboard";
+import type { EngineConnection } from "./bridge/engine";
+import {
+  droppedText,
+  holdsFiles,
+  holdsSomethingToRead,
+  pastedText,
+  showAsTaken,
+  type HandedOver,
+} from "./bridge/handedOver";
 import type { ShellBridge } from "./bridge/shell";
 import { DiagnosticsPanel } from "./components/DiagnosticsPanel";
 import { SettingsDialog } from "./components/SettingsDialog";
@@ -10,18 +22,70 @@ import { shownColumns } from "./list/columns";
 import { DownloadsView } from "./list/DownloadsView";
 import { GroupsNav } from "./list/GroupsNav";
 import { SearchField } from "./list/SearchField";
+import { MOST_ADDRESSES, readAddresses } from "./state/addresses";
 import type { AppStore } from "./state/appStore";
 import type { DownloadsData } from "./state/downloadsData";
+import { formatCount } from "./state/format";
+import { nameOf } from "./state/names";
 import { strings } from "./strings";
 import { useAppliedTheme } from "./theme";
 
 type View = "downloads" | "diagnostics";
 
+/** The dialog that adds, where one is open, and what it was opened with. */
+type Adding = ({ readonly kind: "one" } & OneAddress) | ({ readonly kind: "many" } & ManyAddresses);
+
+function addressesOf(count: number): string {
+  return strings.counted.addresses(count, formatCount(count));
+}
+
+/**
+ * The dialog for what was handed to the window by a paste or a drop: the one for one address
+ * where it holds one, the one for many where it holds several, and the one for one address,
+ * empty and saying so, where it holds none. Nothing is added by this.
+ */
+function dialogFor(handed: HandedOver, how: "pasted" | "dropped"): Adding {
+  const read = readAddresses(handed.text);
+  const notes =
+    handed.notRead.length > 0 ? [strings.add.filesNotRead(handed.notRead.join(", "))] : [];
+  const [only] = read.addresses;
+  if (only === undefined) {
+    const nothing = how === "pasted" ? strings.add.nothingPasted : strings.add.nothingDropped;
+    return { kind: "one", address: "", note: [nothing, ...notes].join(" ") };
+  }
+  if (read.addresses.length === 1) {
+    return { kind: "one", address: only, note: notes.length > 0 ? notes.join(" ") : null };
+  }
+  if (read.repeated > 0) {
+    notes.push(strings.addMany.repeated(addressesOf(read.repeated)));
+  }
+  if (read.beyond > 0) {
+    notes.push(strings.addMany.beyond(addressesOf(read.beyond), formatCount(MOST_ADDRESSES)));
+  }
+  return {
+    kind: "many",
+    text: `${read.addresses.join("\n")}\n`,
+    note: notes.length > 0 ? notes.join(" ") : null,
+  };
+}
+
+/** Whether something is typed into what an event happened in: a field takes its own pastes. */
+function isAField(target: EventTarget | null): boolean {
+  return (
+    target instanceof HTMLInputElement ||
+    target instanceof HTMLTextAreaElement ||
+    target instanceof HTMLSelectElement ||
+    (target instanceof HTMLElement && target.isContentEditable)
+  );
+}
+
 export interface AppProps {
   store: AppStore;
   /** What the page holds of the downloads. It is started here, once the engine has answered. */
   downloads: DownloadsData;
-  shell: Pick<ShellBridge, "frontendReady" | "reload">;
+  /** The session with the engine, for the dialogs that add: they ask it and are answered. */
+  connection: EngineConnection;
+  shell: Pick<ShellBridge, "frontendReady" | "reload" | "pickFolder">;
   interfaceVersion: string;
   /** The clipboard an address is copied to. Left out: the one the document offers. */
   clipboard?: Clipboard;
@@ -31,14 +95,20 @@ export interface AppProps {
 
 /**
  * The window's interface: the downloads on record as a list, with the groups of their states
- * beside it, a search above it and the commands for what is selected; the two settings that
- * already have an effect; diagnostics; and in the status bar how many downloads are at work,
- * their rate, and the mode of the engine. Adding a download and its details are the next steps
- * of Phase 5B.
+ * beside it, a search above it and the commands for what is selected; the dialogs that add one
+ * download or many; the two settings that already have an effect; diagnostics; and in the
+ * status bar how many downloads are at work, their rate, and the mode of the engine. The
+ * details of a download are the next step of Phase 5B.
+ *
+ * **A paste into the window, or a drop on it, opens the dialog that adds** with what it held
+ * (docs/phase-5b-plan.md, section 4.5). Nothing is added by a paste or a drop itself, and the
+ * clipboard is read at no other time: the page is handed the text of the one paste the user
+ * makes.
  */
 export function App({
   store,
   downloads,
+  connection,
   shell,
   interfaceVersion,
   clipboard,
@@ -51,6 +121,10 @@ export function App({
   const counts = useStore(downloads.counts.state, (state) => state.counts);
   const [view, setView] = useState<View>("downloads");
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [adding, setAdding] = useState<Adding | null>(null);
+  // Downloads are added through an engine that runs downloads, once it has answered.
+  const info = engine.phase === "connected" ? engine.info : null;
+  const canAdd = info?.capabilities.includes("downloads") === true;
   // Which columns are shown, in which order and how wide, is what the interface remembers; a
   // column it has not remembered stands where the page places it.
   const remembered = settings?.interface?.columns;
@@ -81,16 +155,107 @@ export function App({
       });
   }, [store, downloads, shell]);
 
+  useEffect(() => {
+    if (!canAdd) {
+      return undefined;
+    }
+    /** A dialog is open: what is pasted or dropped meanwhile is for it, or for nobody. */
+    const aDialogIsOpen = () => document.querySelector("dialog[open]") !== null;
+    const onPaste = (event: ClipboardEvent) => {
+      if (aDialogIsOpen() || isAField(event.target)) {
+        return;
+      }
+      event.preventDefault();
+      setAdding(dialogFor({ text: pastedText(event), notRead: [] }, "pasted"));
+    };
+    /** Whether a drag is the page's to take: files anywhere, a text where no field takes it. */
+    const isForThePage = (event: DragEvent) =>
+      holdsFiles(event) || (holdsSomethingToRead(event) && !isAField(event.target));
+    const onDragOver = (event: DragEvent) => {
+      if (!isForThePage(event)) {
+        return;
+      }
+      // Taken from the WebView, which would go to a file that is dropped on it.
+      event.preventDefault();
+      showAsTaken(event, !aDialogIsOpen());
+    };
+    const onDrop = (event: DragEvent) => {
+      if (!isForThePage(event)) {
+        return;
+      }
+      event.preventDefault();
+      if (aDialogIsOpen()) {
+        return;
+      }
+      void droppedText(event).then((handed) => {
+        setAdding(dialogFor(handed, "dropped"));
+      });
+    };
+    document.addEventListener("paste", onPaste);
+    document.addEventListener("dragover", onDragOver);
+    document.addEventListener("drop", onDrop);
+    return () => {
+      document.removeEventListener("paste", onPaste);
+      document.removeEventListener("dragover", onDragOver);
+      document.removeEventListener("drop", onDrop);
+    };
+  }, [canAdd]);
+
   useAppliedTheme(settings?.general.theme ?? "system");
 
   // The mode is a setting of the engine, and every change of it arrives with the settings.
   const mode =
     settings?.engine?.mode ?? (engine.phase === "connected" ? engine.info.mode : undefined);
 
+  /** Downloads were put on record: they are shown in the list, and it is said. */
+  const added = (rows: readonly DownloadSummary[]) => {
+    const [first] = rows;
+    if (first === undefined) {
+      return;
+    }
+    setView("downloads");
+    downloads.makeRoomFor(rows);
+    downloads.announcer.say(
+      rows.length === 1
+        ? strings.add.added(nameOf(first))
+        : strings.addMany.added(strings.counted.downloads(rows.length, formatCount(rows.length))),
+    );
+  };
+  const context: AddingContext = {
+    connection,
+    settings,
+    info,
+    pickFolder: (title, startIn) => shell.pickFolder(title, startIn),
+    rememberFolder: (folder) =>
+      store.getState().changeSettings({ engine: { download_folder: folder } }),
+  };
+
   return (
     <div className="flex h-full flex-col bg-surface text-content">
       <header className="flex items-center gap-3 border-b border-line px-3 py-2">
         <h1 className="text-base font-semibold">{strings.views[view]}</h1>
+        {canAdd && (
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              className="rounded border border-line px-3 py-1 font-semibold"
+              onClick={() => {
+                setAdding({ kind: "one", address: "", note: null });
+              }}
+            >
+              {strings.toolbar.add}
+            </button>
+            <button
+              type="button"
+              className="rounded border border-line px-3 py-1"
+              onClick={() => {
+                setAdding({ kind: "many", text: "", note: null });
+              }}
+            >
+              {strings.toolbar.addMany}
+            </button>
+          </div>
+        )}
         <div className="ml-auto flex items-center gap-2">
           {view === "downloads" && <SearchField list={downloads.list} />}
           <button
@@ -159,6 +324,31 @@ export function App({
         mode={mode}
         counts={downloads.counts}
         progress={downloads.progress}
+      />
+
+      <AddDialog
+        {...context}
+        opened={adding?.kind === "one" ? adding : null}
+        onAdded={(row) => {
+          setAdding(null);
+          added([row]);
+        }}
+        onShow={(row) => {
+          setAdding(null);
+          setView("downloads");
+          downloads.show(row);
+        }}
+        onClose={() => {
+          setAdding(null);
+        }}
+      />
+      <AddManyDialog
+        {...context}
+        opened={adding?.kind === "many" ? adding : null}
+        onAdded={added}
+        onClose={() => {
+          setAdding(null);
+        }}
       />
 
       <SettingsDialog

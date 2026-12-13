@@ -8,19 +8,19 @@
     server on the loopback interface, which a user may name as a source. The window is read and
     operated through UI Automation, as in scripts\smoke-test.ps1, so the test sees and presses
     what a screen reader user would. The steps of Phase 5B put their parts into it as the window
-    learns them: the list and the commands for downloads are here; adding, the answers and the
-    settings follow.
+    learns them: the list, the commands for downloads and the dialogs that add are here; the
+    answers and the settings follow.
 
     What it holds so far:
 
       - Two test servers start. One serves a file that takes a quarter of an hour at the rate it
         is served at, so that the download of it is at work for as long as the test runs. The
         other is for the downloads that are at rest when the program starts.
-      - The window cannot add a download yet, so a list is put on record before the program
-        starts, through the engine's own service (`dlm-engine serve`) on the data folder of this
-        run: ninety-six downloads that are paused from the start, two that are fetched to their
-        end, one the server answers with "not found", and last the one that stays at work. The
-        service queues that one again when it ends.
+      - A list is put on record before the program starts, through the engine's own service
+        (`dlm-engine serve`) on the data folder of this run: ninety-six downloads that are paused
+        from the start, two that are fetched to their end, one the server answers with "not
+        found", and last the one that stays at work. The service queues that one again when it
+        ends. The window adds downloads in a run of its own, further down.
       - The program starts on the folder of this run, and its window connects to the engine,
         which has taken up the download. The status bar says that one download is at work, and
         shows a rate: numbers the page can only have from the engine.
@@ -90,6 +90,37 @@
         engine must not ask. The second was asked nothing at all by the program: what is paused,
         complete or failed is left alone, in a list of a hundred and in the long one, and so is
         what is stopped or removed.
+      - A third run of the program, on a record that holds no download, in a folder of its own
+        and against a third test server: downloads are added through the window. The dialog
+        for one address shows the folder the run names for downloads and says that it is a
+        proposal; the server is asked about the file when the address field is left, and not
+        before; another folder is chosen in the system's own dialog, which the page asks the
+        shell for, and made the folder for downloads by its box. The download is added with a
+        name, a digest, a user and a password, and its file is compared with what the server
+        says it serves. The next dialog opens with that folder and with nothing else of the one
+        before. An address that is on record is not added: the dialog says which download has
+        it, and shows it in the list when asked. A download is added paused, with a user and a
+        password that stay with it.
+      - The dialog for many addresses reads a text file that is picked in the WebView's own
+        file chooser, and more addresses that are put into its field. They are checked first,
+        and no server is asked for it: each is listed with whether it would be taken and why
+        not. One tick is taken away; what is left ticked is added and fetched, and nothing
+        else.
+      - The two dialogs of the system come to the front for about a second each. Their fields
+        and buttons are the system's classic controls, which answer no pattern of UI
+        Automation to this script: it tells the field its text and the button that it was
+        clicked, by the two window messages those patterns send. No key is pressed and the
+        pointer is not moved; what a dialog lists of a folder is not read. What had the keys
+        before gets them back, where the system lets it have them.
+      - When that run has ended, its files are looked through for marked texts that were typed
+        into the dialogs: the addresses, a query, the names, the folder, the users and the
+        passwords. None of them is in the WebView's own files. The data folder holds the
+        addresses, which are the record, and no user and no password as they were typed: those
+        of the paused download are stored sealed, and the record says that they are there. The
+        program's log names no user, no password and no query of an address. Nor do the
+        WebView's files name the text file that was picked or the folder it was picked in: a
+        WebView that is left to itself keeps that folder, and the program starts its own in the
+        mode in which nothing of a session is written down.
       - The application's folder of the user is as it was before the test.
 
     Every run of the program keeps to a folder of this test's own, below target\tmp\desktop-runs
@@ -97,8 +128,8 @@
     says where it is. The long list takes about a quarter of a gibibyte of disk writes for
     100,000 downloads, most of it the engine's database.
 
-    The program's window opens twice while this runs. Nothing is installed and no elevation is
-    needed. Without -SkipBuild the test server and the harness are built first, as by the scripts
+    The program's window opens three times while this runs, and two dialogs of the system open
+    above it for a moment each. Nothing is installed and no elevation is needed. Without -SkipBuild the test server and the harness are built first, as by the scripts
     of the engine; the program itself has to be built already (pnpm build).
 
     -Patience makes every wait that many times as long, for a machine that is slower than a
@@ -167,6 +198,8 @@ $folders = New-RunFolders -Name "e2e"
 $deliveryReport = Join-Path $folders "delivery-report.json"
 # The second run of the program keeps to a folder of this name inside the folder of the test.
 $longBelow = "long-list"
+# And the third, in which downloads are added through the window, to this one.
+$addBelow = "adding"
 
 # How often an event of one name was handed to a window, and how often it could not be, as a
 # delivery report has it. A name that is not in the report was never sent.
@@ -399,13 +432,37 @@ $mostInDocument = 60
 $eventSeconds = [int][Math]::Ceiling((Get-Patient 30000) / 1000)
 $searchField = "Search the downloads"
 
+# What the third run types into the dialogs that add: texts that stand nowhere else, so that
+# the files of the run can be looked through for them afterwards. A part of an address, the
+# query of one, the name of a file, the page an address was found on, the folder that is chosen
+# for downloads, the line of a text file that is no address, two users and two passwords; and
+# the folder and the name of the text file that is picked.
+$markPath = "marked-path-7q4z"
+$markQuery = "marked-query-7q4z"
+$markName = "marked-name-7q4z.bin"
+$markReferrer = "marked-referrer-7q4z"
+$markFolder = "marked-folder-7q4z"
+$markLine = "marked-line-7q4z"
+$markUser = "marked-user-7q4z"
+$markPassword = "marked-password-7q4z"
+$markUserOfMany = "marked-user-of-many-7q4z"
+$markPasswordOfMany = "marked-password-of-many-7q4z"
+$markListFolder = "marked-list-folder-7q4z"
+$markListName = "marked-list-name-7q4z"
+# The file the third test server serves: a mebibyte, fetched in a moment.
+$addSize = 1048576
+# The box of the dialogs that add which makes the folder they show the folder for downloads.
+$rememberBox = "Use this folder for the downloads that follow"
+
 # Named before anything can fail, for what is said about a run that stopped early.
 $server = $null
 $small = $null
+$addServer = $null
 $service = $null
 $program = $null
 $window = $null
 $longStarted = $false
+$addStarted = $false
 try {
     # --- The test servers ----------------------------------------------------------------------
     $server = Start-FaultServer -Path $programs.Server -Arguments @("--size", "$fileSize", "--rate-total", "$fileRate")
@@ -421,8 +478,9 @@ try {
     $atRest = "http://$($small.Info.address)"
 
     # --- A list is put on record before the program starts -------------------------------------
-    # The window cannot add a download yet. The engine's own service can, on the data folder the
-    # program is about to use: what it leaves there is what the program's engine finds.
+    # A list of a hundred downloads, in states a window does not bring about in a moment. The
+    # engine's own service puts it on record, on the data folder the program is about to use:
+    # what it leaves there is what the program's engine finds.
     $data = Join-Path $folders "data"
     $destination = Join-Path $folders "downloads"
     $null = New-Item -ItemType Directory -Force -Path $destination
@@ -1387,12 +1445,353 @@ try {
     Add-Check $checks "the thousand that was stopped and removed is no longer on record: the engine's service counts $leftSaid downloads there, all of them paused" (
         [long]$onRecordLong.all -eq $Records - 1000 -and [long]$onRecordLong.paused -eq $Records - 1000 -and
         [long]$onRecordLong.stopped -eq 0 -and $endedThen.ExitCode -eq 0) "on record: $($onRecordLong.all); paused: $($onRecordLong.paused); stopped: $($onRecordLong.stopped)"
+
+    # --- A third run of the program: downloads are added through the window --------------------
+    # On a record that holds no download, in a folder of its own inside the folder of this test,
+    # against a server of its own, so that what the two runs before it counted stays as it was.
+    $addFolders = Join-Path $folders $addBelow
+    $addData = Join-Path $addFolders "data"
+    # What the program proposes for downloads in a run that was given a folder to keep to
+    # (apps\desktop\src-tauri\src\folders.rs).
+    $proposed = Join-Path $addFolders "downloads"
+    $chosenFolder = Join-Path $addFolders $markFolder
+    $listFolder = Join-Path $addFolders $markListFolder
+    $listFile = Join-Path $listFolder "$markListName.txt"
+    $null = New-Item -ItemType Directory -Force -Path $proposed, $chosenFolder, $listFolder
+    $addServer = Start-FaultServer -Path $programs.Server -Arguments @("--size", "$addSize")
+    $from = "http://$($addServer.Info.address)"
+    # To the server of the script, whatever this machine is set to, as in the first run.
+    $service = Start-EngineService -Path $programs.Harness -DataDir $addData
+    $null = Send-ServiceHello -Service $service
+    $null = Get-ServiceResult -Service $service -Method "settings.set" -Params @{ engine = @{ proxy = @{ kind = "none" } } }
+    $null = Stop-EngineService -Service $service
+    $service = $null
+
+    Assert-ProgramNotRunning
+    $watch.Restart()
+    $addStarted = $true
+    $program = Start-Program -Below $addBelow
+    $window = Wait-MainWindow -ProcessId $program.Id
+    if ($null -eq $window) {
+        throw "The program showed no window on its third run."
+    }
+    $status = Wait-EngineStatus -Window $window
+    if (-not $status) {
+        throw "The interface did not connect to the engine on the third run of the program."
+    }
+    $nothingYet = Wait-PageText -Window $window -Pattern '^No downloads yet$'
+    $addsOne = Find-PageElement -Window $window -Name "Add" -Kind "Button"
+    $addsMany = Find-PageElement -Window $window -Name "Add many" -Kind "Button"
+    Add-Check $checks "a third run of the program starts on a record that holds no download, and its window offers to add one and to add many" (
+        [bool]$nothingYet -and $null -ne $addsOne -and $null -ne $addsMany -and (Get-ListRowCount -Window $window) -eq 0) "$status"
+
+    # The dialog for one address, and the folder it shows.
+    Invoke-PageButton -Window $window -Name "Add"
+    $opened = Wait-PageElement -Window $window -Name "Address" -Kind "Edit"
+    if ($null -eq $opened) {
+        throw "The dialog that adds a download did not open."
+    }
+    $folderSaid = Get-PageFieldText -Window $window -Name "Folder"
+    $texts = Get-PageTexts -Window $window
+    $saysProposal = @($texts | Where-Object { $_ -like "This folder is a proposal*" }).Count -eq 1
+    $boxAtFirst = Test-PageBoxTicked -Window $window -Name $rememberBox
+    Add-Check $checks "the dialog that adds a download shows the folder this run names for downloads, says that it is a proposal, and leaves the box empty that would make it the folder for downloads" (
+        $folderSaid -eq $proposed -and $saysProposal -and $boxAtFirst -eq $false) "the folder it shows: $folderSaid"
+
+    # The address, and what the server says of the file.
+    $first = "$from/files/$markPath/report.pdf?token=$markQuery"
+    $askedAtFirst = Get-ServerRequests -Server $addServer
+    Set-PageFieldText -Window $window -Name "Address" -Text $first
+    Start-Sleep -Milliseconds (Get-Patient 700)
+    $askedWhileGiven = Get-ServerRequests -Server $addServer
+    $notAskedSaid = @(Get-PageTexts -Window $window | Where-Object { $_ -like "The server is asked about the file when*" }).Count -eq 1
+    # The address field is left for the next one: the keys go to the field of the folder.
+    Set-PageFieldFocus -Window $window -Name "Folder"
+    $nameSaid = Wait-PageText -Window $window -Pattern '^report\.pdf$'
+    $texts = Get-PageTexts -Window $window
+    $askedWhenLeft = Get-ServerRequests -Server $addServer
+    Add-Check $checks "the server is asked about the file when the address field is left, and not while the address is put into it: the dialog then shows the name, the size and the type the server says" (
+        $askedWhileGiven -eq $askedAtFirst -and $notAskedSaid -and [bool]$nameSaid -and ($texts -contains "1.0 MiB") -and
+        ($texts -contains "application/octet-stream") -and $askedWhenLeft -gt $askedAtFirst) "requests to the server: $askedAtFirst before, $askedWhileGiven with the address in the field, $askedWhenLeft when the field was left"
+
+    # The folder, chosen in the dialog of the system that the page asks the shell for. That
+    # dialog comes to the front; what had the keys before gets them back.
+    $holder = Get-HolderOfTheKeys
+    Invoke-PageButton -Window $window -Name "Choose"
+    $picked = Complete-SystemDialog -Window $window -Kind Folder -Path $chosenFolder
+    $keysBack = Set-HolderOfTheKeys -Holder $holder
+    $folderChosen = Wait-Until -TimeoutMilliseconds 5000 -IntervalMilliseconds 100 -Condition {
+        (Get-PageFieldText -Window $window -Name "Folder") -eq $chosenFolder
+    }
+    Add-Check $checks "a folder that is chosen in the system's own dialog, which the page asks the shell for, is the folder the dialog shows" (
+        $picked.Shown -and $picked.Answered -and $picked.Title -eq "Choose the folder for downloads" -and [bool]$folderChosen) "the system's dialog was there for $($picked.Milliseconds) ms; the keys went back to what had them: $keysBack"
+    if (-not $folderChosen) {
+        throw "The folder could not be chosen in the system's dialog."
+    }
+
+    # Everything else the dialog is given, and the word to add.
+    Set-PageBoxTicked -Window $window -Name $rememberBox
+    Open-PageFold -Window $window -Name "More options"
+    Set-PageFieldText -Window $window -Name "Name of the file" -Text $markName
+    Set-PageFieldText -Window $window -Name "The page the address was found on" -Text "$from/$markReferrer.html"
+    Set-PageFieldText -Window $window -Name "Digest the file must have" -Text "sha-256:$($addServer.Info.sha256)"
+    Set-PageFieldText -Window $window -Name "User" -Text $markUser
+    Set-PageFieldText -Window $window -Name "Password" -Text $markPassword
+    $passwordField = Find-PageElement -Window $window -Name "Password" -Kind "Edit"
+    $isPassword = $null -ne $passwordField -and [bool]$passwordField.Current.IsPassword
+    $inFolderBefore = @(Get-ChildItem -LiteralPath $chosenFolder -Force).Count
+    Invoke-PageButton -Window $window -Name "Add download"
+    $closed = Wait-Until -TimeoutMilliseconds 10000 -IntervalMilliseconds 100 -Condition {
+        $null -eq (Find-PageElement -Window $window -Name "Address" -Kind "Edit")
+    }
+    $saidAdded = Wait-PageText -Window $window -Pattern ('^Added ' + [regex]::Escape($markName) + '\.$')
+    $completeRow = Wait-ListRow -Window $window -Position 0 -Pattern ('^' + [regex]::Escape($markName) + ' 1\.0 MiB 100 % Completed$') -TimeoutMilliseconds 30000
+    $fetchedFile = Join-Path $chosenFolder $markName
+    $fetchedSha = "no file"
+    if (Test-Path -LiteralPath $fetchedFile) {
+        $fetchedSha = Get-Sha256 -Path $fetchedFile
+    }
+    Add-Check $checks "the download is added by the word of the dialog and by nothing before it: the dialog closes, the page says that the download was added, and its row says that it is complete" (
+        $inFolderBefore -eq 0 -and [bool]$closed -and [bool]$saidAdded -and [bool]$completeRow -and (Get-ListRowCount -Window $window) -eq 1) "$completeRow"
+    Add-Check $checks "the file is in the folder that was chosen, under the name the dialog was given, and is the file the server says it serves" (
+        $fetchedSha -eq "$($addServer.Info.sha256)") "SHA-256 of the file: $fetchedSha"
+    Add-Check $checks "the password was typed into a field that says of itself that it shows none of what it holds" ($isPassword)
+
+    # The next dialog: the folder is the setting now, and nothing of the dialog before is in it.
+    Invoke-PageButton -Window $window -Name "Add"
+    $null = Wait-PageElement -Window $window -Name "Address" -Kind "Edit"
+    $folderThen = Get-PageFieldText -Window $window -Name "Folder"
+    $texts = Get-PageTexts -Window $window
+    $proposesThen = @($texts | Where-Object { $_ -like "This folder is a proposal*" }).Count
+    $boxThen = Test-PageBoxTicked -Window $window -Name $rememberBox
+    Add-Check $checks "the folder that was chosen is the folder for downloads from then on, as its box said: the next dialog opens with it, proposes nothing, and has no box for it" (
+        $folderThen -eq $chosenFolder -and $proposesThen -eq 0 -and $null -eq $boxThen) "the folder it shows: $folderThen"
+    $addressThen = Get-PageFieldText -Window $window -Name "Address"
+    Open-PageFold -Window $window -Name "More options"
+    $heldThen = @(
+        $addressThen,
+        (Get-PageFieldText -Window $window -Name "Name of the file"),
+        (Get-PageFieldText -Window $window -Name "The page the address was found on"),
+        (Get-PageFieldText -Window $window -Name "Digest the file must have"),
+        (Get-PageFieldText -Window $window -Name "User")
+    )
+    # A field for a password may not say what it holds. One that says so, says that it holds nothing.
+    $passwordThen = Get-PageFieldText -Window $window -Name "Password"
+    Add-Check $checks "a dialog that is opened again holds nothing of the one before: no address, no name, no page, no digest, no user and no password" (
+        @($heldThen | Where-Object { $_ -ne "" }).Count -eq 0 -and ($null -eq $passwordThen -or $passwordThen -eq "")) "the field of the password says that it holds '$passwordThen'"
+
+    # The address that is on record already.
+    Set-PageFieldText -Window $window -Name "Address" -Text $first
+    Invoke-PageButton -Window $window -Name "Add download"
+    $onRecordSaid = Wait-PageText -Window $window -Pattern '^This address is on record already$'
+    $whichSaid = Wait-PageText -Window $window -Pattern ('^It is ' + [regex]::Escape($markName) + ': Completed, added \d{4}-\d\d-\d\d \d\d:\d\d\. Nothing was added\.$')
+    $offers = @("Show it in the list", "Add it again", "Cancel" | Where-Object { $null -ne (Find-PageElement -Window $window -Name $_ -Kind "Button") })
+    Add-Check $checks "an address that is on record already is not added: the dialog says which download has it, and offers to show that download, to add the address again, or to leave it" (
+        [bool]$onRecordSaid -and [bool]$whichSaid -and $offers.Count -eq 3) "$whichSaid"
+    Invoke-PageButton -Window $window -Name "Show it in the list"
+    $closed = Wait-Until -TimeoutMilliseconds 10000 -IntervalMilliseconds 100 -Condition {
+        $null -eq (Find-PageElement -Window $window -Name "Address" -Kind "Edit")
+    }
+    $shownRow = Wait-ListRow -Window $window -Position 0 -Pattern ('^' + [regex]::Escape($markName) + ' ')
+    $selected = Wait-Until -TimeoutMilliseconds 5000 -IntervalMilliseconds 100 -Condition {
+        Test-ListRowSelected -Window $window -Position 0
+    }
+    $searchedFor = Get-PageFieldText -Window $window -Name $searchField
+    $oneSelected = @(Get-PageTexts -Window $window | Where-Object { $_ -eq "1 selected" }).Count -eq 1
+    Add-Check $checks "asked to show it, the page lists the download that has the address, found by that address, and selects it; nothing was added" (
+        [bool]$closed -and [bool]$shownRow -and [bool]$selected -and $oneSelected -and $searchedFor -eq $first -and
+        (Get-ListRowCount -Window $window) -eq 1) "the list is searched for: $searchedFor"
+    Set-PageFieldText -Window $window -Name $searchField -Text ""
+    $null = Wait-Until -TimeoutMilliseconds 5000 -IntervalMilliseconds 100 -Condition {
+        @(Get-PageTexts -Window $window | Where-Object { $_ -eq "1 selected" }).Count -eq 0
+    }
+
+    # A download that is added paused, with a user and a password: they stay with it.
+    Invoke-PageButton -Window $window -Name "Add"
+    $null = Wait-PageElement -Window $window -Name "Address" -Kind "Edit"
+    Set-PageFieldText -Window $window -Name "Address" -Text "$from/files/$markPath/kept.bin"
+    Open-PageFold -Window $window -Name "More options"
+    Set-PageFieldText -Window $window -Name "User" -Text $markUser
+    Set-PageFieldText -Window $window -Name "Password" -Text $markPassword
+    Set-PageBoxTicked -Window $window -Name "Put it on record paused"
+    Invoke-PageButton -Window $window -Name "Add download"
+    $pausedRow = Wait-ListRow -Window $window -Position 0 -Pattern '^kept\.bin Paused$'
+    $askedOncePaused = Get-ServerRequests -Server $addServer
+    Start-Sleep -Milliseconds (Get-Patient 1500)
+    $askedWhilePaused = Get-ServerRequests -Server $addServer
+    Add-Check $checks "a download that is added paused is on record paused, has learned nothing of its file, and its server is asked nothing while it rests" (
+        [bool]$pausedRow -and $askedWhilePaused -eq $askedOncePaused -and (Get-ListRowCount -Window $window) -eq 2) "$pausedRow; requests to the server: $askedOncePaused, and $askedWhilePaused a moment later"
+
+    # The dialog for many addresses: a text file, picked in the file chooser of the WebView,
+    # which comes to the front as the dialog for a folder did.
+    $inFile = @("$from/files/$markPath/from-a-file-1.bin", "$from/files/$markPath/from-a-file-2.bin")
+    [System.IO.File]::WriteAllText($listFile, "# $markLine`r`n$($inFile[0])`r`nno address stands in this line`r`n<$($inFile[1])>`r`n")
+    Invoke-PageButton -Window $window -Name "Add many"
+    $openedMany = Wait-PageElement -Window $window -Name "Addresses" -Kind "Edit"
+    if ($null -eq $openedMany) {
+        throw "The dialog that adds many downloads did not open."
+    }
+    $holder = Get-HolderOfTheKeys
+    Invoke-PageButton -Window $window -Name "Read a text file"
+    $pickedFile = Complete-SystemDialog -Window $window -Kind File -Path $listFile
+    $keysBack = Set-HolderOfTheKeys -Holder $holder
+    $ofTheFile = ($inFile -join "`n") + "`n"
+    $fieldHolds = Wait-Until -TimeoutMilliseconds 5000 -IntervalMilliseconds 100 -Condition {
+        (Get-PageFieldText -Window $window -Name "Addresses") -eq $ofTheFile
+    }
+    $readSaid = Wait-PageText -Window $window -Pattern '^2 addresses read\.$' -TimeoutMilliseconds 5000
+    Add-Check $checks "a text file that is picked in the WebView's own file chooser is read for its addresses: the two it holds stand in the field, and nothing else of the file" (
+        $pickedFile.Shown -and $pickedFile.Answered -and [bool]$fieldHolds -and [bool]$readSaid) "the file chooser was there for $($pickedFile.Milliseconds) ms; the keys went back to what had them: $keysBack; $readSaid"
+    if (-not $fieldHolds) {
+        throw "The text file could not be picked in the file chooser."
+    }
+
+    # More addresses: one that is on record, one that is none, and two new ones.
+    $notOne = "http://256.256.256.256/$markPath/x.bin"
+    $manyMore = @($first, $notOne, "$from/files/$markPath/many-1.bin", "$from/files/$markPath/many-2.bin")
+    Set-PageFieldText -Window $window -Name "Addresses" -Text ($ofTheFile + ($manyMore -join "`n"))
+    $sixRead = Wait-PageText -Window $window -Pattern '^6 addresses read\.$' -TimeoutMilliseconds 5000
+    Open-PageFold -Window $window -Name "More options"
+    Set-PageFieldText -Window $window -Name "User" -Text $markUserOfMany
+    Set-PageFieldText -Window $window -Name "Password" -Text $markPasswordOfMany
+    $askedBeforeCheck = Get-ServerRequests -Server $addServer
+    Invoke-PageButtonLike -Window $window -Pattern '^Check 6 addresses$'
+    $checkedSaid = Wait-PageText -Window $window -Pattern '^4 would be taken, 2 would not\. No server has been asked\.$'
+    $texts = Get-PageTexts -Window $window
+    $reasons = @(
+        "the address is on record already, as download 1",
+        "the address cannot be read: invalid IPv4 address"
+    )
+    $reasonsSaid = @($reasons | Where-Object { $texts -contains $_ })
+    $tickedAtFirst = @($inFile + $manyMore | Where-Object { (Test-PageBoxTicked -Window $window -Name $_) -eq $true })
+    $askedAfterCheck = Get-ServerRequests -Server $addServer
+    Add-Check $checks "the addresses are checked before any is added, and no server is asked for it: each is listed with whether it would be taken, the two that would not be with the reason, and only what would be taken is ticked" (
+        [bool]$sixRead -and [bool]$checkedSaid -and $reasonsSaid.Count -eq 2 -and $tickedAtFirst.Count -eq 4 -and
+        (Test-PageBoxTicked -Window $window -Name $first) -eq $false -and (Test-PageBoxTicked -Window $window -Name $notOne) -eq $false -and
+        $askedAfterCheck -eq $askedBeforeCheck) "$checkedSaid Requests to the server: $askedBeforeCheck before the check, $askedAfterCheck after it"
+
+    # One tick is taken away; an address that would not be taken takes no tick.
+    Clear-PageBox -Window $window -Name $manyMore[3]
+    try {
+        $refusedBox = Find-PageElement -Window $window -Name $first -Kind "CheckBox"
+        Invoke-AndReturnTheKeys {
+            $refusedBox.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+        }
+    } catch {
+        # A box that cannot be ticked may refuse to be asked.
+    }
+    $threeLeft = Wait-Until -TimeoutMilliseconds 5000 -IntervalMilliseconds 100 -Condition {
+        Find-PageButtonLike -Window $window -Pattern '^Add 3 downloads$'
+    }
+    $stillNot = (Test-PageBoxTicked -Window $window -Name $first) -eq $false
+    Invoke-PageButtonLike -Window $window -Pattern '^Add 3 downloads$'
+    $closed = Wait-Until -TimeoutMilliseconds 15000 -IntervalMilliseconds 100 -Condition {
+        $null -eq (Find-PageElement -Window $window -Name "Addresses" -Kind "Edit")
+    }
+    $saidMany = Wait-PageText -Window $window -Pattern '^Added 3 downloads\.$'
+    $allThere = Wait-Until -TimeoutMilliseconds 30000 -IntervalMilliseconds 200 -Condition {
+        $now = Get-PageTexts -Window $window
+        ($now -contains "All 5") -and ($now -contains "Completed 4") -and ($now -contains "Paused 1")
+    }
+    $wanted = @("from-a-file-1.bin", "from-a-file-2.bin", "many-1.bin")
+    $asServed = @($wanted | Where-Object {
+            $one = Join-Path $chosenFolder $_
+            (Test-Path -LiteralPath $one) -and (Get-Sha256 -Path $one) -eq "$($addServer.Info.sha256)"
+        })
+    $notWanted = @("many-2.bin", "x.bin" | Where-Object { Test-Path -LiteralPath (Join-Path $chosenFolder $_) })
+    Add-Check $checks "what was left ticked is added, and nothing else: the page says that three downloads were added, each is fetched to its end as the server serves it, and the address whose tick was taken away and the two that would not be taken are not fetched" (
+        [bool]$threeLeft -and $stillNot -and [bool]$closed -and [bool]$saidMany -and [bool]$allThere -and
+        $asServed.Count -eq 3 -and $notWanted.Count -eq 0 -and (Get-ListRowCount -Window $window) -eq 5) "files as the server serves them: $($asServed -join ', ')"
+
+    # What the page still shows of what was typed into its dialogs.
+    $secrets = @($markUser, $markPassword, $markUserOfMany, $markPasswordOfMany)
+    $texts = Get-PageTexts -Window $window
+    $shownSecrets = @($texts | Where-Object { $text = $_; @($secrets | Where-Object { $text.Contains($_) }).Count -gt 0 })
+    Add-Check $checks "after its dialogs the page shows no user and no password that was typed into them" ($shownSecrets.Count -eq 0)
+
+    # The third run ends.
+    $watch.Restart()
+    $requestCode = Request-ProgramQuit
+    $quit = $program.WaitForExit($quitWithin)
+    $nothingLeft = Wait-Until -TimeoutMilliseconds 5000 -IntervalMilliseconds 200 -Condition {
+        @(Get-RunningPrograms).Count -eq 0 -and @(Get-WebViewProcesses).Count -eq 0
+    }
+    Add-Check $checks "--quit ends the third run within $($quitWithin / 1000) s, with exit code 0, and no process is left behind" (
+        $quit -and $requestCode -eq 0 -and $program.ExitCode -eq 0 -and [bool]$nothingLeft) "$($watch.ElapsedMilliseconds) ms"
+
+    # --- What the files of the third run hold of what was typed --------------------------------
+    # The WebView keeps files of its own, below the cache of the run. Nothing that was typed
+    # into a dialog, picked in one or said by one may be in them (docs/phase-5b-plan.md, section
+    # 8, check 3): each text is looked for as it is written in UTF-8 and in UTF-16.
+    $typed = @($markPath, $markQuery, $markName, $markReferrer, $markFolder, $markLine) + $secrets
+    $webViewFiles = Join-Path $addFolders "cache\webview"
+    $inWebView = Find-TextsInFolder -Folder $webViewFiles -Texts $typed
+    Add-Check $checks "the WebView's own files hold nothing that was typed into the dialogs or read by them: no address, no name of a file, no folder for downloads, no user and no password" (
+        $inWebView.Files -gt 0 -and $inWebView.Unread.Count -eq 0 -and $inWebView.Found.Count -eq 0) "$($inWebView.Files) files, $($inWebView.Bytes) bytes looked through; found: $($inWebView.Found.Count) $($inWebView.Found -join '; '); not read: $($inWebView.Unread.Count)"
+    # Where the text file was picked is what the file chooser of the WebView is told, and a
+    # WebView that is left to itself keeps that folder for its next file chooser: measured in
+    # step 6 of Phase 5B, in its settings and in two files beside them. The program starts its
+    # WebView in the mode in which it writes nothing of a session down (window.rs), and this
+    # holds it to that.
+    $ofTheList = Find-TextsInFolder -Folder $webViewFiles -Texts @($markListFolder, $markListName)
+    $listSaid = "they name neither"
+    if ($ofTheList.Found.Count -gt 0) {
+        $listSaid = "found: $($ofTheList.Found -join '; ')"
+    }
+    Add-Check $checks "the WebView's own files name neither the text file that was picked nor the folder it was picked in" (
+        $ofTheList.Unread.Count -eq 0 -and $ofTheList.Found.Count -eq 0) $listSaid
+    # The data folder holds the record: the addresses are in it, and that this search finds
+    # them shows that it finds what is there. A user and a password are in it sealed.
+    $inData = Find-TextsInFolder -Folder $addData -Texts $secrets
+    $recordInData = Find-TextsInFolder -Folder $addData -Texts @($markPath)
+    Add-Check $checks "the data folder holds the addresses, which are the record, and no user and no password as they were typed" (
+        $inData.Files -gt 0 -and $inData.Unread.Count -eq 0 -and $inData.Found.Count -eq 0 -and $recordInData.Found.Count -gt 0) "$($inData.Files) files, $($inData.Bytes) bytes looked through; found: $($inData.Found.Count) $($inData.Found -join '; ')"
+    $inLog = Find-TextsInFolder -Folder (Join-Path $addFolders "logs") -Texts ($secrets + @($markQuery))
+    Add-Check $checks "the program's log names no user, no password and no query of an address" (
+        $inLog.Files -gt 0 -and $inLog.Unread.Count -eq 0 -and $inLog.Found.Count -eq 0) "$($inLog.Files) files, $($inLog.Bytes) bytes looked through; found: $($inLog.Found.Count) $($inLog.Found -join '; ')"
+
+    # --- What the third run left on record -----------------------------------------------------
+    $service = Start-EngineService -Path $programs.Harness -DataDir $addData
+    $null = Send-ServiceHello -Service $service
+    $onRecordAdded = Get-ServiceResult -Service $service -Method "downloads.counts"
+    $settingsAdded = Get-ServiceResult -Service $service -Method "settings.get"
+    $listAdded = Get-ServiceResult -Service $service -Method "downloads.list" -Params @{ length = 50 }
+    $keptOne = @($listAdded.rows | Where-Object { "$(Get-JsonField $_ 'url')".EndsWith("/kept.bin") }) | Select-Object -First 1
+    $keptStored = $null
+    if ($null -ne $keptOne) {
+        $keptDetail = Get-ServiceResult -Service $service -Method "downloads.get" -Params @{ id = [long]$keptOne.id }
+        $keptStored = Get-JsonField $keptDetail "credentials_stored"
+    }
+    $endedAdded = Stop-EngineService -Service $service
+    $service = $null
+    $folderOnRecord = Get-JsonField (Get-JsonField $settingsAdded "engine") "download_folder"
+    Add-Check $checks "the engine's own service counts five downloads on the record of the third run, four complete and one paused, and names the folder that was chosen as the folder for downloads" (
+        [long]$onRecordAdded.all -eq 5 -and [long]$onRecordAdded.completed -eq 4 -and [long]$onRecordAdded.paused -eq 1 -and
+        $folderOnRecord -eq $chosenFolder -and $endedAdded.ExitCode -eq 0) "on record: $($onRecordAdded.all); completed: $($onRecordAdded.completed); paused: $($onRecordAdded.paused)"
+    Add-Check $checks "the user and the password of the paused download are stored with it, sealed: the record says that they are there, and the data folder does not hold them as they were typed" (
+        $keptStored -eq $true -and $inData.Found.Count -eq 0) "credentials_stored: $keptStored"
+
+    # --- What the third test server saw --------------------------------------------------------
+    $accountAdded = Stop-FaultServer -Server $addServer
+    $addServer = $null
+    $askedAdded = "it gave no account"
+    if ($null -ne $accountAdded) {
+        $askedAdded = "$($accountAdded.requests) requests on $($accountAdded.connections) connections"
+    }
+    Add-Check $checks "the server of the downloads that were added was asked for their files, and for nothing an engine must not ask" (
+        $null -ne $accountAdded -and [long]$accountAdded.requests -ge 4 -and [long]$accountAdded.violations -eq 0) $askedAdded
 } catch {
     Add-Check $checks "the test ran to its end" $false "$_"
     # Where the test stopped, the window may show why.
     $shown = $null
     if ($null -ne $program -and -not $program.HasExited) {
         $shown = Get-MainWindow -ProcessId $program.Id
+    }
+    # A dialog of the system that was asked for and not answered is closed before anything is
+    # read below the window: what it lists is nobody's to read.
+    $leftOpen = Close-SystemDialogs -Window $shown
+    if ($leftOpen -gt 0) {
+        Write-Host "        a dialog of the system was open when the test stopped, and was closed"
     }
     Write-PageDiagnostics -Program $program -Window $shown
 } finally {
@@ -1406,6 +1805,9 @@ try {
     if ($null -ne $small) {
         $null = Stop-FaultServer -Server $small
     }
+    if ($null -ne $addServer) {
+        $null = Stop-FaultServer -Server $addServer
+    }
 }
 
 # Everything above ran on the folder of this test. The application's folder of the user must be
@@ -1417,6 +1819,9 @@ if ($exitCode -ne 0) {
     Write-ProgramLog -Since $startedAt
     if ($longStarted) {
         Write-ProgramLog -Since $startedAt -Below $longBelow
+    }
+    if ($addStarted) {
+        Write-ProgramLog -Since $startedAt -Below $addBelow
     }
     Write-Host "the folder of this run is kept: $(Hide-UserFolder $folders)"
 } else {

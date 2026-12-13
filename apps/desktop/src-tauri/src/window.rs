@@ -3,7 +3,8 @@
 //! The window is created here, in code, and not from the configuration file, so that its
 //! restrictions are in one place. It may load only the bundled interface. It may not open another
 //! window, start a download of its own or be granted a device permission. Its WebView is started
-//! without a route to the network (`platform::isolate`).
+//! without a route to the network (`platform::isolate`), is told to remember nothing that is
+//! typed into a field of the page, and writes nothing of a session into its own files.
 
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -66,6 +67,27 @@ fn create<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
             allowed
         })
         .on_new_window(|_url, _features| NewWindowResponse::Deny)
+        // What is dropped on the window is the page's to see, so that an address or a text file
+        // dropped there opens the dialog that adds it (docs/phase-5b-plan.md, section 4.7): on
+        // Windows the page sees a drop only where Tauri's own handling of dropped files is
+        // off. A dropped file is not opened and not gone to: every navigation away from the
+        // interface is refused above.
+        .disable_drag_drop_handler()
+        // What is typed into a field of the page is the page's and the engine's: an address, a
+        // name, a user. The WebView is told to keep none of it for another day and to suggest
+        // none of it (docs/phase-5b-plan.md, section 8, check 3). On Windows that is a setting
+        // of WebView2, which otherwise remembers what forms were filled in with, also where a
+        // field says that it is not to be remembered; elsewhere the call does nothing, and the
+        // fields say it for themselves. A password WebView2 saves only where it is told to,
+        // and nothing tells it to.
+        .general_autofill_enabled(false)
+        // And the WebView is started in the mode in which it writes nothing of a session into
+        // its own files: the mode a browser calls private. The page keeps nothing in the
+        // WebView to begin with, since everything it knows it asks the engine for. But a
+        // WebView keeps things of its own accord: measured in step 6 of Phase 5B, it wrote
+        // the folder in which the user had picked a text file into its settings, for its
+        // next file chooser (docs/roadmap.md, D91).
+        .incognito(true)
         // Downloads belong to the engine. The WebView never fetches a file itself.
         .on_download(|_webview, _event| false)
         .on_permission_request(|_webview, _kind| PermissionResponse::Deny)

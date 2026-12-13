@@ -542,6 +542,65 @@ describe("what is selected, in the page's data", () => {
     expect(data.selection.state.getState().rows.get(3)?.state).toBe("completed");
   });
 
+  it("shows one download: the list is asked for what its address finds among all, and the download is selected", async () => {
+    const { engine, data, rowOf } = await withFive();
+    const [first, second, shown] = [rowOf(1), rowOf(2), rowOf(3)];
+    data.list.setQuery({ group: "paused", text: "file" });
+    await settle();
+    data.selection.these([first, second]);
+
+    data.show(shown);
+    await settle();
+
+    expect(data.list.window.getState().query).toMatchObject({ group: "all", text: shown.url });
+    // Selected after the list was asked for, which clears what was selected in the part before.
+    expect([...data.selection.state.getState().rows.keys()]).toEqual([3]);
+    expect(data.list.window.getState()).toMatchObject({ phase: "ready", matching: 1, order: [3] });
+    const last = engine.requests.filter((request) => request.method === "downloads.list").at(-1);
+    expect(last?.params).toMatchObject({ text: shown.url });
+    expect(last?.params).not.toHaveProperty("states");
+  });
+
+  it("shows all downloads after one was added where the part that is shown cannot hold it, and leaves the list alone where it can", async () => {
+    const { engine, data, asked } = await withFive();
+    const queued = engine.add({ state: "queued" });
+    const paused = engine.add({ state: "paused" });
+    await vi.advanceTimersByTimeAsync(STALE_READ_INTERVAL_MS);
+    const query = () => data.list.window.getState().query;
+
+    // Everything is shown: there is room for anything, and nothing is asked for.
+    let lists = asked("downloads.list");
+    data.makeRoomFor([queued, paused]);
+    await settle();
+    expect(query()).toMatchObject({ group: "all", text: "" });
+    expect(asked("downloads.list")).toBe(lists);
+
+    // A group that holds the state of what was added stays.
+    data.list.setQuery({ group: "paused" });
+    await settle();
+    lists = asked("downloads.list");
+    data.makeRoomFor([paused]);
+    await settle();
+    expect(query()).toMatchObject({ group: "paused", text: "" });
+    expect(asked("downloads.list")).toBe(lists);
+
+    // One that does not hold the state of one of them gives way to all.
+    data.makeRoomFor([paused, queued]);
+    await settle();
+    expect(query()).toMatchObject({ group: "all", text: "" });
+
+    // And so does a search: what was added may not hold its text.
+    data.list.setQuery({ text: "file-1" });
+    await settle();
+    data.makeRoomFor([queued]);
+    await settle();
+    expect(query()).toMatchObject({ group: "all", text: "" });
+    // The sort is the user's, and stays through all of it.
+    data.list.setQuery({ sort: "name", order: "ascending", group: "completed" });
+    data.makeRoomFor([queued]);
+    expect(query()).toEqual({ group: "all", text: "", sort: "name", order: "ascending" });
+  });
+
   it("forgets what waited to be said when the page can no longer be seen", async () => {
     const { engine, visibility, data, rowOf, said } = await withFive();
     data.selection.only(rowOf(2));

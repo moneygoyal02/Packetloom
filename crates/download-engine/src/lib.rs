@@ -41,7 +41,7 @@ use std::sync::{Arc, OnceLock};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
-pub use asking::{Checked, NewAddress};
+pub use asking::{Checked, NewAddress, name_from_address};
 pub use clock::{Clock, Sleeping, SystemClock};
 #[cfg(feature = "testing")]
 pub use config::testing;

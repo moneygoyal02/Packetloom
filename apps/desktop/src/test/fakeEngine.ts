@@ -1,10 +1,17 @@
 import {
   EVENT_TOPICS,
   LIMITS,
+  type AddBatchParams,
+  type AddBatchResult,
+  type AddOptions,
+  type BatchItem,
+  type Credentials,
   type DownloadCounts,
+  type DownloadDetail,
   type DownloadState,
   type DownloadSummary,
   type EngineInfo,
+  type ErrorBody,
   type ErrorCode,
   type EventMap,
   type EventName,
@@ -13,8 +20,10 @@ import {
   type ListResult,
   type MethodMap,
   type MethodName,
+  type ProbeResult,
   type ProgressRow,
   type Settings,
+  type SettingsPatch,
   type Topic,
 } from "@dlm/protocol";
 
@@ -29,11 +38,29 @@ interface PlannedFailure {
 /** A request the engine refuses, with the code it refuses it with. */
 class Refusal extends Error {
   readonly code: ErrorCode;
+  /** The download the refusal points to, where it points to one. */
+  readonly download: number | undefined;
 
-  constructor(code: ErrorCode, message: string) {
+  constructor(code: ErrorCode, message: string, download?: number) {
     super(message);
     this.code = code;
+    this.download = download;
   }
+
+  /** The refusal as an answer carries it. */
+  body(): ErrorBody {
+    return {
+      code: this.code,
+      message: this.message,
+      retryable: false,
+      ...(this.download === undefined ? {} : { download: this.download }),
+    };
+  }
+}
+
+/** Whether a folder is named by an absolute path, of this system or of another. */
+function isAbsolute(folder: string): boolean {
+  return /^(?:[A-Za-z]:[\\/]|[\\/])/u.test(folder);
 }
 
 /**
@@ -193,6 +220,16 @@ export class FakeEngine implements Transport {
    * delete the file is refused for them, and they stay on record.
    */
   readonly filesOfOthers = new Set<number>();
+  /** Addresses the engine does not take, each with the code and the words it refuses them with. */
+  readonly notTaken = new Map<string, { code: ErrorCode; message: string }>();
+  /** Folders that are not there. A download that names one is refused, and so is the setting. */
+  readonly foldersNotThere = new Set<string>();
+  /** What each download was given beside its address, by its number: the options of its request. */
+  readonly optionsGiven = new Map<number, AddOptions>();
+  /** The user and the password a download was given, by its number. No answer carries them. */
+  readonly credentialsGiven = new Map<number, Credentials>();
+  /** What the servers say of their files, by address, or the refusal a question ends in. */
+  private readonly servers = new Map<string, Partial<ProbeResult> | Refusal>();
 
   private handshakeDone = false;
   private planned: PlannedFailure | null = null;
@@ -222,15 +259,19 @@ export class FakeEngine implements Transport {
     },
     "engine.info": () => this.info,
     "settings.get": () => this.settings,
-    "settings.set": (patch) => {
-      // Only the settings of the window are changed through the interface so far. What the
-      // engine holds beside them stays as it is, as in the engine.
-      this.settings = {
-        ...this.settings,
-        general: { ...this.settings.general, ...patch.general },
-      };
-      return this.settings;
+    "settings.set": (patch) => this.changeSettings(patch),
+    "downloads.probe": ({ url }) => this.probe(url),
+    "downloads.add": ({ url, options }) => {
+      const [item] = this.addAll([url], options ?? {}, false);
+      if (item?.outcome === "added") {
+        return item.download;
+      }
+      throw item?.outcome === "refused"
+        ? new Refusal(item.error.code, item.error.message, item.error.download)
+        : new Refusal("internal", "one address was given and no download was added");
     },
+    "downloads.add_batch": (params) => this.addBatch(params),
+    "downloads.get": ({ id }) => this.detail(id),
     "events.subscribe": ({ topics }) => {
       for (const topic of topics) {
         this.topics.add(topic);
@@ -278,6 +319,16 @@ export class FakeEngine implements Transport {
   /** The topics the client follows at this moment. */
   following(): Topic[] {
     return [...this.topics].sort();
+  }
+
+  /** What the server of an address says of its file when the engine asks it. */
+  serverSays(url: string, said: Partial<ProbeResult>): void {
+    this.servers.set(url, said);
+  }
+
+  /** The question about an address ends in a refusal: a server that is not there, or asks who is asking. */
+  serverRefuses(url: string, code: ErrorCode, message: string): void {
+    this.servers.set(url, new Refusal(code, message));
   }
 
   // --- The downloads on record, and what a test does to them -------------------------------
@@ -419,7 +470,7 @@ export class FakeEngine implements Transport {
       result = structuredClone(answer(params ?? null));
     } catch (error) {
       if (error instanceof Refusal) {
-        return fail(error.code, error.message);
+        return Promise.resolve({ v: 1, id, ok: false, error: error.body() });
       }
       throw error;
     }
@@ -462,6 +513,212 @@ export class FakeEngine implements Transport {
       throw new Refusal("bad_request", "ids must name at most 1000 downloads");
     }
     return [...new Set(ids)];
+  }
+
+  /**
+   * `settings.set`: what is to change of the settings of the window, and of those of the
+   * engine the folder for downloads. What the engine holds beside them stays as it is.
+   */
+  private changeSettings(patch: SettingsPatch): Settings {
+    const next: Settings = {
+      ...this.settings,
+      general: { ...this.settings.general, ...patch.general },
+    };
+    if (patch.engine !== undefined && this.settings.engine !== undefined) {
+      const engine = { ...this.settings.engine };
+      const folder = patch.engine.download_folder;
+      if (folder !== undefined) {
+        if (!isAbsolute(folder)) {
+          throw new Refusal("path_invalid", "engine.download_folder must be an absolute path");
+        }
+        if (this.foldersNotThere.has(folder)) {
+          throw new Refusal(
+            "path_invalid",
+            "engine.download_folder: the destination folder does not exist",
+          );
+        }
+        engine.download_folder = folder;
+      }
+      if (patch.engine.clear?.includes("download_folder") === true) {
+        delete engine.download_folder;
+      }
+      next.engine = engine;
+    }
+    this.settings = next;
+    return this.settings;
+  }
+
+  /** An address as a record holds it: read, and without a user and a password. Or a refusal. */
+  private read(url: string): { recorded: string; credentials: Credentials | null } {
+    const planned = this.notTaken.get(url);
+    if (planned !== undefined) {
+      throw new Refusal(planned.code, planned.message);
+    }
+    let read: URL;
+    try {
+      read = new URL(url);
+    } catch {
+      throw new Refusal("url_invalid", "the address cannot be read: relative URL without a base");
+    }
+    if (read.protocol !== "http:" && read.protocol !== "https:") {
+      throw new Refusal("url_invalid", "only http and https addresses are accepted");
+    }
+    if (read.hostname === "") {
+      throw new Refusal("url_invalid", "the address names no host");
+    }
+    const credentials =
+      read.username === "" && read.password === ""
+        ? null
+        : {
+            user: decodeURIComponent(read.username),
+            password: decodeURIComponent(read.password),
+          };
+    read.username = "";
+    read.password = "";
+    return { recorded: read.href, credentials };
+  }
+
+  /** The name an address gives a file: the last part of its path, or `download` where it has none. */
+  private nameIn(recorded: string): string {
+    const last = new URL(recorded).pathname
+      .split("/")
+      .filter((part) => part !== "")
+      .at(-1);
+    return last === undefined ? "download" : decodeURIComponent(last);
+  }
+
+  /** `downloads.probe`: what the server says, as a test has it say, or what an address says by itself. */
+  private probe(url: string): ProbeResult {
+    const { recorded } = this.read(url);
+    const said = this.servers.get(url);
+    if (said instanceof Refusal) {
+      throw said;
+    }
+    const withoutQuery = recorded.split("?")[0] ?? recorded;
+    return {
+      file_name: this.nameIn(recorded),
+      hides_an_executable: false,
+      claims_ranges: false,
+      range_support: "unknown",
+      final_url: withoutQuery,
+      redirects: 0,
+      ...said,
+    };
+  }
+
+  /** The folder a download goes into: the one its request names, or the one of the settings. */
+  private folderOf(options: AddOptions): string {
+    const folder = options.folder ?? this.settings.engine?.download_folder;
+    if (folder === undefined) {
+      throw new Refusal(
+        "path_invalid",
+        "the download has no folder to go into: options.folder names none, and neither do the settings (engine.download_folder)",
+      );
+    }
+    if (!isAbsolute(folder)) {
+      throw new Refusal("path_invalid", "options.folder must be an absolute path");
+    }
+    return folder;
+  }
+
+  /** `downloads.add_batch`: what a batch is held to before any address of it is looked at. */
+  private addBatch(params: AddBatchParams): AddBatchResult {
+    if (params.urls.length === 0 || params.urls.length > LIMITS.many) {
+      throw new Refusal("bad_request", "urls must name between 1 and 1000 addresses");
+    }
+    const options = params.options ?? {};
+    if (
+      params.urls.length > 1 &&
+      (options.file_name !== undefined || options.digest !== undefined)
+    ) {
+      throw new Refusal(
+        "bad_request",
+        "options.file_name and options.digest are for one file, not for a batch of several",
+      );
+    }
+    return { items: this.addAll(params.urls, options, params.check_only === true) };
+  }
+
+  /**
+   * Checks addresses and, unless they are only to be checked, puts on record those that are
+   * taken (docs/api.md, section 1.9): an address is refused if the engine does not take it, or
+   * the folder; if a download on record has it, unless the request says `again`; and if it is
+   * in the request a second time, whatever the request says.
+   */
+  private addAll(urls: readonly string[], options: AddOptions, checkOnly: boolean): BatchItem[] {
+    if (options.digest !== undefined && options.checksum_text !== undefined) {
+      throw new Refusal(
+        "bad_request",
+        "options.digest and options.checksum_text cannot both be given",
+      );
+    }
+    const folder = this.folderOf(options);
+    const seen = new Set<string>();
+    return urls.map((url): BatchItem => {
+      try {
+        const { recorded, credentials } = this.read(url);
+        if (this.foldersNotThere.has(folder)) {
+          throw new Refusal("path_invalid", "the destination folder does not exist");
+        }
+        if (options.again !== true) {
+          const has = [...this.rows.values()].find((row) => row.url === recorded);
+          if (has !== undefined) {
+            throw new Refusal(
+              "conflict",
+              `the address is on record already, as download ${String(has.id)}`,
+              has.id,
+            );
+          }
+        }
+        if (seen.has(recorded)) {
+          throw new Refusal("conflict", "the address is in this request more than once");
+        }
+        seen.add(recorded);
+        if (checkOnly) {
+          return { outcome: "accepted" };
+        }
+        const row = this.add({
+          url: recorded,
+          folder,
+          file_name: options.file_name ?? this.nameIn(recorded),
+          state: options.start_paused === true ? "paused" : "queued",
+          priority: options.priority ?? "normal",
+        });
+        this.optionsGiven.set(row.id, options);
+        // What the request gives goes before what was written into the address.
+        const given = options.credentials ?? credentials;
+        if (given !== null) {
+          this.credentialsGiven.set(row.id, given);
+        }
+        return { outcome: "added", download: row };
+      } catch (error) {
+        if (error instanceof Refusal) {
+          return { outcome: "refused", error: error.body() };
+        }
+        throw error;
+      }
+    });
+  }
+
+  /** `downloads.get`: everything on record of one download, as far as a test has given it any. */
+  private detail(id: number): DownloadDetail {
+    const row = this.rows.get(id);
+    if (row === undefined) {
+      throw new Refusal("not_found", `there is no download ${String(id)}`);
+    }
+    return {
+      download: row,
+      parts: [],
+      history: [],
+      identity: "none",
+      generation: 0,
+      retry_count: 0,
+      conflict_policy: this.optionsGiven.get(id)?.conflict_policy ?? "ask",
+      private_allowed: false,
+      credentials_stored: this.credentialsGiven.has(id),
+      runs_when_opened: false,
+      hides_an_executable: false,
+    };
   }
 
   /** One of the four commands that change the state of downloads, for those a request names. */

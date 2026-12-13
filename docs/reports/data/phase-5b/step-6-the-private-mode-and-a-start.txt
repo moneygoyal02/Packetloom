@@ -1,0 +1,159 @@
+Step 6 of Phase 5B, 2026-12-13: what the private mode of the WebView costs a start, and why the
+question was put.
+
+Why. In the four runs of the end-to-end script in the closing run of this step, the program
+showed the first rows of its list of 100,000 downloads 1.96 to 2.03 s after its start. In the
+closing run of step 5 it had been 0.97 to 1.20 s. Since this step the WebView is started in its
+private mode (docs/roadmap.md, D91), so that was looked at first.
+
+How. Two builds of the program from the same tree: the one of the closing run, and one built
+once without the private mode. Its one changed line, `.incognito(false)`, was in the tree for 29
+seconds, marked, until the compiler had read the file; afterwards no line of the tree carried
+the mark, and the closing build was put back, the same bytes as before. Both were started in
+turns on the same folders, which held 100,000 paused downloads: eight rounds, and the build that
+went first changed with every round. In every round each build was started twice: once after the
+WebView's folder had been removed, as on the first start of a new installation, and once more
+after that. Thirty-two starts. The script that started them looked ten times a second from
+outside, as the end-to-end script does. The machine was in use.
+
+Median, and the least and the most, of eight starts each, from the start of the program:
+
+                                        connected to the engine      first rows of the list
+  as built, private        no WebView folder yet    1278 ms (1009 to 1616)     1344 ms (1050 to 1762)
+  as built, private        a start after it         1028 ms (842 to 1254)      1161 ms (899 to 1307)
+  without the private mode no WebView folder yet    1325 ms (1180 to 1566)     1400 ms (1252 to 1643)
+  without the private mode a start after it         1200 ms (913 to 1387)      1272 ms (960 to 1491)
+
+The private mode costs a start nothing that these numbers can tell. With it the medians are
+lower, by 0.05 to 0.17 s, and the eight starts of either build differ among themselves by 0.4 to
+0.7 s: the numbers show no cost, and are too few to show a gain. That the two builds differ as
+they are meant to shows in what the WebView had written when the program had ended: 117 files
+after a first start and 132 after the next with the private mode, 142 to 149 and 165 without it.
+
+What the 2.0 s of the closing run were is not explained by this. The same build, on the same
+machine, within the same half hour, showed its first rows after 0.76 s and after 2.3 s. The
+program's own log says where the time goes: its engine is ready 19 to 39 ms after the start,
+with 100,000 downloads on record; the window with its WebView is there after 0.36 to 1.39 s; the
+page is loaded 38 to 126 ms after that, and is connected and ready 35 to 136 ms later. What
+varies is how long the system's WebView takes to start, which is not the program's code and
+depends on what else the machine does. The download service by itself, on the same record,
+answers its first request 61 to 118 ms after its start, counts the downloads in 14 to 29 ms and
+reads the first 500 rows in 32 to 51 ms. The numbers of the scripts bound what a user waits; a
+start is measured on a machine at rest in step 10 of this phase (S11).
+
+What the script printed, one line for each start (window, connected and rows in ms):
+
+    START build=private kind=first window=1138 connected=1616 rows=1762 webview-files=117 shown=24
+    START build=private kind=later window=99 connected=842 rows=899 webview-files=132 shown=24
+    START build=not-private kind=first window=455 connected=1557 rows=1622 webview-files=142 shown=24
+    START build=not-private kind=later window=95 connected=985 rows=1038 webview-files=165 shown=24
+    START build=not-private kind=first window=99 connected=1277 rows=1342 webview-files=149 shown=24
+    START build=not-private kind=later window=97 connected=913 rows=960 webview-files=165 shown=24
+    START build=private kind=first window=123 connected=1009 rows=1050 webview-files=117 shown=24
+    START build=private kind=later window=194 connected=971 rows=1017 webview-files=132 shown=24
+    START build=private kind=first window=117 connected=1089 rows=1128 webview-files=117 shown=24
+    START build=private kind=later window=100 connected=988 rows=1023 webview-files=132 shown=24
+    START build=not-private kind=first window=314 connected=1395 rows=1468 webview-files=149 shown=24
+    START build=not-private kind=later window=156 connected=1186 rows=1253 webview-files=165 shown=24
+    START build=not-private kind=first window=111 connected=1180 rows=1252 webview-files=149 shown=24
+    START build=not-private kind=later window=159 connected=1289 rows=1326 webview-files=165 shown=24
+    START build=private kind=first window=357 connected=1363 rows=1429 webview-files=117 shown=24
+    START build=private kind=later window=225 connected=1108 rows=1194 webview-files=132 shown=24
+    START build=private kind=first window=268 connected=1113 rows=1316 webview-files=117 shown=24
+    START build=private kind=later window=231 connected=1254 rows=1307 webview-files=132 shown=24
+    START build=not-private kind=first window=134 connected=1339 rows=1417 webview-files=149 shown=24
+    START build=not-private kind=later window=219 connected=1224 rows=1316 webview-files=165 shown=24
+    START build=not-private kind=first window=228 connected=1216 rows=1271 webview-files=149 shown=24
+    START build=not-private kind=later window=238 connected=1161 rows=1211 webview-files=165 shown=24
+    START build=private kind=first window=141 connected=1276 rows=1325 webview-files=117 shown=24
+    START build=private kind=later window=114 connected=1067 rows=1128 webview-files=132 shown=24
+    START build=private kind=first window=146 connected=1307 rows=1362 webview-files=117 shown=24
+    START build=private kind=later window=250 connected=924 rows=1217 webview-files=132 shown=24
+    START build=not-private kind=first window=199 connected=1311 rows=1383 webview-files=149 shown=24
+    START build=not-private kind=later window=127 connected=1213 rows=1290 webview-files=165 shown=24
+    START build=not-private kind=first window=375 connected=1566 rows=1643 webview-files=149 shown=24
+    START build=not-private kind=later window=254 connected=1387 rows=1491 webview-files=165 shown=24
+    START build=private kind=first window=135 connected=1279 rows=1384 webview-files=117 shown=24
+    START build=private kind=later window=281 connected=1185 rows=1258 webview-files=132 shown=24
+
+Three starts of the service and three of the program on folders that were there (run s6-start-probe-3):
+
+    database: 54665216 bytes
+    service start 1: hello answered at 118 ms; counts +29 ms (all 100000); first list +51 ms (500 rows, first 'part-099-0999.bin'); the same list again +40 ms; a list from the middle +58 ms; ended at 382 ms
+    service start 2: hello answered at 92 ms; counts +17 ms (all 100000); first list +37 ms (500 rows, first 'part-099-0999.bin'); the same list again +89 ms; a list from the middle +33 ms; ended at 297 ms
+    service start 3: hello answered at 61 ms; counts +14 ms (all 100000); first list +32 ms (500 rows, first 'part-099-0999.bin'); the same list again +68 ms; a list from the middle +33 ms; ended at 239 ms
+    program start 1: window at 355 ms; connected at 797 ms; first rows at 1000 ms (24 rows in the document)
+    program start 2: window at 99 ms; connected at 476 ms; first rows at 755 ms (24 rows in the document)
+    program start 3: window at 99 ms; connected at 877 ms; first rows at 907 ms (24 rows in the document)
+    ---- the program's log, its last lines ----
+    2026-12-13T13:12:33.447681Z  INFO dlm_desktop::shell: this run was given a folder and keeps everything it writes below it
+    2026-12-13T13:12:33.464294Z  INFO service_host::host: engine started
+    2026-12-13T13:12:33.464334Z  INFO dlm_desktop::diagnostics: start-up moment=EngineReady milliseconds=31.1158
+    2026-12-13T13:12:33.465207Z  INFO service_host::router: client connected session=1 role=Ui client=dlm-desktop
+    2026-12-13T13:12:33.933893Z  INFO dlm_desktop::diagnostics: start-up moment=WindowCreated milliseconds=500.676
+    2026-12-13T13:12:33.974535Z  INFO dlm_desktop::diagnostics: start-up moment=PageLoaded milliseconds=541.3172000000001
+    2026-12-13T13:12:33.997395Z  INFO service_host::router: client connected session=2 role=Ui client=dlm-desktop-ui
+    2026-12-13T13:12:34.009813Z  INFO dlm_desktop::diagnostics: start-up moment=InterfaceReady milliseconds=576.5959
+    2026-12-13T13:12:34.312677Z  INFO service_host::downloads: the download service has ended
+    2026-12-13T13:12:34.313209Z  INFO service_host::host: engine stopped
+    2026-12-13T13:12:34.928292Z  INFO dlm_desktop::shell: this run was given a folder and keeps everything it writes below it
+    2026-12-13T13:12:34.942190Z  INFO service_host::host: engine started
+    2026-12-13T13:12:34.942206Z  INFO dlm_desktop::diagnostics: start-up moment=EngineReady milliseconds=23.442999999999998
+    2026-12-13T13:12:34.942696Z  INFO service_host::router: client connected session=1 role=Ui client=dlm-desktop
+    2026-12-13T13:12:35.279890Z  INFO dlm_desktop::diagnostics: start-up moment=WindowCreated milliseconds=361.1271
+    2026-12-13T13:12:35.318179Z  INFO dlm_desktop::diagnostics: start-up moment=PageLoaded milliseconds=399.41529999999995
+    2026-12-13T13:12:35.337307Z  INFO service_host::router: client connected session=2 role=Ui client=dlm-desktop-ui
+    2026-12-13T13:12:35.357122Z  INFO dlm_desktop::diagnostics: start-up moment=InterfaceReady milliseconds=438.3588
+    2026-12-13T13:12:35.723416Z  INFO service_host::downloads: the download service has ended
+    2026-12-13T13:12:35.723820Z  INFO service_host::host: engine stopped
+    2026-12-13T13:12:36.342516Z  INFO dlm_desktop::shell: this run was given a folder and keeps everything it writes below it
+    2026-12-13T13:12:36.352829Z  INFO service_host::host: engine started
+    2026-12-13T13:12:36.352850Z  INFO dlm_desktop::diagnostics: start-up moment=EngineReady milliseconds=18.772000000000002
+    2026-12-13T13:12:36.353264Z  INFO service_host::router: client connected session=1 role=Ui client=dlm-desktop
+    2026-12-13T13:12:36.853349Z  INFO dlm_desktop::diagnostics: start-up moment=WindowCreated milliseconds=519.2691000000001
+    2026-12-13T13:12:36.913660Z  INFO dlm_desktop::diagnostics: start-up moment=PageLoaded milliseconds=579.5799999999999
+    2026-12-13T13:12:36.942826Z  INFO service_host::router: client connected session=2 role=Ui client=dlm-desktop-ui
+    2026-12-13T13:12:36.965527Z  INFO dlm_desktop::diagnostics: start-up moment=InterfaceReady milliseconds=631.4483
+    2026-12-13T13:12:37.269331Z  INFO service_host::downloads: the download service has ended
+    2026-12-13T13:12:37.269793Z  INFO service_host::host: engine stopped
+    folders of this run: target\tmp\desktop-runs\start-f18f13f1
+
+Three starts of the program right after the 100,000 downloads had been put on record, in new folders (run s6-start-probe-4-program-right-after-the-put):
+
+    put on record: 100000 in 53.6 s
+    database: 54669312 bytes
+    program start 1: window at 1061 ms; connected at 2099 ms; first rows at 2302 ms (24 rows in the document)
+    program start 2: window at 211 ms; connected at 1317 ms; first rows at 1485 ms (24 rows in the document)
+    program start 3: window at 213 ms; connected at 1277 ms; first rows at 1435 ms (24 rows in the document)
+    ---- the program's log, its last lines ----
+    2026-12-13T13:14:21.506465Z  INFO dlm_desktop::shell: this run was given a folder and keeps everything it writes below it
+    2026-12-13T13:14:21.529252Z  INFO service_host::host: engine started
+    2026-12-13T13:14:21.529295Z  INFO dlm_desktop::diagnostics: start-up moment=EngineReady milliseconds=39.339
+    2026-12-13T13:14:21.530335Z  INFO service_host::router: client connected session=1 role=Ui client=dlm-desktop
+    2026-12-13T13:14:22.880126Z  INFO dlm_desktop::diagnostics: start-up moment=WindowCreated milliseconds=1390.1726999999998
+    2026-12-13T13:14:22.980497Z  INFO dlm_desktop::diagnostics: start-up moment=PageLoaded milliseconds=1490.5428000000002
+    2026-12-13T13:14:23.014996Z  INFO service_host::router: client connected session=2 role=Ui client=dlm-desktop-ui
+    2026-12-13T13:14:23.042475Z  INFO dlm_desktop::diagnostics: start-up moment=InterfaceReady milliseconds=1552.5211
+    2026-12-13T13:14:23.696609Z  INFO service_host::downloads: the download service has ended
+    2026-12-13T13:14:23.697269Z  INFO service_host::host: engine stopped
+    2026-12-13T13:14:24.347732Z  INFO dlm_desktop::shell: this run was given a folder and keeps everything it writes below it
+    2026-12-13T13:14:24.365632Z  INFO service_host::host: engine started
+    2026-12-13T13:14:24.365658Z  INFO dlm_desktop::diagnostics: start-up moment=EngineReady milliseconds=34.9987
+    2026-12-13T13:14:24.366366Z  INFO service_host::router: client connected session=1 role=Ui client=dlm-desktop
+    2026-12-13T13:14:25.195643Z  INFO dlm_desktop::diagnostics: start-up moment=WindowCreated milliseconds=864.9839999999999
+    2026-12-13T13:14:25.321339Z  INFO dlm_desktop::diagnostics: start-up moment=PageLoaded milliseconds=990.6762
+    2026-12-13T13:14:25.394251Z  INFO service_host::router: client connected session=2 role=Ui client=dlm-desktop-ui
+    2026-12-13T13:14:25.457671Z  INFO dlm_desktop::diagnostics: start-up moment=InterfaceReady milliseconds=1127.011
+    2026-12-13T13:14:25.920813Z  INFO service_host::downloads: the download service has ended
+    2026-12-13T13:14:25.921351Z  INFO service_host::host: engine stopped
+    2026-12-13T13:14:26.551757Z  INFO dlm_desktop::shell: this run was given a folder and keeps everything it writes below it
+    2026-12-13T13:14:26.572621Z  INFO service_host::host: engine started
+    2026-12-13T13:14:26.572649Z  INFO dlm_desktop::diagnostics: start-up moment=EngineReady milliseconds=36.556
+    2026-12-13T13:14:26.573538Z  INFO service_host::router: client connected session=1 role=Ui client=dlm-desktop
+    2026-12-13T13:14:27.420354Z  INFO dlm_desktop::diagnostics: start-up moment=WindowCreated milliseconds=884.2601
+    2026-12-13T13:14:27.534287Z  INFO dlm_desktop::diagnostics: start-up moment=PageLoaded milliseconds=998.1918
+    2026-12-13T13:14:27.591283Z  INFO service_host::router: client connected session=2 role=Ui client=dlm-desktop-ui
+    2026-12-13T13:14:27.635163Z  INFO dlm_desktop::diagnostics: start-up moment=InterfaceReady milliseconds=1099.0709000000002
+    2026-12-13T13:14:28.266855Z  INFO service_host::downloads: the download service has ended
+    2026-12-13T13:14:28.267605Z  INFO service_host::host: engine stopped
+    folders of this run: target\tmp\desktop-runs\start-2bd8b13e

@@ -1,0 +1,73 @@
+Step 6 of Phase 5B, 2026-12-13: two tests of the engine failed in the closing run, by a helper
+of the tests, and the helper was repaired.
+
+What failed. The tests of the whole workspace ran once in the closing run (run s6-closing-tests-
+workspace): 36 test programs, 1,691 tests passed, 9 are left out as they always are, and 2
+failed, both in the test program of the engine that runs it against the test server (download-
+engine, tests/engine), and both in the same seconds:
+
+    ---- failures::a_refused_connection_is_retried_with_growing_waits_and_fails_at_the_limit stdout ----
+    
+    thread 'failures::a_refused_connection_is_retried_with_growing_waits_and_fails_at_the_limit' (3388) panicked at crates\download-engine\tests\engine\failures.rs:160:5:
+    assertion `left == right` failed
+      left: HttpError
+     right: NetReset
+    
+    ---- proxies::a_file_goes_through_a_proxy_on_several_connections_over_http_and_over_https stdout ----
+    
+    thread 'proxies::a_file_goes_through_a_proxy_on_several_connections_over_http_and_over_https' (18392) panicked at crates\download-engine\tests\engine\proxies.rs:226:17:
+    assertion `left == right` failed: 8 connections, Forward
+      left: 9
+     right: 8
+    
+    
+    failures:
+        failures::a_refused_connection_is_retried_with_growing_waits_and_fails_at_the_limit
+        proxies::a_file_goes_through_a_proxy_on_several_connections_over_http_and_over_https
+    
+    test result: FAILED. 240 passed; 2 failed; 2 ignored; 0 measured; 0 filtered out; finished in 22.41s
+
+The first asks the engine for a file at a port of this machine on which nothing listens, and
+expects every attempt to end as a connection that was refused: it was answered, with an error of
+HTTP. The second sends a download through a proxy of the tests with eight connections, and
+counts the connections the proxy saw: it saw nine. One event accounts for both: the port that
+the first test held to be closed was the port of the second test's proxy, and the first test's
+connection was the ninth.
+
+How that can be. The helper that hands a test such a port (test-support, `unused_port`) asked
+the system for any port, let it go, and handed it out; its comment said that another program
+might take the port before the test connects, and called that unlikely. Every listener of the
+tests asks for any port as well, and a test program runs sixteen tests at once on this machine.
+Measured here, with a script of a few lines that is not in the repository: asked by one thread,
+Windows gives such ports in order, one after the other, to listeners and to outgoing connections
+alike, out of the 16,384 from 49152 to 65535, and gave none a second time in 3,000 askings.
+Asked by sixteen threads at once, each taking a port and letting it go, it gave 474 of 9,600
+ports a second time, some of them to the next asker but one: a port that was let go a moment ago
+is given to whoever asks in that moment from another thread. The test of the refused connection
+takes about six seconds on Windows, which reports a refused connection after two, and its port
+had been let go before the first of them. That this is what happened in the run that failed is
+concluded from the two failures and from this measurement; it was not made to happen again. It
+had not been seen before, in any run here or on a runner.
+
+The repair, in the helper alone (tests/support/src/sockets.rs); the ten places that call it are
+as they were. It hands out ports from 20000 to 29999, which no system chooses for a socket that
+asks for any port: as they are installed, Windows and macOS choose from 49152 on, and Linux from
+32768 on. Each call hands out another port, beginning at a place that differs from one test
+program to the next, and only a port on which the helper itself could listen for a moment, so
+that nobody else did. Three tests hold it: a connection to such a port is refused; sixteen calls
+hand out sixteen ports of that range; and a hundred listeners that ask for any port are given
+none of that range, which holds the assumption about the system against every system the tests
+run on. With the range put where Windows chooses from, on purpose, that third test failed
+(step-6-mistakes-on-purpose.txt, 33).
+
+After it (runs s6-engine-tests-after-the-helper-1 and s6-closing-tests-of-the-crates-that-use-
+the-helper): the engine's test program passed, 242 tests; and the tests of the three other
+crates that use the helper passed, 443 tests: its own crate, the network manager, and the
+harness. The format check and the lint of the workspace passed on the tree with it. The tests of
+the other crates were not run again: they ran on a tree that differs in this helper alone, which
+they do not use.
+
+What is left of its kind. A server or a proxy of the tests that stops listening for a while and
+takes its port up again can lose that port to another listener in the same way; its test would
+then fail where it listens again. Not seen. And the helper cannot keep a program outside the
+tests from asking for exactly the port it handed out.

@@ -570,6 +570,70 @@ function Set-PageFieldText {
     }
 }
 
+# What a field of the page holds, as a screen reader is told. $null where the page shows no
+# field of that name, and where the field does not say what it holds.
+function Get-PageFieldText {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][string]$Name
+    )
+    try {
+        $field = Find-PageElement -Window $Window -Name $Name -Kind "Edit"
+        if ($null -eq $field) {
+            return $null
+        }
+        return "$($field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value)"
+    } catch {
+        return $null
+    }
+}
+
+# Gives a field of the page the keys, as a screen reader's "set focus" does, and gives them
+# back to what had them. The field that had the keys in the page is left by it, which is what
+# some fields wait for.
+function Set-PageFieldFocus {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][string]$Name
+    )
+    $field = Wait-PageElement -Window $Window -Name $Name -Kind "Edit"
+    if ($null -eq $field) {
+        throw "The window has no field named '$Name'."
+    }
+    Invoke-AndReturnTheKeys {
+        $field.SetFocus()
+    }
+}
+
+# Opens a part of the page that is folded away behind a line with a name, as a screen reader's
+# "expand" does, and waits until the line says that it is open. A part that is open is left so.
+function Open-PageFold {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][string]$Name
+    )
+    $fold = Wait-PageElement -Window $Window -Name $Name -Kind "Button"
+    if ($null -eq $fold) {
+        throw "The window has nothing folded away that is named '$Name'."
+    }
+    $pattern = $fold.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+    if ("$($pattern.Current.ExpandCollapseState)" -ne "Expanded") {
+        Invoke-AndReturnTheKeys {
+            $pattern.Expand()
+        }
+    }
+    $open = Wait-Until -TimeoutMilliseconds 5000 -IntervalMilliseconds 100 -Condition {
+        try {
+            "$($fold.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Current.ExpandCollapseState)" -eq "Expanded"
+        } catch {
+            $false
+        }
+    }
+    if (-not $open) {
+        throw "'$Name' was opened and never said so."
+    }
+}
+
 # --- The list of the downloads ------------------------------------------------------------------
 #
 # The page shows the downloads as a grid (apps\desktop\src\list). Only the rows that are on
@@ -1056,6 +1120,188 @@ function Set-PageBoxTicked {
     }
 }
 
+# Takes the tick away from a box of the page, as a screen reader's "toggle" does, and waits
+# until the box says that it has none. A box without a tick is left alone.
+function Clear-PageBox {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][string]$Name
+    )
+    $box = Wait-PageElement -Window $Window -Name $Name -Kind "CheckBox"
+    if ($null -eq $box) {
+        throw "The window has no box named '$Name'."
+    }
+    if (Test-PageBoxTicked -Window $Window -Name $Name) {
+        Invoke-AndReturnTheKeys {
+            $box.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+        }
+    }
+    $saysSo = Wait-Until -TimeoutMilliseconds 5000 -IntervalMilliseconds 100 -Condition {
+        (Test-PageBoxTicked -Window $Window -Name $Name) -eq $false
+    }
+    if (-not $saysSo) {
+        throw "The tick of the box '$Name' was taken away and the box never said so."
+    }
+}
+
+# --- The dialogs of the system ------------------------------------------------------------------
+#
+# Two things the page asks for are shown by the system and not by the page: the dialog in which
+# a folder is chosen, which the shell shows (apps\desktop\src-tauri\src\picker.rs), and the file
+# chooser of the WebView, in which a text file is picked. Each is a window of the class the
+# system gives its dialogs, belongs to the program's window, and comes to the front when it
+# opens: a script that asks for one says so, and gives the keys back afterwards.
+#
+# The field and the buttons of such a dialog are the system's classic controls. To this client
+# they answer none of the patterns of UI Automation, so a script tells them what those patterns
+# would tell them: the text of the field (WM_SETTEXT), and a click of the button (BM_CLICK). No
+# key is pressed and the pointer is not moved. What a dialog lists of a folder is never read
+# and never printed: a script names the field and the button by the numbers the system gives
+# them, and looks at nothing else.
+
+$script:SystemDialogClass = "#32770"
+# The numbers the system gives the controls of its dialogs for files: the field in which a
+# folder is named, the field in which a file is named, and the button that says yes.
+$script:SystemDialogFields = @{ Folder = "1152"; File = "1148" }
+$script:SystemDialogYes = "1"
+
+$script:WindowMessages = $null
+
+# The two functions of the system that send a message to a window. They are declared in memory,
+# as the functions that read the counters of a process are (engine-common.ps1): nothing is
+# compiled to a file, and nothing is written to the system's temporary folder.
+function Get-WindowMessages {
+    if ($null -ne $script:WindowMessages) {
+        return $script:WindowMessages
+    }
+    $name = New-Object System.Reflection.AssemblyName "DesktopWindowMessages"
+    $assembly = [System.Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly(
+        $name, [System.Reflection.Emit.AssemblyBuilderAccess]::Run)
+    $module = $assembly.DefineDynamicModule("DesktopWindowMessages")
+    $type = $module.DefineType("DesktopWindowMessages.Native", "Public,Class,Abstract,Sealed")
+    $attributes = [System.Reflection.MethodAttributes]"Public,Static,PinvokeImpl,HideBySig"
+    $declare = {
+        param($Function, [Type]$Returns, [Type[]]$Parameters)
+        $method = $type.DefinePInvokeMethod(
+            $Function, "user32.dll", $attributes, [System.Reflection.CallingConventions]::Standard,
+            $Returns, $Parameters,
+            [System.Runtime.InteropServices.CallingConvention]::Winapi,
+            [System.Runtime.InteropServices.CharSet]::Unicode)
+        $method.SetImplementationFlags(
+            $method.GetMethodImplementationFlags() -bor [System.Reflection.MethodImplAttributes]::PreserveSig)
+    }
+    # LRESULT SendMessageW(HWND, UINT, WPARAM, LPCWSTR), for a message that carries a text.
+    & $declare "SendMessageW" ([IntPtr]) @([IntPtr], [uint32], [IntPtr], [string])
+    # BOOL PostMessageW(HWND, UINT, WPARAM, LPARAM)
+    & $declare "PostMessageW" ([bool]) @([IntPtr], [uint32], [IntPtr], [IntPtr])
+    $script:WindowMessages = $type.CreateType()
+    return $script:WindowMessages
+}
+
+# The dialog of the system that belongs to a window, or $null where none is open.
+function Find-SystemDialog {
+    param([Parameter(Mandatory)]$Window)
+    $isDialog = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::ClassNameProperty, $script:SystemDialogClass)
+    try {
+        return $Window.FindFirst([System.Windows.Automation.TreeScope]::Children, $isDialog)
+    } catch {
+        # The window went away while it was asked.
+        return $null
+    }
+}
+
+# One control of a dialog of the system: the one with this number and of this class.
+function Find-SystemDialogControl {
+    param(
+        [Parameter(Mandatory)]$Dialog,
+        [Parameter(Mandatory)][string]$Number,
+        [Parameter(Mandatory)][string]$Class
+    )
+    $automation = [System.Windows.Automation.AutomationElement]
+    $condition = New-Object System.Windows.Automation.AndCondition(
+        (New-Object System.Windows.Automation.PropertyCondition($automation::AutomationIdProperty, $Number)),
+        (New-Object System.Windows.Automation.PropertyCondition($automation::ClassNameProperty, $Class)))
+    try {
+        return $Dialog.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+    } catch {
+        return $null
+    }
+}
+
+# Answers the dialog of the system that a window has asked for, with a path: waits for the
+# dialog, puts the path into its field, tells its first button that it was clicked, and waits
+# until the dialog is gone. Says what happened: whether a dialog came (`Shown`), what it is
+# called (`Title`), whether it took the answer and went (`Answered`), and for how many
+# milliseconds it was there.
+function Complete-SystemDialog {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][ValidateSet("Folder", "File")][string]$Kind,
+        [Parameter(Mandatory)][string]$Path
+    )
+    $outcome = [pscustomobject]@{ Shown = $false; Title = ""; Answered = $false; Milliseconds = 0 }
+    $dialog = Wait-Until -TimeoutMilliseconds 10000 -IntervalMilliseconds 100 -Condition {
+        Find-SystemDialog -Window $Window
+    }
+    if ($null -eq $dialog) {
+        return $outcome
+    }
+    $there = [Diagnostics.Stopwatch]::StartNew()
+    $outcome.Shown = $true
+    $outcome.Title = "$($dialog.Current.Name)"
+    # Its controls are there a moment after the window is.
+    $field = Wait-Until -TimeoutMilliseconds 5000 -IntervalMilliseconds 100 -Condition {
+        Find-SystemDialogControl -Dialog $dialog -Number $script:SystemDialogFields[$Kind] -Class "Edit"
+    }
+    $yes = Find-SystemDialogControl -Dialog $dialog -Number $script:SystemDialogYes -Class "Button"
+    if ($null -ne $field -and $null -ne $yes) {
+        $messages = Get-WindowMessages
+        $textIs = 0x000C
+        $clicked = 0x00F5
+        $null = $messages::SendMessageW([IntPtr]$field.Current.NativeWindowHandle, $textIs, [IntPtr]::Zero, $Path)
+        # A dialog that was not in front when its button was told may not have taken the click:
+        # it is told again, a few times, for as long as the dialog is there.
+        foreach ($attempt in 1..3) {
+            $null = $messages::PostMessageW([IntPtr]$yes.Current.NativeWindowHandle, $clicked, [IntPtr]::Zero, [IntPtr]::Zero)
+            $gone = Wait-Until -TimeoutMilliseconds 3000 -IntervalMilliseconds 100 -Condition {
+                $null -eq (Find-SystemDialog -Window $Window)
+            }
+            if ($gone) {
+                $outcome.Answered = $true
+                break
+            }
+        }
+    }
+    $outcome.Milliseconds = $there.ElapsedMilliseconds
+    return $outcome
+}
+
+# Closes every dialog of the system that belongs to a window, as the button in its corner does,
+# and returns how many there were. For a script that ends early: no dialog of it stays on the
+# screen of whoever sits at the machine.
+function Close-SystemDialogs {
+    param($Window)
+    $closed = 0
+    if ($null -eq $Window) {
+        return $closed
+    }
+    while ($closed -lt 5) {
+        $dialog = Find-SystemDialog -Window $Window
+        if ($null -eq $dialog) {
+            break
+        }
+        try {
+            $dialog.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+        } catch {
+            break
+        }
+        $closed += 1
+        Start-Sleep -Milliseconds 300
+    }
+    return $closed
+}
+
 # --- The status bar -----------------------------------------------------------------------------
 #
 # The line at the foot of the window has a name in the document. The rate of a download stands
@@ -1442,8 +1688,17 @@ function Request-ProgramQuit {
 
 # Quits anything the script left running, without failing if nothing is.
 function Stop-ProgramQuietly {
-    if (@(Get-RunningPrograms).Count -eq 0) {
+    $running = @(Get-RunningPrograms)
+    if ($running.Count -eq 0) {
         return
+    }
+    # A dialog of the system that a script asked for and did not get to answer is closed first.
+    foreach ($one in $running) {
+        try {
+            $null = Close-SystemDialogs -Window (Get-MainWindow -ProcessId $one.Id)
+        } catch {
+            Write-Warning "A dialog of the system could not be closed: $_"
+        }
     }
     try {
         $null = Request-ProgramQuit
@@ -1478,6 +1733,12 @@ function Get-WindowOutline {
         foreach ($element in $all) {
             if ($lines.Count -ge $Most) {
                 $lines.Add("... and $($all.Count - $Most) more")
+                break
+            }
+            if ($element.Current.ClassName -eq $script:SystemDialogClass) {
+                # A dialog of the system lists what a folder holds. Nothing of it is read: such a
+                # dialog and what belongs to it stand last below the window.
+                $lines.Add("a dialog of the system, of which nothing is read here")
                 break
             }
             $kind = $element.Current.ControlType.ProgrammaticName -replace "^ControlType\.", ""
@@ -1583,6 +1844,52 @@ function Write-ProgramLog {
     foreach ($line in (Get-ProgramLogSince -Since $Since -Below $Below)) {
         Write-Host "    $(Hide-UserFolder $line)"
     }
+}
+
+# Looks through every file of a folder for texts, each as it is written in UTF-8 and as it is
+# written in UTF-16, which is how the programs of this system write most of what they keep.
+# Says how many files and bytes it looked through (`Files`, `Bytes`), which files it could not
+# read (`Unread`), and where it found a text (`Found`: the text and the file, each pair once).
+# Of what the files hold, nothing else is said. A folder that is not there holds no file.
+function Find-TextsInFolder {
+    param(
+        [Parameter(Mandatory)][string]$Folder,
+        [Parameter(Mandatory)][string[]]$Texts
+    )
+    $outcome = [pscustomobject]@{
+        Files  = 0
+        Bytes  = [long]0
+        Unread = New-Object System.Collections.Generic.List[string]
+        Found  = New-Object System.Collections.Generic.List[string]
+    }
+    if (-not (Test-Path -LiteralPath $Folder)) {
+        return $outcome
+    }
+    # Read with one character for each byte, a file is a text in which every byte is itself.
+    $byteForByte = [System.Text.Encoding]::GetEncoding(28591)
+    $forms = @(foreach ($text in $Texts) {
+            [pscustomobject]@{ Text = $text; Form = $byteForByte.GetString([System.Text.Encoding]::UTF8.GetBytes($text)) }
+            [pscustomobject]@{ Text = $text; Form = $byteForByte.GetString([System.Text.Encoding]::Unicode.GetBytes($text)) }
+        })
+    $root = (Resolve-Path -LiteralPath $Folder).Path.TrimEnd("\")
+    foreach ($file in @(Get-ChildItem -LiteralPath $root -Recurse -File -Force)) {
+        $inFolder = $file.FullName.Substring($root.Length).TrimStart("\")
+        try {
+            $held = $byteForByte.GetString([System.IO.File]::ReadAllBytes($file.FullName))
+        } catch {
+            $outcome.Unread.Add($inFolder)
+            continue
+        }
+        $outcome.Files += 1
+        $outcome.Bytes += $held.Length
+        foreach ($form in $forms) {
+            $hit = "'$($form.Text)' in $inFolder"
+            if ($held.Contains($form.Form) -and -not $outcome.Found.Contains($hit)) {
+                $outcome.Found.Add($hit)
+            }
+        }
+    }
+    return $outcome
 }
 
 # Collects named checks and prints them as they are made.

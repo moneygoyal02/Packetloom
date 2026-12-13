@@ -186,7 +186,16 @@ jobs:
       # started through the window, two downloads are removed, one with its file, and a thousand
       # of the long list are stopped and removed. `-Clipboard` has the page copy an address to
       # the clipboard of the runner, which is nobody's, and looks for it there; where the system
-      # gives the window no keys, that one check says that it could not judge.
+      # gives the window no keys, that one check says that it could not judge. The clipboard is
+      # this workflow's alone: no run on a developer's machine touches one (docs/roadmap.md, D90).
+      # Since step 6 it holds the dialogs that add, in a third run of the program on an empty
+      # record: a download is added with a folder that is chosen in the system's own dialog, an
+      # address that is on record is shown and not added, and a batch from a text file that is
+      # picked in the WebView's file chooser is checked and added. Those two dialogs are the
+      # system's: the script tells their field its text and their button that it was clicked,
+      # with two window messages, and presses no key. Afterwards the files of that run are
+      # looked through for the marked texts that were typed, and the WebView's own files must
+      # hold none of them.
       - name: End to end, through the window
         if: ${{ !cancelled() }}
         shell: powershell

@@ -46,20 +46,37 @@ const markupSyntax = [
 ];
 
 // The page writes to the clipboard in one place, when the user asks for the address of a
-// download, and reads it nowhere: what a user pastes into a field, the document hands to that
-// field (docs/phase-5b-plan.md, section 4.4).
+// download, and asks the clipboard for nothing: what a user pastes into a field, the document
+// hands to that field (docs/phase-5b-plan.md, section 4.4). What a user pastes into the window,
+// or drops on it, the document hands to the page with the event, and the page reads it in one
+// other place (section 4.5).
 const clipboard =
-  "The clipboard is written through src/bridge/clipboard.ts, on the user's word, and read nowhere.";
+  "The clipboard is written through src/bridge/clipboard.ts, on the user's word. What a paste or a drop hands over is read in src/bridge/handedOver.ts, and nowhere else.";
+const handedOverSyntax = [
+  { selector: "MemberExpression[property.name='clipboardData']", message: clipboard },
+  { selector: "MemberExpression[property.name='dataTransfer']", message: clipboard },
+];
 const clipboardSyntax = [
   { selector: "MemberExpression[property.name='clipboard']", message: clipboard },
-  { selector: "MemberExpression[property.name='clipboardData']", message: clipboard },
   { selector: "CallExpression[callee.property.name='execCommand']", message: clipboard },
+  ...handedOverSyntax,
 ];
-// What holds in that one place too: it writes a text, and nothing else.
+// What holds in the place that writes too: it writes a text, and nothing else.
 const clipboardReading = [
   { selector: "MemberExpression[property.name=/^(read|readText|write)$/]", message: clipboard },
-  { selector: "MemberExpression[property.name='clipboardData']", message: clipboard },
   { selector: "CallExpression[callee.property.name='execCommand']", message: clipboard },
+  ...handedOverSyntax,
+];
+// And in the place that reads what was handed over: it names no clipboard to ask, and puts
+// nothing into what it was handed.
+const handedOverOnly = [
+  { selector: "MemberExpression[property.name='clipboard']", message: clipboard },
+  { selector: "CallExpression[callee.property.name='execCommand']", message: clipboard },
+  {
+    selector:
+      "MemberExpression[property.name=/^(read|readText|write|writeText|setData|clearData|setDragImage)$/]",
+    message: clipboard,
+  },
 ];
 
 export default tseslint.config(
@@ -88,6 +105,13 @@ export default tseslint.config(
     files: ["src/bridge/clipboard.ts"],
     rules: {
       "no-restricted-syntax": ["error", ...markupSyntax, ...clipboardReading],
+    },
+  },
+  {
+    // The one place that reads what a paste or a drop hands the page, and only reads it.
+    files: ["src/bridge/handedOver.ts"],
+    rules: {
+      "no-restricted-syntax": ["error", ...markupSyntax, ...handedOverOnly],
     },
   },
   {

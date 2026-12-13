@@ -1,8 +1,11 @@
+import type { DownloadSummary } from "@dlm/protocol";
+
 import type { EngineConnection } from "../bridge/engine";
 import { Announcer } from "./announcer";
 import { CommandRunner } from "./commandRunner";
 import { CountsStore } from "./countsStore";
-import { ListStore } from "./listStore";
+import { GROUP_STATES } from "./groups";
+import { ListStore, textThatFinds } from "./listStore";
 import { nameOf } from "./names";
 import { ProgressStore } from "./progressStore";
 import { SelectionStore } from "./selectionStore";
@@ -143,6 +146,33 @@ export class DownloadsData {
     }
     this.list.readAgain();
     this.counts.readAgain();
+  }
+
+  /**
+   * Shows one download in the list, for a user who asks where it is: the list is asked for
+   * every download whose address holds the address of this one, and the download is selected.
+   * The engine has no word for where a download stands in a list, so the list is made short
+   * enough to hold it in sight.
+   */
+  show(row: DownloadSummary): void {
+    // Asked for first: another part of the list clears what was selected in the one before.
+    this.list.setQuery({ group: "all", text: textThatFinds(row) });
+    this.selection.only(row);
+  }
+
+  /**
+   * Downloads were added. Where the part of the list that is shown cannot hold them, because
+   * it is a group their state is not in or is searched for a text, all downloads are shown: who
+   * adds a download sees it in the list. What is shown is left as it is where it holds them.
+   */
+  makeRoomFor(rows: readonly DownloadSummary[]): void {
+    const { group, text } = this.list.window.getState().query;
+    const states = GROUP_STATES[group];
+    const held =
+      text === "" && (states === null || rows.every((row) => states.includes(row.state)));
+    if (!held) {
+      this.list.setQuery({ group: "all", text: "" });
+    }
   }
 
   /** Ends everything `start` began. The data stays as it is. */

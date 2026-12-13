@@ -27,6 +27,7 @@
 /System/Library/Frameworks/Foundation.framework/Versions/C/Foundation
 /System/Library/Frameworks/QuartzCore.framework/Versions/A/QuartzCore
 /System/Library/Frameworks/Security.framework/Versions/A/Security
+/System/Library/Frameworks/UniformTypeIdentifiers.framework/Versions/A/UniformTypeIdentifiers
 /System/Library/Frameworks/WebKit.framework/Versions/A/WebKit
 /usr/lib/libSystem.B.dylib
 /usr/lib/libiconv.2.dylib

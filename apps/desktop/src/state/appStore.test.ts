@@ -134,6 +134,25 @@ describe("app store", () => {
     expect(store.getState().settingsError).toBeNull();
   });
 
+  it("changes a setting for whoever says for itself why that was refused: with the engine's reason, and without a word in the settings", async () => {
+    const { engine, store } = setup();
+    await store.getState().start();
+
+    await store.getState().changeSettings({ engine: { download_folder: "D:/Downloads" } });
+    expect(store.getState().settings?.engine?.download_folder).toBe("D:/Downloads");
+    expect(engine.settings.engine?.download_folder).toBe("D:/Downloads");
+
+    engine.foldersNotThere.add("E:/Gone");
+    const refused = store.getState().changeSettings({ engine: { download_folder: "E:/Gone" } });
+    await expect(refused).rejects.toMatchObject({
+      code: "path_invalid",
+      message: "engine.download_folder: the destination folder does not exist",
+    });
+    // The settings are as they were, and the settings dialog has nothing to say of it.
+    expect(store.getState().settings?.engine?.download_folder).toBe("D:/Downloads");
+    expect(store.getState().settingsError).toBeNull();
+  });
+
   it("leaves nothing behind that listens when a start fails half way", async () => {
     const { engine, store } = setup();
     engine.failNext("events.subscribe", "internal", "internal error (reference 000006)");

@@ -20,8 +20,10 @@ export type DownloadSummary = { id: number,
  */
 url: string,
 /**
- * The name of the file. Left out until it is known: the user has not named the file, and
- * no server has yet.
+ * What the download is called: the name of its file. Until the user or a server has
+ * named the file, it is the name the address gives the download, which the lists sort and
+ * find it by; the first answer of the download may give the file another. Left out by an
+ * engine that calls such a download by no name.
  */
 file_name?: string,
 /**

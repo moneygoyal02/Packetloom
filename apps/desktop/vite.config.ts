@@ -43,6 +43,11 @@ export default defineConfig({
           include: ["src/**/*.test.tsx"],
           setupFiles: ["./src/test/setup.ts"],
           css: false,
+          // The first test of a file loads everything it stands on and renders the whole
+          // window in a simulated document: four seconds on a machine that is in use, measured
+          // in step 6 of Phase 5B, and more on a shared runner. The watchdog leaves room for
+          // that; what a test waits for has its own, shorter limits.
+          testTimeout: 20_000,
         },
       },
     ],

@@ -13,6 +13,7 @@ const COMMANDS: &[&str] = &[
     "shell_diagnostics",
     "shell_report_isolation",
     "shell_reload",
+    "shell_pick_folder",
 ];
 
 fn main() {

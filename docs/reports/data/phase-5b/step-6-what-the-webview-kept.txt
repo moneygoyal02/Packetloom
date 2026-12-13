@@ -1,0 +1,49 @@
+Step 6 of Phase 5B, 2026-12-13: what the system's WebView wrote into its own files while the
+dialogs that add were used, before and after it was started in its private mode.
+
+The end-to-end script uses the dialogs in a third run of the program, with marked texts: an
+address with a marked path and a marked query, a marked name for the file, a marked folder that
+is chosen in the system's dialog, a marked user and a marked password, and a text file with a
+marked name in a marked folder, picked in the WebView's own file chooser. When the program has
+ended, the script looks through every file below the WebView's folder of that run for those
+texts, as they are written in UTF-8 and in UTF-16 (section 8 of the plan, check 3). What such
+a search cannot see is a text that a file holds compressed, or written in another way.
+
+Before (run s6-e2e-1), with the WebView as steps 1 to 5 had started it:
+
+    ok    the WebView's own files hold nothing that was typed into the dialogs or read by them:
+        no address, no name of a file, no folder for downloads, no user and no password  (171
+        files, 10237073 bytes looked through; found: 0 ; not read: 0)
+    ok    the WebView's own files do not name the text file that was picked  (it keeps: 'marked-
+        list-folder-7q4z' in EBWebView\Default\Preferences; 'marked-list-folder-7q4z' in
+        EBWebView\Default\Preferences.bak; 'marked-list-folder-7q4z' in
+        EBWebView\Default\settings_diagnostic.log)
+
+Nothing that was typed was found. One thing nobody had typed was: the folder in which the text
+file had been picked. WebView2 writes it into its settings (Preferences, with a copy beside it,
+and a log of its settings), where it keeps the folder its last file chooser was open in. It is a
+folder of the user, written down by the WebView in a file the program does not write. In that
+run the check said so and passed, since it asked for the name of the file alone; it now fails
+where it finds the folder or the name.
+
+After (run s6-e2e-2-private), with `incognito(true)` and `general_autofill_enabled(false)` in window.rs:
+
+    ok    the WebView's own files hold nothing that was typed into the dialogs or read by them:
+        no address, no name of a file, no folder for downloads, no user and no password  (134
+        files, 7555602 bytes looked through; found: 0 ; not read: 0)
+    ok    the WebView's own files do not name the text file that was picked  (it keeps neither
+        the folder nor the name of the text file that was picked)
+
+In the closing run (run s6-closing-e2e-1; the three other runs of it say the same of 135 files):
+
+    ok    the WebView's own files hold nothing that was typed into the dialogs or read by them:
+        no address, no name of a file, no folder for downloads, no user and no password  (135
+        files, 7553290 bytes looked through; found: 0 ; not read: 0)
+    ok    the WebView's own files name neither the text file that was picked nor the folder it
+        was picked in  (they name neither)
+
+The architecture rules require both calls where the WebView is made, and refuse a tree without
+either (step-6-mistakes-on-purpose.txt, 27 and 28). The isolation self-test passes on the
+WebView as it is started now (step-6-isolation-self-test.txt). What the private mode costs a
+start was measured beside a build without it: nothing that can be told (step-6-the-private-mode-
+and-a-start.txt).

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useStore } from "zustand";
 
-import type { ListStore } from "../state/listStore";
+import { TEXT_MOST_CHARACTERS, type ListStore } from "../state/listStore";
 import { strings } from "../strings";
 
 /**
@@ -11,11 +11,8 @@ import { strings } from "../strings";
  */
 export const SEARCH_PAUSE_MS = 333;
 
-/**
- * The most characters a search holds. The engine takes a text of a kibibyte; this many
- * characters are at most three quarters of one, whatever they are.
- */
-export const SEARCH_MOST_CHARACTERS = 256;
+/** The most characters a search holds: as many as a list is searched for. */
+export const SEARCH_MOST_CHARACTERS = TEXT_MOST_CHARACTERS;
 
 export interface SearchFieldProps {
   list: ListStore;
@@ -26,10 +23,20 @@ export interface SearchFieldProps {
  * addresses. The engine looks; the page holds what is typed and asks when the typing has
  * paused, or at once when Enter is pressed. A timer runs only while something was typed that
  * has not been asked for yet.
+ *
+ * The list can be asked for a text by somebody else: to show one download, or all of them
+ * after one was added. The field then holds that text, so that it says what the list is
+ * searched for, and what was typed before is not asked for again.
  */
 export function SearchField({ list }: SearchFieldProps) {
   const asked = useStore(list.window, (state) => state.query.text);
   const [typed, setTyped] = useState(asked);
+  // What the field itself asks for is what was typed, so this changes nothing then.
+  const [followed, setFollowed] = useState(asked);
+  if (followed !== asked) {
+    setFollowed(asked);
+    setTyped(asked);
+  }
 
   useEffect(() => {
     if (typed === asked) {

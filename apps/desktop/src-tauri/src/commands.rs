@@ -10,6 +10,7 @@ use tauri::ipc::{Channel, Invoke};
 use tauri::{Manager, Runtime, WebviewWindow};
 
 use crate::diagnostics::{Moment, ProbeResult};
+use crate::picker;
 use crate::shell::ShellState;
 
 /// Every command, as Tauri is handed them: the same names as in `build.rs`, which a test below
@@ -23,6 +24,7 @@ pub fn handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'stat
         shell_diagnostics,
         shell_report_isolation,
         shell_reload,
+        shell_pick_folder,
     ]
 }
 
@@ -90,6 +92,45 @@ pub fn shell_report_isolation<R: Runtime>(
 #[tauri::command]
 pub fn shell_reload<R: Runtime>(window: WebviewWindow<R>) -> Result<(), String> {
     window.reload().map_err(|error| error.to_string())
+}
+
+/// Has the user choose a folder in the system's own dialog, above this window, and answers
+/// with its path, or with nothing where the user chose none (docs/phase-5b-plan.md, Decision B).
+///
+/// `title` is what the dialog is called, in the page's words. `start_in` is the folder the page
+/// has in its field: where it is a folder that is there, the dialog opens in it. The answer is a
+/// folder the user chose, and nothing else comes of the call: no file is named, opened or
+/// written, and whether a download may go into the folder is the engine's to say.
+///
+/// # Errors
+///
+/// If a dialog is open already, if the dialog could not be shown, or if the path of the folder
+/// is not Unicode text.
+#[tauri::command]
+pub async fn shell_pick_folder<R: Runtime>(
+    window: WebviewWindow<R>,
+    title: String,
+    start_in: Option<String>,
+) -> Result<Option<String>, String> {
+    let state = window.state::<ShellState>();
+    let Some(_open) = state.folder_dialog.begin() else {
+        return Err("a folder is being chosen already".to_owned());
+    };
+    let (answer, mut answered) = tauri::async_runtime::channel(1);
+    picker::ask(
+        &window,
+        picker::title_of(&title),
+        picker::starting_folder(start_in.as_deref()),
+        move |chosen| {
+            // Nobody waits any more only if the window has gone meanwhile.
+            let _gone = answer.try_send(chosen);
+        },
+    )
+    .map_err(|error| error.to_string())?;
+    match answered.recv().await.flatten() {
+        Some(folder) => picker::as_text(&folder).map(Some),
+        None => Ok(None),
+    }
 }
 
 #[cfg(test)]
@@ -214,6 +255,7 @@ mod tests {
             ("shell_diagnostics", json!({})),
             ("shell_frontend_ready", json!({})),
             ("shell_reload", json!({})),
+            ("shell_pick_folder", json!({ "title": "Choose a folder" })),
         ] {
             let refused = call(&other, BUNDLED_INTERFACE, command, arguments).unwrap_err();
             assert!(
@@ -331,6 +373,29 @@ mod tests {
         assert_eq!(answer, Ok(Value::Null));
 
         let refused = call(&main, "https://example.org", "shell_reload", json!({})).unwrap_err();
+        assert!(refused.to_string().contains("not allowed"), "{refused}");
+    }
+
+    #[test]
+    fn the_dialog_for_a_folder_is_for_the_page_of_the_main_window_and_is_not_shown_without_its_title() {
+        let program = Program::started();
+        let main = program.window(MAIN);
+
+        // The runtime of the tests shows no dialog of the system, and this test asks for none:
+        // a request without the title the dialog needs is refused before anything is shown.
+        // What is held here is that the command is there and is the main page's alone;
+        // `scripts/desktop-e2e.ps1` chooses a folder in the dialog of the built program.
+        let incomplete = call(&main, BUNDLED_INTERFACE, "shell_pick_folder", json!({})).unwrap_err();
+        assert!(incomplete.to_string().contains("title"), "{incomplete}");
+        assert!(program.app.state::<ShellState>().folder_dialog.begin().is_some());
+
+        let refused = call(
+            &main,
+            "https://example.org",
+            "shell_pick_folder",
+            json!({ "title": "Choose a folder" }),
+        )
+        .unwrap_err();
         assert!(refused.to_string().contains("not allowed"), "{refused}");
     }
 

@@ -16,12 +16,23 @@ import type { Transport } from "./transport";
 export class EngineError extends Error {
   readonly code: ErrorCode | "transport";
   readonly retryable: boolean;
+  /**
+   * The download the refusal points to, where it points to one: the download that already has
+   * the address a request wanted to add.
+   */
+  readonly download: number | undefined;
 
-  constructor(code: ErrorCode | "transport", message: string, retryable = false) {
+  constructor(
+    code: ErrorCode | "transport",
+    message: string,
+    retryable = false,
+    download?: number,
+  ) {
     super(message);
     this.name = "EngineError";
     this.code = code;
     this.retryable = retryable;
+    this.download = download;
   }
 }
 
@@ -218,7 +229,12 @@ function readResponse<M extends MethodName>(response: unknown, id: number): Resu
   }
   const error = response.error;
   if (isRecord(error) && typeof error.code === "string" && typeof error.message === "string") {
-    throw new EngineError(error.code as ErrorCode, error.message, error.retryable === true);
+    throw new EngineError(
+      error.code as ErrorCode,
+      error.message,
+      error.retryable === true,
+      typeof error.download === "number" ? error.download : undefined,
+    );
   }
   throw new EngineError("transport", "The engine reported a failure without saying why.");
 }

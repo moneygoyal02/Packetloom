@@ -19,6 +19,11 @@ export interface AppState {
   start(): Promise<void>;
   /** Asks the engine to change settings. The store shows only what the engine confirms. */
   updateSettings(patch: SettingsPatch): Promise<void>;
+  /**
+   * The same, for whoever says for itself why a change was refused: it rejects with the
+   * engine's reason, and the store says nothing of it.
+   */
+  changeSettings(patch: SettingsPatch): Promise<void>;
 }
 
 export type AppStore = StoreApi<AppState>;
@@ -80,6 +85,11 @@ export function createAppStore(connection: EngineConnection): AppStore {
       } catch (error) {
         set({ settingsError: messageOf(error) });
       }
+    },
+
+    async changeSettings(patch) {
+      const settings = await connection.call("settings.set", patch);
+      set({ settings, settingsError: null });
     },
   }));
 }

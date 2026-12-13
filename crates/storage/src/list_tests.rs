@@ -725,6 +725,7 @@ fn wanted(url: &str, name: Option<&str>) -> NewDownload {
     NewDownload {
         url: url.to_owned(),
         wanted_name: name.map(str::to_owned),
+        name_from_address: None,
         destination: "C:\\Downloads".to_owned(),
         requested_by: RequestedBy::Typed,
         referrer: None,
@@ -817,6 +818,146 @@ async fn the_name_is_on_record_a_second_time_for_the_lists_whenever_it_is_writte
     };
     let window = listed_every_way(&database, &by_name).await;
     assert_eq!(names(&window), ["Setup (1).EXE", "Ünïcode ΣΑΣ.ZIP"]);
+}
+
+#[tokio::test]
+async fn a_download_without_a_name_is_listed_by_the_name_its_address_gives_it() {
+    let (_folder, path) = scratch_database();
+    let database = Database::open(&path).unwrap();
+    let inspect = raw(&path);
+    let pair = |name: &str, form: &str| (name.to_owned(), form.to_owned());
+    let ids = |window: &ListWindow| window.rows.iter().map(|row| row.id).collect::<Vec<_>>();
+
+    // Added with no name of the user's: nothing is on record as the name of the file, and the
+    // lists have the name the address gives.
+    let report = database
+        .add_download(NewDownload {
+            name_from_address: Some("My Report.PDF".to_owned()),
+            ..wanted("http://example.org/get/My%20Report.PDF", None)
+        })
+        .await
+        .unwrap();
+    // The name the user wants is the name, whatever the address would give.
+    let chosen = database
+        .add_download(NewDownload {
+            name_from_address: Some("zeta.bin".to_owned()),
+            ..wanted("http://example.org/zeta.bin", Some("Alpha.bin"))
+        })
+        .await
+        .unwrap();
+    // And a download that is given neither is listed by no name, as before.
+    let nameless = database
+        .add_download(wanted("http://example.org/3", None))
+        .await
+        .unwrap();
+    assert_eq!(
+        names_on_record(&inspect),
+        [
+            pair("", "my report.pdf"),
+            pair("Alpha.bin", "alpha.bin"),
+            pair("", "")
+        ]
+    );
+
+    // Sorted by name it stands where that name stands, behind the one without a name.
+    let by_name = ListQuery {
+        sort: ListSort::Name,
+        order: ListOrder::Ascending,
+        ..newest_first(10)
+    };
+    let window = listed_every_way(&database, &by_name).await;
+    assert_eq!(ids(&window), [nameless, chosen, report]);
+    // The row says what is on record of the file: no name.
+    assert_eq!(names(&window), ["", "Alpha.bin", ""]);
+    // A text finds it in that name, in either case, though its address writes the name another way.
+    for text in ["my report", "REPORT.pdf", "My%20Report"] {
+        let query = ListQuery {
+            text: Some(text.to_owned()),
+            ..newest_first(10)
+        };
+        assert_eq!(
+            ids(&listed_every_way(&database, &query).await),
+            [report],
+            "{text}"
+        );
+    }
+    // The name the address would give a download that has one of the user's finds nothing.
+    let query = ListQuery {
+        text: Some("zeta".to_owned()),
+        ..newest_first(10)
+    };
+    assert_eq!(ids(&listed_every_way(&database, &query).await), [chosen]);
+    let only_in_the_address = raw(&path)
+        .query_row(
+            "SELECT instr(name_folded, 'zeta') FROM downloads WHERE id = ?1",
+            [chosen],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap();
+    assert_eq!(only_in_the_address, 0);
+
+    // When the file gets its name, that name takes the place of the one the address gave.
+    let named = DownloadPatch::new().file_name("Annual (1).pdf", "Annual.pdf");
+    assert!(
+        database
+            .update_download(report, named, Durability::Full)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        names_on_record(&inspect)[0],
+        pair("Annual (1).pdf", "annual (1).pdf")
+    );
+    let window = listed_every_way(&database, &by_name).await;
+    assert_eq!(ids(&window), [nameless, chosen, report]);
+    assert_eq!(names(&window), ["", "Alpha.bin", "Annual (1).pdf"]);
+
+    // The user's name taken away again: nothing is the name of the file, and the lists have
+    // what the address gives. The two are written together.
+    let taken_away = DownloadPatch::new().wanted_name(None).listed_as("zeta.bin");
+    assert!(
+        database
+            .update_download(chosen, taken_away, Durability::Full)
+            .await
+            .unwrap()
+    );
+    assert_eq!(names_on_record(&inspect)[1], pair("", "zeta.bin"));
+    assert_eq!(
+        ids(&listed_every_way(&database, &by_name).await),
+        [nameless, report, chosen]
+    );
+    // By itself it changes how a download is listed, and nothing of what is on record as its
+    // name: for a download whose address has changed.
+    let another_address = DownloadPatch::new()
+        .url("http://example.org/moved/Beta.bin")
+        .listed_as("Beta.bin");
+    assert!(
+        database
+            .update_download(nameless, another_address, Durability::Full)
+            .await
+            .unwrap()
+    );
+    assert_eq!(names_on_record(&inspect)[2], pair("", "beta.bin"));
+
+    // A name of an address is held to the length of a name, like the user's.
+    let refused = database
+        .add_download(NewDownload {
+            name_from_address: Some("n".repeat(256)),
+            ..wanted("http://example.org/long", None)
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            StorageError::TooLong {
+                column: "filename",
+                ..
+            }
+        ),
+        "{refused}"
+    );
+    assert_eq!(names_on_record(&inspect).len(), 3);
 }
 
 #[test]

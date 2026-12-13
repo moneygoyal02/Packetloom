@@ -4,7 +4,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EngineConnection } from "../bridge/engine";
 import { FakeEngine } from "../test/fakeEngine";
 import { settle } from "../test/settle";
-import { EDGE_ROWS, ListStore, WINDOW_ROWS } from "./listStore";
+import {
+  EDGE_ROWS,
+  ListStore,
+  TEXT_MOST_CHARACTERS,
+  textThatFinds,
+  WINDOW_ROWS,
+} from "./listStore";
 
 function setup(options: { visible?: boolean } = {}) {
   const engine = new FakeEngine();
@@ -26,6 +32,37 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+describe("a text that finds a download", () => {
+  const row = (url: string) => ({ url }) as DownloadSummary;
+
+  it("is the address of the download, in which the engine looks", () => {
+    const { engine } = setup();
+    const added = engine.add();
+    expect(textThatFinds(added)).toBe(added.url);
+  });
+
+  it("is the end of an address that is longer than a list is searched for", () => {
+    const long = `scheme://host/${"p".repeat(400)}?signature=${"s".repeat(100)}`;
+    const text = textThatFinds(row(long));
+
+    expect(text).toHaveLength(TEXT_MOST_CHARACTERS);
+    expect(long.endsWith(text)).toBe(true);
+    // As bytes it is within what the engine takes of a text.
+    expect(new TextEncoder().encode(text).length).toBeLessThanOrEqual(1024);
+  });
+
+  it("begins with no half of a character that is written with two", () => {
+    // 255 characters behind one that is written with two: the cut falls between its halves.
+    const long = `scheme://host/${"p".repeat(300)}\u{1f600}${"q".repeat(255)}`;
+    const text = textThatFinds(row(long));
+
+    expect(text).toBe("q".repeat(255));
+    expect(
+      new TextEncoder().encode(textThatFinds(row("\u{1f600}".repeat(200)))).length,
+    ).toBeLessThanOrEqual(1024);
+  });
 });
 
 describe("the store of the list", () => {

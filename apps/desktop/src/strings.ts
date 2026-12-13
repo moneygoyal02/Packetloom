@@ -9,6 +9,8 @@ export const strings = {
   },
   toolbar: {
     settings: "Settings",
+    add: "Add",
+    addMany: "Add many",
   },
   groups: {
     all: "All",
@@ -66,7 +68,7 @@ export const strings = {
     tryAgain: "Try again",
     emptyHeading: "No downloads yet",
     emptyBody:
-      "Nothing is on record. This window shows the downloads the engine has on record; it cannot add one yet. Until it can, it offers settings and diagnostics.",
+      "Nothing is on record. To add a download, press Add and give the address of a file; or paste an address into this window, or drop one on it. Nothing is added before you say so.",
     emptyGroup: "No download is in this group.",
     noneFound: (text: string) => `No download here has “${text}” in its name or its address.`,
     tooLong: (shown: string) =>
@@ -185,6 +187,145 @@ export const strings = {
     clearBody:
       "The records of the completed downloads are taken off the list. Their files stay where they are.",
     clearConfirm: (downloads: string) => `Clear ${downloads}`,
+  },
+  add: {
+    title: "Add a download",
+    address: "Address",
+    addressNote: "The address of a file, beginning with http or https.",
+    addressMissing: "Give the address of a file first.",
+    // What a paste or a drop held, where that was not what the dialog is for.
+    nothingPasted: "What was pasted holds no http or https address.",
+    nothingDropped: "What was dropped holds no http or https address.",
+    filesNotRead: (names: string) =>
+      `Not read: ${names}. A file is read as text where it is no larger than 4 MiB, sixteen files at a time.`,
+    server: {
+      heading: "What the server says",
+      notAsked:
+        "The server is asked about the file when an address is pasted here, or when the field is left.",
+      asking: "Asking the server.",
+      notSaid: (reason: string) => `The server was asked and gave no answer to go by. ${reason}`,
+      name: "Name",
+      size: "Size",
+      type: "Type",
+      parts: "In parts",
+      redirects: "Redirects",
+      notKnown: "Not known",
+      partsYes: "Yes: asked for a part of the file, the server sent that part",
+      partsClaimed: "The server says so, and has not been asked for a part",
+      partsNo: "No. After a pause the file begins again from its first byte",
+      redirected: (count: number, address: string) =>
+        count === 1 ? `1, to ${address}` : `${String(count)}, to ${address}`,
+      hidesAnExecutable:
+        "This name looks like the name of a document and is the name of a program: it has a second ending, and a file with that ending runs when it is opened.",
+    },
+    onRecord: {
+      heading: "This address is on record already",
+      reading: "Reading that download.",
+      as: (name: string, state: string, added: string) =>
+        `It is ${name}: ${state}, added ${added}. Nothing was added.`,
+      asNumber: (id: string, reason: string) =>
+        `It is download ${id}, whose record could not be read. ${reason} Nothing was added.`,
+      show: "Show it in the list",
+      again: "Add it again",
+    },
+    cancel: "Cancel",
+    confirm: "Add download",
+    adding: "Adding",
+    notAdded: (reason: string) => `The download was not added. ${reason}`,
+    added: (name: string) => `Added ${name}.`,
+  },
+  addMany: {
+    title: "Add many downloads",
+    text: "Addresses",
+    textNote:
+      "Paste addresses here, or a text that holds them. Every http and https address in it is read.",
+    readFile: "Read a text file",
+    fileNotRead: (names: string) =>
+      `Not read: ${names}. A file is read as text where it is no larger than 4 MiB, sixteen files at a time.`,
+    nothingInFile: (names: string) => `No http or https address is in ${names}.`,
+    read: (addresses: string) => `${addresses} read.`,
+    nothingRead: "No http or https address is in this text.",
+    repeated: (addresses: string) => `${addresses} more stood in it a second time.`,
+    beyond: (addresses: string, most: string) =>
+      `${addresses} more were left out: no more than ${most} are read at once.`,
+    check: "Check",
+    checkThese: (addresses: string) => `Check ${addresses}`,
+    checking: "Checking the addresses. No server is asked.",
+    notChecked: (reason: string) => `The addresses could not be checked. ${reason}`,
+    checked: (taken: string, refused: string) =>
+      `${taken} would be taken, ${refused} would not. No server has been asked.`,
+    allTaken: (addresses: string) => `${addresses} would be taken. No server has been asked.`,
+    list: "The addresses that were checked",
+    wouldBeTaken: "Would be taken",
+    tickAll: "Tick all that would be taken",
+    untickAll: "Untick all",
+    back: "Back",
+    add: (downloads: string) => `Add ${downloads}`,
+    nothingTicked: "No address is ticked.",
+    adding: (done: string, of: string) => `Adding: ${done} of ${of}.`,
+    added: (downloads: string) => `Added ${downloads}.`,
+    notAllAdded: (downloads: string, addresses: string) =>
+      `Added ${downloads}. ${addresses} not added:`,
+    stopped: (reason: string, addresses: string) =>
+      `The engine could not be asked on. ${reason} ${addresses} not asked for.`,
+    close: "Close",
+  },
+  folder: {
+    label: "Folder",
+    choose: "Choose",
+    chooseLabel: "Choose a folder",
+    // What the system's dialog is called.
+    chooseTitle: "Choose the folder for downloads",
+    proposal:
+      "This folder is a proposal: it is the one this system names for your downloads. Nothing goes into it unless you add a download with it.",
+    none: "No folder has been chosen for downloads yet. Type one, or choose one.",
+    missing: "Give the folder the file goes into first.",
+    remember: "Use this folder for the downloads that follow",
+    notChosen: (reason: string) => `A folder could not be chosen. ${reason}`,
+    notRemembered: (reason: string) =>
+      `The folder could not be made the folder for downloads, and nothing was added. ${reason}`,
+  },
+  options: {
+    more: "More options",
+    name: "Name of the file",
+    nameNote: "Left empty, the server's proposal decides, or the address.",
+    conflict: "If a file of that name is there",
+    conflictOptions: {
+      ask: "Ask me",
+      rename: "Give the new file another name",
+      overwrite: "Write over the file that is there",
+      skip: "Leave that file, and stop",
+    },
+    priority: "Priority",
+    priorityOptions: {
+      low: "Low",
+      normal: "Normal",
+      high: "High",
+    },
+    connections: "Connections at most",
+    connectionsNote: (most: string) => `1 to ${most}. Left empty: as many as the mode allows.`,
+    connectionsWrong: (most: string) =>
+      `The most connections is a whole number from 1 to ${most}, or nothing.`,
+    sizeCap: "Stop if the file grows beyond (MiB)",
+    sizeCapNote: "Left empty: no limit.",
+    sizeCapWrong: "The limit is a whole number of mebibytes, 1 or more, or nothing.",
+    referrer: "The page the address was found on",
+    digest: "Digest the file must have",
+    digestNote:
+      "The name of the algorithm, a colon and the digest, as in sha-256:0f3a. The algorithms are sha-512, sha-256, sha-1, md5, crc32c and crc32.",
+    checksumText: "Or the text of a checksum file",
+    checksumTextNote: "The engine finds the line for the file in it.",
+    checksumTextForMany: "The text of a checksum file",
+    checksumTextForManyNote:
+      "The engine finds the line for each file in it. An address it has no line for is not taken.",
+    digestOrText: "Give a digest or the text of a checksum file, not both.",
+    signIn: "For a server that asks who you are",
+    user: "User",
+    password: "Password",
+    signInNote:
+      "They go to the engine with this request. This window keeps neither, and is told to remember neither.",
+    startPaused: "Put it on record paused",
+    startPausedMany: "Put them on record paused",
   },
   said: {
     // What is said of a download somebody follows when it changes its state.

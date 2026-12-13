@@ -28,7 +28,7 @@ use std::sync::Arc;
 use download_engine::records::{
     Change, Durability, Field, Happened, NewRecord, Record, RecordError, Records, Recovered,
 };
-use download_engine::{Digest, DownloadId, Reference, RequestOrigin, StoredPart};
+use download_engine::{Digest, DownloadId, Reference, RequestOrigin, StoredPart, name_from_address};
 /// What a program that holds the join needs of the database it hands to it: it opens the
 /// database of its data folder, hears how it was found, lists its rows, and in a test changes
 /// one. It names them through here, so that this crate stays the only one that names both the
@@ -158,6 +158,9 @@ pub(crate) fn new_download(new: &NewRecord) -> NewDownload {
     NewDownload {
         url: new.url.clone(),
         wanted_name: new.wanted_name.clone(),
+        // What the lists know the download by until it has the name of a file: the name its
+        // address gives it (docs/roadmap.md, D89).
+        name_from_address: Some(name_from_address(&new.url)),
         destination: new.destination.clone(),
         requested_by: requested_by(new.origin),
         referrer: new.referrer.clone(),

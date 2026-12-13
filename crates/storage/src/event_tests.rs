@@ -30,6 +30,7 @@ fn plain(url: &str) -> NewDownload {
     NewDownload {
         url: url.to_owned(),
         wanted_name: None,
+        name_from_address: None,
         destination: "C:\\Downloads".to_owned(),
         requested_by: RequestedBy::Typed,
         referrer: None,

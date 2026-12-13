@@ -29,6 +29,7 @@ fn plain(url: &str) -> NewDownload {
     NewDownload {
         url: url.to_owned(),
         wanted_name: None,
+        name_from_address: None,
         destination: "C:\\Downloads".to_owned(),
         requested_by: RequestedBy::Typed,
         referrer: None,
@@ -53,6 +54,7 @@ async fn a_new_download_is_recorded_as_queued_with_what_was_asked_for() {
     let asked = NewDownload {
         url: "https://files.example/big.iso?token=abc".to_owned(),
         wanted_name: Some("my copy.iso".to_owned()),
+        name_from_address: None,
         destination: "D:\\Films".to_owned(),
         requested_by: RequestedBy::Captured,
         referrer: Some("https://example.org/page".to_owned()),

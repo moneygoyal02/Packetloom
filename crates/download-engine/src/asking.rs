@@ -13,7 +13,7 @@ use ipc_protocol::ErrorCode;
 use network_manager::{CheckedUrl, Credentials, MAX_URL_BYTES, UrlError, parse_url};
 
 use crate::files::checked_destination;
-use crate::naming::{sanitise, text_of};
+use crate::naming::{NameSources, choose_file_name, sanitise, text_of};
 use crate::records::NewRecord;
 use crate::types::{DownloadRequest, Failure, Reference};
 
@@ -266,6 +266,27 @@ pub(crate) fn read_new_address(was: &str, url: &str) -> Result<NewAddress, Failu
     })
 }
 
+/// The name an address gives a download of which nothing else is known: what the last segment
+/// of its path makes, by the rules every name of a file passes, or the name of a download that
+/// has none at all.
+///
+/// It is what a download is called until it has the name of a file. A download that starts with
+/// no name from its user is given one by its first answer: the server's proposal, or the
+/// address the redirects ended at, and only then this one. So this is a name to list a download
+/// by, and no promise of what its file will be called; nothing is saved under it by this.
+///
+/// `url` is an address as a record holds one. An address that cannot be read gives the name of
+/// a download that has none.
+pub fn name_from_address(url: &str) -> String {
+    let segment = parse_url(url)
+        .ok()
+        .and_then(|parsed| parsed.url.last_path_segment());
+    choose_file_name(&NameSources {
+        url_segment: segment.as_deref(),
+        ..NameSources::default()
+    })
+}
+
 /// Checks many requests, each by itself. Blocks.
 pub(crate) fn check_all(requests: &[DownloadRequest]) -> Vec<Result<Checked, Failure>> {
     let mut folders = HashMap::new();
@@ -281,6 +302,79 @@ pub(crate) fn check_all(requests: &[DownloadRequest]) -> Vec<Result<Checked, Fai
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod name_from_address_tests {
+    use super::*;
+
+    #[test]
+    fn an_address_names_a_download_by_the_end_of_its_path() {
+        assert_eq!(
+            name_from_address("https://files.example/pub/2026/report.pdf"),
+            "report.pdf"
+        );
+        // What stands behind the path is no part of the name.
+        assert_eq!(
+            name_from_address("https://files.example/get/film.mkv?token=abc#part"),
+            "film.mkv"
+        );
+        // A segment is read with its percent-encoding undone.
+        assert_eq!(
+            name_from_address("http://files.example/My%20Holiday%20%C3%84.jpg"),
+            "My Holiday \u{c4}.jpg"
+        );
+    }
+
+    #[test]
+    fn the_name_is_one_a_file_can_have_as_every_name_is() {
+        // What no system takes in a name is replaced, as in a name a server proposes.
+        assert_eq!(
+            name_from_address("https://files.example/%3Cdraft%3E%20v2%3F.txt"),
+            "_draft_ v2_.txt"
+        );
+        // A segment that would lead out of the folder names its last part.
+        assert_eq!(
+            name_from_address("https://files.example/..%2F..%2Fsecret.txt"),
+            "secret.txt"
+        );
+        // A name the system keeps for a device is not taken as it is.
+        assert_eq!(name_from_address("https://files.example/nul.txt"), "_nul.txt");
+    }
+
+    #[test]
+    fn an_address_without_a_name_gives_the_name_of_a_download_that_has_none() {
+        for address in [
+            "https://files.example",
+            "https://files.example/",
+            "https://files.example/folder/",
+            "https://files.example/%20",
+            "not an address",
+            "",
+        ] {
+            assert_eq!(name_from_address(address), "download", "{address}");
+        }
+    }
+
+    #[test]
+    fn it_is_the_name_a_download_takes_when_its_server_proposes_none() {
+        // The same choice, made of the same segment: what the first answer of a download makes
+        // of an address that led to no other and came with no name.
+        let segment = parse_url("https://files.example/pub/Setup%20v2.exe")
+            .unwrap()
+            .url
+            .last_path_segment();
+        let at_the_start = choose_file_name(&NameSources {
+            chosen: None,
+            proposed: None,
+            url_segment: segment.as_deref(),
+            media_type: None,
+        });
+        assert_eq!(
+            name_from_address("https://files.example/pub/Setup%20v2.exe"),
+            at_the_start
+        );
+    }
 }
 
 #[cfg(test)]

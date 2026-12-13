@@ -82,6 +82,36 @@ describe("the search of the list", () => {
     expect(list.window.getState().query.text).toBe("");
   });
 
+  it("holds a text the list was asked for by somebody else, and does not ask again for what was typed before", async () => {
+    const { field, asked, list } = setup();
+    // Typed, and not asked for yet.
+    type(field, "iso");
+    await pass(100);
+
+    // The list is asked for another text: a download is to be shown.
+    act(() => {
+      list.setQuery({ text: "elsewhere" });
+    });
+    expect(field.value).toBe("elsewhere");
+    await pass(5000);
+    expect(asked()).toEqual(["elsewhere"]);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // And for none: all downloads are to be shown.
+    act(() => {
+      list.setQuery({ text: "" });
+    });
+    expect(field.value).toBe("");
+    await pass(5000);
+    expect(asked()).toEqual(["elsewhere", undefined]);
+
+    // The field asks as ever for what is typed into it afterwards.
+    type(field, "bin");
+    await pass(SEARCH_PAUSE_MS);
+    expect(asked()).toEqual(["elsewhere", undefined, "bin"]);
+    expect(field.value).toBe("bin");
+  });
+
   it("has no timer while nothing was typed that the engine has not been asked for", async () => {
     const { field } = setup();
     expect(vi.getTimerCount()).toBe(0);

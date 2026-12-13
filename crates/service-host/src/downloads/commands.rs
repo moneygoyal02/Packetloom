@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use download_engine::{
     Credentials, DigestAlgorithm, DownloadId, NotRead, NotRemoved, PARTIAL_EXTENSION, Removal,
-    digest_of_completed_file, remove_completed_file, remove_partial_file,
+    digest_of_completed_file, name_from_address, remove_completed_file, remove_partial_file,
 };
 use ipc_protocol::{
     Answer, AnswerKind, AttentionKind, ComputeDigestParams, ComputedDigest, ConflictPolicy, DigestOrigin,
@@ -587,6 +587,11 @@ impl Service {
             // Where the old address led is not where this one leads.
             .final_url(None)
             .happened(Occasion::NewAddress);
+        if row.file_name.is_empty() {
+            // A download that has no name is listed by the name its address gives it, and this
+            // is its address from now on.
+            patch = patch.listed_as(&name_from_address(address.url()));
+        }
         if goes_on {
             patch = patch.status(DownloadState::Queued).error(None).attention(None);
         }
@@ -812,7 +817,9 @@ impl Service {
                 let name = file_name_of("file_name", name)?;
                 patch = patch.wanted_name(Some(name.as_str()));
             } else if clears_the_name {
-                patch = patch.wanted_name(None);
+                // Nobody names the file any more: the lists know the download by the name its
+                // address gives it, until its first answer names the file.
+                patch = patch.wanted_name(None).listed_as(&name_from_address(&row.url));
             }
             if let Some(folder) = params.folder.as_deref() {
                 let folder = absolute_folder("folder", folder)?;

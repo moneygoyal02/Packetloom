@@ -27,7 +27,13 @@ if (container === null) {
 }
 createRoot(container).render(
   <StrictMode>
-    <App store={store} downloads={downloads} shell={shell} interfaceVersion={__APP_VERSION__} />
+    <App
+      store={store}
+      downloads={downloads}
+      connection={connection}
+      shell={shell}
+      interfaceVersion={__APP_VERSION__}
+    />
   </StrictMode>,
 );
 

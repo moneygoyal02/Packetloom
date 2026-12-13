@@ -19,6 +19,14 @@ export interface ShellBridge {
    * is doing goes on.
    */
   reload(): Promise<void>;
+
+  /**
+   * Has the user choose a folder in the system's own dialog, which is called `title` and opens
+   * in `startIn` where that is a folder that is there. Resolves with the folder the user chose,
+   * or with `null` where the dialog was closed without a choice. Nothing is opened, read or
+   * written by it: whether a download may go into the folder is the engine's to say.
+   */
+  pickFolder(title: string, startIn?: string): Promise<string | null>;
 }
 
 export interface ShellDiagnostics {
@@ -32,5 +40,7 @@ export function createTauriShell(): ShellBridge {
     diagnostics: () => invoke<ShellDiagnostics>("shell_diagnostics"),
     reportIsolation: (results) => invoke("shell_report_isolation", { results }),
     reload: () => invoke("shell_reload"),
+    pickFolder: (title, startIn) =>
+      invoke<string | null>("shell_pick_folder", { title, startIn: startIn ?? null }),
   };
 }

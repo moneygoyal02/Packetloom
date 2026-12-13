@@ -8,11 +8,13 @@
     engine is part of the program, with the mode it is in. The window is read and operated through
     UI Automation, so the test sees and presses what a screen reader user would.
 
-    No download is added: the window cannot add one yet. So the engine has nothing to do while this
+    No download is added here: since step 6 of Phase 5B the window can add one, and the
+    end-to-end script does (scripts\desktop-e2e.ps1). So the engine has nothing to do while this
     runs, and the test opens no connection and needs no network. Since step 4 of Phase 5B the window
     shows the list of the downloads, and this test holds what it shows of a new data folder: a
-    list with its heads and no row, groups that count nothing, and the sentence that says so. A
-    list with downloads in it is the end-to-end script's (scripts\desktop-e2e.ps1).
+    list with its heads and no row, groups that count nothing, the sentence that says so and
+    how a download is added, and the two buttons that add. A list with downloads in it is the
+    end-to-end script's.
 
     The program's window opens and closes several times while this runs. Nothing is installed and
     no elevation is needed.
@@ -124,16 +126,20 @@ try {
         Write-PageDiagnostics -Program $program -Window $window
     }
     # Until step 11 of Phase 5A this check was named for a page that said the program had no
-    # download engine, and until step 4 of Phase 5B for one that said the window could not show
-    # a download. It shows them now: the list of a new data folder has its heads and no row, and
-    # the page says what the window cannot do yet, which is to add one.
+    # download engine, until step 4 of Phase 5B for one that said the window could not show a
+    # download, and until step 6 for one that said the window could not add one. It shows them
+    # and adds them now: the list of a new data folder has its heads and no row, the page says
+    # how a download is added, and the two buttons that add are there.
     $nothingYet = Wait-PageText -Window $window -Pattern '^No downloads yet$' -TimeoutMilliseconds 10000
     $texts = Get-PageTexts -Window $window
-    $cannotYet = @($texts | Where-Object { $_ -like "*it cannot add one yet*" }).Count -gt 0
+    $saysHow = @($texts | Where-Object { $_ -like "*To add a download, press Add*" }).Count -gt 0
+    $addsOne = Find-PageElement -Window $window -Name "Add" -Kind Button
+    $addsMany = Find-PageElement -Window $window -Name "Add many" -Kind Button
     $rowsSaid = Get-ListRowCount -Window $window
     $rowsThere = @(Get-ListRows -Window $window).Count
-    Add-Check $checks "the page shows the list of the downloads, with no row in it, and says that the window cannot add one yet" (
-        [bool]$nothingYet -and $cannotYet -and $rowsSaid -eq 0 -and $rowsThere -eq 0) "rows the list says it has: $rowsSaid; rows in the document: $rowsThere"
+    Add-Check $checks "the page shows the list of the downloads, with no row in it, and says how a download is added" (
+        [bool]$nothingYet -and $saysHow -and $rowsSaid -eq 0 -and $rowsThere -eq 0) "rows the list says it has: $rowsSaid; rows in the document: $rowsThere"
+    Add-Check $checks "the window offers to add a download, and to add many" ([bool]$addsOne -and [bool]$addsMany)
     Add-Check $checks "the groups beside the list and the status bar count nothing" (
         ($texts -contains "All 0") -and ($texts -contains "Completed 0") -and ($texts -contains "0 at work, 0 waiting"))
     Add-Check $checks "the page no longer says that the program has no download engine" (

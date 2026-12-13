@@ -4,7 +4,15 @@
 //! Field for field, and nothing is made up on the way. A number is what is on record; a word is
 //! the word on record. What a record does not hold, a credential or a byte of a file, has no
 //! field on either side.
+//!
+//! One field is read from another: a download that has no name of a file on record is called
+//! by the name its address gives it ([`name_from_address`]), which is the name the lists sort
+//! and find it by (docs/roadmap.md, D89 and D91). It is made of the address on record each time,
+//! by the one rule that wrote it for the lists when the download was added.
 
+use std::borrow::Cow;
+
+use download_engine::name_from_address;
 use download_engine::naming::{hides_an_executable, runs_when_opened};
 use ipc_protocol::{
     DownloadCounts, DownloadDetail, DownloadSummary, FilePart, HistoryEntry, MAX_SAFE_INTEGER,
@@ -25,13 +33,23 @@ fn unsigned(number: i64) -> u64 {
     exact(u64::try_from(number).unwrap_or(0))
 }
 
+/// What a download is called: the name of its file, and until one is on record, the name its
+/// address gives it. The second is no name anybody chose, and the first answer of the download
+/// may give the file another.
+fn called(row: &DownloadRow) -> Cow<'_, str> {
+    if row.file_name.is_empty() {
+        Cow::Owned(name_from_address(&row.url))
+    } else {
+        Cow::Borrowed(&row.file_name)
+    }
+}
+
 /// The row of a download as a list shows it.
 pub(crate) fn summary(row: &DownloadRow) -> DownloadSummary {
     DownloadSummary {
         id: unsigned(row.id),
         url: row.url.clone(),
-        // Until a name is known the record holds none, and the row says nothing.
-        file_name: Some(row.file_name.clone()).filter(|name| !name.is_empty()),
+        file_name: Some(called(row).into_owned()),
         folder: row.destination.clone(),
         state: row.status,
         total_size: row.total_size.map(exact),
@@ -95,11 +113,12 @@ pub(crate) fn detail(record: &DownloadRecord, history: &[EventRow]) -> DownloadD
         private_allowed: row.private_allowed,
         // That a user and a password are stored, and nothing of them.
         credentials_stored: record.credentials_stored,
-        // What the engine's list of endings says of the name the file has, or is to have: the
-        // one place that knows which files run when they are opened. A file without a name
-        // yet is none of them.
-        runs_when_opened: runs_when_opened(&row.file_name),
-        hides_an_executable: hides_an_executable(&row.file_name),
+        // What the engine's list of endings says of the name the download is called by, the
+        // one the row above says: the one place that knows which files run when they are
+        // opened. For a download without a name of a file it is said of the name its address
+        // gives it, and holds for the file only if that becomes its name.
+        runs_when_opened: runs_when_opened(&called(row)),
+        hides_an_executable: hides_an_executable(&called(row)),
     }
 }
 
@@ -182,6 +201,8 @@ mod tests {
             serde_json::json!({
                 "id": 17,
                 "url": "https://files.example/get?id=7",
+                // No name of a file is on record: it is called by what its address ends with.
+                "file_name": "get",
                 "folder": "D:\\Films",
                 "state": "queued",
                 "downloaded_size": 0,
@@ -191,6 +212,30 @@ mod tests {
                 "added_at": 1_796_556_000_123_u64,
             })
         );
+    }
+
+    #[test]
+    fn a_download_without_a_name_is_called_by_its_address_and_one_with_a_name_by_that() {
+        for (address, name) in [
+            (
+                "https://files.example/pub/Setup%20v2.exe?mirror=3",
+                "Setup v2.exe",
+            ),
+            ("https://files.example/", "download"),
+        ] {
+            let unnamed = DownloadRow {
+                url: address.to_owned(),
+                ..row()
+            };
+            assert_eq!(summary(&unnamed).file_name.as_deref(), Some(name));
+        }
+        // A name on record is the name, whatever the address ends with: the user's before the
+        // download has started, and the file's afterwards.
+        let named = DownloadRow {
+            file_name: "Minutes.docx".to_owned(),
+            ..row()
+        };
+        assert_eq!(summary(&named).file_name.as_deref(), Some("Minutes.docx"));
     }
 
     #[test]

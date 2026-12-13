@@ -608,6 +608,7 @@ async fn the_downloads_that_wait_for_one_answer_are_found_together() {
             .add_download(NewDownload {
                 url: format!("https://files.example/{name}"),
                 wanted_name: None,
+                name_from_address: None,
                 destination: "C:\\Downloads".to_owned(),
                 requested_by: RequestedBy::Typed,
                 referrer: None,

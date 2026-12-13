@@ -34,6 +34,24 @@ export const DEFAULT_QUERY: ListQuery = {
 export const WINDOW_ROWS = LIMITS.listWindow;
 
 /**
+ * The most characters a list is searched for. The engine takes a text of a kibibyte; this many
+ * characters are at most three quarters of one, whatever they are.
+ */
+export const TEXT_MOST_CHARACTERS = 256;
+
+/**
+ * A text that finds a download when a list is searched for it: its address, in which the
+ * engine looks, or the end of its address where the whole is longer than a list is searched
+ * for. It finds every download that has this address, and one whose address ends in it.
+ */
+export function textThatFinds(row: DownloadSummary): string {
+  const end = row.url.slice(-TEXT_MOST_CHARACTERS);
+  // Half of a character that is written with two is none.
+  const first = end.charCodeAt(0);
+  return first >= 0xdc00 && first <= 0xdfff ? end.slice(1) : end;
+}
+
+/**
  * How many rows the page wants to hold beyond those that are looked at, on a side where the list
  * goes on. With fewer, another window is asked for around what is looked at.
  */

@@ -156,6 +156,11 @@ pub struct NewDownload {
     pub url: String,
     /// The name the user wants the file to have.
     pub wanted_name: Option<String>,
+    /// The name the address gives the download: what the lists know it by until it has the
+    /// name of a file, which is the name the user wants or the one it is given when it
+    /// starts. It is written where the lists read names and nowhere else: the record goes on
+    /// saying that nobody has named the file. `None`: the lists know it by no name until then.
+    pub name_from_address: Option<String>,
     /// The destination folder, absolute.
     pub destination: String,
     pub requested_by: RequestedBy,
@@ -487,13 +492,24 @@ impl DownloadPatch {
     /// The name the user wants the file to have, or that the user wants none: the server's
     /// proposal, or the address, then decides. For a download that has no file yet; the name of
     /// a file that exists is written with [`DownloadPatch::file_name`]. The second form of the
-    /// name is written with it, as wherever a name is written.
+    /// name is written with it, as wherever a name is written. Whoever takes the user's name
+    /// away says with [`DownloadPatch::listed_as`] what the lists know the download by instead.
     #[must_use]
     pub fn wanted_name(self, name: Option<&str>) -> Self {
         let name = name.unwrap_or_default();
         self.set("filename", text(name))
             .set("name_folded", text(&folded_name(name)))
             .set("base_name", Value::Null)
+    }
+
+    /// What the lists know a download by that has no name of a file: the name its address
+    /// gives it. Only the form the lists sort and search by is written. The name on record
+    /// stays what it is, nothing: it is the user's to give, or the first answer's. For a
+    /// download without a name, when its address changes or the user's name is taken away;
+    /// after [`DownloadPatch::wanted_name`] in a patch that does both.
+    #[must_use]
+    pub fn listed_as(self, name: &str) -> Self {
+        self.set("name_folded", text(&folded_name(name)))
     }
 
     /// The digest the finished file must have and where it came from, or that there is none.
@@ -643,6 +659,14 @@ fn insert(transaction: &Transaction<'_>, id: i64, new: &NewDownload, now: i64) -
     check_text("destination", &new.destination)?;
     let wanted_name = new.wanted_name.as_deref().unwrap_or_default();
     check_text("filename", wanted_name)?;
+    // What the lists know the download by: the name the user wants, and where the user wants
+    // none, the name its address gives it. A name, held to the length of one.
+    let listed_as = if wanted_name.is_empty() {
+        new.name_from_address.as_deref().unwrap_or_default()
+    } else {
+        wanted_name
+    };
+    check_text("filename", listed_as)?;
     if let Some(referrer) = &new.referrer {
         check_text("referrer", referrer)?;
     }
@@ -671,7 +695,7 @@ fn insert(transaction: &Transaction<'_>, id: i64, new: &NewDownload, now: i64) -
             id,
             new.url,
             wanted_name,
-            folded_name(wanted_name),
+            folded_name(listed_as),
             new.destination,
             status.as_str(),
             now,
@@ -916,8 +940,8 @@ pub(crate) fn checkpoint(
 }
 
 /// The columns of a download as [`DownloadRow`] holds them, in the order in which every statement
-/// that reads a row names them. `name_folded` is not among them: it says nothing that `filename`
-/// does not.
+/// that reads a row names them. `name_folded` is not among them: it is what the lists sort and
+/// search by, and no row carries it.
 pub(crate) const COLUMNS: &str = "id, url, filename, base_name, destination, total_size, downloaded_size, status, \
      created_at, updated_at, etag, last_modified, content_type, error_code, error_detail, \
      attention_kind, final_url, referrer, part_path, completed_at, range_support, identity, \

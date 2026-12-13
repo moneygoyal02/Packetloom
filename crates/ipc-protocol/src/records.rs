@@ -24,8 +24,10 @@ pub struct DownloadSummary {
     pub id: u64,
     /// The address as it was given, without a user and a password.
     pub url: String,
-    /// The name of the file. Left out until it is known: the user has not named the file, and
-    /// no server has yet.
+    /// What the download is called: the name of its file. Until the user or a server has
+    /// named the file, it is the name the address gives the download, which the lists sort and
+    /// find it by; the first answer of the download may give the file another. Left out by an
+    /// engine that calls such a download by no name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_name: Option<String>,
     /// The folder the file goes into.

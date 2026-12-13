@@ -155,7 +155,7 @@ describe("the view of the list", () => {
     const data = await startedPageData(engine);
     renderView(data);
     expect(screen.getByRole("heading", { name: "No downloads yet" })).toBeInTheDocument();
-    expect(screen.getByText(/it cannot add one yet/)).toBeInTheDocument();
+    expect(screen.getByText(/To add a download, press Add/)).toBeInTheDocument();
 
     act(() => {
       engine.add({ file_name: "ubuntu-mini.iso", state: "paused" });

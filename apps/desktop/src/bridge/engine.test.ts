@@ -57,6 +57,42 @@ describe("EngineConnection", () => {
     });
   });
 
+  it("says which download a refusal points to, where it points to one, and of no other refusal", async () => {
+    const engine = new FakeEngine();
+    const connection = connect(engine);
+    const has = engine.add();
+    const options = { folder: "D:/Downloads" };
+
+    const onRecord = await connection
+      .call("downloads.add", { url: has.url, options })
+      .catch((error: unknown) => error);
+    expect(onRecord).toBeInstanceOf(EngineError);
+    expect(onRecord).toMatchObject({ code: "conflict", download: has.id });
+
+    const notAnAddress = await connection
+      .call("downloads.add", { url: "not an address", options })
+      .catch((error: unknown) => error);
+    expect(notAnAddress).toMatchObject({ code: "url_invalid", download: undefined });
+
+    // What stands in the place of the number and is none, is taken for none.
+    const other = new FakeEngine();
+    const odd = {
+      request: (envelope: unknown) => {
+        const { id, method } = envelope as { id: number; method: string };
+        if (method === "engine.hello") {
+          return other.request(envelope);
+        }
+        const error = { code: "conflict", message: "said so", retryable: false, download: "7" };
+        return Promise.resolve({ v: 1, id, ok: false, error });
+      },
+      subscribe: other.subscribe.bind(other),
+    };
+    const oddly = await new EngineConnection(odd, { name: "test", version: "1" })
+      .call("settings.get")
+      .catch((error: unknown) => error);
+    expect(oddly).toMatchObject({ code: "conflict", message: "said so", download: undefined });
+  });
+
   it("reports an unreachable engine as a retryable transport error and retries the handshake later", async () => {
     const engine = new FakeEngine();
     const connection = connect(engine);

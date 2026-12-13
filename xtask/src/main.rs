@@ -84,6 +84,7 @@ fn check_architecture(repository: &Path) -> Result<(), String> {
     report.add(shell::configuration(&workspace));
     report.add(shell::webview(&workspace));
     report.add(shell::folders(&workspace));
+    report.add(shell::dialogs(&workspace));
     report.add(sources::platform_conditions(&workspace));
     report.add(sources::lint_exceptions(&workspace));
     report.add(sources::unsafe_code(&workspace));

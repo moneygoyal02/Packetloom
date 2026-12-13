@@ -22,6 +22,7 @@ const BUILD_SCRIPT: &str = "apps/desktop/src-tauri/build.rs";
 const WINDOW: &str = "apps/desktop/src-tauri/src/window.rs";
 const PLATFORM: &str = "apps/desktop/src-tauri/src/platform.rs";
 const FOLDERS: &str = "apps/desktop/src-tauri/src/folders.rs";
+const PICKER: &str = "apps/desktop/src-tauri/src/picker.rs";
 
 /// The one window, and the one capability that belongs to it.
 const MAIN: &str = "main";
@@ -58,6 +59,24 @@ const CREATORS: &[&str] = &[
 const ISOLATION: &str = "platform::isolate(";
 const WEBVIEW_ARGUMENTS: &str = "additional_browser_args";
 
+/// The calls that tell the WebView to keep nothing of what happens in its page, each with the
+/// word it is made with and with what the WebView would do without it (docs/phase-5b-plan.md,
+/// section 8, check 3; docs/roadmap.md, D91). An address, a name and a user are typed into the
+/// dialogs that add a download, and a text file is picked in the WebView's file chooser; a
+/// WebView that is left to itself writes some of that into files of its own.
+const KEEPS_NOTHING: &[(&str, &str, &str)] = &[
+    (
+        "general_autofill_enabled",
+        "(false)",
+        "keep what is typed into the fields of the page for another day",
+    ),
+    (
+        "incognito",
+        "(true)",
+        "write what it remembers of a session into its own files, such as the folder a file was picked in",
+    ),
+];
+
 /// Names through which a program asks the system where its user keeps things: the two functions
 /// of `platform-services`, the types of the crate behind them, and Tauri's own answers. Only
 /// `folders.rs` may use one. The folders of an `AppPaths` that was handed on, such as `cache_dir`,
@@ -81,6 +100,28 @@ const USER_FOLDER_NAMES: &[&str] = &[
     "app_config_dir",
     "app_cache_dir",
     "app_log_dir",
+];
+
+/// The library the shell shows a dialog of the system with, as its sources name it
+/// (docs/roadmap.md, D80 and D91). Only `picker.rs` may name it.
+const DIALOG_LIBRARY: &str = "rfd";
+
+/// The one dialog the shell shows: the one in which the user chooses a folder.
+const FOLDER_DIALOG: &str = "pick_folder";
+
+/// What that library can show besides: dialogs that name a file to open or to save, or several
+/// folders, and messages with buttons. The shell has no use for any of them, and none may appear
+/// in its sources.
+const OTHER_DIALOGS: &[&str] = &[
+    "pick_file",
+    "pick_files",
+    "pick_folders",
+    "save_file",
+    "FileDialog",
+    "MessageDialog",
+    "AsyncMessageDialog",
+    "MessageButtons",
+    "MessageLevel",
 ];
 
 /// The call through which Tauri's answers are reached: `Manager::path`. Outside the tests the
@@ -155,6 +196,7 @@ pub fn webview(workspace: &Workspace) -> Check {
     let mut created = 0;
     let mut isolated = false;
     let mut arguments_given = false;
+    let mut told_to_keep_nothing = [false; KEEPS_NOTHING.len()];
 
     for path in workspace.files_ending_with(&[".rs"]) {
         if !path.starts_with(SOURCES) {
@@ -186,6 +228,11 @@ pub fn webview(workspace: &Workspace) -> Check {
         if path == WINDOW && code.contains(ISOLATION) {
             isolated = true;
         }
+        if path == WINDOW {
+            for (told, (call, word, _)) in told_to_keep_nothing.iter_mut().zip(KEEPS_NOTHING) {
+                *told = says(&code, call, word);
+            }
+        }
     }
 
     if created != 1 {
@@ -202,6 +249,14 @@ pub fn webview(workspace: &Workspace) -> Check {
         check.problem(format!(
             "{PLATFORM} no longer sets `{WEBVIEW_ARGUMENTS}`; the WebView would start with a route to the network"
         ));
+    }
+    for (told, (call, word, otherwise)) in told_to_keep_nothing.iter().zip(KEEPS_NOTHING) {
+        if !told {
+            check.problem(format!(
+                "{WINDOW} does not call `.{call}{word}`, or calls it with another word as well; the \
+                 WebView would {otherwise}"
+            ));
+        }
     }
     check.note(format!("{files} source files of the shell"));
     check
@@ -249,6 +304,126 @@ pub fn folders(workspace: &Workspace) -> Check {
         "{files} source files of the shell; the system is asked in {in_place} places, all in {FOLDERS}"
     ));
     check
+}
+
+/// The shell shows one dialog of the system, the one in which the user chooses a folder, and
+/// shows it in one file, `picker.rs` (docs/phase-5b-plan.md, Decision B). The page reaches it
+/// through one command and gets a folder back, or nothing. A dialog that names a file to open or
+/// to save would be a way for the page to something the user did not hand to a download, and a
+/// message with buttons a way to ask the user in the system's voice: neither is in the shell.
+pub fn dialogs(workspace: &Workspace) -> Check {
+    let mut check =
+        Check::new("the shell shows one dialog of the system, for choosing a folder, in one place");
+    let mut files = 0;
+    let mut shown = 0;
+
+    for path in workspace.files_ending_with(&[".rs"]) {
+        if !path.starts_with(SOURCES) {
+            continue;
+        }
+        let Some(source) = workspace.read(path) else {
+            continue;
+        };
+        files += 1;
+        let code = without_test_modules(&rust_code_only(&source));
+        for (line, problem) in dialog_problems(&code, path == PICKER) {
+            check.problem(format!("{path}:{line}: {problem}"));
+        }
+        if path == PICKER {
+            shown += own_names(&code, FOLDER_DIALOG).len();
+        }
+    }
+
+    if shown != 1 {
+        check.problem(format!(
+            "{PICKER} must show the dialog for a folder in exactly one place; found {shown}. If the \
+             dialog has moved, this rule has to move with it"
+        ));
+    }
+    match workspace.members().iter().find(|member| member.name() == SHELL) {
+        Some(shell) => {
+            if !shell
+                .package
+                .dependencies
+                .iter()
+                .any(|dependency| dependency.name == DIALOG_LIBRARY)
+            {
+                check.problem(format!(
+                    "{SHELL} no longer depends on `{DIALOG_LIBRARY}`; if the dialog is shown with \
+                     something else, this rule has to say what"
+                ));
+            }
+        }
+        None => check.problem(format!("{SHELL} is not in the workspace")),
+    }
+    check.note(format!(
+        "{files} source files of the shell; the dialog is shown in one place, in {PICKER}"
+    ));
+    check
+}
+
+/// Whether `code` makes the call `call`, and with `word` every time it makes it: `(false)`
+/// for a setting that is switched off, `(true)` for one that is switched on.
+///
+/// `code` must already be free of comments, literals and test modules.
+fn says(code: &str, call: &str, word: &str) -> bool {
+    let calls = own_names(code, call);
+    !calls.is_empty()
+        && calls
+            .iter()
+            .all(|position| code[position + call.len()..].trim_start().starts_with(word))
+}
+
+/// Where `name` stands in `code` as a name of its own: not as a part of a longer one.
+fn own_names(code: &str, name: &str) -> Vec<usize> {
+    code.match_indices(name)
+        .map(|(position, _)| position)
+        .filter(|position| {
+            let before = code[..*position].chars().next_back();
+            let after = code[position + name.len()..].chars().next();
+            ![before, after]
+                .into_iter()
+                .flatten()
+                .any(|character| character.is_alphanumeric() || character == '_')
+        })
+        .collect()
+}
+
+/// What is wrong with how `code` uses the dialogs of the system: the line, and what is wrong.
+///
+/// `code` must already be free of comments, literals and test modules.
+fn dialog_problems(code: &str, is_the_picker: bool) -> Vec<(usize, String)> {
+    let mut problems = Vec::new();
+    if !is_the_picker {
+        for position in own_names(code, DIALOG_LIBRARY) {
+            problems.push((
+                line_of(code, position),
+                format!(
+                    "`{DIALOG_LIBRARY}` is named outside {PICKER}, the one place where the shell shows \
+                     a dialog of the system"
+                ),
+            ));
+        }
+        for position in own_names(code, FOLDER_DIALOG) {
+            problems.push((
+                line_of(code, position),
+                format!("`{FOLDER_DIALOG}` shows a dialog of the system outside {PICKER}"),
+            ));
+        }
+    }
+    for name in OTHER_DIALOGS {
+        for position in own_names(code, name) {
+            problems.push((
+                line_of(code, position),
+                format!(
+                    "`{name}` is a dialog the shell does not show: it has the user choose a folder, \
+                     names no file and asks no question in the system's voice"
+                ),
+            ));
+        }
+    }
+    problems.sort();
+    problems
 }
 
 /// Where `code` asks the system for a folder of the user: the line, and what it asks through.
@@ -751,6 +926,91 @@ mod tests {
                     let other = SomeAppPaths::resolve_all();\n}\n";
         let found = user_folder_questions(code);
         assert!(found.is_empty(), "{found:?}");
+    }
+
+    #[test]
+    fn the_dialog_for_a_folder_is_at_home_in_the_picker_and_nowhere_else() {
+        let picker = "pub fn ask() {\n    let dialog = rfd::AsyncFileDialog::new().set_title(title);\n    \
+                      let chosen = dialog.pick_folder();\n}\n";
+        assert!(dialog_problems(picker, true).is_empty());
+        assert_eq!(own_names(picker, FOLDER_DIALOG).len(), 1);
+
+        // The same lines in another file of the shell are two problems: the library, and the dialog.
+        let elsewhere = dialog_problems(picker, false);
+        assert_eq!(
+            elsewhere.iter().map(|(line, _)| *line).collect::<Vec<_>>(),
+            [2, 3]
+        );
+        assert!(elsewhere[0].1.contains("`rfd` is named outside"), "{elsewhere:?}");
+        assert!(
+            elsewhere[1].1.contains("`pick_folder` shows a dialog"),
+            "{elsewhere:?}"
+        );
+    }
+
+    #[test]
+    fn a_dialog_that_names_a_file_or_asks_a_question_is_refused_in_the_picker_too() {
+        for (code, name) in [
+            ("let file = rfd::AsyncFileDialog::new().pick_file();", "pick_file"),
+            ("let files = dialog.pick_files();", "pick_files"),
+            ("let folders = dialog.pick_folders();", "pick_folders"),
+            ("let target = dialog.save_file();", "save_file"),
+            ("let dialog = rfd::FileDialog::new();", "FileDialog"),
+            ("rfd::MessageDialog::new().show();", "MessageDialog"),
+            ("rfd::AsyncMessageDialog::new().show();", "AsyncMessageDialog"),
+        ] {
+            let found = dialog_problems(code, true);
+            assert_eq!(found.len(), 1, "{code}: {found:?}");
+            assert!(found[0].1.contains(&format!("`{name}`")), "{code}: {found:?}");
+        }
+        // The dialog for one folder is none of them, and neither is a name that only holds one.
+        for code in [
+            "let chosen = rfd::AsyncFileDialog::new().pick_folder();",
+            "fn my_pick_file_name() {} let unpick_files = 1; struct NoMessageDialogHere;",
+        ] {
+            let found = dialog_problems(code, true);
+            assert!(found.is_empty(), "{code}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn the_webview_is_told_to_keep_nothing_only_by_the_calls_that_say_so_every_time() {
+        let told = "builder.disable_drag_drop_handler().general_autofill_enabled(false).incognito(true).on_download(f)";
+        for (call, word, _) in KEEPS_NOTHING {
+            assert!(says(told, call, word), "{call}");
+        }
+        // Over two lines, as the formatter may lay it out.
+        assert!(says(
+            "builder\n    .general_autofill_enabled (false)",
+            "general_autofill_enabled",
+            "(false)"
+        ));
+
+        for not_told in [
+            "builder.disable_drag_drop_handler().on_download(f)",
+            "builder.general_autofill_enabled(true)",
+            "builder.general_autofill_enabled(remember)",
+            // Said once and taken back.
+            "builder.general_autofill_enabled(false).general_autofill_enabled(true)",
+            "builder.my_general_autofill_enabled_later(false)",
+        ] {
+            assert!(
+                !says(not_told, "general_autofill_enabled", "(false)"),
+                "{not_told}"
+            );
+        }
+        for not_told in [
+            "builder.general_autofill_enabled(false)",
+            "builder.incognito(false)",
+            "builder.incognito(private)",
+            "builder.incognito(true).incognito(false)",
+            "builder.not_incognito(true)",
+        ] {
+            assert!(!says(not_told, "incognito", "(true)"), "{not_told}");
+        }
+        // A comment that names a call is no call.
+        let commented = rust_code_only("// .incognito(true)\nfn create() {}\n");
+        assert!(!says(&commented, "incognito", "(true)"));
     }
 
     #[test]

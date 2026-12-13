@@ -619,6 +619,146 @@ fn all_added(batch: &AddBatchResult) -> Vec<DownloadSummary> {
         .collect()
 }
 
+/// The names a list by name says, in its order, with what `more` adds to the request.
+async fn names_in_order(session: &Session, more: Value) -> Vec<String> {
+    let mut params = json!({ "sort": "name", "order": "ascending", "length": 10 });
+    params
+        .as_object_mut()
+        .unwrap()
+        .extend(more.as_object().unwrap().clone());
+    let list: ListResult = session.ok(method::DOWNLOADS_LIST, params).await;
+    list.rows
+        .into_iter()
+        .map(|row| row.file_name.unwrap_or_default())
+        .collect()
+}
+
+#[test]
+fn a_download_without_a_name_is_called_sorted_and_found_by_the_name_its_address_gives_it() {
+    let content = Content::new(9117, 3 * KIB);
+    // A server that names its file itself, whatever the address says.
+    let mut named = FileResource::new(content);
+    named.content_disposition = Some("attachment; filename=\"Annual Report.pdf\"".to_owned());
+    let naming = TestServer::start(move |request| named.respond(request));
+    let plain = server(content);
+    let lab = Lab::new();
+    let host = lab.start();
+
+    run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        let paused = json!({ "start_paused": true });
+        // Nobody names these files. Each is called by what its address ends with, read as a
+        // name: with the percent-encoding undone, and without what no file can be called.
+        let zebra = session
+            .add(&lab, &plain.url("/pub/Zebra.iso"), paused.clone())
+            .await;
+        let holiday = session
+            .add(
+                &lab,
+                &plain.url("/My%20Holiday%20%C3%84.jpg?size=large"),
+                paused.clone(),
+            )
+            .await;
+        let from_a_script = session
+            .add(&lab, &naming.url("/get.php?id=7"), paused.clone())
+            .await;
+        // The user names this one.
+        let chosen = session
+            .add(
+                &lab,
+                &plain.url("/zzz.bin"),
+                json!({ "start_paused": true, "file_name": "Beta.bin" }),
+            )
+            .await;
+        assert_eq!(
+            [&zebra, &holiday, &from_a_script, &chosen].map(|row| row.file_name.as_deref()),
+            [
+                Some("Zebra.iso"),
+                Some("My Holiday \u{c4}.jpg"),
+                Some("get.php"),
+                Some("Beta.bin")
+            ]
+        );
+        // The events say the same as the answers did.
+        let told = session.hear_for(Duration::from_millis(300)).await;
+        assert_eq!(
+            told,
+            [&zebra, &holiday, &from_a_script, &chosen].map(|row| Heard::Added(row.clone()))
+        );
+
+        // A list by name has them in the order of those names, in either case of a letter.
+        assert_eq!(
+            names_in_order(&session, json!({})).await,
+            ["Beta.bin", "get.php", "My Holiday \u{c4}.jpg", "Zebra.iso"]
+        );
+        // A text finds a download by that name, also where its address writes the name in
+        // another way, and finds no download by a name it is not called by.
+        assert_eq!(
+            names_in_order(&session, json!({ "text": "my holiday \u{e4}" })).await,
+            ["My Holiday \u{c4}.jpg"]
+        );
+        assert_eq!(
+            names_in_order(&session, json!({ "text": "ZEBRA" })).await,
+            ["Zebra.iso"]
+        );
+
+        // The user's name taken away: the download is called by its address again, and listed so.
+        let cleared: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_UPDATE,
+                json!({ "id": chosen.id, "clear": ["file_name"] }),
+            )
+            .await;
+        assert_eq!(cleared.file_name.as_deref(), Some("zzz.bin"));
+        assert_eq!(
+            names_in_order(&session, json!({})).await,
+            ["get.php", "My Holiday \u{c4}.jpg", "Zebra.iso", "zzz.bin"]
+        );
+        // And given a name: that one is its name.
+        let given: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_UPDATE,
+                json!({ "id": zebra.id, "file_name": "Aardvark.iso" }),
+            )
+            .await;
+        assert_eq!(given.file_name.as_deref(), Some("Aardvark.iso"));
+        assert_eq!(
+            names_in_order(&session, json!({})).await,
+            ["Aardvark.iso", "get.php", "My Holiday \u{c4}.jpg", "zzz.bin"]
+        );
+        session.told_so_far();
+
+        // A download that starts is given the name of its file by its first answer. The name
+        // its address gave it was nobody's choice: the server's own name for the file takes
+        // its place, on the disk and in the lists.
+        let _: IdsResult = session
+            .ok(method::DOWNLOADS_RESUME, json!({ "ids": [from_a_script.id] }))
+            .await;
+        session
+            .until_state(from_a_script.id, DownloadState::Completed)
+            .await;
+        assert_file_is(&lab.downloads().join("Annual Report.pdf"), content);
+        assert_eq!(
+            names_in_order(&session, json!({})).await,
+            [
+                "Aardvark.iso",
+                "Annual Report.pdf",
+                "My Holiday \u{c4}.jpg",
+                "zzz.bin"
+            ]
+        );
+        // And a download nobody named, whose server names nothing either, keeps the name its
+        // address gave it: that is the name its file gets.
+        let _: IdsResult = session
+            .ok(method::DOWNLOADS_RESUME, json!({ "ids": [holiday.id] }))
+            .await;
+        session.until_state(holiday.id, DownloadState::Completed).await;
+        assert_file_is(&lab.downloads().join("My Holiday \u{c4}.jpg"), content);
+        assert_eq!(lab.files(), ["Annual Report.pdf", "My Holiday \u{c4}.jpg"]);
+    });
+    host.shutdown();
+}
+
 #[test]
 fn a_download_that_is_added_runs_to_its_end_and_its_file_is_the_servers() {
     let content = Content::new(9001, 300 * KIB);
@@ -633,13 +773,14 @@ fn a_download_that_is_added_runs_to_its_end_and_its_file_is_the_servers() {
 
         let added = session.add(&lab, &url, json!({})).await;
 
-        // The row as it was put on record: of the file nothing is known yet.
+        // The row as it was put on record: of the file nothing is known yet, and the download
+        // is called by what its address ends with (docs/roadmap.md, D89).
         assert_eq!(
             added,
             DownloadSummary {
                 id: 1,
                 url: url.clone(),
-                file_name: None,
+                file_name: Some("report.pdf".to_owned()),
                 folder: lab.folder(),
                 state: DownloadState::Queued,
                 total_size: None,
@@ -1752,7 +1893,8 @@ fn what_a_download_is_given_can_change_while_nothing_of_its_file_is_on_the_disk(
                 json!({ "id": added.id, "clear": ["max_connections", "digest", "file_name"] }),
             )
             .await;
-        assert_eq!(cleared.file_name, None);
+        // Without a name of the user's the download is called by its address again.
+        assert_eq!(cleared.file_name.as_deref(), Some("original.bin"));
         let detail = session.get(added.id).await;
         assert_eq!((detail.max_connections, detail.reference_digest), (None, None));
         // And given again.
@@ -4026,6 +4168,7 @@ fn a_download_from_a_page_reaches_the_local_network_only_when_the_user_allows_it
         let captured = |name: &str| storage::NewDownload {
             url: server.url(&format!("/{name}")),
             wanted_name: None,
+            name_from_address: None,
             destination: lab.folder(),
             requested_by: storage::RequestedBy::Captured,
             referrer: None,
@@ -4447,6 +4590,14 @@ fn a_new_address_is_for_a_download_at_rest_and_leaves_it_where_the_user_put_it()
             .add(&lab, &slow.url("/paused.bin"), json!({ "start_paused": true }))
             .await
             .id;
+        // That the last of them was added is the last thing said so far. It is waited for: an
+        // answer can be here before the event that says the same.
+        session
+            .until(
+                "the paused download to be told of as added",
+                |heard| matches!(heard, Heard::Added(row) if row.id == paused),
+            )
+            .await;
         session.told_so_far();
         let before = session.list().await;
 
@@ -9265,17 +9416,28 @@ fn the_detail_of_a_download_says_whether_opening_its_file_runs_it() {
                 "{name}"
             );
         }
-        // A download whose file has no name yet says nothing of it.
-        let unnamed = session
-            .add(
-                &lab,
-                "http://127.0.0.1:9/get?id=7",
-                json!({ "start_paused": true }),
-            )
-            .await;
-        let detail = session.get(unnamed.id).await;
-        assert_eq!(detail.download.file_name, None);
-        assert!(!detail.runs_when_opened && !detail.hides_an_executable);
+        // A download whose file has no name yet is called by the name its address gives it,
+        // and the two words are said of that name: they hold for the file if it keeps it.
+        for (path, called, runs, hides) in [
+            ("get?id=7", "get", false, false),
+            ("tools/Setup.EXE?mirror=2", "Setup.EXE", true, false),
+            ("photo.jpg.scr", "photo.jpg.scr", true, true),
+        ] {
+            let unnamed = session
+                .add(
+                    &lab,
+                    &format!("http://127.0.0.1:9/{path}"),
+                    json!({ "start_paused": true }),
+                )
+                .await;
+            let detail = session.get(unnamed.id).await;
+            assert_eq!(detail.download.file_name.as_deref(), Some(called));
+            assert_eq!(
+                (detail.runs_when_opened, detail.hides_an_executable),
+                (runs, hides),
+                "{path}"
+            );
+        }
     });
     host.shutdown();
 }

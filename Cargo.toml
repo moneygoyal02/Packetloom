@@ -59,6 +59,13 @@ object = { version = "0.41.0", default-features = false, features = ["read", "st
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 # Certificates for the test server, made in memory. Used by `test-support` only.
 rcgen = "0.14.10"
+# The system's own dialog for choosing a folder, shown by one command of the desktop shell
+# (docs/roadmap.md, D80 and D91). It is the library `tauri-plugin-dialog` 2.9.0 shows its dialogs
+# with, in the version that plugin takes, used here without the plugin: the plugin would put a
+# script of its own into the page and add three commands, and the shell needs neither. On Linux it
+# asks GTK 3, which the WebView's library brings already; its other ways there, the desktop portal
+# and Wayland's own protocol, stay off, and with them the crates they would add.
+rfd = { version = "=0.18.0", default-features = false, features = ["gtk3"] }
 # The cipher that seals stored credentials, and the random numbers for their key and nonces
 # (docs/phase-5a-plan.md, section 4.6). It is the library that does the cryptography of TLS in
 # the engine already, in the version rustls brings; `storage` names it for its cipher.

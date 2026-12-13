@@ -20,12 +20,15 @@ function renderApp(engine = new FakeEngine()) {
   const shell = {
     frontendReady: vi.fn(() => Promise.resolve()),
     reload: vi.fn(() => Promise.resolve()),
+    // The system's dialog for a folder, closed without a choice unless a test says otherwise.
+    pickFolder: vi.fn((): Promise<string | null> => Promise.resolve(null)),
   };
   const clipboard = new FakeClipboard();
   render(
     <App
       store={store}
       downloads={downloads}
+      connection={connection}
       shell={shell}
       interfaceVersion="0.1.0"
       clipboard={clipboard}
@@ -52,7 +55,7 @@ afterEach(() => {
 });
 
 describe("App", () => {
-  it("says plainly that nothing is on record and that the window cannot add a download yet, and shows no sample data", async () => {
+  it("says plainly that nothing is on record and how a download is added, and shows no sample data", async () => {
     renderApp();
 
     // Until the engine has answered, the page does not say that there is nothing; and an
@@ -61,7 +64,8 @@ describe("App", () => {
     expect(screen.queryByText("Reading the downloads.")).not.toBeInTheDocument();
 
     expect(await screen.findByRole("heading", { name: "No downloads yet" })).toBeInTheDocument();
-    expect(screen.getByText(/it cannot add one yet/)).toBeInTheDocument();
+    expect(screen.getByText(/To add a download, press Add/)).toBeInTheDocument();
+    expect(screen.getByText(/Nothing is added before you say so/)).toBeInTheDocument();
     expect(screen.queryByText("Reading the downloads.")).not.toBeInTheDocument();
     // The list has its heads and no row: nothing stands in for a download.
     expect(screen.getAllByRole("row")).toHaveLength(1);

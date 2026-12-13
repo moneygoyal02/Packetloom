@@ -1,0 +1,231 @@
+Step 6 of Phase 5B: mistakes made on purpose, 2026-12-13.
+
+Each was put into the tree, seen to fail what is named beside it, and taken out again; after
+each, no line of the tree carried the mark of a mistake. Eighteen were tried with the tests of
+the interface, six with its lint, six with the architecture rules and two with the tests of the
+download service: thirty-two, and each was found. A thirty-third is of the closing run, for a
+helper of the tests that was repaired there. Four of the interface's were also built into the
+program once, together, and the end-to-end script was run on that program (step-6-end-to-end-
+with-four-mistakes.txt). The names in brackets are the runs, as written.csv has them.
+
+Section 8 of the plan is what most of them are about: nothing is added without the word for it
+(check 6), a user and a password are in the page for as long as their dialog and no longer
+(checks 3 and 4), and what a server or a file says is shown as text (check 2).
+
+With the tests of the interface:
+
+ 1. The server is asked while the address is typed.
+    Found by 4 tests. AddDialog.test.tsx: "asks what the server says when the address field is
+    left, and not while the address is typed"; "asks nothing when the window loses the keys
+    while the address is typed, and asks when the field is left for another part of the dialog";
+    "drops what a server says of an address that is no longer in the field"; and 1 more.
+    [s6-mistake-probe-while-typing]
+ 2. A window that loses the keys counts as leaving the address field.
+    Found by one test. AddDialog.test.tsx: "asks nothing when the window loses the keys while
+    the address is typed, and asks when the field is left for another part of the dialog".
+    [s6-mistake-window-blur-asks]
+ 3. The request leaves the folder to the settings, and names none.
+    Found by 16 tests. adding.test.ts: "names the folder and nothing else for a dialog in which
+    nothing was changed"; "puts every field that was filled in into the request, as the protocol
+    calls it"; "sends the text of a checksum file as it was pasted, in place of a digest"; and 2
+    more. AddDialog.test.tsx: "adds the address with the folder that was in sight, and with
+    nothing nobody asked for"; "sends every option that was filled in, in the one request";
+    "proposes the folder the system names where the settings name none, and says that it is a
+    proposal"; and 3 more. AddManyDialog.test.tsx: "checks first and adds nothing by it, and
+    lists every address with whether it would be taken and why not"; "adds what the user left
+    ticked, and nothing else"; "has no field for a name or a digest, which are for one file, and
+    sends what it has fields for"; and 2 more.
+    [s6-mistake-folder-not-named]
+ 4. An address is added again without the user's word.
+    Found by 21 tests. adding.test.ts: "names the folder and nothing else for a dialog in which
+    nothing was changed"; "sends the text of a checksum file as it was pasted, in place of a
+    digest"; "sends a user without a password, and a password without a user"; and 2 more.
+    App.adding.test.tsx: "shows the download that already has an address when the user asks for
+    it: found by its address, and selected". AddDialog.test.tsx: "adds the address with the
+    folder that was in sight, and with nothing nobody asked for"; "sends every option that was
+    filled in, in the one request"; "proposes the folder the system names where the settings
+    name none, and says that it is a proposal"; and 7 more. AddManyDialog.test.tsx: "checks
+    first and adds nothing by it, and lists every address with whether it would be taken and why
+    not"; "adds what the user left ticked, and nothing else"; "says which addresses were not
+    added after all, with the reasons, and stays until it is closed"; and 2 more.
+    [s6-mistake-again-unasked]
+ 5. The check of a batch adds it.
+    Found by 11 tests. adding.test.ts: "checks a batch without adding any of it, and says of
+    each address why it would not be taken"; "sends no user and no password with a check, and
+    sends them with what adds". App.adding.test.tsx: "adds many through their dialog, shows
+    them, and says how many were added". AddManyDialog.test.tsx: "checks first and adds nothing
+    by it, and lists every address with whether it would be taken and why not"; "adds what the
+    user left ticked, and nothing else"; "goes back to the text, which is as it was, and checks
+    again what it then holds"; and 5 more.
+    [s6-mistake-check-adds]
+ 6. A check carries the user and the password.
+    Found by 2 tests. adding.test.ts: "sends no user and no password with a check, and sends
+    them with what adds". AddManyDialog.test.tsx: "has no field for a name or a digest, which
+    are for one file, and sends what it has fields for".
+    [s6-mistake-check-carries-secrets]
+ 7. Two thousand addresses go into one request.
+    Found by 7 tests. adding.test.ts: "sends a thousand addresses in a request, in their order";
+    "leaves no address alone in a last request of a batch of several"; "adds a batch a thousand
+    addresses in a request, and says how far it is"; and 1 more. AddManyDialog.test.tsx: "says
+    how far it came when the engine cannot be asked on, and what it has not asked for"; "checks
+    and adds a thousand addresses in a request"; "keeps the rows in sight in the document and a
+    few beside them, however many addresses were checked".
+    [s6-mistake-two-thousand-a-request]
+ 8. A last request of a batch is left with one address.
+    Found by 2 tests. adding.test.ts: "leaves no address alone in a last request of a batch of
+    several". AddManyDialog.test.tsx: "checks and adds a thousand addresses in a request".
+    [s6-mistake-one-address-alone]
+ 9. An address the engine would not take can be ticked, and is ticked from the start.
+    Found by 2 tests. AddManyDialog.test.tsx: "checks first and adds nothing by it, and lists
+    every address with whether it would be taken and why not"; "adds what the user left ticked,
+    and nothing else".
+    [s6-mistake-refused-can-be-ticked]
+10. The folder is made the folder for downloads without its box being ticked.
+    Found by one test. AddDialog.test.tsx: "proposes the folder the system names where the
+    settings name none, and says that it is a proposal".
+    [s6-mistake-folder-remembered-unasked]
+11. The user and the password of the last dialog are kept for the next one.
+    Found by 6 tests. App.adding.test.tsx: "are in nothing the page holds: not in its document,
+    not in its fields, and not in its data". AddDialog.test.tsx: "proposes the folder the system
+    names where the settings name none, and says that it is a proposal"; "takes the folder that
+    was chosen in the system's dialog, and keeps its own when none was chosen"; "is not added,
+    and the dialog says which download has it and offers three answers"; and 2 more.
+    [s6-mistake-password-kept]
+12. A paste into the window adds the address by itself.
+    Found by 2 tests. App.adding.test.tsx: "opens the dialog for one address with the address
+    that was pasted, and adds nothing by itself"; "opens the dialog for many with the addresses
+    of a paste that holds several, and says what it left out".
+    [s6-mistake-paste-adds]
+13. A dropped file is left to the WebView.
+    Found by 2 tests. App.adding.test.tsx: "opens the dialogs with what a drop held: a link, a
+    text, and the content of text files"; "takes a dragged file from the WebView wherever it is
+    dropped, and a dragged text only where no field takes it".
+    [s6-mistake-drop-left-to-the-webview]
+14. A paste into a field opens the dialog too.
+    Found by one test. App.adding.test.tsx: "leaves a paste into a field to that field, and a
+    paste while a dialog is open to that dialog".
+    [s6-mistake-paste-into-a-field-opens]
+15. The search field keeps what was typed when the list is asked for another text.
+    Found by 3 tests. App.adding.test.tsx: "shows all downloads after one was added where the
+    group that was shown, or a search, could not hold it"; "shows the download that already has
+    an address when the user asks for it: found by its address, and selected".
+    SearchField.test.tsx: "holds a text the list was asked for by somebody else, and does not
+    ask again for what was typed before".
+    [s6-mistake-search-field-does-not-follow]
+16. The list stays as it is when what was added is not in it.
+    Found by 2 tests. downloadsData.test.ts: "shows all downloads after one was added where the
+    part that is shown cannot hold it, and leaves the list alone where it can".
+    App.adding.test.tsx: "shows all downloads after one was added where the group that was
+    shown, or a search, could not hold it".
+    [s6-mistake-nothing-shown-after-add]
+17. An address is read to the end of its line, with what follows it.
+    Found by 4 tests. addresses.test.ts: "reads nothing but those two schemes, and no scheme
+    that is the tail of a longer word"; "leaves out what a text puts behind an address: the end
+    of a sentence, and a bracket the address did not open". App.adding.test.tsx: "opens the
+    dialog for many with the addresses of a paste that holds several, and says what it left
+    out". AddManyDialog.test.tsx: "reads what is typed for its addresses, says how many it
+    found, and asks nobody".
+    [s6-mistake-address-read-loosely]
+18. A file of any size is read.
+    Found by 3 tests. handedOver.test.ts: "leaves a file unread that is larger than it reads,
+    and names it". App.adding.test.tsx: "says that a drop held no address, and which file of it
+    was not read". AddManyDialog.test.tsx: "names a file it did not read, and one that holds no
+    address".
+    [s6-mistake-large-file-read]
+
+With the lint of the interface (each refused, with the words of the rule):
+
+19. A component reads the clipboard.
+    Refused: "The clipboard is written through src/bridge/clipboard.ts, on the user's word. What
+    a paste or a drop hands over is read in src/bridge/handedOver.ts, and nowhere else"
+    [s6-mistake-lint-clipboard-read]
+20. A component reads what a paste holds.
+    Refused: "The clipboard is written through src/bridge/clipboard.ts, on the user's word. What
+    a paste or a drop hands over is read in src/bridge/handedOver.ts, and nowhere else"
+    [s6-mistake-lint-paste-read-in-a-component]
+21. A component reads what a drop holds.
+    Refused: "The clipboard is written through src/bridge/clipboard.ts, on the user's word. What
+    a paste or a drop hands over is read in src/bridge/handedOver.ts, and nowhere else"
+    [s6-mistake-lint-drop-read-in-a-component]
+22. The place that reads what was handed over puts something into it.
+    Refused: "The clipboard is written through src/bridge/clipboard.ts, on the user's word. What
+    a paste or a drop hands over is read in src/bridge/handedOver.ts, and nowhere else"
+    [s6-mistake-lint-handed-over-writes]
+23. The place that reads what was handed over asks the clipboard.
+    Refused: "The clipboard is written through src/bridge/clipboard.ts, on the user's word. What
+    a paste or a drop hands over is read in src/bridge/handedOver.ts, and nowhere else"
+    [s6-mistake-lint-handed-over-asks-the-clipboard]
+24. The name a server says is handed to the document as markup.
+    Refused: "Text is shown as text. No component hands the document markup"
+    [s6-mistake-lint-markup-from-a-server]
+
+With the architecture rules (cargo xtask check-architecture; each refused, as the tool said it):
+
+25. The shell's dialog names a file to open.
+    ! apps/desktop/src-tauri/src/picker.rs:98: `pick_file` is a dialog the shell does not show:
+      it has the user choose a folder, names no file and asks no question in the system's voice
+    ! apps/desktop/src-tauri/src/picker.rs must show the dialog for a folder in exactly one
+      place; found 0. If the dialog has moved, this rule has to move with it
+    [s6-mistake-arch-picker-names-a-file]
+26. A dialog of the system is shown outside picker.rs.
+    ! apps/desktop/src-tauri/src/commands.rs:116: `pick_folder` shows a dialog of the system
+      outside apps/desktop/src-tauri/src/picker.rs
+    ! apps/desktop/src-tauri/src/commands.rs:116: `rfd` is named outside apps/desktop/src-
+      tauri/src/picker.rs, the one place where the shell shows a dialog of the system
+    [s6-mistake-arch-dialog-outside-the-picker]
+27. The WebView is told to remember what is typed into fields.
+    ! apps/desktop/src-tauri/src/window.rs does not call `.general_autofill_enabled(false)`, or
+      calls it with another word as well; the WebView would keep what is typed into the fields
+      of the page for another day
+    [s6-mistake-arch-webview-remembers-what-is-typed]
+28. The WebView is started in the mode in which it writes down what it remembers of a session.
+    ! apps/desktop/src-tauri/src/window.rs does not call `.incognito(true)`, or calls it with
+      another word as well; the WebView would write what it remembers of a session into its own
+      files, such as the folder a file was picked in
+    [s6-mistake-arch-webview-keeps-its-session]
+29. The window is granted a command of Tauri's own beside the folder dialog.
+    ! apps/desktop/src-tauri/capabilities/main.json: `core:window:allow-close` is granted but is
+      not one of the shell's own commands; Tauri's and plugins' commands stay closed
+    [s6-mistake-arch-window-granted-a-command-of-tauri]
+30. The command that shows the folder dialog is declared and not granted to the window.
+    ! apps/desktop/src-tauri/capabilities/main.json: `allow-shell-pick-folder` is not granted,
+      although build.rs declares the command
+    [s6-mistake-arch-command-not-granted]
+
+With the tests of the download service (service-host, tests/downloads.rs):
+
+31. The name the address gives is put on record as the name the user chose.
+    Found by 2 tests:
+    a_download_without_a_name_is_called_sorted_and_found_by_the_name_its_address_gives_it;
+    what_is_stored_follows_the_answer_and_the_address_of_its_download.
+    [s6-mistake-service-name-of-the-address-as-the-users]
+32. A download is put on record without the name its address gives it.
+    Found by one test:
+    a_download_without_a_name_is_called_sorted_and_found_by_the_name_its_address_gives_it.
+    [s6-mistake-service-lists-know-no-name]
+
+In the closing run, with the tests of the tests' own helpers (test-support, src/sockets.rs):
+
+33. The ports that are handed out as ports on which nothing listens are taken from those the
+    system chooses from for a socket that asks for any port, from 49152 on.
+    Found by one test:
+    "a_listener_that_asks_for_any_port_is_given_none_of_those_that_are_handed_out_as_unused",
+    which said that the system had given twenty-nine of a hundred listeners such a port, 49152
+    to 49180. What the helper was repaired for is in step-6-the-port-on-which-nothing-
+    listens.txt.
+    [s6-mistake-tests-unused-port-in-the-systems-range]
+
+Built into the program, four together, and the end-to-end script run on it:
+
+    The server asked with every change of the address; nothing said after an add; the user and
+    the password kept for the next dialog; the search field not following the text the list was
+    asked for. Five of the script's 116 checks failed, each for one of the four (step-6-end-to-
+    end-with-four-mistakes.txt). The mistakes were in the tree for 13 seconds, until the
+    interface had been bundled.
+    [s6-build-with-mistakes, s6-e2e-against-mistakes]
+
+The longest any of the thirty-three was in the tree: the two of the download service, about a
+minute each, for as long as its test program takes to build and run. The program that was built
+for a measurement without the private mode of the WebView is no mistake of this list: its one
+changed line was in the tree for 29 seconds, marked like these, and is in step-6-the-private-
+mode-and-a-start.txt.
