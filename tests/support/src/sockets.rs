@@ -11,6 +11,7 @@
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -98,15 +99,48 @@ fn send_small_writes_at_once(stream: &TcpStream) {
     let _ = stream.set_nodelay(true);
 }
 
-/// A port on `127.0.0.1` on which nothing listens: connecting to it is refused. The port was free
-/// a moment ago; that another program takes it before the test connects is possible but unlikely.
+/// The first of the ports [`unused_port`] hands out, and how many of them there are.
+///
+/// No system gives one of them to a socket that asks for any port: as they are installed,
+/// Windows and macOS choose such a port from 49152 on, and Linux from 32768 on. A test below
+/// holds that against the system it runs on.
+const FIRST_PORT_NOBODY_IS_GIVEN: u16 = 20_000;
+const PORTS_NOBODY_IS_GIVEN: u16 = 10_000;
+
+/// How many ports this process has been handed as unused.
+static UNUSED_PORTS_HANDED_OUT: AtomicU32 = AtomicU32::new(0);
+
+/// A port on `127.0.0.1` on which nothing listens: connecting to it is refused.
+///
+/// It is a port the system chooses for nobody, so that it stays closed for as long as a test
+/// counts on that. The listeners of the tests each ask for any port; this function once asked
+/// for any port too, let it go, and handed it out, and one day the system gave that port to the
+/// proxy of another test while the test that had asked was still connecting to it: one test was
+/// answered where it was to be refused, and the other counted a connection it had not made.
+///
+/// Each call hands out another port, and one on which this process could listen for a moment,
+/// so that nobody else listened on it then. What is left is a program that asks for exactly this
+/// port before the test is done with it.
 ///
 /// # Errors
 ///
-/// If no port can be reserved.
+/// If none of the ports can be listened on.
 pub fn unused_port() -> io::Result<u16> {
-    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-    Ok(listener.local_addr()?.port())
+    let ports = u32::from(PORTS_NOBODY_IS_GIVEN);
+    // Two test programs that run at the same time do not go through the ports from the same one.
+    let begins_at = std::process::id().wrapping_mul(257) % ports;
+    for _ in 0..PORTS_NOBODY_IS_GIVEN {
+        let handed_out = UNUSED_PORTS_HANDED_OUT.fetch_add(1, Ordering::Relaxed);
+        let place = (begins_at + handed_out % ports) % ports;
+        let port = FIRST_PORT_NOBODY_IS_GIVEN + u16::try_from(place).unwrap_or_default();
+        if std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok() {
+            return Ok(port);
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AddrInUse,
+        "every port that the system chooses for nobody is listened on",
+    ))
 }
 
 enum Stream {
@@ -543,5 +577,63 @@ impl RawTlsClient {
             total += count as u64;
         }
         Ok(total)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    fn the_system_chooses_it_for_nobody(port: u16) -> bool {
+        (FIRST_PORT_NOBODY_IS_GIVEN..FIRST_PORT_NOBODY_IS_GIVEN + PORTS_NOBODY_IS_GIVEN).contains(&port)
+    }
+
+    #[test]
+    fn a_port_that_is_handed_out_as_unused_refuses_a_connection() {
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, unused_port().unwrap()));
+
+        // Windows takes about two seconds to say that a connection was refused.
+        let refused = std::net::TcpStream::connect_timeout(&address, Duration::from_secs(20)).unwrap_err();
+
+        assert_eq!(refused.kind(), io::ErrorKind::ConnectionRefused, "{refused}");
+    }
+
+    #[test]
+    fn each_call_hands_out_another_port_of_those_the_system_chooses_for_nobody() {
+        let ports: Vec<u16> = (0..16).map(|_| unused_port().unwrap()).collect();
+
+        let different: BTreeSet<u16> = ports.iter().copied().collect();
+        assert_eq!(different.len(), ports.len(), "{ports:?}");
+        assert!(
+            ports.iter().all(|port| the_system_chooses_it_for_nobody(*port)),
+            "{ports:?}"
+        );
+    }
+
+    #[test]
+    fn a_listener_that_asks_for_any_port_is_given_none_of_those_that_are_handed_out_as_unused() {
+        // What every listener of the tests does. All of them are kept until the end, so that the
+        // system has to choose a hundred ports that differ.
+        let listeners: Vec<std::net::TcpListener> = (0..100)
+            .map(|_| std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap())
+            .collect();
+
+        let given: BTreeSet<u16> = listeners
+            .iter()
+            .map(|listener| listener.local_addr().unwrap().port())
+            .collect();
+
+        assert_eq!(given.len(), listeners.len());
+        let unused: Vec<u16> = given
+            .iter()
+            .copied()
+            .filter(|port| the_system_chooses_it_for_nobody(*port))
+            .collect();
+        assert!(
+            unused.is_empty(),
+            "this system gives listeners ports that are handed out as unused: {unused:?}"
+        );
     }
 }
