@@ -12,6 +12,7 @@ function offersBut(notOffered: Partial<Record<Action, string>> = {}): { [A in Ac
     return why === undefined ? { offered: true, why: null } : { offered: false, why };
   };
   return {
+    details: offer("details"),
     start: offer("start"),
     pause: offer("pause"),
     resume: offer("resume"),
@@ -50,7 +51,7 @@ describe("the commands above the list", () => {
       within(toolbar)
         .getAllByRole("button")
         .map((button) => button.textContent),
-    ).toEqual(["Start", "Pause", "Resume", "Stop", "Remove", "More"]);
+    ).toEqual(["Details", "Start", "Pause", "Resume", "Stop", "Remove", "More"]);
 
     await userEvent.click(within(toolbar).getByRole("button", { name: "Pause" }));
     expect(asked.run).toHaveBeenCalledExactlyOnceWith("pause");
@@ -101,16 +102,16 @@ describe("the commands above the list", () => {
     const button = (name: string) => within(toolbar).getByRole("button", { name });
 
     await userEvent.tab();
-    expect(button("Start")).toHaveFocus();
-    await userEvent.keyboard("{ArrowRight}{ArrowRight}");
+    expect(button("Details")).toHaveFocus();
+    await userEvent.keyboard("{ArrowRight}{ArrowRight}{ArrowRight}");
     expect(button("Resume")).toHaveFocus();
     await userEvent.keyboard("{End}");
     expect(button("More")).toHaveFocus();
     await userEvent.keyboard("{ArrowRight}");
-    expect(button("Start")).toHaveFocus();
+    expect(button("Details")).toHaveFocus();
     await userEvent.keyboard("{ArrowLeft}");
     expect(button("More")).toHaveFocus();
-    await userEvent.keyboard("{Home}{ArrowRight}");
+    await userEvent.keyboard("{Home}{ArrowRight}{ArrowRight}");
     expect(button("Pause")).toHaveFocus();
 
     // The Tab key leaves the toolbar, and comes back to the button it left.

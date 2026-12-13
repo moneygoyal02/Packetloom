@@ -9,6 +9,7 @@ import { strings } from "../strings";
 
 /** Everything the list offers to do with downloads. */
 export const ACTIONS = [
+  "details",
   "start",
   "pause",
   "resume",
@@ -20,13 +21,21 @@ export const ACTIONS = [
 export type Action = (typeof ACTIONS)[number];
 
 /** The commands that have a button of their own in the toolbar, in its order. */
-export const BAR_ACTIONS: readonly Action[] = ["start", "pause", "resume", "stop", "remove"];
+export const BAR_ACTIONS: readonly Action[] = [
+  "details",
+  "start",
+  "pause",
+  "resume",
+  "stop",
+  "remove",
+];
 
 /** The commands behind the last button of the toolbar. */
 export const MORE_ACTIONS: readonly (Action | null)[] = ["copy", "clear_completed"];
 
 /** The commands of the menu of a row. `null`: a line between two groups. */
 export const ROW_ACTIONS: readonly (Action | null)[] = [
+  "details",
   "start",
   "pause",
   "resume",
@@ -89,6 +98,11 @@ export function offerOf(action: Action, given: Circumstances): Offer {
   }
   const label = strings.commands.labels[action];
   const { targets } = given;
+  if (action === "details") {
+    return targets.kind === "some" && targets.rows.length === 1
+      ? OFFERED
+      : notOffered(strings.detail.selectOne);
+  }
   switch (targets.kind) {
     case "none":
       return notOffered(strings.commands.nothingSelected);
@@ -132,6 +146,7 @@ export function offerOf(action: Action, given: Circumstances): Offer {
 /** Every command with whether it is offered. */
 export function offersOf(given: Circumstances): { readonly [A in Action]: Offer } {
   return {
+    details: offerOf("details", given),
     start: offerOf("start", given),
     pause: offerOf("pause", given),
     resume: offerOf("resume", given),

@@ -680,3 +680,23 @@ describe("the commands of the list", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(/selected as a whole/);
   });
 });
+
+it.each(["Enter", "toolbar", "double click"])(
+  "opens details by %s and closes without changing selection",
+  async (action) => {
+    const engine = new FakeEngine();
+    const row = engine.add({ file_name: "example.bin" });
+    const data = await startedPageData(engine);
+    renderView(data);
+    const cell = screen.getByText("example.bin");
+    fireEvent.click(cell);
+    if (action === "Enter") fireEvent.keyDown(screen.getByRole("grid"), { key: "Enter" });
+    if (action === "toolbar") fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    if (action === "double click") fireEvent.doubleClick(cell);
+    const dialog = await screen.findByRole("dialog", { name: "Download details" });
+    expect(await within(dialog).findByText("example.bin")).toBeVisible();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(data.downloads.selection.state.getState().rows.has(row.id)).toBe(true);
+  },
+);

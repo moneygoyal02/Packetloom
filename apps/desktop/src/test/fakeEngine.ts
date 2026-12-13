@@ -244,7 +244,7 @@ export class FakeEngine implements Transport {
   /** What each download becomes that was told to come to rest and has not yet: a state, or gone. */
   private readonly resting = new Map<number, { state: DownloadState } | { deleteFile: boolean }>();
 
-  private readonly answers: Answers = {
+  readonly answers: Answers = {
     "engine.hello": () => {
       if (this.handshakeDone) {
         throw new Refusal("bad_request", "the handshake has already been completed");

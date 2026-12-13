@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { useStore } from "zustand";
 
+import { DetailPanel, type PickFolder } from "../details/DetailPanel";
 import type { Clipboard } from "../bridge/clipboard";
 import { Announcements } from "../components/Announcements";
 import { NoticeBar } from "../components/NoticeBar";
@@ -30,6 +31,7 @@ export interface DownloadsViewProps {
   columns: readonly Column[];
   /** The clipboard an address is copied to when the user asks for it. */
   clipboard: Clipboard;
+  pickFolder?: PickFolder;
   /** How high the table is, in pixels, where it is told and not measured: a test has no layout. */
   tableHeight?: number;
 }
@@ -47,7 +49,13 @@ export interface DownloadsViewProps {
  * and what a command left undone. A command that removes, or is for everything that is listed,
  * asks first.
  */
-export function DownloadsView({ downloads, columns, clipboard, tableHeight }: DownloadsViewProps) {
+export function DownloadsView({
+  downloads,
+  columns,
+  clipboard,
+  pickFolder,
+  tableHeight,
+}: DownloadsViewProps) {
   const { list, progress, selection, announcer } = downloads;
   const query = useStore(list.window, (state) => state.query);
   const phase = useStore(list.window, (state) => state.phase);
@@ -135,6 +143,7 @@ export function DownloadsView({ downloads, columns, clipboard, tableHeight }: Do
           columns={columns}
           label={label}
           {...(tableHeight === undefined ? {} : { height: tableHeight })}
+          onDetails={(id) => downloads.detail.open(id)}
           onMenu={(at) => {
             setMenu({ of: "row", at });
           }}
@@ -166,6 +175,7 @@ export function DownloadsView({ downloads, columns, clipboard, tableHeight }: Do
         onConfirm={commands.confirm}
         onCancel={commands.cancel}
       />
+      <DetailPanel store={downloads.detail} pickFolder={pickFolder} />
       <Announcements announcer={announcer} />
     </section>
   );

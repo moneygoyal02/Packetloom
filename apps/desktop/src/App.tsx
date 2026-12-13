@@ -98,7 +98,7 @@ export interface AppProps {
  * beside it, a search above it and the commands for what is selected; the dialogs that add one
  * download or many; the two settings that already have an effect; diagnostics; and in the
  * status bar how many downloads are at work, their rate, and the mode of the engine. The
- * details of a download are the next step of Phase 5B.
+ * details panel answers downloads waiting for the user.
  *
  * **A paste into the window, or a drop on it, opens the dialog that adds** with what it held
  * (docs/phase-5b-plan.md, section 4.5). Nothing is added by a paste or a drop itself, and the
@@ -303,6 +303,7 @@ export function App({
           {view === "downloads" ? (
             <DownloadsView
               downloads={downloads}
+              pickFolder={context.pickFolder}
               columns={columns}
               clipboard={theClipboard}
               {...(listHeight === undefined ? {} : { tableHeight: listHeight })}

@@ -615,3 +615,71 @@ describe("what is selected, in the page's data", () => {
     expect(data.selection.state.getState().rows.has(2)).toBe(true);
   });
 });
+
+describe("the open detail record", () => {
+  it("reads once, follows its own events and checkpoints, and never polls", async () => {
+    const { data, engine, asked } = setup();
+    const target = engine.add({ state: "downloading" });
+    const other = engine.add();
+    await data.start();
+    await settle();
+    expect(asked("downloads.get")).toBe(0);
+    data.detail.open(target.id);
+    await settle();
+    await vi.advanceTimersByTimeAsync(9999);
+    engine.progress([[target.id, 10, 200, 1]]);
+    engine.change(other.id, { state: "failed" });
+    await settle();
+    expect(asked("downloads.get")).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    engine.progress([[target.id, 11, 200, 1]]);
+    await settle();
+    expect(asked("downloads.get")).toBe(2);
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(asked("downloads.get")).toBe(2);
+    engine.change(target.id, { state: "completed" });
+    await settle();
+    expect(data.detail.state.getState().detail?.download.state).toBe("completed");
+    data.detail.open(null);
+    engine.announceLost(3);
+    await settle();
+    expect(asked("downloads.get")).toBe(3);
+  });
+
+  it("reads after event loss and restoration but not while hidden", async () => {
+    const { data, engine, visibility, asked } = setup();
+    const row = engine.add();
+    await data.start();
+    data.detail.open(row.id);
+    await settle();
+    engine.announceLost(1);
+    await settle();
+    expect(asked("downloads.get")).toBe(2);
+    visibility.set(false);
+    engine.change(row.id, { state: "failed" });
+    engine.announceLost(1);
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(asked("downloads.get")).toBe(2);
+    visibility.set(true);
+    await settle();
+    expect(asked("downloads.get")).toBe(3);
+    expect(data.detail.state.getState().detail?.download.state).toBe("failed");
+  });
+
+  it("discards a delayed read for another record", async () => {
+    const { data, engine } = setup();
+    const first = engine.add();
+    const second = engine.add();
+    await data.start();
+    const held = engine.hold("downloads.get");
+    data.detail.open(first.id);
+    await settle();
+    data.detail.open(second.id);
+    held.release();
+    await settle();
+    expect(data.detail.state.getState().detail).toBeNull();
+    held.end();
+    await settle();
+    expect(data.detail.state.getState().detail?.download.id).toBe(second.id);
+  });
+});

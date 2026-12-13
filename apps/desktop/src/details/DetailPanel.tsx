@@ -1,0 +1,261 @@
+import type { DownloadDetail, HistoryEntry } from "@dlm/protocol";
+import { useLayoutEffect, useRef } from "react";
+import { useStore } from "zustand";
+import type { DetailStore } from "../state/detailStore";
+import { formatCount, formatBytes, formatMoment } from "../state/format";
+import { nameOf } from "../state/names";
+import { strings } from "../strings";
+import { Actions, Edit, button } from "./Actions";
+
+const words = strings.detail;
+export type PickFolder = (title: string, startIn?: string) => Promise<string | null>;
+interface Props {
+  store: DetailStore;
+  pickFolder: PickFolder | undefined;
+}
+
+export function DetailPanel({ store, pickFolder }: Props) {
+  const { id, detail, busy, failure, notice, problem } = useStore(store.state);
+  const dialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const panel = dialog.current;
+    if (!panel) return;
+    panel.showModal();
+    return () => panel.close();
+  }, [id]);
+  if (id === null) return null;
+  return (
+    <dialog
+      ref={dialog}
+      aria-label={words.title}
+      className="m-auto w-[42rem] max-w-[96vw] rounded-lg bg-surface text-content shadow-xl"
+      onCancel={(event) => {
+        event.preventDefault();
+        store.open(null);
+      }}
+    >
+      <div className="flex max-h-[90vh] flex-col">
+        <header className="flex items-center gap-4 border-b border-line px-5 py-3">
+          <div className="min-w-0 flex-1">
+            <h2 className="text-xs text-content-muted">
+              {words.title} · {id}
+            </h2>
+            {detail && (
+              <h3 className="truncate text-lg font-semibold" title={nameOf(detail.download)}>
+                {nameOf(detail.download)}
+              </h3>
+            )}
+          </div>
+          {detail && (
+            <span className="text-accent">{strings.list.states[detail.download.state]}</span>
+          )}
+          <button type="button" className={button} onClick={() => store.open(null)}>
+            {strings.ask.close}
+          </button>
+        </header>
+        <div className="px-5 [overflow-wrap:anywhere]">
+          <p role="status" className="text-accent select-text">
+            {busy ? words.busy : notice}
+          </p>
+          {problem && (
+            <p role="alert" className="text-danger">
+              {problem}
+            </p>
+          )}
+        </div>
+        <div key={id} className="space-y-4 overflow-y-auto px-5 py-4 [overflow-wrap:anywhere]">
+          {failure !== null ? (
+            <p role="alert">
+              {failure}{" "}
+              <button className={button} onClick={() => store.refresh()}>
+                {words.retry}
+              </button>
+            </p>
+          ) : !detail ? (
+            strings.list.reading
+          ) : (
+            <>
+              <Actions
+                key={JSON.stringify([
+                  detail.download.attention,
+                  detail.download.error,
+                  detail.download.url,
+                  detail.generation,
+                ])}
+                detail={detail}
+                busy={busy}
+                submit={(change) => void store.change(detail, change)}
+              />
+              <Saved detail={detail} />
+              <section className="rounded border border-line p-3">
+                <h3 className="font-semibold">{words.integrity}</h3>
+                <p className={detail.download.integrity === "mismatch" ? "text-danger" : ""}>
+                  {words.levels[detail.download.integrity]}
+                </p>
+                {detail.reference_digest && (
+                  <p>
+                    {words.reference} · {words.origins[detail.reference_digest.origin]}
+                    <br />
+                    <code>{detail.reference_digest.digest}</code>
+                  </p>
+                )}
+                {detail.computed_digest && (
+                  <p>
+                    {words.actual}
+                    <br />
+                    <code>{detail.computed_digest}</code>
+                  </p>
+                )}
+                {detail.download.state === "completed" && (
+                  <button
+                    className={button}
+                    disabled={busy}
+                    onClick={() => void store.change(detail, { compute: true })}
+                  >
+                    {words.compute}
+                  </button>
+                )}
+              </section>
+              <Facts detail={detail} />
+              <Edit
+                detail={detail}
+                busy={busy}
+                pickFolder={pickFolder}
+                submit={(change) => void store.change(detail, change)}
+              />
+              <section>
+                <h3 className="mb-2 font-semibold">{words.history}</h3>
+                {detail.history.length === 0 && <p>{words.noHistory}</p>}
+                <ol className="divide-y divide-line text-sm">
+                  {detail.history.map((entry, index) => (
+                    <li key={index} className="flex gap-4 py-1">
+                      <span className="shrink-0 tabular-nums text-content-muted">
+                        {formatMoment(entry.at)}
+                      </span>
+                      {historyText(entry)}
+                    </li>
+                  ))}
+                </ol>
+              </section>
+            </>
+          )}
+        </div>
+      </div>
+    </dialog>
+  );
+}
+
+function historyText(entry: HistoryEntry) {
+  return [
+    words.kinds[entry.kind],
+    entry.state && strings.list.states[entry.state],
+    entry.bytes !== undefined && formatBytes(entry.bytes),
+    entry.error && words.errors[entry.error],
+    entry.attention && entry.attention.replaceAll("_", " "),
+    entry.answer && words.answers[entry.answer],
+    entry.integrity && words.levels[entry.integrity],
+    entry.note && words.notes[entry.note],
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/** Only checkpointed ranges, never the live progress or an estimate of the missing tail. */
+function Saved({ detail }: { detail: DownloadDetail }) {
+  const { download, parts } = detail;
+  const size = download.total_size;
+  const saved = words.saved(
+    formatBytes(download.downloaded_size),
+    size === undefined ? words.unknown : formatBytes(size),
+  );
+  return (
+    <section>
+      <div className="flex justify-between">
+        <h3 className="font-semibold">{words.disk}</h3>
+        <span>{saved}</span>
+      </div>
+      {size !== undefined && size > 0 && (
+        <div
+          role="img"
+          aria-label={saved}
+          className="relative my-2 h-3 overflow-hidden rounded bg-surface-muted ring-1 ring-line"
+        >
+          {parts.map(({ start, length }) => (
+            <span
+              key={start}
+              className="absolute inset-y-0 bg-accent"
+              style={{ left: `${(start / size) * 100}%`, width: `${(length / size) * 100}%` }}
+              title={words.part(formatCount(start), formatCount(start + length - 1))}
+            />
+          ))}
+        </div>
+      )}
+      {parts.length > 0 && (
+        <details>
+          <summary className="cursor-pointer text-content-muted">
+            {words.ranges} · {formatCount(parts.length)}
+          </summary>
+          {parts.map(({ start, length }) => (
+            <p key={start}>{words.part(formatCount(start), formatCount(start + length - 1))}</p>
+          ))}
+        </details>
+      )}
+    </section>
+  );
+}
+
+function Facts({ detail }: { detail: DownloadDetail }) {
+  const row = detail.download;
+  const columns = strings.list.columns;
+  const options = strings.options;
+  const facts: [string, string | undefined][] = [
+    [words.address, row.url],
+    [words.final, detail.final_url],
+    [options.referrer, detail.referrer],
+    [strings.folder.label, row.folder],
+    [words.partial, detail.partial_path],
+    [words.type, row.content_type],
+    [words.identity, words.identities[detail.identity]],
+    [words.ranges, words[row.range_support]],
+    [options.priority, options.priorityOptions[row.priority]],
+    [options.connections, detail.max_connections?.toString()],
+    [options.conflict, options.conflictOptions[detail.conflict_policy]],
+    [
+      options.sizeCap,
+      detail.size_cap === undefined ? undefined : String(detail.size_cap / 1048576),
+    ],
+    [words.generation, String(detail.generation)],
+    [words.retries, String(detail.retry_count)],
+    [words.next, row.next_retry_at === undefined ? undefined : formatMoment(row.next_retry_at)],
+    [columns.added, formatMoment(row.added_at)],
+    [
+      columns.completed,
+      row.completed_at === undefined ? undefined : formatMoment(row.completed_at),
+    ],
+    [words.private, detail.private_allowed ? words.yes : words.no],
+    [words.stored, detail.credentials_stored ? words.yes : words.no],
+  ];
+  return (
+    <section>
+      <h3 className="mb-1 font-semibold">{words.summary}</h3>
+      {detail.runs_when_opened && (
+        <p className="text-danger">
+          {detail.hides_an_executable ? words.disguised : words.executes}
+        </p>
+      )}
+      <dl>
+        {facts.map(
+          ([label, value]) =>
+            value !== undefined && (
+              <div key={label} className="grid grid-cols-[35%_1fr] gap-2 py-0.5">
+                <dt className="text-content-muted">{label}</dt>
+                <dd>
+                  <bdi>{value}</bdi>
+                </dd>
+              </div>
+            ),
+        )}
+      </dl>
+    </section>
+  );
+}

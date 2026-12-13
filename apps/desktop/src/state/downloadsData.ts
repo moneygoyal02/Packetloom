@@ -1,6 +1,7 @@
 import type { DownloadSummary } from "@dlm/protocol";
 
 import type { EngineConnection } from "../bridge/engine";
+import { DetailStore } from "./detailStore";
 import { Announcer } from "./announcer";
 import { CommandRunner } from "./commandRunner";
 import { CountsStore } from "./countsStore";
@@ -33,6 +34,7 @@ import type { Visibility } from "./visibility";
  * or has the keys, is followed: when its state changes, that is said to whoever listens.
  */
 export class DownloadsData {
+  readonly detail: DetailStore;
   readonly list: ListStore;
   readonly counts: CountsStore;
   readonly progress: ProgressStore;
@@ -63,6 +65,7 @@ export class DownloadsData {
     this.connection = connection;
     this.visibility = visibility;
     const mayRead = () => this.mayRead && visibility.isVisible();
+    this.detail = new DetailStore(connection, mayRead);
     this.list = new ListStore(connection, mayRead);
     this.counts = new CountsStore(connection, mayRead);
     this.progress = new ProgressStore();
@@ -201,6 +204,7 @@ export class DownloadsData {
       this.connection.on("download.updated", (row) => {
         // A download that is selected or has the keys is followed: a change of its state is
         // said. Of every other download the row on screen says what there is to say.
+        this.detail.changed(row.id);
         if (this.selection.updated(row) !== null) {
           this.announcer.stateChanged(row.id, nameOf(row), row.state);
         }
@@ -209,11 +213,13 @@ export class DownloadsData {
         }
       }),
       this.connection.on("download.removed", (row) => {
+        this.detail.removed(row.id);
         this.selection.removed(row.id);
         this.list.removed();
         this.counts.stale();
       }),
       this.connection.on("download.progress", (data) => {
+        this.detail.progress(data);
         this.progress.message(data);
       }),
     ]);
@@ -243,6 +249,7 @@ export class DownloadsData {
     // Followed first and read then, so that no change falls between the two. What the list
     // was asked for before this is read with it, once.
     this.mayRead = true;
+    this.detail.refresh();
     this.list.readAgain();
     this.counts.readAgain();
   }
@@ -259,6 +266,7 @@ export class DownloadsData {
     }
     // The numbers of a moment ago are not the numbers of the moment the page is seen again.
     this.progress.clear();
+    this.detail.hidden();
     this.list.hidden();
     this.counts.hidden();
     // Nor is what waited to be said: the page says what is so when it is seen again.
@@ -267,6 +275,7 @@ export class DownloadsData {
 
   private lost(): void {
     this.progress.clear();
+    this.detail.refresh();
     this.list.everythingIsStale();
     this.counts.stale();
   }

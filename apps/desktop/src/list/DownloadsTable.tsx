@@ -66,6 +66,7 @@ export interface DownloadsTableProps {
   /** How high the table is, in pixels, where it is told and not measured: a test has no layout. */
   height?: number;
   /** The commands for what is selected are asked for, at a place of the window. */
+  onDetails?(id: number): void;
   onMenu?(at: Place): void;
   /** What is selected is to be removed: the Delete key. */
   onRemove?(): void;
@@ -106,6 +107,7 @@ export function DownloadsTable({
   columns,
   label,
   height,
+  onDetails,
   onMenu,
   onRemove,
   onSaid,
@@ -286,6 +288,12 @@ export function DownloadsTable({
     if (rows === 0) {
       return;
     }
+    if (event.key === "Enter") {
+      event.preventDefault();
+      const row = rowAt(active?.position ?? first);
+      if (row) onDetails?.(row.id);
+      return;
+    }
     if (event.key === " ") {
       event.preventDefault();
       const position = active?.position ?? first;
@@ -414,6 +422,11 @@ export function DownloadsTable({
       onScroll={scrolled}
       onKeyDown={onKeyDown}
       onClick={onClick}
+      onDoubleClick={(event) => {
+        const position = positionOf(event.target);
+        const row = position === null ? undefined : rowAt(position);
+        if (row) onDetails?.(row.id);
+      }}
       onContextMenu={onContextMenu}
       onFocus={onFocus}
     >

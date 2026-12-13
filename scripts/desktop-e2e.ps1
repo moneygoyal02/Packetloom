@@ -1703,6 +1703,56 @@ try {
         [bool]$threeLeft -and $stillNot -and [bool]$closed -and [bool]$saidMany -and [bool]$allThere -and
         $asServed.Count -eq 3 -and $notWanted.Count -eq 0 -and (Get-ListRowCount -Window $window) -eq 5) "files as the server serves them: $($asServed -join ', ')"
 
+
+    # Details, with three decisions made through the window. Use a distinct address for
+    # each and check each file, not just the status reported by the page.
+    $existingPath = Join-Path $chosenFolder 'exists.bin'
+    [IO.File]::WriteAllText($existingPath, 'keep this until overwrite is confirmed')
+    foreach ($caseName in @('exists.bin', 'signin.bin', 'expires.bin')) {
+        Invoke-PageButton -Window $window -Name 'Add'
+        $null = Wait-PageElement -Window $window -Name 'Address' -Kind 'Edit'
+        Set-PageFieldText -Window $window -Name 'Address' -Text "$from/$caseName"
+        Invoke-PageButton -Window $window -Name 'Add download'
+        $waitingPattern = '^' + [regex]::Escape($caseName) + ' .*Waits for you$'
+        $waitingRow = Wait-ListRow -Window $window -Position 0 -Pattern $waitingPattern -TimeoutMilliseconds 15000
+        if (-not $waitingRow) {
+            throw "No wait for $caseName."
+        }
+        Select-ListRow -Window $window -Position 0
+        Invoke-PageButton -Window $window -Name 'Details'
+        $detailsShown = Wait-PageText -Window $window -Pattern '^Saved parts$'
+        Add-Check $checks "Details shows what was saved for $caseName" ([bool]$detailsShown) "$waitingRow"
+        switch ($caseName) {
+            'exists.bin' {
+                Invoke-PageButton -Window $window -Name 'Overwrite'
+                $confirmButton = Wait-PageElement -Window $window -Name 'Confirm: Overwrite' -Kind 'Button'
+                Add-Check $checks 'a file is untouched until overwrite is confirmed' (
+                    $null -ne $confirmButton -and [IO.File]::ReadAllText($existingPath) -eq 'keep this until overwrite is confirmed')
+                Invoke-PageButton -Window $window -Name 'Confirm: Overwrite'
+            }
+            'signin.bin' {
+                Set-PageFieldText -Window $window -Name 'User' -Text $markUser
+                Set-PageFieldText -Window $window -Name 'Password' -Text $markPassword
+                Invoke-PageButton -Window $window -Name 'Sign in'
+            }
+            'expires.bin' {
+                Set-PageFieldText -Window $window -Name 'New address' -Text "$from/replacement/expires.bin"
+                Invoke-PageButton -Window $window -Name 'Replace address'
+            }
+        }
+        $canHash = Wait-PageElement -Window $window -Name 'Calculate SHA-256' -Kind 'Button' -TimeoutMilliseconds 15000
+        if ($null -eq $canHash) {
+            throw "The download of $caseName did not finish after the answer."
+        }
+        Invoke-PageButton -Window $window -Name 'Calculate SHA-256'
+        $hashSaid = Wait-PageText -Window $window -Pattern ('^Current file: sha-256:' + $addServer.Info.sha256 + '$')
+        $hashOnDisk = Get-Sha256 -Path (Join-Path $chosenFolder $caseName)
+        Add-Check $checks "the panel and the file agree with the server after the answer for $caseName" (
+            [bool]$hashSaid -and $hashOnDisk -eq $addServer.Info.sha256)
+        Invoke-PageButton -Window $window -Name 'Close'
+        $null = Wait-PageElement -Window $window -Name 'Add' -Kind 'Button'
+    }
+
     # What the page still shows of what was typed into its dialogs.
     $secrets = @($markUser, $markPassword, $markUserOfMany, $markPasswordOfMany)
     $texts = Get-PageTexts -Window $window
@@ -1762,11 +1812,22 @@ try {
         $keptDetail = Get-ServiceResult -Service $service -Method "downloads.get" -Params @{ id = [long]$keptOne.id }
         $keptStored = Get-JsonField $keptDetail "credentials_stored"
     }
+    $replaced = $listAdded.rows | Where-Object { $_.url -eq "$from/replacement/expires.bin" } | Select-Object -First 1
+    $reusedBytes = 0
+    if ($null -ne $replaced) {
+        $afterChange = Get-ServiceResult -Service $service -Method 'downloads.get' -Params @{ id = [long]$replaced.id; history = 50 }
+        foreach ($entry in $afterChange.history) {
+            if ($entry.kind -eq 'taken_up') {
+                $reusedBytes = [long]$entry.bytes
+            }
+        }
+    }
+    Add-Check $checks 'replacing an expired address kept saved bytes on the same record' ($reusedBytes -gt 0) "$reusedBytes bytes"
     $endedAdded = Stop-EngineService -Service $service
     $service = $null
     $folderOnRecord = Get-JsonField (Get-JsonField $settingsAdded "engine") "download_folder"
-    Add-Check $checks "the engine's own service counts five downloads on the record of the third run, four complete and one paused, and names the folder that was chosen as the folder for downloads" (
-        [long]$onRecordAdded.all -eq 5 -and [long]$onRecordAdded.completed -eq 4 -and [long]$onRecordAdded.paused -eq 1 -and
+    Add-Check $checks "the engine's own service counts eight downloads on the record of the third run, seven complete and one paused, and names the folder that was chosen as the folder for downloads" (
+        [long]$onRecordAdded.all -eq 8 -and [long]$onRecordAdded.completed -eq 7 -and [long]$onRecordAdded.paused -eq 1 -and
         $folderOnRecord -eq $chosenFolder -and $endedAdded.ExitCode -eq 0) "on record: $($onRecordAdded.all); completed: $($onRecordAdded.completed); paused: $($onRecordAdded.paused)"
     Add-Check $checks "the user and the password of the paused download are stored with it, sealed: the record says that they are there, and the data folder does not hold them as they were typed" (
         $keptStored -eq $true -and $inData.Found.Count -eq 0) "credentials_stored: $keptStored"

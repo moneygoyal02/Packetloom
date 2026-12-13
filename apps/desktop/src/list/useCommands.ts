@@ -157,6 +157,12 @@ export function useCommands(downloads: DownloadsData, clipboard: Clipboard): Com
     if (targets.kind === "none") {
       return;
     }
+    if (action === "details") {
+      if (targets.kind === "some" && targets.rows[0]) {
+        downloads.detail.open(targets.rows[0].id);
+      }
+      return;
+    }
     if (action === "copy") {
       if (targets.kind === "some") {
         const addresses = targets.rows.map((row) => row.url);

@@ -76,6 +76,7 @@ describe("what the list offers to do", () => {
 
   it("offers for one download what its state allows, and says why it does not offer the rest", () => {
     expect(offered(given(some(row(1, "downloading"))))).toEqual([
+      "details",
       "pause",
       "stop",
       "remove",
@@ -83,6 +84,7 @@ describe("what the list offers to do", () => {
       "clear_completed",
     ]);
     expect(offered(given(some(row(1, "paused"))))).toEqual([
+      "details",
       "start",
       "resume",
       "stop",
@@ -91,6 +93,7 @@ describe("what the list offers to do", () => {
       "clear_completed",
     ]);
     expect(offered(given(some(row(1, "completed"))))).toEqual([
+      "details",
       "remove",
       "copy",
       "clear_completed",

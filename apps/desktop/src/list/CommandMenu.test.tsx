@@ -11,6 +11,7 @@ function offersBut(notOffered: Partial<Record<Action, string>> = {}): { [A in Ac
     return why === undefined ? { offered: true, why: null } : { offered: false, why };
   };
   return {
+    details: offer("details"),
     start: offer("start"),
     pause: offer("pause"),
     resume: offer("resume"),
@@ -60,6 +61,7 @@ describe("a menu of commands", () => {
 
     const menu = screen.getByRole("menu", { name: "Commands for the selected downloads" });
     expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+      "Details",
       "Start",
       "Pause",
       "Resume",
@@ -68,7 +70,7 @@ describe("a menu of commands", () => {
       "Copy address",
     ]);
     expect(screen.getAllByRole("separator")).toHaveLength(2);
-    expect(screen.getByRole("menuitem", { name: "Start" })).toHaveFocus();
+    expect(screen.getByRole("menuitem", { name: "Details" })).toHaveFocus();
     // Where it was asked for; the style sheet keeps it inside the window.
     expect(menu.style.getPropertyValue("--menu-x")).toBe("300px");
     expect(menu.style.getPropertyValue("--menu-y")).toBe("200px");
@@ -78,22 +80,22 @@ describe("a menu of commands", () => {
     renderMenu();
     const item = (name: string) => screen.getByRole("menuitem", { name });
 
-    await userEvent.keyboard("{ArrowDown}{ArrowDown}");
+    await userEvent.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}");
     expect(item("Resume")).toHaveFocus();
     await userEvent.keyboard("{End}");
     expect(item("Copy address")).toHaveFocus();
     await userEvent.keyboard("{ArrowDown}");
-    expect(item("Start")).toHaveFocus();
+    expect(item("Details")).toHaveFocus();
     await userEvent.keyboard("{ArrowUp}");
     expect(item("Copy address")).toHaveFocus();
     await userEvent.keyboard("{Home}");
-    expect(item("Start")).toHaveFocus();
+    expect(item("Details")).toHaveFocus();
   });
 
   it("does what was chosen and goes", async () => {
     const { asked } = renderMenu();
 
-    await userEvent.keyboard("{ArrowDown}{Enter}");
+    await userEvent.keyboard("{ArrowDown}{ArrowDown}{Enter}");
 
     expect(asked.run).toHaveBeenCalledExactlyOnceWith("pause");
     expect(asked.close).toHaveBeenCalledTimes(1);

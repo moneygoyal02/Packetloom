@@ -56,6 +56,8 @@
 //! |---|---|
 //! | `/status/<code>` | An empty response with that status |
 //! | `/redirect/<n>` | A redirect to `/redirect/<n-1>`, and from `/redirect/0` to the file |
+//! | `/signin.bin` | The file after a test sign-in, otherwise 401 |
+//! | `/expires.bin` | At most 128 KiB, then 403 for later ranges |
 //! | `/reset` | The file, aborted before its first byte |
 //! | `/slow` | The file at one mebibyte per second |
 //! | anything else | The file, with the range support chosen on the command line |
@@ -148,6 +150,9 @@ fn answer(file: &FileResource, request: &Request) -> Reply {
         };
     }
     match path {
+        "/signin.bin" if request.header("authorization").is_none() => Reply::empty(401),
+        "/expires.bin" if request.range().is_some_and(|(start, _)| start > 0) => Reply::empty(403),
+        "/expires.bin" => file.respond(request).cut_after(128 * 1024, Then::Reset),
         "/reset" => file.respond(request).cut_after(0, Then::Reset),
         "/slow" => file.respond(request).throttled(1024 * 1024),
         _ => file.respond(request),
