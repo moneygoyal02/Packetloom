@@ -230,10 +230,15 @@ try {
     }
     Add-Check $checks "it keeps its database and the files of its WebView in the folder of this run" ([bool]$kept)
     if ($SpareFolder) {
+        # The browser makes its folder first and the file that says the folder is its own a
+        # moment later: on a runner, which starts the WebView slowly, that moment is longer.
+        $spareHeld = Wait-Until -TimeoutMilliseconds 10000 -IntervalMilliseconds 100 -Condition {
+            Test-WebViewFolderHeld -Folder $webViewFiles
+        }
         $outsideTheSpare = @(Get-ChildItem -LiteralPath (Get-WebViewFolder) -Recurse -File -Force |
             Where-Object { -not $_.FullName.StartsWith("$webViewFiles\", [StringComparison]::OrdinalIgnoreCase) })
         Add-Check $checks "the WebView that is tested is the one in the spare folder: the first holds the file that marks it as held, and nothing else" (
-            (Test-WebViewFolderHeld -Folder $webViewFiles) -and $outsideTheSpare.Count -eq 1 -and $outsideTheSpare[0].Name -eq "lockfile") "files of the WebView outside the spare folder: $($outsideTheSpare.Count)"
+            [bool]$spareHeld -and $outsideTheSpare.Count -eq 1 -and $outsideTheSpare[0].Name -eq "lockfile") "files of the WebView outside the spare folder: $($outsideTheSpare.Count)"
     }
 
     # While the page works through its attempts, keep taking whatever reaches the listeners.

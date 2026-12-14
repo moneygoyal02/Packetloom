@@ -8,7 +8,7 @@ import type { EventMap, MethodMap } from "./methods";
 import type { ErrorBody } from "./types";
 
 export type * from "./types";
-export { EVENT_TOPICS, LIMITS, PROTOCOL_VERSION } from "./methods";
+export { EVENT_TOPICS, LIMITS, MODE_CEILINGS, PROTOCOL_VERSION } from "./methods";
 export type { EventMap, MethodMap } from "./methods";
 
 export type MethodName = keyof MethodMap;

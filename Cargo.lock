@@ -5371,6 +5371,7 @@ version = "0.1.0"
 dependencies = [
  "ipc-protocol",
  "object",
+ "resource-manager",
  "serde",
  "serde_json",
 ]

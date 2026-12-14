@@ -5,7 +5,6 @@ export const strings = {
   views: {
     label: "Views",
     downloads: "Downloads",
-    diagnostics: "Diagnostics",
   },
   toolbar: {
     settings: "Settings",
@@ -512,6 +511,15 @@ export const strings = {
   },
   settings: {
     title: "Settings",
+    pages: "Pages of the settings",
+    pageNames: {
+      general: "General",
+      downloads: "Downloads",
+      connections: "Connections",
+      resources: "Resources",
+      storage: "Storage",
+      advanced: "Advanced",
+    },
     general: "General",
     theme: "Theme",
     themeOptions: {
@@ -525,8 +533,100 @@ export const strings = {
       quit: "Quit the application",
     },
     close: "Close",
+    save: "Save",
+    saving: "Saving…",
+    saved: "Saved.",
     loading: "Settings are not available until the engine has answered.",
+    noEngine:
+      "This program has no download engine, so it has nothing to set here. The engine is part of the built program.",
     saveFailed: (message: string) => `The change could not be saved. ${message}`,
+    refused: (message: string) => `Not saved. ${message}`,
+    folder: {
+      heading: "Folder for downloads",
+      field: "Folder",
+      choose: "Choose…",
+      chooseTitle: "Choose the folder for downloads",
+      clear: "Have no default folder",
+      current: (folder: string) =>
+        `A download that names no folder of its own goes into ${folder}.`,
+      none: "No folder is set: each download names its own, and the dialog that adds proposes one.",
+      empty: "Type or choose a folder first.",
+      save: "Save the folder",
+    },
+    changedSource: "When the source of a partly downloaded file has changed",
+    changedSourceOptions: {
+      start_over: "Start the download over",
+      ask: "Keep what was downloaded and ask me",
+    },
+    activeDownloads: "Downloads at work at once",
+    connectionsPerDownload: "Connections of one download",
+    asTheModeAllows: (count: number) => `As many as the mode allows (${String(count)})`,
+    ceiling: {
+      ofTheMode: (count: number) => `As many as the mode allows: ${String(count)}.`,
+      ofYourOwn: (count: number) => `No more than ${String(count)}, by your setting.`,
+      field: (what: string) => `${what}, at most`,
+      save: (what: string) => `Save: ${what.toLowerCase()}`,
+      empty: (most: number) => `Type a number from 1 to ${String(most)} first.`,
+    },
+    aboveTheMode: (count: number) =>
+      `The mode allows ${String(count)}. A higher number here has no effect until another mode is chosen.`,
+    proxy: {
+      heading: "Proxy",
+      options: {
+        system: "Use the system's proxy setting",
+        none: "No proxy",
+        named: "Use this proxy",
+      },
+      address: "Address of the proxy",
+      // The interface names no address as it is written (`cargo xtask check-architecture`).
+      addressHelp: `Its kind, host and port, as in ${["http", "//proxy.example:3128"].join(":")}. The kind is http, https or socks5.`,
+      exceptions: "Reached without the proxy",
+      exceptionsHelp:
+        "Host names, separated by commas. Leave empty to send everything through the proxy.",
+      user: "User for the proxy",
+      password: "Password for the proxy",
+      signInHelp:
+        "Leave both empty to keep what is stored. The password is sent to the engine when you save, and is not shown again.",
+      stored: "A sign-in is stored for this proxy. It is not shown.",
+      notStored: "No sign-in is stored for this proxy.",
+      removeSignIn: "Remove the stored sign-in",
+      save: "Save the proxy",
+      addressMissing: "Type the address of the proxy first.",
+      current: (address: string) => `Downloads go through ${address}.`,
+    },
+    mode: "Resource mode",
+    modeOptions: {
+      economy: "Economy",
+      balanced: "Balanced",
+      performance: "Performance",
+    },
+    modeNotes: {
+      economy: "As little of the computer as a download can do with.",
+      balanced: "More connections where they make a download faster.",
+      performance: "More connections for smaller gains, within the ceilings below.",
+    },
+    modeTable: "What each mode allows",
+    modeColumns: {
+      mode: "Mode",
+      activeDownloads: "Downloads at once",
+      connectionsPerDownload: "Connections of one",
+      connectionsInAll: "Connections in all",
+      buffer: "Memory for file data",
+      checkpoint: "Progress saved every",
+      processor: "Processor, at most",
+    },
+    seconds: (count: number) => `${String(count)} s`,
+    percentOfOne: (count: number) => `${String(count)} % of one`,
+    history: {
+      heading: "History of the downloads",
+      days: "Keep entries for this many days",
+      entries: "Keep at most this many entries",
+      note: "The history is cut to this when the engine starts. The downloads themselves stay on the list.",
+      save: "Save the history",
+    },
+    snapshots: "Make a copy of the database once a day, when the engine starts",
+    snapshotsNote:
+      "The three newest copies are kept beside the database. A change holds from the next start.",
   },
   diagnostics: {
     heading: "Diagnostics",

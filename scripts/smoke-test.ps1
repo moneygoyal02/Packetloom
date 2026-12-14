@@ -3,8 +3,9 @@
     Starts the built program and checks, from the outside, that it behaves as a desktop program should.
 
 .DESCRIPTION
-    Covers the life cycle (start, close to the tray, second launch, quit), the two settings and their
-    persistence, and what the diagnostics view reports: since step 11 of Phase 5A that the download
+    Covers the life cycle (start, close to the tray, second launch, quit), the two settings of the
+    window and their persistence, and what the diagnostics report, on the Advanced page of the
+    settings since step 9 of Phase 5B: since step 11 of Phase 5A that the download
     engine is part of the program, with the mode it is in. The window is read and operated through
     UI Automation, so the test sees and presses what a screen reader user would.
 
@@ -152,7 +153,9 @@ try {
         @($texts | Where-Object { $_ -like "*not part of this build*" }).Count -eq 0)
 
     # --- Diagnostics -------------------------------------------------------------------------
-    Invoke-PageButton -Window $window -Name "Diagnostics"
+    # Since step 9 of Phase 5B the diagnostics are the last page of the settings, Advanced.
+    Open-Settings -Window $window
+    Open-SettingsPage -Window $window -Name "Advanced"
     $reported = Wait-Until -TimeoutMilliseconds 5000 -IntervalMilliseconds 100 -Condition {
         Get-PageTexts -Window $window | Where-Object { $_ -like "*dlm.sqlite3" } | Select-Object -First 1
     }
@@ -178,8 +181,7 @@ try {
     Add-Check $checks "the engine found its database in order: it says nothing of one that was moved aside" (
         -not ($said -contains "Earlier database, moved aside"))
     Add-Check $checks "the engine holds the lock of its data folder while the program runs" (Test-DataFolderLocked)
-    # Back to the list: the first of the groups beside it, which carries its count in its name.
-    Invoke-PageButtonLike -Window $window -Pattern '^All( [\d,]+)?$'
+    Close-Settings -Window $window
 
     # --- A new data folder begins with the default settings ----------------------------------
     Open-Settings -Window $window

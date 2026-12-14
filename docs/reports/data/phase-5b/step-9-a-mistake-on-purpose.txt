@@ -1,0 +1,32 @@
+Phase 5B, step 9. A mistake made on purpose, and the test that finds it (docs/phase-5b-plan.md, section 8, checks 4 and 9).
+Windows, 2026-12-14. The mistake was in the working tree for 9 seconds and is in no commit.
+
+The mistake: the Connections page of the settings keeps the user and the password of the proxy in its fields after the
+engine has taken them, where it is to empty both.
+
+pnpm exec vitest run src/settings/SettingsDialog.test.tsx -t proxy.with.its.sign-in
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL   components  src/settings/SettingsDialog.test.tsx > the settings > save a proxy with its sign-in, which the page empties and never shows again
+Error: expect(element).toHaveValue()
+
+Expected the element to have value:
+
+Received:
+  proxy-user
+ ❯ src/settings/SettingsDialog.test.tsx:266:73
+    264|     });
+    265|     expect(page().getByRole("radio", { name: "Use this proxy" })).toBe…
+    266|     expect(page().getByRole("textbox", { name: "User for the proxy" })…
+       |                                                                         ^
+    267|     expect(page().getByLabelText("Password for the proxy")).toHaveValu…
+    268|     expect(
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 12 skipped (13)
+   Start at  01:56:09
+   Duration  4.57s (environment 54%, tests 26%, setup 12%, import 5%, transform 3%)

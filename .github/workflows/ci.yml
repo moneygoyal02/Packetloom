@@ -209,7 +209,9 @@ jobs:
       # quits with a download at work, the window that is closed to the tray while the download
       # goes on, and the program that is quit and started again on the same record: the file
       # is finished from what was saved and has the digest of the whole. No file and no folder
-      # is opened by the script: that would start a program of the runner's.
+      # is opened by the script: that would start a program of the runner's. Since step 9 a
+      # fourth run sets the settings through their six pages, the proxy of the tests with a
+      # sign-in among them, and holds that they take effect and are kept after a restart.
       - name: End to end, through the window
         if: ${{ !cancelled() }}
         shell: powershell

@@ -20,6 +20,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use ipc_protocol::{EVENTS, METHODS, PROTOCOL_VERSION, limits};
+use resource_manager::Mode;
 
 use crate::process;
 
@@ -315,6 +316,7 @@ fn render_methods() -> String {
         let _ = writeln!(text, "  /** {comment} */\n  {name}: {value},");
     }
     text.push_str("} as const;\n");
+    text.push_str(&render_mode_ceilings());
 
     text.push_str("\n/** Parameters and result of every method the engine understands. */\n");
     text.push_str("export interface MethodMap {\n");
@@ -346,6 +348,60 @@ fn render_methods() -> String {
         let _ = writeln!(text, "  \"{}\": {topic},", spec.name);
     }
     text.push_str("};\n");
+    text
+}
+
+/// What each resource mode allows, as `resource-manager` has it, for the page of the settings
+/// that offers the modes. It is no word of the protocol: the engine says which mode it is in,
+/// and this says what that means, from the same table the engine runs by. Phase 10 replaces the
+/// numbers with measured ones, and the page follows.
+fn render_mode_ceilings() -> String {
+    let mut text = String::from(
+        "\n/**\n * What each resource mode allows, from the table the engine runs by \
+         (crates/resource-manager,\n * `Mode::settings`).\n */\n",
+    );
+    text.push_str("export const MODE_CEILINGS = {\n");
+    for mode in Mode::ALL {
+        let settings = mode.settings();
+        let _ = writeln!(text, "  {}: {{", mode.name());
+        for (comment, name, value) in [
+            (
+                "How many downloads are at work at once.",
+                "activeDownloads",
+                u64::from(settings.active_downloads),
+            ),
+            (
+                "The most connections one download has.",
+                "connectionsPerDownload",
+                u64::from(settings.connections_per_download),
+            ),
+            (
+                "The most connections of the engine, over all downloads.",
+                "connectionsInAll",
+                u64::from(settings.connections_in_all),
+            ),
+            (
+                "The memory for the content of files, in bytes.",
+                "bufferBytes",
+                settings.pool_bytes as u64,
+            ),
+            (
+                "How often what has arrived is put on the disk and recorded, in seconds.",
+                "checkpointSeconds",
+                settings.checkpoint_interval.as_secs(),
+            ),
+            (
+                "The share of one processor before no more connections are added, in percent.",
+                "processorPercent",
+                // A share between 0 and 1, written as whole percent.
+                (settings.processor_ceiling * 100.0).round() as u64,
+            ),
+        ] {
+            let _ = writeln!(text, "    /** {comment} */\n    {name}: {value},");
+        }
+        text.push_str("  },\n");
+    }
+    text.push_str("} as const;\n");
     text
 }
 
@@ -400,6 +456,24 @@ mod tests {
         assert_eq!(problems.len(), 2, "{problems:?}");
         assert!(problems[0].contains("`b: number | null`"), "{problems:?}");
         assert!(problems[1].contains("`c?: string | null`"), "{problems:?}");
+    }
+
+    #[test]
+    fn the_table_of_the_modes_says_what_the_engine_runs_by() {
+        let table = render_mode_ceilings();
+        for mode in Mode::ALL {
+            let settings = mode.settings();
+            let block = table.split(&format!("  {}: {{", mode.name())).nth(1).unwrap();
+            let block = block.split("  },").next().unwrap();
+            assert!(block.contains(&format!("activeDownloads: {},", settings.active_downloads)));
+            assert!(block.contains(&format!(
+                "connectionsPerDownload: {},",
+                settings.connections_per_download
+            )));
+            assert!(block.contains(&format!("bufferBytes: {},", settings.pool_bytes)));
+        }
+        assert!(table.contains("balanced: {\n"));
+        assert!(table.contains("processorPercent: 25,"));
     }
 
     #[test]

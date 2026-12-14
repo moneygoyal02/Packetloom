@@ -99,20 +99,25 @@ describe("App", () => {
     });
   });
 
-  it("shows what the engine reported in the diagnostics view", async () => {
+  /** Opens the settings on their last page, which holds the diagnostics. */
+  async function openTheAdvancedPage(): Promise<HTMLElement> {
+    await userEvent.click(screen.getByRole("button", { name: "Settings" }));
+    await userEvent.click(screen.getByRole("tab", { name: "Advanced" }));
+    return screen.getByRole("region", { name: "Diagnostics" });
+  }
+
+  it("shows what the engine reported on the Advanced page of the settings", async () => {
     renderApp();
     await screen.findByText(/Engine: connected/);
 
-    await userEvent.click(screen.getByRole("button", { name: "Diagnostics" }));
+    const panel = await openTheAdvancedPage();
 
-    const panel = screen.getByRole("region", { name: "Diagnostics" });
     expect(within(panel).getByText("/data/dlm.sqlite3")).toBeInTheDocument();
     expect(within(panel).getByText("settings, downloads")).toBeInTheDocument();
     expect(within(panel).getByText("9.9.9")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Diagnostics" })).toHaveAttribute(
-      "aria-current",
-      "page",
-    );
+    expect(screen.getByRole("tab", { name: "Advanced" })).toHaveAttribute("aria-selected", "true");
+    // The list stays where it was, behind the dialog.
+    expect(screen.getByRole("grid")).toBeInTheDocument();
   });
 
   /** The value the diagnostics panel shows beside a label. */
@@ -123,9 +128,8 @@ describe("App", () => {
 
   async function openDiagnostics(engine: FakeEngine): Promise<HTMLElement> {
     renderApp(engine);
-    await screen.findByText(/Engine: connected/);
-    await userEvent.click(screen.getByRole("button", { name: "Diagnostics" }));
-    return screen.getByRole("region", { name: "Diagnostics" });
+    await screen.findByText(/Engine: (connected|unavailable)/);
+    return openTheAdvancedPage();
   }
 
   it("reports the download engine: that it is there, its mode, and whether sign-ins are kept", async () => {
@@ -186,7 +190,7 @@ describe("App", () => {
     const { engine, downloads, shell } = renderApp();
     await screen.findByText(/Engine: connected/);
     await untilTheDownloadsAreRead(downloads);
-    await userEvent.click(screen.getByRole("button", { name: "Diagnostics" }));
+    await openTheAdvancedPage();
     const asked = engine.requests.length;
 
     await userEvent.click(screen.getByRole("button", { name: "Load the interface again" }));
@@ -203,17 +207,19 @@ describe("App", () => {
     const { shell } = renderApp(engine);
     shell.reload.mockRejectedValueOnce(new Error("the window is gone"));
     await screen.findByText(/Engine: unavailable/);
-    await userEvent.click(screen.getByRole("button", { name: "Diagnostics" }));
+    await openTheAdvancedPage();
 
     await userEvent.click(screen.getByRole("button", { name: "Load the interface again" }));
 
-    expect(await screen.findByRole("alert")).toHaveTextContent(
+    // The list behind the dialog says for itself that the engine is not there.
+    const dialog = within(screen.getByRole("dialog", { name: "Settings" }));
+    expect(await dialog.findByRole("alert")).toHaveTextContent(
       "The interface could not be loaded again. the window is gone",
     );
     // A second try that works takes the complaint away.
     await userEvent.click(screen.getByRole("button", { name: "Load the interface again" }));
     await waitFor(() => {
-      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(dialog.queryByRole("alert")).not.toBeInTheDocument();
     });
     expect(shell.reload).toHaveBeenCalledTimes(2);
   });
@@ -287,7 +293,6 @@ describe("the list in the window", () => {
       "Waits for you 0",
       "Failed 1",
       "Completed 2",
-      "Diagnostics",
     ]);
     expect(views.getByRole("button", { name: "All 6" })).toHaveAttribute("aria-current", "page");
   });
@@ -315,25 +320,7 @@ describe("the list in the window", () => {
     expect(screen.getByRole("button", { name: "All 6" })).not.toHaveAttribute("aria-current");
   });
 
-  it("shows the diagnostics in place of the list, and the list again when a group is chosen", async () => {
-    const { engine, downloads } = renderApp(engineWithSix());
-    await untilTheDownloadsAreRead(downloads);
-    const asked = engine.requests.length;
-
-    await userEvent.click(screen.getByRole("button", { name: "Diagnostics" }));
-    expect(screen.queryByRole("grid")).not.toBeInTheDocument();
-    expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
-    expect(screen.getByRole("heading", { level: 1, name: "Diagnostics" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "All 6" })).not.toHaveAttribute("aria-current");
-
-    await userEvent.click(screen.getByRole("button", { name: "All 6" }));
-    expect(screen.getByRole("heading", { level: 1, name: "Downloads" })).toBeInTheDocument();
-    expect(namesInTheList()).toHaveLength(6);
-    // The list was held all the while: the engine is asked for nothing to show it again.
-    expect(engine.requests.length).toBe(asked);
-  });
-
-  it("has the commands for what is selected above the list, and none of them in the diagnostics view", async () => {
+  it("has the commands for what is selected above the list, and keeps the selection while the settings are open", async () => {
     const { engine, downloads, clipboard } = renderApp(engineWithSix());
     await untilTheDownloadsAreRead(downloads);
     const toolbar = screen.getByRole("toolbar", { name: "Commands for downloads" });
@@ -352,11 +339,10 @@ describe("the list in the window", () => {
       expect(clipboard.written).toEqual([engine.row(6)?.url]);
     });
 
-    await userEvent.click(screen.getByRole("button", { name: "Diagnostics" }));
-    expect(screen.queryByRole("toolbar")).not.toBeInTheDocument();
-    expect(screen.queryByRole("log")).not.toBeInTheDocument();
-    // What was selected is still selected when the list is shown again.
-    await userEvent.click(screen.getByRole("button", { name: "All 6" }));
+    await userEvent.click(screen.getByRole("button", { name: "Settings" }));
+    await userEvent.click(screen.getByRole("tab", { name: "Advanced" }));
+    await userEvent.click(screen.getByRole("button", { name: "Close" }));
+    // What was selected is still selected when the settings are closed.
     expect(screen.getByText("1 selected")).toBeInTheDocument();
   });
 

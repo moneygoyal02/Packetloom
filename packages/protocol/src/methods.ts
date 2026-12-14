@@ -79,6 +79,55 @@ export const LIMITS = {
   columnWidthMost: 2000,
 } as const;
 
+/**
+ * What each resource mode allows, from the table the engine runs by (crates/resource-manager,
+ * `Mode::settings`).
+ */
+export const MODE_CEILINGS = {
+  economy: {
+    /** How many downloads are at work at once. */
+    activeDownloads: 1,
+    /** The most connections one download has. */
+    connectionsPerDownload: 2,
+    /** The most connections of the engine, over all downloads. */
+    connectionsInAll: 4,
+    /** The memory for the content of files, in bytes. */
+    bufferBytes: 4194304,
+    /** How often what has arrived is put on the disk and recorded, in seconds. */
+    checkpointSeconds: 30,
+    /** The share of one processor before no more connections are added, in percent. */
+    processorPercent: 25,
+  },
+  balanced: {
+    /** How many downloads are at work at once. */
+    activeDownloads: 3,
+    /** The most connections one download has. */
+    connectionsPerDownload: 8,
+    /** The most connections of the engine, over all downloads. */
+    connectionsInAll: 16,
+    /** The memory for the content of files, in bytes. */
+    bufferBytes: 16777216,
+    /** How often what has arrived is put on the disk and recorded, in seconds. */
+    checkpointSeconds: 10,
+    /** The share of one processor before no more connections are added, in percent. */
+    processorPercent: 50,
+  },
+  performance: {
+    /** How many downloads are at work at once. */
+    activeDownloads: 5,
+    /** The most connections one download has. */
+    connectionsPerDownload: 16,
+    /** The most connections of the engine, over all downloads. */
+    connectionsInAll: 32,
+    /** The memory for the content of files, in bytes. */
+    bufferBytes: 50331648,
+    /** How often what has arrived is put on the disk and recorded, in seconds. */
+    checkpointSeconds: 10,
+    /** The share of one processor before no more connections are added, in percent. */
+    processorPercent: 100,
+  },
+} as const;
+
 /** Parameters and result of every method the engine understands. */
 export interface MethodMap {
   "engine.hello": { params: HelloParams; result: HelloResult };

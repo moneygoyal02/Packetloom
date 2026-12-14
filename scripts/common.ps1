@@ -570,6 +570,41 @@ function Set-PageFieldText {
     }
 }
 
+# Puts a number into a field for numbers of the page (`<input type="number">`, a spinner to UI
+# Automation), as a screen reader sets it. The page hears of it as it hears of typing.
+function Set-PageNumber {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][double]$Number
+    )
+    $field = Wait-PageElement -Window $Window -Name $Name -Kind "Spinner"
+    if ($null -eq $field) {
+        throw "The window has no field for a number named '$Name'."
+    }
+    Invoke-AndReturnTheKeys {
+        $value = $null
+        if ($field.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$value)) {
+            $value.SetValue([string]$Number)
+        } else {
+            $field.GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern).SetValue($Number)
+        }
+    }
+}
+
+# What a field for numbers of the page holds, or $null where the page shows no such field.
+function Get-PageNumber {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][string]$Name
+    )
+    $field = Find-PageElement -Window $Window -Name $Name -Kind "Spinner"
+    if ($null -eq $field) {
+        return $null
+    }
+    return [double]$field.GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern).Current.Value
+}
+
 # What a field of the page holds, as a screen reader is told. $null where the page shows no
 # field of that name, and where the field does not say what it holds.
 function Get-PageFieldText {
@@ -1408,7 +1443,11 @@ function Wait-EngineStatus {
     }
 }
 
-# Opens the dialog of the settings, and waits until its options are there.
+# The name of the list of the pages of the settings, which is there while the dialog is open.
+$script:SettingsPages = "Pages of the settings"
+
+# Opens the dialog of the settings, and waits until its options are there. Since step 9 of
+# Phase 5B the settings have six pages, and the dialog opens on the first, General.
 function Open-Settings {
     param([Parameter(Mandatory)]$Window)
     Invoke-PageButton -Window $Window -Name "Settings"
@@ -1418,11 +1457,33 @@ function Open-Settings {
     }
 }
 
+# Shows a page of the open settings dialog, as a screen reader's "select" does on its tab, and
+# waits until the tab says that it is the chosen one.
+function Open-SettingsPage {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][ValidateSet("General", "Downloads", "Connections", "Resources", "Storage", "Advanced")][string]$Name
+    )
+    $tab = Wait-PageElement -Window $Window -Name $Name -Kind "TabItem"
+    if ($null -eq $tab) {
+        throw "The settings have no page named '$Name'."
+    }
+    $tab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $shown = Wait-Until -TimeoutMilliseconds 5000 -IntervalMilliseconds 100 -Condition {
+        $now = Find-PageElement -Window $Window -Name $Name -Kind "TabItem"
+        $null -ne $now -and $now.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected
+    }
+    if (-not $shown) {
+        throw "The page '$Name' of the settings was chosen but never shown."
+    }
+}
+
+# Closes the settings dialog from its button, on whichever page it is.
 function Close-Settings {
     param([Parameter(Mandatory)]$Window)
     Invoke-PageButton -Window $Window -Name "Close"
     $closed = Wait-Until -TimeoutMilliseconds 5000 -IntervalMilliseconds 100 -Condition {
-        -not (Find-PageElement -Window $Window -Name "Follow the system" -Kind "RadioButton")
+        -not (Find-PageElement -Window $Window -Name $script:SettingsPages -Kind "Tab")
     }
     if (-not $closed) {
         throw "The settings dialog did not close."

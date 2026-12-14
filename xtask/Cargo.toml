@@ -8,6 +8,9 @@ publish.workspace = true
 
 [dependencies]
 ipc-protocol = { workspace = true }
+# For the table of what each resource mode allows, which the settings page of the interface
+# shows and `gen-types` writes for it (packages/protocol/src/methods.ts).
+resource-manager = { workspace = true }
 object = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

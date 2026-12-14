@@ -168,22 +168,6 @@ describe("adding downloads through the window", () => {
     expect(within(rows()[0] as HTMLElement).getByText("new.zip")).toBeInTheDocument();
   });
 
-  it("goes to the list of the downloads when one is added from another view", async () => {
-    const user = userEvent.setup();
-    await renderApp();
-
-    await user.click(screen.getByRole("button", { name: "Diagnostics" }));
-    expect(screen.queryByRole("grid")).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Add" }));
-    fill(oneDialog().getByRole("textbox", { name: "Address" }), addressOf("a.zip"));
-    await user.click(oneDialog().getByRole("button", { name: "Add download" }));
-
-    await waitFor(() => {
-      expect(rows()).toHaveLength(1);
-    });
-    expect(saidLast()).toBe("Added a.zip.");
-  });
-
   it("shows the download that already has an address when the user asks for it: found by its address, and selected", async () => {
     const user = userEvent.setup();
     const engine = engineWithAFolder();

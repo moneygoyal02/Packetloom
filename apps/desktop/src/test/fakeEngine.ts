@@ -22,6 +22,8 @@ import {
   type MethodName,
   type ProbeResult,
   type ProgressRow,
+  type ProxyChange,
+  type ProxyChoice,
   type Settings,
   type SettingsPatch,
   type Topic,
@@ -201,6 +203,8 @@ export class FakeEngine implements Transport {
     mode: "balanced",
     credentials_kept: true,
   };
+  /** The user and the password of the proxy, as the engine holds them: never in an answer. */
+  proxyCredentials: Credentials | null = null;
   /** Every request received, in order. */
   readonly requests: { method: string; params: unknown }[] = [];
   /** The name of every event that was sent to the client, in order. */
@@ -517,16 +521,18 @@ export class FakeEngine implements Transport {
 
   /**
    * `settings.set`: what is to change of the settings of the window, and of those of the
-   * engine the folder for downloads. What the engine holds beside them stays as it is.
+   * engine, as the engine takes them: each value within its limits, a folder that is there, a
+   * proxy at an address it can read, and a sign-in that is stored and never said back.
    */
   private changeSettings(patch: SettingsPatch): Settings {
     const next: Settings = {
       ...this.settings,
       general: { ...this.settings.general, ...patch.general },
     };
-    if (patch.engine !== undefined && this.settings.engine !== undefined) {
+    const asked = patch.engine;
+    if (asked !== undefined && this.settings.engine !== undefined) {
       const engine = { ...this.settings.engine };
-      const folder = patch.engine.download_folder;
+      const folder = asked.download_folder;
       if (folder !== undefined) {
         if (!isAbsolute(folder)) {
           throw new Refusal("path_invalid", "engine.download_folder must be an absolute path");
@@ -539,13 +545,108 @@ export class FakeEngine implements Transport {
         }
         engine.download_folder = folder;
       }
-      if (patch.engine.clear?.includes("download_folder") === true) {
-        delete engine.download_folder;
+      const within = (name: string, value: number | undefined, most: number) => {
+        if (value !== undefined && (!Number.isInteger(value) || value < 1 || value > most)) {
+          throw new Refusal("bad_request", `engine.${name} must be between 1 and ${String(most)}`);
+        }
+      };
+      within("max_active_downloads", asked.max_active_downloads, LIMITS.activeDownloads);
+      within(
+        "max_connections_per_download",
+        asked.max_connections_per_download,
+        LIMITS.connectionsPerDownload,
+      );
+      if (asked.history !== undefined) {
+        const { days, entries } = asked.history;
+        if (!Number.isInteger(days) || days < 1 || days > LIMITS.historyDays) {
+          throw new Refusal(
+            "bad_request",
+            `engine.history.days must be between 1 and ${String(LIMITS.historyDays)}`,
+          );
+        }
+        if (!Number.isInteger(entries) || entries < 0 || entries > LIMITS.historyKept) {
+          throw new Refusal(
+            "bad_request",
+            `engine.history.entries must not exceed ${String(LIMITS.historyKept)}`,
+          );
+        }
+        engine.history = asked.history;
+      }
+      if (asked.mode !== undefined) {
+        engine.mode = asked.mode;
+      }
+      if (asked.changed_source !== undefined) {
+        engine.changed_source = asked.changed_source;
+      }
+      if (asked.max_active_downloads !== undefined) {
+        engine.max_active_downloads = asked.max_active_downloads;
+      }
+      if (asked.max_connections_per_download !== undefined) {
+        engine.max_connections_per_download = asked.max_connections_per_download;
+      }
+      if (asked.snapshots !== undefined) {
+        engine.snapshots = asked.snapshots;
+      }
+      if (asked.proxy !== undefined) {
+        engine.proxy = this.proxyOf(asked.proxy, engine.proxy);
+      }
+      for (const what of asked.clear ?? []) {
+        if (what === "proxy_credentials") {
+          this.proxyCredentials = null;
+          if (engine.proxy.kind === "named") {
+            engine.proxy = { ...engine.proxy, credentials_stored: false };
+          }
+        } else if (what === "download_folder") {
+          delete engine.download_folder;
+        } else if (what === "max_active_downloads") {
+          delete engine.max_active_downloads;
+        } else {
+          delete engine.max_connections_per_download;
+        }
       }
       next.engine = engine;
     }
     this.settings = next;
     return this.settings;
+  }
+
+  /**
+   * The way of the connections a `settings.set` asks for, as the engine keeps it. A sign-in
+   * that comes with a proxy is kept here, as the engine stores it, and only that it is stored
+   * is said.
+   */
+  private proxyOf(asked: ProxyChange, before: ProxyChoice): ProxyChoice {
+    if (asked.kind !== "named") {
+      return { kind: asked.kind };
+    }
+    let read: URL;
+    try {
+      read = new URL(asked.address);
+    } catch {
+      throw new Refusal(
+        "bad_request",
+        "engine.proxy.address: the address of the proxy cannot be read",
+      );
+    }
+    if (!["http:", "https:", "socks5:"].includes(read.protocol) || read.port === "") {
+      throw new Refusal(
+        "bad_request",
+        "engine.proxy.address: a proxy is named by its kind, its host and its port",
+      );
+    }
+    const address = `${read.protocol}//${read.host}`;
+    const sameProxy = before.kind === "named" && before.address === address;
+    if (asked.credentials !== undefined) {
+      this.proxyCredentials = asked.credentials;
+    } else if (!sameProxy) {
+      this.proxyCredentials = null;
+    }
+    return {
+      kind: "named",
+      address,
+      exceptions: asked.exceptions ?? "",
+      credentials_stored: this.proxyCredentials !== null,
+    };
   }
 
   /** An address as a record holds it: read, and without a user and a password. Or a refusal. */

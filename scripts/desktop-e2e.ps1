@@ -200,6 +200,8 @@ $deliveryReport = Join-Path $folders "delivery-report.json"
 $longBelow = "long-list"
 # And the third, in which downloads are added through the window, to this one.
 $addBelow = "adding"
+# And the fourth, in which the settings are changed through their pages, to this one.
+$setBelow = "settings"
 
 # How often an event of one name was handed to a window, and how often it could not be, as a
 # delivery report has it. A name that is not in the report was never sent.
@@ -458,11 +460,14 @@ $rememberBox = "Use this folder for the downloads that follow"
 $server = $null
 $small = $null
 $addServer = $null
+$setServer = $null
+$setProxy = $null
 $service = $null
 $program = $null
 $window = $null
 $longStarted = $false
 $addStarted = $false
+$setStarted = $false
 try {
     # --- The test servers ----------------------------------------------------------------------
     $server = Start-FaultServer -Path $programs.Server -Arguments @("--size", "$fileSize", "--rate-total", "$fileRate")
@@ -1012,7 +1017,9 @@ try {
     }
 
     # --- Where the run keeps its files ---------------------------------------------------------
-    Invoke-PageButton -Window $window -Name "Diagnostics"
+    # Since step 9 of Phase 5B the diagnostics are the Advanced page of the settings.
+    Open-Settings -Window $window
+    Open-SettingsPage -Window $window -Name "Advanced"
     $reported = Wait-Until -TimeoutMilliseconds 5000 -IntervalMilliseconds 100 -Condition {
         Get-PageTexts -Window $window | Where-Object { $_ -like "*dlm.sqlite3" } | Select-Object -First 1
     }
@@ -1031,21 +1038,21 @@ try {
     Add-Check $checks "it names nothing in the application's folder of the user" ($ofTheUser.Count -eq 0)
 
     # --- A setting is changed, and the page is loaded again ------------------------------------
-    Open-Settings -Window $window
+    Open-SettingsPage -Window $window -Name "General"
     $atDefaults = (Test-PageOptionSelected -Window $window -Name "Follow the system") -and
         (Test-PageOptionSelected -Window $window -Name "Keep running in the tray")
     Add-Check $checks "the settings of the window are at their defaults: nobody has changed one in this data folder" $atDefaults
     Select-PageOption -Window $window -Name "Dark"
     Add-Check $checks "a setting is changed through the window, and shown once the engine has confirmed it" (
         Test-PageOptionSelected -Window $window -Name "Dark")
-    Close-Settings -Window $window
 
-    # The page is on its second view, the diagnostics, and shows no list. A page that is loaded
-    # again begins in its first, the list, so the view tells the page that was there from the
-    # one that follows it.
-    $onDiagnostics = @(Get-PageTexts -Window $window | Where-Object { $_ -like "*dlm.sqlite3" }).Count -gt 0 -and
-        $null -eq (Get-ListGrid -Window $window)
-    Add-Check $checks "before it is loaded again, the page shows its second view, and no list" $onDiagnostics
+    # The page shows the settings, open on their last page, with the button that loads the
+    # page again. A page that is loaded again begins with the list and no dialog, so what is
+    # shown tells the page that was there from the one that follows it.
+    Open-SettingsPage -Window $window -Name "Advanced"
+    $onAdvanced = @(Get-PageTexts -Window $window | Where-Object { $_ -like "*dlm.sqlite3" }).Count -gt 0 -and
+        $null -ne (Find-PageElement -Window $window -Name "Pages of the settings" -Kind "Tab")
+    Add-Check $checks "before it is loaded again, the page shows the settings open on their Advanced page" $onAdvanced
     $watch.Restart()
     $servedBeforeReload = Get-ServedBytes -Server $server
     Invoke-PageButton -Window $window -Name "Load the interface again"
@@ -1054,13 +1061,14 @@ try {
             $now = Get-PageTexts -Window $window
             ($null -ne (Get-ListGrid -Window $window)) -and
             (@($now | Where-Object { $_ -like "Engine: connected*" }).Count -gt 0) -and
-            (@($now | Where-Object { $_ -like "*dlm.sqlite3" }).Count -eq 0)
+            (@($now | Where-Object { $_ -like "*dlm.sqlite3" }).Count -eq 0) -and
+            ($now -notcontains "Pages of the settings")
         } catch {
             # The page that is going away was being read. It is read again in a moment.
             $false
         }
     }
-    Add-Check $checks "loaded again, the page begins in its first view, the list, and connects to the engine again" (
+    Add-Check $checks "loaded again, the page begins with the list and no dialog, and connects to the engine again" (
         [bool]$again) "$($watch.ElapsedMilliseconds) ms"
     if (-not $again) {
         throw "The page did not come back after it was loaded again."
@@ -1921,6 +1929,176 @@ try {
     }
     Add-Check $checks "the server of the downloads that were added was asked for their files, and for nothing an engine must not ask" (
         $null -ne $accountAdded -and [long]$accountAdded.requests -ge 4 -and [long]$accountAdded.violations -eq 0) $askedAdded
+
+    # --- A fourth run of the program: the settings, through their pages ------------------------
+    # Since step 9 of Phase 5B the settings have six pages (docs/phase-5b-plan.md, section 4.8).
+    # On a record of its own, the folder for downloads, a ceiling of one download at work, a
+    # proxy with a sign-in, the Performance mode and the history are set through the window,
+    # and two downloads are added: they go into that folder, one after the other, through that
+    # proxy and signed in to it. The program is quit and started again, and the pages show
+    # every setting as it was set. The password of the proxy is in none of the pages, none of
+    # the WebView's files and none of the program's log, and the data folder holds it sealed
+    # only. What holds from the next start alone, the history that is kept and the snapshots,
+    # is held to being kept: their effect is the engine's tests'.
+    $setFolders = Join-Path $folders $setBelow
+    $setData = Join-Path $setFolders "data"
+    $setDownloads = Join-Path $setFolders "into-this-folder"
+    $null = New-Item -ItemType Directory -Force -Path $setDownloads
+    $proxyUser = "proxy-user-7q4z"
+    $proxyPassword = "proxy-password-7q4z"
+    # Two files of a mebibyte, at a quarter of a mebibyte a second in all: one of them is at work
+    # for a few seconds while the other waits.
+    $setServer = Start-FaultServer -Path $programs.Server -Arguments @("--size", "1048576", "--rate-total", "262144")
+    $setFrom = "http://$($setServer.Info.address)"
+    $setProxy = Start-FaultProxy -Path $programs.Server -Arguments @("--kind", "http", "--user", $proxyUser, "--password", $proxyPassword)
+    $proxyAddress = "http://$($setProxy.Info.address)"
+
+    Assert-ProgramNotRunning
+    $setStarted = $true
+    $program = Start-Program -Below $setBelow
+    $window = Wait-MainWindow -ProcessId $program.Id
+    if ($null -eq $window -or -not (Wait-EngineStatus -Window $window)) {
+        throw "The program did not start, or did not connect to its engine, on its fourth run."
+    }
+    Open-Settings -Window $window
+    $pages = @("General", "Downloads", "Connections", "Resources", "Storage", "Advanced" |
+        Where-Object { $null -ne (Find-PageElement -Window $window -Name $_ -Kind "TabItem") })
+    Add-Check $checks "the settings have six pages: General, Downloads, Connections, Resources, Storage and Advanced" (
+        $pages.Count -eq 6) "pages: $($pages -join ', ')"
+
+    # Downloads: the folder, typed and saved.
+    Open-SettingsPage -Window $window -Name "Downloads"
+    Set-PageFieldText -Window $window -Name "Folder" -Text $setDownloads
+    Invoke-PageButton -Window $window -Name "Save the folder"
+    $folderTaken = Wait-PageText -Window $window -Pattern ('goes into ' + [regex]::Escape($setDownloads) + '\.$')
+    Add-Check $checks "a folder that is typed on the Downloads page is saved, and the page says that downloads go into it" ([bool]$folderTaken)
+
+    # Connections: one download at work at once, and the proxy with its sign-in.
+    Open-SettingsPage -Window $window -Name "Connections"
+    Set-PageNumber -Window $window -Name "Downloads at work at once, at most" -Number 1
+    Invoke-PageButton -Window $window -Name "Save: downloads at work at once"
+    $ceilingTaken = Wait-PageText -Window $window -Pattern '^No more than 1, by your setting\.'
+    Select-PageOption -Window $window -Name "Use this proxy"
+    Set-PageFieldText -Window $window -Name "Address of the proxy" -Text $proxyAddress
+    Set-PageFieldText -Window $window -Name "User for the proxy" -Text $proxyUser
+    Set-PageFieldText -Window $window -Name "Password for the proxy" -Text $proxyPassword
+    $passwordField = Find-PageElement -Window $window -Name "Password for the proxy" -Kind "Edit"
+    $isPassword = $null -ne $passwordField -and [bool]$passwordField.Current.IsPassword
+    Invoke-PageButton -Window $window -Name "Save the proxy"
+    $signInStored = Wait-PageText -Window $window -Pattern 'A sign-in is stored for this proxy\. It is not shown\.'
+    $userAfter = Get-PageFieldText -Window $window -Name "User for the proxy"
+    $textsAfter = Get-PageTexts -Window $window
+    $passwordShown = @($textsAfter | Where-Object { $_ -like "*$proxyPassword*" }).Count
+    Add-Check $checks "a ceiling of one download at work, and a proxy with a sign-in, are saved on the Connections page: the page says that a sign-in is stored, empties the fields it was typed into, and shows the password nowhere" (
+        [bool]$ceilingTaken -and [bool]$signInStored -and $isPassword -and $userAfter -eq "" -and $passwordShown -eq 0) "the ceiling of one was taken: $([bool]$ceilingTaken); the field of the password said of itself that it shows nothing: $isPassword"
+
+    # Resources and Storage.
+    Open-SettingsPage -Window $window -Name "Resources"
+    Select-PageOption -Window $window -Name "Performance"
+    $ceilingsShown = @("1", "3", "5" | Where-Object { $null -ne (Find-PageElement -Window $window -Name $_) }).Count -eq 3
+    Open-SettingsPage -Window $window -Name "Storage"
+    Set-PageNumber -Window $window -Name "Keep entries for this many days" -Number 7
+    Set-PageNumber -Window $window -Name "Keep at most this many entries" -Number 500
+    Invoke-PageButton -Window $window -Name "Save the history"
+    $historySaved = Wait-PageText -Window $window -Pattern '^Saved\.$'
+    Clear-PageBox -Window $window -Name "Make a copy of the database once a day, when the engine starts"
+    Add-Check $checks "the mode is chosen on the Resources page, which shows what each mode allows, and the history and the snapshots are set on the Storage page" (
+        $ceilingsShown -and [bool]$historySaved) ""
+    Close-Settings -Window $window
+    $modeShown = Wait-StatusBarText -Window $window -Pattern '^Performance mode$'
+    Add-Check $checks "the status bar shows the mode that was chosen" ([bool]$modeShown)
+
+    # Two downloads, added in the dialog: the folder it offers is the one of the settings.
+    $setAdded = @()
+    foreach ($name in @("first-of-two.bin", "second-of-two.bin")) {
+        Invoke-PageButton -Window $window -Name "Add"
+        $null = Wait-PageElement -Window $window -Name "Address" -Kind "Edit"
+        $offered = Get-PageFieldText -Window $window -Name "Folder"
+        Set-PageFieldText -Window $window -Name "Address" -Text "$setFrom/files/$name"
+        Invoke-PageButton -Window $window -Name "Add download"
+        $null = Wait-Until -TimeoutMilliseconds 10000 -IntervalMilliseconds 100 -Condition {
+            $null -eq (Find-PageElement -Window $window -Name "Address" -Kind "Edit")
+        }
+        $setAdded += $offered
+    }
+    $oneAtATime = Wait-StatusBarText -Window $window -Pattern '^1 at work, 1 waiting$' -TimeoutMilliseconds 10000
+    Add-Check $checks "with a ceiling of one, two downloads that are added are one at work and one waiting, in the folder the settings name" (
+        [bool]$oneAtATime -and @($setAdded | Where-Object { $_ -ne $setDownloads }).Count -eq 0) "$oneAtATime; the folder the dialog offered: $($setAdded -join ', ')"
+    $bothDone = Wait-StatusBarText -Window $window -Pattern '^0 at work, 0 waiting$' -TimeoutMilliseconds 60000
+    $hashes = @("first-of-two.bin", "second-of-two.bin" | ForEach-Object {
+            $file = Join-Path $setDownloads $_
+            if (Test-Path -LiteralPath $file) { Get-Sha256 -Path $file } else { "no file" }
+        })
+    Add-Check $checks "both files are fetched into that folder, and are the files the server serves" (
+        [bool]$bothDone -and @($hashes | Where-Object { $_ -ne "$($setServer.Info.sha256)" }).Count -eq 0) "$($hashes -join ', ')"
+    # Every passage that reached the server: a proxy may be asked once without a sign-in and
+    # answer that it wants one, which is no passage to the source.
+    $passages = @(Get-ProxyPassages -Proxy $setProxy | Where-Object { "$(Get-JsonField $_ 'outcome')" -eq "reached" })
+    $signedIn = @($passages | Where-Object { "$(Get-JsonField $_ 'user')" -eq $proxyUser })
+    $proxyAccount = Get-ProxyAccount -Proxy $setProxy
+    Add-Check $checks "the downloads went through the proxy that was set, signed in to it as the user that was typed" (
+        $passages.Count -ge 2 -and $signedIn.Count -eq $passages.Count -and [long]$proxyAccount.violations -eq 0) "$($passages.Count) passages through the proxy, $($signedIn.Count) of them signed in as that user"
+
+    # Quit, start again, and look at every page.
+    $null = Request-ProgramQuit
+    $null = $program.WaitForExit((Get-Patient 10000))
+    $program = Start-Program -Below $setBelow
+    $window = Wait-MainWindow -ProcessId $program.Id
+    if ($null -eq $window -or -not (Wait-EngineStatus -Window $window)) {
+        throw "The program did not start again on its fourth record."
+    }
+    Open-Settings -Window $window
+    Open-SettingsPage -Window $window -Name "Downloads"
+    $folderKept = [bool](Wait-PageText -Window $window -Pattern ('goes into ' + [regex]::Escape($setDownloads) + '\.$'))
+    Open-SettingsPage -Window $window -Name "Connections"
+    $ceilingKept = [bool](Wait-PageText -Window $window -Pattern '^No more than 1, by your setting\.')
+    # The page says the two in one line, which UI Automation may hand over as two texts.
+    $proxyKept = (Test-PageOptionSelected -Window $window -Name "Use this proxy") -and
+        [bool](Wait-PageText -Window $window -Pattern ('Downloads go through ' + [regex]::Escape($proxyAddress) + '\.')) -and
+        [bool](Wait-PageText -Window $window -Pattern 'A sign-in is stored for this proxy\.')
+    Open-SettingsPage -Window $window -Name "Resources"
+    $modeKept = Test-PageOptionSelected -Window $window -Name "Performance"
+    Open-SettingsPage -Window $window -Name "Storage"
+    $historyKept = (Get-PageNumber -Window $window -Name "Keep entries for this many days") -eq 7 -and
+        (Get-PageNumber -Window $window -Name "Keep at most this many entries") -eq 500
+    $snapshotsKept = (Test-PageBoxTicked -Window $window -Name "Make a copy of the database once a day, when the engine starts") -eq $false
+    $setTexts = @()
+    foreach ($name in "General", "Downloads", "Connections", "Resources", "Storage", "Advanced") {
+        Open-SettingsPage -Window $window -Name $name
+        $setTexts += Get-PageTexts -Window $window
+    }
+    Close-Settings -Window $window
+    Add-Check $checks "after a restart every page shows its setting as it was set: the folder, the ceiling, the proxy with its sign-in stored, the mode, the history and the snapshots" (
+        $folderKept -and $ceilingKept -and $proxyKept -and $modeKept -and $historyKept -and $snapshotsKept) "folder $folderKept; ceiling $ceilingKept; proxy $proxyKept; mode $modeKept; history $historyKept; snapshots off $snapshotsKept"
+    $passwordOnPages = @($setTexts | Where-Object { $_ -like "*$proxyPassword*" }).Count
+    $quitSet = Request-ProgramQuit
+    $null = $program.WaitForExit((Get-Patient 10000))
+    # What the WebView's processes still hold is read once they have gone.
+    $null = Wait-WebViewEnded
+    $inSetWebView = Find-TextsInFolder -Folder (Join-Path $setFolders "cache\webview") -Texts @($proxyPassword)
+    $inSetLog = Find-TextsInFolder -Folder (Join-Path $setFolders "logs") -Texts @($proxyPassword)
+    $inSetData = Find-TextsInFolder -Folder $setData -Texts @($proxyPassword)
+    Add-Check $checks "the password of the proxy is on none of the pages, in none of the WebView's files, in no log and not in the data folder as it was typed" (
+        $passwordOnPages -eq 0 -and $quitSet -eq 0 -and $program.HasExited -and $inSetWebView.Files -gt 0 -and $inSetWebView.Found.Count -eq 0 -and $inSetWebView.Unread.Count -eq 0 -and
+        $inSetLog.Found.Count -eq 0 -and $inSetData.Files -gt 0 -and $inSetData.Found.Count -eq 0) "pages: $passwordOnPages; quit: $quitSet; WebView: $($inSetWebView.Files) files looked through, $($inSetWebView.Unread.Count) not read; data: $($inSetData.Files) files; found: $($inSetWebView.Found.Count + $inSetLog.Found.Count + $inSetData.Found.Count)"
+    $service = Start-EngineService -Path $programs.Harness -DataDir $setData
+    $null = Send-ServiceHello -Service $service
+    $setSettings = Get-ServiceResult -Service $service -Method "settings.get"
+    $null = Stop-EngineService -Service $service
+    $service = $null
+    $setEngine = Get-JsonField $setSettings "engine"
+    $setWay = Get-JsonField $setEngine "proxy"
+    $setHistory = Get-JsonField $setEngine "history"
+    Add-Check $checks "the engine's own service has the settings as they were set, and says that the sign-in of the proxy is stored" (
+        (Get-JsonField $setEngine "download_folder") -eq $setDownloads -and [long](Get-JsonField $setEngine "max_active_downloads") -eq 1 -and
+        (Get-JsonField $setEngine "mode") -eq "performance" -and (Get-JsonField $setEngine "snapshots") -eq $false -and
+        [long](Get-JsonField $setHistory "days") -eq 7 -and [long](Get-JsonField $setHistory "entries") -eq 500 -and
+        (Get-JsonField $setWay "kind") -eq "named" -and (Get-JsonField $setWay "address") -eq $proxyAddress -and
+        (Get-JsonField $setWay "credentials_stored") -eq $true) "proxy: $(Get-JsonField $setWay 'kind') $(Get-JsonField $setWay 'address')"
+    $null = Stop-FaultProxy -Proxy $setProxy
+    $setProxy = $null
+    $null = Stop-FaultServer -Server $setServer
+    $setServer = $null
 } catch {
     Add-Check $checks "the test ran to its end" $false "$_"
     # Where the test stopped, the window may show why.
@@ -1966,6 +2144,12 @@ try {
     if ($null -ne $addServer) {
         $null = Stop-FaultServer -Server $addServer
     }
+    if ($null -ne $setServer) {
+        $null = Stop-FaultServer -Server $setServer
+    }
+    if ($null -ne $setProxy) {
+        $null = Stop-FaultProxy -Proxy $setProxy
+    }
 }
 
 # Everything above ran on the folder of this test. The application's folder of the user must be
@@ -1980,6 +2164,9 @@ if ($exitCode -ne 0) {
     }
     if ($addStarted) {
         Write-ProgramLog -Since $startedAt -Below $addBelow
+    }
+    if ($setStarted) {
+        Write-ProgramLog -Since $startedAt -Below $setBelow
     }
     Write-Host "the folder of this run is kept: $(Hide-UserFolder $folders)"
 } else {

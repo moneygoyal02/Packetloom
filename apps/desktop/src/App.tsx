@@ -16,13 +16,12 @@ import {
 } from "./bridge/handedOver";
 import { QuitDialog } from "./components/QuitDialog";
 import type { QuitQuestion, ShellBridge } from "./bridge/shell";
-import { DiagnosticsPanel } from "./components/DiagnosticsPanel";
-import { SettingsDialog } from "./components/SettingsDialog";
 import { StatusBar } from "./components/StatusBar";
 import { shownColumns } from "./list/columns";
 import { DownloadsView } from "./list/DownloadsView";
 import { GroupsNav } from "./list/GroupsNav";
 import { SearchField } from "./list/SearchField";
+import { SettingsDialog } from "./settings/SettingsDialog";
 import { MOST_ADDRESSES, readAddresses } from "./state/addresses";
 import type { AppStore } from "./state/appStore";
 import type { DownloadsData } from "./state/downloadsData";
@@ -30,8 +29,6 @@ import { formatCount } from "./state/format";
 import { nameOf } from "./state/names";
 import { strings } from "./strings";
 import { useAppliedTheme } from "./theme";
-
-type View = "downloads" | "diagnostics";
 
 /** The dialog that adds, where one is open, and what it was opened with. */
 type Adding = ({ readonly kind: "one" } & OneAddress) | ({ readonly kind: "many" } & ManyAddresses);
@@ -98,7 +95,7 @@ export interface AppProps {
 /**
  * The window's interface: the downloads on record as a list, with the groups of their states
  * beside it, a search above it and the commands for what is selected; the dialogs that add one
- * download or many; the two settings that already have an effect; diagnostics; and in the
+ * download or many; the settings on their six pages, the last of them with the diagnostics; and in the
  * status bar how many downloads are at work, their rate, and the mode of the engine. The
  * details panel answers downloads waiting for the user.
  *
@@ -121,7 +118,6 @@ export function App({
   const settingsError = useStore(store, (state) => state.settingsError);
   const group = useStore(downloads.list.window, (state) => state.query.group);
   const counts = useStore(downloads.counts.state, (state) => state.counts);
-  const [view, setView] = useState<View>("downloads");
   const [question, setQuestion] = useState<QuitQuestion | null>(null);
   const [canOpen, setCanOpen] = useState(false);
   useEffect(() => {
@@ -235,7 +231,6 @@ export function App({
     if (first === undefined) {
       return;
     }
-    setView("downloads");
     downloads.makeRoomFor(rows);
     downloads.announcer.say(
       rows.length === 1
@@ -255,7 +250,7 @@ export function App({
   return (
     <div className="flex h-full flex-col bg-surface text-content">
       <header className="flex items-center gap-3 border-b border-line px-3 py-2">
-        <h1 className="text-base font-semibold">{strings.views[view]}</h1>
+        <h1 className="text-base font-semibold">{strings.views.downloads}</h1>
         {canAdd && (
           <div className="flex items-center gap-2">
             <button
@@ -279,7 +274,7 @@ export function App({
           </div>
         )}
         <div className="ml-auto flex items-center gap-2">
-          {view === "downloads" && <SearchField list={downloads.list} />}
+          <SearchField list={downloads.list} />
           <button
             type="button"
             className="rounded border border-line px-3 py-1"
@@ -300,46 +295,23 @@ export function App({
           <ul className="flex flex-col gap-1">
             <GroupsNav
               counts={counts}
-              shown={view === "downloads" ? group : null}
+              shown={group}
               onChoose={(chosen) => {
                 downloads.list.setQuery({ group: chosen });
-                setView("downloads");
               }}
             />
-            <li className="mt-2 border-t border-line pt-2">
-              <button
-                type="button"
-                aria-current={view === "diagnostics" ? "page" : undefined}
-                className="w-full rounded px-2 py-1 text-left aria-[current=page]:bg-surface-muted aria-[current=page]:font-semibold"
-                onClick={() => {
-                  setView("diagnostics");
-                }}
-              >
-                {strings.views.diagnostics}
-              </button>
-            </li>
           </ul>
         </nav>
 
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">
-          {view === "downloads" ? (
-            <DownloadsView
-              downloads={downloads}
-              pickFolder={context.pickFolder}
-              openItem={canOpen ? shell.openItem : undefined}
-              columns={columns}
-              clipboard={theClipboard}
-              {...(listHeight === undefined ? {} : { tableHeight: listHeight })}
-            />
-          ) : (
-            <div className="min-h-0 flex-1 overflow-auto p-4">
-              <DiagnosticsPanel
-                engine={engine}
-                interfaceVersion={interfaceVersion}
-                onReload={() => shell.reload()}
-              />
-            </div>
-          )}
+          <DownloadsView
+            downloads={downloads}
+            pickFolder={context.pickFolder}
+            openItem={canOpen ? shell.openItem : undefined}
+            columns={columns}
+            clipboard={theClipboard}
+            {...(listHeight === undefined ? {} : { tableHeight: listHeight })}
+          />
         </main>
       </div>
 
@@ -359,7 +331,6 @@ export function App({
         }}
         onShow={(row) => {
           setAdding(null);
-          setView("downloads");
           downloads.show(row);
         }}
         onClose={() => {
@@ -389,9 +360,14 @@ export function App({
         open={settingsOpen}
         settings={settings}
         error={settingsError}
+        engine={engine}
+        interfaceVersion={interfaceVersion}
         onChange={(patch) => {
           void store.getState().updateSettings(patch);
         }}
+        change={(patch) => store.getState().changeSettings(patch)}
+        pickFolder={context.pickFolder}
+        onReload={() => shell.reload()}
         onClose={() => {
           setSettingsOpen(false);
         }}

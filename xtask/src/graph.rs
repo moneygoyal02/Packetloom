@@ -70,7 +70,9 @@ const INTERNAL_RULES: &[(&str, &[&str])] = &[
         &["ipc-protocol", "platform-services", "service-host"],
     ),
     ("test-support", &[]),
-    ("xtask", &["ipc-protocol"]),
+    // The development tool reads the protocol, and since step 9 of Phase 5B the table of the
+    // resource modes, for the declarations it generates for the interface.
+    ("xtask", &["ipc-protocol", "resource-manager"]),
 ];
 
 /// The helper crate for tests. Any crate may use it, as a development dependency only.
