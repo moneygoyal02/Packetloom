@@ -3,6 +3,7 @@ import { useStore } from "zustand";
 
 import { DetailPanel, type PickFolder } from "../details/DetailPanel";
 import type { Clipboard } from "../bridge/clipboard";
+import type { OpenItem } from "../bridge/shell";
 import { Announcements } from "../components/Announcements";
 import { NoticeBar } from "../components/NoticeBar";
 import type { DownloadsData } from "../state/downloadsData";
@@ -32,7 +33,8 @@ export interface DownloadsViewProps {
   /** The clipboard an address is copied to when the user asks for it. */
   clipboard: Clipboard;
   pickFolder?: PickFolder;
-  openItem?: import("../bridge/shell").OpenItem | undefined;
+  /** Opens the file of a download or its folder. Left out where the shell does not open any. */
+  openItem?: OpenItem | undefined;
   /** How high the table is, in pixels, where it is told and not measured: a test has no layout. */
   tableHeight?: number;
 }

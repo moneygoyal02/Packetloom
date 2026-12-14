@@ -2,19 +2,39 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 
 import type { ProbeResult } from "../diagnostics/isolation";
 
-/** The few things the interface asks of the desktop shell itself, as opposed to the engine. */
+/** What the shell asks the page before the program quits with downloads at work. */
 export interface QuitQuestion {
+  /** The number of the question. The answer names it, and each question is answered once. */
   ticket: number;
+  /** How many downloads are at work, or `null` where the engine could not say. */
   active: number | null;
+  /** Whether there is a tray icon to stay in. */
   tray: boolean;
 }
+
+/** The answers to it: to quit, to close the window and stay in the tray, or to go back. */
 export type QuitAnswer = "quit" | "tray" | "cancel";
+
+/**
+ * Has the system open the completed file of a download, or the folder a download is in. The
+ * download is named by its number and never by a path: the shell reads its record itself.
+ */
 export type OpenItem = (downloadId: number, target: "file" | "folder") => Promise<void>;
 
+/** The few things the interface asks of the desktop shell itself, as opposed to the engine. */
 export interface ShellBridge {
+  /** Rejects with the shell's reason where nothing was opened for want of it. */
   openItem: OpenItem;
+
+  /**
+   * Has the shell hand its question before a quit to `show`, one that waits for its answer at
+   * once. Resolves with whether the shell opens files and folders on this system.
+   */
   subscribeQuit(show: (question: QuitQuestion) => void): Promise<boolean>;
+
+  /** Answers the question with that number. Rejects where it is no longer the one that waits. */
   answerQuit(ticket: number, answer: QuitAnswer): Promise<void>;
+
   /** Tells the shell that the first real state is on screen. Used for start-up measurements. */
   frontendReady(): Promise<void>;
 

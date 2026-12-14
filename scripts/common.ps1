@@ -1490,6 +1490,79 @@ function Get-ProcessTree {
     return $tree.ToArray()
 }
 
+# --- The folders of the WebView ---------------------------------------------------------------------
+#
+# The WebView keeps its files below the cache of a run. Its browser keeps one file there for as
+# long as the folder is its own, and the system removes that file when the browser lets go of it.
+# A window that is opened while a browser that is closing still holds the folder starts its
+# WebView in the spare folder below it, and so waits for nobody
+# (apps\desktop\src-tauri\src\platform.rs; docs/roadmap.md, D93).
+
+# The WebView's folder of this script's runs, or with -Spare the spare one below it.
+function Get-WebViewFolder {
+    param(
+        [switch]$Spare,
+        [ValidatePattern('^[a-z0-9-]*$')][string]$Below = ""
+    )
+    $ofTheRun = Get-RunFolders
+    if ($Below) {
+        $ofTheRun = Join-Path $ofTheRun $Below
+    }
+    $ofTheWebView = Join-Path $ofTheRun "cache\webview"
+    if ($Spare) {
+        return Join-Path $ofTheWebView "spare"
+    }
+    return $ofTheWebView
+}
+
+# Whether a folder of the WebView is held: whether the file is there that a browser keeps in it.
+function Test-WebViewFolderHeld {
+    param([Parameter(Mandatory)][string]$Folder)
+    return Test-Path -LiteralPath (Join-Path $Folder "EBWebView\lockfile")
+}
+
+# Puts the file into a folder of the WebView that a browser keeps there, and returns it. The
+# program then finds the folder held, as it does while a browser that is closing has not let go
+# of it. No browser is started for this and none is kept from anything: the file is an empty one,
+# and whoever put it there takes it away again (Clear-WebViewFolderHeld).
+#
+# Where a browser holds the folder at that moment, the browser of a window that was just closed,
+# its file is there already, and it goes when the browser lets go: on a busy machine that takes
+# many seconds. The script's file is put there as soon as the browser's has gone, so that the
+# folder stays held from then on. If the browser has not let go after twenty seconds, nothing is
+# put there and nothing is returned: the folder is held without the script.
+function Set-WebViewFolderHeld {
+    param([Parameter(Mandatory)][string]$Folder)
+    $ofTheBrowser = Join-Path $Folder "EBWebView"
+    $null = New-Item -ItemType Directory -Force -Path $ofTheBrowser
+    $held = Join-Path $ofTheBrowser "lockfile"
+    $put = Wait-Until -TimeoutMilliseconds 20000 -IntervalMilliseconds 50 -Condition {
+        if (Test-Path -LiteralPath $held) {
+            return $false
+        }
+        try {
+            [IO.File]::WriteAllBytes($held, (New-Object byte[] 0))
+            return $true
+        } catch [IO.IOException] {
+            # A browser took the folder between the look and the write.
+            return $false
+        }
+    }
+    if ($put) {
+        return $held
+    }
+    return $null
+}
+
+# Takes away what Set-WebViewFolderHeld put there, if it put anything there and it is still
+# there.
+function Clear-WebViewFolderHeld {
+    param([AllowNull()][string]$Held)
+    if ($Held -and (Test-Path -LiteralPath $Held)) {
+        Remove-Item -LiteralPath $Held -Force -ErrorAction SilentlyContinue
+    }
+}
+
 # What a process in the tree is: the shell itself, or which part of the system WebView.
 function Get-ProcessKind {
     param([Parameter(Mandatory)]$Process)
@@ -1820,6 +1893,14 @@ function Write-PageDiagnostics {
         $kinds = @("none")
     }
     Write-Host "          the processes of its WebView: $($kinds -join ', ')"
+    if ($script:RunFolders) {
+        $held = @(
+            "its own: $(Test-WebViewFolderHeld -Folder (Get-WebViewFolder))",
+            "the spare one: $(Test-WebViewFolderHeld -Folder (Get-WebViewFolder -Spare))"
+        )
+        Write-Host "          whether a browser holds the WebView's folder: $($held -join '; ')"
+    }
+    Write-MachineLoad
     if ($null -eq $Window) {
         Write-Host "          it has no window"
         return
@@ -1892,9 +1973,75 @@ function Find-TextsInFolder {
     return $outcome
 }
 
+# --- What the machine was doing beside a test ---------------------------------------------------------
+#
+# The waits of the scripts were chosen on a machine at rest. Where every processor is busy with
+# other programs, the system WebView takes many times as long to end its processes: measured in
+# step 8 of Phase 5B, 15 to more than 25 seconds where the same machine at rest takes one or
+# two, with the page's process put to the lowest priority and given no processor time
+# (docs/roadmap.md, D93). So a run that fails says how busy the processors were, and whoever
+# reads it can tell a busy machine from a fault. Nothing is said in a run that passes, and no
+# wait is made longer by any of this.
+
+# The time the processors of this machine have been idle, as they count it themselves, and the
+# moment of the reading. Two readings give how busy they were in between. $null where the
+# system does not say.
+function Get-MachineReading {
+    try {
+        $all = Get-CimInstance -ClassName Win32_PerfRawData_PerfOS_Processor -Filter "Name='_Total'" -ErrorAction Stop
+        return [pscustomobject]@{ Idle = [double]$all.PercentProcessorTime; Clock = [double]$all.Timestamp_Sys100NS }
+    } catch {
+        return $null
+    }
+}
+
+# How busy the processors were between two readings: a whole number of percent of all of them,
+# with every program on the machine counted, this test and what it started among them. $null
+# where one of the readings is missing.
+function Get-MachineLoad {
+    param($Before, $After)
+    if ($null -eq $Before -or $null -eq $After) {
+        return $null
+    }
+    $elapsed = $After.Clock - $Before.Clock
+    if ($elapsed -le 0) {
+        return $null
+    }
+    $busy = 100 * (1 - (($After.Idle - $Before.Idle) / $elapsed))
+    return [int][Math]::Round([Math]::Max(0, [Math]::Min(100, $busy)))
+}
+
+# The reading every later one is compared with: taken when a script makes its list of checks.
+$script:MachineReadingAtTheStart = $null
+
+# Says how busy the processors are right now, over half a second, and how busy they have been
+# since the script began. Says nothing where the system does not say.
+function Write-MachineLoad {
+    $first = Get-MachineReading
+    Start-Sleep -Milliseconds 500
+    $second = Get-MachineReading
+    $now = Get-MachineLoad -Before $first -After $second
+    if ($null -eq $now) {
+        return
+    }
+    $said = "the processors of this machine, every program on it counted: $now % busy just now"
+    $sinceTheStart = Get-MachineLoad -Before $script:MachineReadingAtTheStart -After $second
+    if ($null -ne $sinceTheStart) {
+        $said += ", $sinceTheStart % since this script began"
+    }
+    Write-Host "          $said"
+}
+
 # Collects named checks and prints them as they are made.
 function New-CheckList {
-    return [pscustomobject]@{ Passed = 0; Failed = 0; Failures = (New-Object System.Collections.Generic.List[string]) }
+    $script:MachineReadingAtTheStart = Get-MachineReading
+    return [pscustomobject]@{
+        Passed   = 0
+        Failed   = 0
+        Failures = (New-Object System.Collections.Generic.List[string])
+        # How many of the checks that failed were followed by a word on the machine's load.
+        LoadSaid = 0
+    }
 }
 
 function Add-Check {
@@ -1917,6 +2064,12 @@ function Add-Check {
         $List.Failed += 1
         $List.Failures.Add($Name)
         Write-Host "FAIL  $Name$suffix"
+        # What the machine was doing at that moment, for the first checks that fail: a run in
+        # which everything fails is not held up by it.
+        if ($List.LoadSaid -lt 3) {
+            $List.LoadSaid += 1
+            Write-MachineLoad
+        }
     }
 }
 

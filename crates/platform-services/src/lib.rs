@@ -6,10 +6,10 @@
 //! tested on any of them.
 //!
 //! It is also the only crate that contains `unsafe` code, and it contains it in one file:
-//! `windows.rs`, with nine calls to Windows that have no safe form, and one read of what two of
-//! them hand out (rule 10; docs/roadmap.md, D26, D41, D50 and D65). Everything else here, and
-//! everything outside, reaches those calls through the safe functions of [`volume`],
-//! [`system`], [`proxy`] and [`keys`].
+//! `windows.rs`, with ten calls to Windows that have no safe form, and one read of what two of
+//! them hand out (rule 10; docs/roadmap.md, D26, D41, D50, D65 and D81). Everything else here,
+//! and everything outside, reaches those calls through the safe functions of [`volume`],
+//! [`system`], [`proxy`], [`keys`] and [`opening`].
 
 pub mod cloud;
 pub mod files;

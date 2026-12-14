@@ -32,6 +32,13 @@
     as on a machine that runs the program for the first time. The application's folder of the
     user is not used, and the test says at its end whether it is as it was.
 
+    With -SpareFolder the WebView that is tested is the one in the spare folder. A window that is
+    opened while the browser of a window that was closed still holds the WebView's folder starts
+    its WebView in a spare folder below it (docs/roadmap.md, D93), and that WebView has to be cut
+    off like the first. The test puts the file into the first folder that such a browser keeps
+    there, so the program finds the folder held, and everything above is then said of a WebView
+    in the spare one.
+
     -Patience makes every wait that many times as long, for a machine that is slower than a
     developer's (see scripts\smoke-test.ps1). When the page does not report, the test says what it
     can find out from outside about the program, and prints what the program wrote to its own log.
@@ -41,6 +48,9 @@
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File scripts\isolation-test.ps1 -NetworkLog
+
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File scripts\isolation-test.ps1 -NetworkLog -SpareFolder
 #>
 [CmdletBinding()]
 param(
@@ -51,6 +61,9 @@ param(
     # Run even though WebView2 has been given additional arguments from outside. Such a run says
     # nothing about the program as built; it is for experiments.
     [switch]$KeepWebViewArguments,
+    # Test the WebView in its spare folder: the one a window gets that is opened while the
+    # browser of a window that was closed still holds the first.
+    [switch]$SpareFolder,
     # How many times as long as on a developer's machine every wait may last.
     [ValidateRange(1, 60)][double]$Patience = 1
 )
@@ -195,6 +208,12 @@ try {
         $logArgument = "--log-net-log=`"$networkLogPath`""
         [Environment]::SetEnvironmentVariable($argumentsVariable, ("$argumentsFromOutside $logArgument").Trim())
     }
+    # Where the WebView that is tested keeps its files: in its own folder, or in the spare one
+    # when the first looks held to the program because this test put the file there that says so.
+    $webViewFiles = Get-WebViewFolder -Spare:$SpareFolder
+    if ($SpareFolder) {
+        $null = Set-WebViewFolderHeld -Folder (Get-WebViewFolder)
+    }
     try {
         $program = Start-Program -Arguments @(
             "--isolation-test", "$port",
@@ -207,9 +226,15 @@ try {
     Add-Check $checks "the program starts in its diagnostic mode" ($null -ne $window)
     $kept = Wait-Until -TimeoutMilliseconds 10000 -IntervalMilliseconds 100 -Condition {
         (Test-Path -LiteralPath (Join-Path $folders "data\dlm.sqlite3")) -and
-        (Test-Path -LiteralPath (Join-Path $folders "cache\webview\EBWebView"))
+        (Test-Path -LiteralPath (Join-Path $webViewFiles "EBWebView"))
     }
     Add-Check $checks "it keeps its database and the files of its WebView in the folder of this run" ([bool]$kept)
+    if ($SpareFolder) {
+        $outsideTheSpare = @(Get-ChildItem -LiteralPath (Get-WebViewFolder) -Recurse -File -Force |
+            Where-Object { -not $_.FullName.StartsWith("$webViewFiles\", [StringComparison]::OrdinalIgnoreCase) })
+        Add-Check $checks "the WebView that is tested is the one in the spare folder: the first holds the file that marks it as held, and nothing else" (
+            (Test-WebViewFolderHeld -Folder $webViewFiles) -and $outsideTheSpare.Count -eq 1 -and $outsideTheSpare[0].Name -eq "lockfile") "files of the WebView outside the spare folder: $($outsideTheSpare.Count)"
+    }
 
     # While the page works through its attempts, keep taking whatever reaches the listeners.
     $watch = [Diagnostics.Stopwatch]::StartNew()

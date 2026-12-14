@@ -176,6 +176,15 @@ jobs:
         if: ${{ !cancelled() }}
         shell: powershell
         run: scripts\isolation-test.ps1 -NetworkLog -Patience 8
+      # Since step 8 of Phase 5B a window that is opened while the browser of a window that was
+      # closed still holds the WebView's folder starts its WebView in a spare folder below it, so
+      # that it waits for nobody (docs/roadmap.md, D93). That WebView has to be cut off from the
+      # network like the first, and here the same test is run on it: the script puts the file
+      # into the first folder that makes the program find it held.
+      - name: Page isolation self-test, of the WebView in its spare folder
+        if: ${{ !cancelled() }}
+        shell: powershell
+        run: scripts\isolation-test.ps1 -NetworkLog -SpareFolder -Patience 8
       # The end-to-end tests of the interface (docs/phase-5b-plan.md, Decision A): the program is
       # driven through its window, beside the test server of the engine, which the harness step
       # above has built. It grows with the steps of Phase 5B, and has passed on a runner since
@@ -195,7 +204,12 @@ jobs:
       # system's: the script tells their field its text and their button that it was clicked,
       # with two window messages, and presses no key. Afterwards the files of that run are
       # looked through for the marked texts that were typed, and the WebView's own files must
-      # hold none of them.
+      # hold none of them. Since step 7 it holds the panel of one download and the answers to
+      # what a download waits for. Since step 8 it holds the question the program asks before it
+      # quits with a download at work, the window that is closed to the tray while the download
+      # goes on, and the program that is quit and started again on the same record: the file
+      # is finished from what was saved and has the digest of the whole. No file and no folder
+      # is opened by the script: that would start a program of the runner's.
       - name: End to end, through the window
         if: ${{ !cancelled() }}
         shell: powershell

@@ -1,6 +1,7 @@
 import type { DownloadDetail, HistoryEntry } from "@dlm/protocol";
 import { useLayoutEffect, useRef, useState } from "react";
 import { useStore } from "zustand";
+import type { OpenItem } from "../bridge/shell";
 import type { DetailStore } from "../state/detailStore";
 import { formatCount, formatBytes, formatMoment } from "../state/format";
 import { nameOf } from "../state/names";
@@ -11,7 +12,8 @@ const words = strings.detail;
 export type PickFolder = (title: string, startIn?: string) => Promise<string | null>;
 interface Props {
   store: DetailStore;
-  openItem?: import("../bridge/shell").OpenItem | undefined;
+  /** Opens the file of the download or its folder. Left out where the shell does not open any. */
+  openItem?: OpenItem | undefined;
   pickFolder: PickFolder | undefined;
 }
 
@@ -262,6 +264,11 @@ function Facts({ detail }: { detail: DownloadDetail }) {
   );
 }
 
+/**
+ * The two buttons that open: the file, once the download is completed, and its folder. The
+ * shell is told the number of the download and which of the two is meant, and nothing else;
+ * what it says where it opened nothing is shown below the buttons.
+ */
 function Opening({ detail, openItem }: { detail: DownloadDetail; openItem: Props["openItem"] }) {
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);

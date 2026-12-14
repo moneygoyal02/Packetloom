@@ -1,0 +1,253 @@
+Phase 5B, step 8: a window that is opened again on a busy machine. Windows, 2026-12-13 and 2026-12-14.
+What was measured while looking for why the closing smoke test of step 8 failed, and what was changed.
+Every time is in milliseconds unless it says otherwise. The machine has 16 logical processors.
+
+1. The run that failed (the smoke test, on the program as it stood in the commit 80043da)
+
+ok    closing the window leaves the program running
+ok    the window is gone
+FAIL  the system WebView's processes end with the window
+FAIL  a second launch exits by itself  (exit code )
+ok    the second launch brings the window back in the first instance
+FAIL  exactly one instance is running
+FAIL  the new window connects to the same running engine
+FAIL  the test ran to its end  (The window has no button named 'Settings'.)
+        what is known from outside about a page that could not be read:
+          the program is running
+          the processes of its WebView: 2 x webview crashpad-handler, 1 x webview browser
+          what UI Automation shows below its window:
+            Pane [WRY_WEBVIEW] ''
+ok    the application's folder of the user is as it was before this run  (240 files in 74 folders: none was added and none written)
+smoke test: 5 of 31 checks failed
+
+The program had started slowly for this machine: its window after 2,630 ms and its page connected
+after 2,889 ms, where the ten runs of the closing run have 390 to 672 and 1,221 to 1,506
+(step-8-windows.txt). The WebView's processes were still there 8 s after the window had been
+closed to the tray. The second launch had not ended after 10 s: a second launch waits for the
+running program to answer it, ten seconds at the most (tauri-plugin-single-instance 2.5.5), and
+the running program answered when it had created the window. The program's log says when the
+page of the new window shook hands with the engine: 75 s after the launch that asked for it.
+
+2. On the machine at rest, nothing of it could be produced
+
+The smoke test passed in three runs of three. A window closed to the tray and opened again, after
+0 to 3,000 ms:
+
+REOPEN delay=0 goneAfter=303 webviewsAtGone=0 webviewsAtLaunch=0 secondExited=True secondAfter=679 windowAfter=714 connectedAfter=1109 connected=True
+REOPEN delay=100 goneAfter=164 webviewsAtGone=4 webviewsAtLaunch=0 secondExited=True secondAfter=717 windowAfter=752 connectedAfter=1109 connected=True
+REOPEN delay=300 goneAfter=167 webviewsAtGone=4 webviewsAtLaunch=0 secondExited=True secondAfter=670 windowAfter=701 connectedAfter=1050 connected=True
+REOPEN delay=700 goneAfter=190 webviewsAtGone=3 webviewsAtLaunch=0 secondExited=True secondAfter=592 windowAfter=912 connectedAfter=967 connected=True
+REOPEN delay=1500 goneAfter=218 webviewsAtGone=3 webviewsAtLaunch=0 secondExited=True secondAfter=789 windowAfter=842 connectedAfter=1226 connected=True
+REOPEN delay=3000 goneAfter=281 webviewsAtGone=5 webviewsAtLaunch=0 secondExited=True secondAfter=662 windowAfter=691 connectedAfter=1016 connected=True
+folders of this run: target\tmp\desktop-runs\reopen-9344816b
+
+3. With the processors busy, it could
+
+Fourteen processes that do nothing but count were run beside the test for 170 seconds, which
+leaves this machine no processor that is idle (the smoke test in section 7 said 100 % busy). A
+window was closed to the tray and opened again eighteen times: every second time at once, and
+otherwise after the WebView's processes had gone or 20 s had passed. "launch ended" is how long
+the second launch of the program ran, "page connected" when the page of the new window had its
+session with the engine, both from the moment the second launch was started. The busy processes
+ended on their own during the run: the cycles after that are the machine at rest again.
+
+The program as it stood in 80043da:
+
+   1  waited   window gone 1,166 ms   WebView's processes still there after 20,000    launch ended  1,732 ms   page connected  2,317 ms
+   2  at once  window gone   568 ms   WebView's processes not waited for              launch ended  8,836 ms   page connected  9,584 ms
+   3  waited   window gone   635 ms   WebView's processes still there after 20,000    launch ended  1,492 ms   page connected  2,024 ms
+   4  at once  window gone   638 ms   WebView's processes not waited for              launch ended 10,224 ms   page connected 19,447 ms
+   5  waited   window gone   830 ms   WebView's processes gone after 17,385           launch ended  1,519 ms   page connected  2,074 ms
+   6  at once  window gone   397 ms   WebView's processes not waited for              launch ended 10,253 ms   page connected 21,294 ms
+   7  waited   window gone   401 ms   WebView's processes still there after 20,000    launch ended  1,775 ms   page connected  2,392 ms
+   8  at once  window gone   344 ms   WebView's processes not waited for              launch ended  5,555 ms   page connected  5,979 ms
+   9  waited   window gone   164 ms   WebView's processes gone after 458              launch ended    809 ms   page connected  1,191 ms
+  10  at once  window gone   164 ms   WebView's processes not waited for              launch ended    902 ms   page connected  1,305 ms
+  11  waited   window gone   179 ms   WebView's processes gone after 543              launch ended    825 ms   page connected  1,204 ms
+  12  at once  window gone   204 ms   WebView's processes not waited for              launch ended  1,016 ms   page connected  1,433 ms
+  13  waited   window gone   188 ms   WebView's processes gone after 455              launch ended    925 ms   page connected  1,154 ms
+  14  at once  window gone   198 ms   WebView's processes not waited for              launch ended  1,010 ms   page connected  1,421 ms
+  15  waited   window gone   171 ms   WebView's processes gone after 443              launch ended    850 ms   page connected  1,254 ms
+  16  at once  window gone   228 ms   WebView's processes not waited for              launch ended    964 ms   page connected  1,357 ms
+  17  waited   window gone   171 ms   WebView's processes gone after 480              launch ended    738 ms   page connected  1,140 ms
+  18  at once  window gone   296 ms   WebView's processes not waited for              launch ended  1,098 ms   page connected  1,426 ms
+
+4. What the WebView's processes do after their window was closed, with the processors busy
+
+One close of three, watched once a second. For each process: what it is, its base priority
+(8 is normal; 4 is that of a program which is to run when the processors have nothing else to
+do), whether the system holds its speed back ("eco") and the processor time it has had so far.
+
+CYCLE 3 open:   gpu-process/p10/full/938ms  renderer/p8/full/656ms  crashpad-handler/p8/full/78ms  browser/p8/full/1719ms  StorageService/p8/full/234ms  NetworkService/p8/full/359ms
+CYCLE 3 window gone after 333 ms
+CYCLE 3 +   391: gpu-process/p10/full/938ms  renderer/p4/eco/656ms  crashpad-handler/p8/full/78ms  browser/p8/full/2516ms  StorageService/p8/full/234ms  NetworkService/p8/full/391ms
+CYCLE 3 +  1897: gpu-process/p10/full/938ms  renderer/p4/eco/656ms  crashpad-handler/p8/full/78ms  browser/p8/full/2656ms  StorageService/p8/full/234ms  NetworkService/p8/full/391ms
+CYCLE 3 +  3419: gpu-process/p10/full/938ms  renderer/p4/eco/656ms  crashpad-handler/p8/full/78ms  browser/p8/full/2656ms  StorageService/p8/full/234ms  NetworkService/p8/full/406ms
+CYCLE 3 +  5011: gpu-process/p10/full/938ms  renderer/p4/eco/656ms  crashpad-handler/p8/full/78ms  browser/p8/full/2656ms  StorageService/p8/full/234ms  NetworkService/p8/full/406ms
+CYCLE 3 +  6488: gpu-process/p10/full/938ms  renderer/p4/full/656ms  crashpad-handler/p8/full/78ms  browser/p8/full/2656ms  StorageService/p8/full/234ms  NetworkService/p8/full/438ms
+CYCLE 3 +  7826: gpu-process/p10/full/938ms  renderer/p4/full/656ms  crashpad-handler/p8/full/78ms  browser/p8/full/2656ms  StorageService/p8/full/234ms  NetworkService/p8/full/438ms
+CYCLE 3 +  9208: gpu-process/p10/full/938ms  crashpad-handler/p8/full/78ms  browser/p8/full/2656ms  StorageService/p8/full/234ms
+CYCLE 3 + 10592: crashpad-handler/p8/full/78ms  browser/p8/full/2703ms  StorageService/p8/full/234ms
+CYCLE 3 + 12082: crashpad-handler/p8/full/78ms  browser/p8/full/2703ms  StorageService/p8/full/234ms
+CYCLE 3 + 13638: crashpad-handler/p8/full/78ms  browser/p8/full/2703ms  StorageService/p8/full/234ms
+CYCLE 3 + 15071: crashpad-handler/p8/full/78ms  browser/p8/full/2703ms
+CYCLE 3 + 16478: crashpad-handler/p8/full/78ms  browser/p8/full/2703ms
+CYCLE 3 + 18053: crashpad-handler/p8/full/78ms  browser/p8/full/2703ms
+CYCLE 3 + 19507: crashpad-handler/p8/full/78ms  browser/p8/full/2719ms
+CYCLE 3 + 21009: crashpad-handler/p8/full/78ms
+CYCLE 3 + 22408: crashpad-handler/p8/full/78ms
+CYCLE 3 + 23963: crashpad-handler/p8/full/78ms
+CYCLE 3 processes gone at -1 ms (-1: still there after 25000 ms)
+
+The page's process is put to the lowest priority the moment its window closes and gets no
+processor time at all until it is gone, six to nine seconds later; the others go one after
+another, the last of them after more than 25 seconds, and use next to no processor time
+meanwhile. The same close at rest:
+
+CYCLE 1 open:   StorageService/p8/full/219ms  crashpad-handler/p8/full/47ms  NetworkService/p8/full/422ms  browser/p8/full/1844ms  gpu-process/p10/full/594ms  renderer/p8/full/406ms
+CYCLE 1 window gone after 241 ms
+CYCLE 1 +   245: crashpad-handler/p8/full/47ms  browser/p8/full/2219ms  gpu-process/p10/full/609ms
+CYCLE 1 +   934: crashpad-handler/p8/full/47ms  browser/p8/full/2422ms
+CYCLE 1 +  1540: crashpad-handler/p8/full/47ms  browser/p8/full/2422ms
+CYCLE 1 processes gone at 2144 ms (-1: still there after 8000 ms)
+
+Asked not to lower the priority of a page nobody sees (WebView2 takes
+--disable-renderer-backgrounding through its environment variable; tried for this measurement
+only, the program was not changed), the page's process kept its priority and the processes went
+no sooner by much: the browser's process was gone by 8.1 s, by 13.7 s and not within 25 s in
+three closes, where it had been gone by 12.8 s, by 21.0 s and not within 25 s without. Not
+adopted.
+
+5. What a new WebView waits for
+
+The browser of a WebView keeps a file named lockfile below its folder for as long as the folder
+is its own ("lock" below). At rest it lets go of it about 0.6 s after the window was closed:
+
+CYCLE 1 open:   lock=True  gpu-process/p10/full/641ms  StorageService/p8/full/203ms  crashpad-handler/p8/full/31ms  browser/p8/full/1781ms  NetworkService/p8/full/422ms  renderer/p8/full/516ms
+CYCLE 1 window gone after 223 ms
+CYCLE 1 +   228: lock=True  gpu-process/p10/full/641ms  crashpad-handler/p8/full/31ms  browser/p8/full/2250ms
+CYCLE 1 +   634: lock=False  crashpad-handler/p8/full/31ms  browser/p8/full/2328ms
+CYCLE 1 +   961: lock=False  crashpad-handler/p8/full/31ms  browser/p8/full/2328ms
+CYCLE 1 +  1287: lock=False  crashpad-handler/p8/full/31ms  browser/p8/full/2328ms
+CYCLE 1 lock let go at 634 ms; processes gone at 1613 ms (-1: not within 8000 ms)
+CYCLE 1 reopened: launcher 821 ms, page 1217 ms, connected=True
+
+With the processors busy it held the folder for 11.4 to 17.6 s in four closes. The window was
+opened again the moment the file was gone, while processes of the old WebView were still there,
+and its page was connected 2.1 to 2.4 s later:
+
+CYCLE 1 lock let go at 17578 ms; processes gone at -1 ms (-1: not within 40000 ms)
+CYCLE 1 reopened: launcher 1525 ms, page 2265 ms, connected=True
+CYCLE 2 lock let go at 15835 ms; processes gone at -1 ms (-1: not within 40000 ms)
+CYCLE 2 reopened: launcher 1663 ms, page 2363 ms, connected=True
+CYCLE 3 lock let go at 13259 ms; processes gone at -1 ms (-1: not within 40000 ms)
+CYCLE 3 reopened: launcher 1463 ms, page 2106 ms, connected=True
+CYCLE 4 lock let go at 11365 ms; processes gone at -1 ms (-1: not within 40000 ms)
+CYCLE 4 reopened: launcher 1447 ms, page 2062 ms, connected=True
+
+So a WebView that is started in a folder its last browser still holds waits for that browser,
+and one that is started after the folder was let go, or in another folder, does not.
+
+6. Two changes, each measured under the same load
+
+A channel to the page that was let go inside the thread of the windows (found on the way, and
+repaired: shell.rs). It was not the reason. With that repair alone:
+
+   1  waited   window gone 1,153 ms   WebView's processes still there after 20,000    launch ended  1,591 ms   page connected  2,135 ms
+   2  at once  window gone   401 ms   WebView's processes not waited for              launch ended  6,441 ms   page connected  7,208 ms
+   3  waited   window gone   343 ms   WebView's processes still there after 20,000    launch ended  1,466 ms   page connected  2,044 ms
+   4  at once  window gone   825 ms   WebView's processes not waited for              launch ended 10,282 ms   page connected 11,824 ms
+   5  waited   window gone   799 ms   WebView's processes still there after 20,000    launch ended  1,697 ms   page connected  2,547 ms
+   6  at once  window gone   400 ms   WebView's processes not waited for              launch ended 10,282 ms   page connected 12,092 ms
+   7  waited   window gone   361 ms   WebView's processes still there after 20,000    launch ended  1,775 ms   page connected  2,441 ms
+   8  at once  window gone   337 ms   WebView's processes not waited for              launch ended 10,339 ms   page connected 12,268 ms
+   9  waited   window gone 1,351 ms   WebView's processes gone after 1,154            launch ended  1,012 ms   page connected  1,521 ms
+  10  at once  window gone   328 ms   WebView's processes not waited for              launch ended  1,316 ms   page connected  1,639 ms
+  11  waited   window gone   265 ms   WebView's processes gone after 565              launch ended  1,266 ms   page connected  1,796 ms
+  12  at once  window gone   577 ms   WebView's processes not waited for              launch ended    931 ms   page connected  1,421 ms
+  13  waited   window gone   258 ms   WebView's processes gone after 530              launch ended    954 ms   page connected  1,297 ms
+  14  at once  window gone   234 ms   WebView's processes not waited for              launch ended  1,257 ms   page connected  1,704 ms
+  15  waited   window gone   191 ms   WebView's processes gone after 515              launch ended    840 ms   page connected  1,231 ms
+  16  at once  window gone   186 ms   WebView's processes not waited for              launch ended    917 ms   page connected  1,318 ms
+  17  waited   window gone   174 ms   WebView's processes gone after 456              launch ended    743 ms   page connected  1,172 ms
+  18  at once  window gone   160 ms   WebView's processes not waited for              launch ended    951 ms   page connected  1,343 ms
+
+With the WebView started in a spare folder while its own is still held (platform.rs), and the
+second launch answered before the window is created (shell.rs). The program of the closing run
+(target\release\dlm-desktop.exe, SHA-256 df7d08dbf52e7f2d...):
+
+   1  waited   window gone   391 ms   WebView's processes still there after 20,000    launch ended    197 ms   page connected  2,342 ms
+   2  at once  window gone   404 ms   WebView's processes not waited for              launch ended    326 ms   page connected  2,599 ms
+   3  waited   window gone   340 ms   WebView's processes gone after 16,195           launch ended    213 ms   page connected  2,224 ms
+   4  at once  window gone   342 ms   WebView's processes not waited for              launch ended    268 ms   page connected  2,280 ms
+   5  waited   window gone   376 ms   WebView's processes still there after 20,000    launch ended    255 ms   page connected  8,590 ms
+   6  at once  window gone 1,194 ms   WebView's processes not waited for              launch ended    378 ms   page connected  2,300 ms
+   7  waited   window gone   413 ms   WebView's processes still there after 20,000    launch ended    344 ms   page connected  2,409 ms
+   8  at once  window gone   595 ms   WebView's processes not waited for              launch ended    418 ms   page connected  2,478 ms
+   9  waited   window gone   409 ms   WebView's processes still there after 20,000    launch ended    301 ms   page connected  2,162 ms
+  10  at once  window gone   352 ms   WebView's processes not waited for              launch ended    296 ms   page connected  3,634 ms
+  11  waited   window gone   338 ms   WebView's processes gone after 10,414           launch ended    181 ms   page connected  1,909 ms
+  12  at once  window gone   667 ms   WebView's processes not waited for              launch ended    254 ms   page connected  1,737 ms
+  13  waited   window gone   192 ms   WebView's processes gone after 461              launch ended     38 ms   page connected  1,153 ms
+  14  at once  window gone   739 ms   WebView's processes not waited for              launch ended     39 ms   page connected    973 ms
+  15  waited   window gone   212 ms   WebView's processes gone after 448              launch ended     37 ms   page connected    967 ms
+  16  at once  window gone   830 ms   WebView's processes not waited for              launch ended     36 ms   page connected  1,155 ms
+  17  waited   window gone   176 ms   WebView's processes gone after 426              launch ended     46 ms   page connected  1,186 ms
+  18  at once  window gone   395 ms   WebView's processes not waited for              launch ended     68 ms   page connected  1,176 ms
+
+And the build before it, which had the same two changes and was measured first:
+
+   1  waited   window gone   395 ms   WebView's processes gone after 15,348           launch ended    190 ms   page connected  2,114 ms
+   2  at once  window gone   352 ms   WebView's processes not waited for              launch ended    379 ms   page connected  2,558 ms
+   3  waited   window gone   364 ms   WebView's processes still there after 20,000    launch ended    187 ms   page connected  2,399 ms
+   4  at once  window gone   341 ms   WebView's processes not waited for              launch ended    363 ms   page connected  2,284 ms
+   5  waited   window gone   333 ms   WebView's processes still there after 20,000    launch ended    168 ms   page connected  2,206 ms
+   6  at once  window gone   369 ms   WebView's processes not waited for              launch ended    302 ms   page connected  2,524 ms
+   7  waited   window gone   406 ms   WebView's processes still there after 20,000    launch ended    229 ms   page connected  1,972 ms
+   8  at once  window gone   351 ms   WebView's processes not waited for              launch ended    321 ms   page connected  2,668 ms
+   9  waited   window gone   475 ms   WebView's processes still there after 20,000    launch ended    193 ms   page connected  2,148 ms
+  10  at once  window gone 1,528 ms   WebView's processes not waited for              launch ended    228 ms   page connected  2,085 ms
+  11  waited   window gone   388 ms   WebView's processes gone after 18,513           launch ended     52 ms   page connected  1,462 ms
+  12  at once  window gone   244 ms   WebView's processes not waited for              launch ended     83 ms   page connected  1,526 ms
+  13  waited   window gone   185 ms   WebView's processes gone after 471              launch ended     46 ms   page connected  1,217 ms
+  14  at once  window gone   190 ms   WebView's processes not waited for              launch ended     74 ms   page connected  1,498 ms
+  15  waited   window gone   261 ms   WebView's processes gone after 528              launch ended     48 ms   page connected  1,206 ms
+  16  at once  window gone   234 ms   WebView's processes not waited for              launch ended     81 ms   page connected  1,371 ms
+  17  waited   window gone   219 ms   WebView's processes gone after 470              launch ended     43 ms   page connected  1,162 ms
+  18  at once  window gone   760 ms   WebView's processes not waited for              launch ended     48 ms   page connected  1,207 ms
+
+Opened again at once with the processors busy, in the ten such cycles of these two runs: the
+launch ended after 228 to 418 ms where it had taken 5,555 to 10,253, and the page was connected
+after 2,085 to 3,634 ms where it had taken 5,979 to 21,294. The program's log says thirteen
+times in these two runs, five and eight, that a WebView was started in the spare folder.
+
+One window of the twenty took longer: in the fifth cycle of the first table it was opened again
+twenty seconds after its close and its page was connected after 8,590 ms. The log says that its
+WebView was started in the first folder. That is what the program does when the first folder is
+free, and also when both folders are still held, in which case it waits for the first as it
+did before there was a spare one. A window had been closed in each folder within the 25 seconds
+before, so the second is the likely reason; the log does not say which it was.
+
+The WebView's own processes take as long to go as before: that is theirs, and nothing of the
+program waits for it any longer, except where both folders are held.
+
+7. The smoke test under the same load, on the program of the closing run
+
+ok    the program starts and shows its window  (1434 ms)
+ok    the interface connects to the engine  (Engine: connected, version 0.1.0, protocol 1, 2698 ms after the start)
+FAIL  the system WebView's processes end with the window
+          the processors of this machine, every program on it counted: 100 % busy just now, 100 % since this script began
+ok    a second launch exits by itself  (exit code 0, 152 ms)
+ok    the second launch brings the window back in the first instance
+ok    the new window connects to the same running engine  (2325 ms after the second launch)
+ok    opened while the WebView's folder was held, the window has its WebView in the spare folder
+FAIL  no process is left behind
+          the processors of this machine, every program on it counted: 100 % busy just now, 100 % since this script began
+FAIL  no child process is left
+          the processors of this machine, every program on it counted: 100 % busy just now, 100 % since this script began
+smoke test: 3 of 42 checks failed
+
+The three checks that fail are the three that wait for the WebView's processes to have ended:
+8 s after a close to the tray, and 5 s after each of two quits. Of three such runs under this
+load, two failed these three and one failed two of them; nothing else failed in any. Their
+times were not made longer. A check that fails now says how busy the processors were.

@@ -1,0 +1,30 @@
+Phase 5B, step 8. A mistake made on purpose, and the test that finds it (docs/phase-5b-plan.md, section 8, check 9).
+Windows, 2026-12-14. The mistake was in the working tree for 11 seconds and is in no commit.
+
+The mistake: `shell_open` is given a further argument, a path, and where the page hands one over it is opened
+in place of the folder that is on record for the download. In the test the path is one at which nothing lies,
+so that the mistake opens nothing on the machine of the test: the checks refuse it, and the answer of the
+command is theirs where it has to be that the download is not on record.
+
+cargo test --offline -p dlm-desktop a_path_plays_no_part
+
+running 1 test
+test commands::tests::nothing_is_opened_for_a_number_that_is_not_on_record_and_a_path_plays_no_part ... FAILED
+
+failures:
+
+---- commands::tests::nothing_is_opened_for_a_number_that_is_not_on_record_and_a_path_plays_no_part stdout ----
+
+thread 'commands::tests::nothing_is_opened_for_a_number_that_is_not_on_record_and_a_path_plays_no_part' (15244) panicked at apps\desktop\src-tauri\src\commands.rs:620:13:
+assertion `left == right` failed: {"downloadId":987654,"path":"C:\\download-manager\\target\\tmp\\test-iX7uO6\\not-there.exe","target":"file"}
+  left: Err(String("The recorded item is missing, changed or not a plain local file or folder."))
+ right: Err(String("Download not found."))
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    commands::tests::nothing_is_opened_for_a_number_that_is_not_on_record_and_a_path_plays_no_part
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 78 filtered out; finished in 0.07s
+
+error: test failed, to rerun pass `-p dlm-desktop --bin dlm-desktop`

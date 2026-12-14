@@ -143,7 +143,7 @@ const EXCEPTIONS: &[Exception] = &[
     Exception {
         path: UNSAFE_FILE,
         lint: "unsafe_code",
-        reason: "the one file with `unsafe` code: ten calls to Windows that have no safe form, each behind a safe function, and the one read of what two of them hand out (docs/roadmap.md, D26, D41, D50 and D65)",
+        reason: "the one file with `unsafe` code: ten calls to Windows that have no safe form, each behind a safe function, and the one read of what two of them hand out (docs/roadmap.md, D26, D41, D50, D65 and D81)",
     },
     Exception {
         path: "tests/support/src/sockets.rs",
@@ -372,8 +372,8 @@ pub fn own_lint_table_problems(workspace_manifest: &str, crate_manifest: &str) -
 // Rule 10: `unsafe` code in one file, and ten calls and one read in it
 // ---------------------------------------------------------------------------------------------
 
-/// The one file that may contain `unsafe` code (docs/roadmap.md, decisions D26, D41, D50 and
-/// D65).
+/// The one file that may contain `unsafe` code (docs/roadmap.md, decisions D26, D41, D50, D65
+/// and D81).
 pub const UNSAFE_FILE: &str = "crates/platform-services/src/windows.rs";
 
 /// The manifest of the crate that file belongs to: the one crate with lint tables of its own.
@@ -382,7 +382,8 @@ pub const UNSAFE_CRATE_MANIFEST: &str = "crates/platform-services/Cargo.toml";
 /// The calls that file may make: the five of D26; the one of D41 that reads a value of the
 /// user's settings in the registry; and the three of D50, with which Windows seals the key of
 /// the stored credentials for the user, opens it again, and takes back the memory in which the
-/// two hand out their result. D81 adds ShellExecuteW for checked downloads only.
+/// two hand out their result; and the one of D81, which hands a completed download or its folder
+/// to the system to be opened. An eleventh needs a decision of the owner, and then a line here.
 pub const UNSAFE_CALLS: &[&str] = &[
     "GetVolumeInformationByHandleW",
     "DeviceIoControl",

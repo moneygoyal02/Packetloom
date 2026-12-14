@@ -20,12 +20,14 @@ thiserror = { workspace = true }
 zeroize = { workspace = true }
 
 # Ten calls to Windows that have no safe form in Rust's standard library (docs/roadmap.md, D26,
-# D41 and D50): what a volume can do, marking a file sparse, free space, the processor time of
-# this process, the memory of the system, one value of the user's settings in the registry,
-# where the system's proxy setting is kept, and the three with which Windows seals a key for
-# the user, opens it again, and takes back the memory it handed out. They are made in
-# src/windows.rs along with ShellExecuteW (D81). An eleventh call needs a new
-# decision of the owner.
+# D41, D50 and D81): what a volume can do, marking a file sparse, free space, the processor time
+# of this process, the memory of the system, one value of the user's settings in the registry,
+# where the system's proxy setting is kept, the three with which Windows seals a key for the
+# user, opens it again, and takes back the memory it handed out, and the one that hands a
+# completed download or its folder to the system to be opened. They are made in src/windows.rs
+# and nowhere else. An eleventh call, or a feature beyond these, needs a new decision of the
+# owner. `Win32_UI_Shell` holds the tenth call; `Win32_UI_WindowsAndMessaging` is there because
+# that call is declared with a type of it, and nothing of it is called.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",

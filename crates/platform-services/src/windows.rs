@@ -1,5 +1,5 @@
 //! The ten calls to Windows that have no safe form in Rust's standard library, and the one
-//! read of what two of them hand out (docs/roadmap.md, decisions D26, D41, D50 and D65).
+//! read of what two of them hand out (docs/roadmap.md, decisions D26, D41, D50, D65 and D81).
 //!
 //! This is the only file of the project that contains `unsafe` code. The compiler refuses it in
 //! every other crate, and in every other file of this one; `cargo xtask check-architecture` checks
@@ -7,7 +7,6 @@
 //!
 //! | Call | For |
 //! |---|---|
-//! | `ShellExecuteW` | Open a verified download or folder (D81) |
 //! | `GetVolumeInformationByHandleW` | Whether the volume of a file supports sparse files, and which filesystem it is |
 //! | `DeviceIoControl` with `FSCTL_SET_SPARSE` | Marking a partial file sparse, so that a write far beyond its data does not zero-fill what lies between |
 //! | `GetDiskFreeSpaceExW` | The free space of a volume, before a file is given its length |
@@ -17,14 +16,18 @@
 //! | `CryptProtectData` | Sealing the key of the stored credentials for the user who runs the program (D50) |
 //! | `CryptUnprotectData` | Opening that key again |
 //! | `LocalFree` | Giving back the memory in which the two calls above hand out their result |
+//! | `ShellExecuteW` | Handing a completed download, or the folder of one, to the system to be opened (D81) |
 //!
 //! Each is behind a function that is safe to call, with the reason written at the call. None of
-//! them opens a connection, reads the content of a file or starts a program, and none writes a
-//! setting of the system. A tenth call, or `unsafe` code in a second file, needs a new decision
-//! of the owner.
+//! them opens a connection or reads the content of a file, and none writes a setting of the
+//! system. Nine of them start nothing. The tenth is there to start something: the system opens
+//! what it is handed with the program it has for it, and a file that is a program is run. It
+//! is handed one path, which `opening` has checked a moment before, with the verb `open` and
+//! with no arguments, and it is reached through `opening` alone. An eleventh call, or `unsafe`
+//! code in a second file, needs a new decision of the owner.
 //!
 //! The form of the `unsafe` blocks is fixed, so that a program can check it: each block is one of
-//! the nine calls and nothing else, each call is made in one place, and its arguments are names,
+//! the ten calls and nothing else, each call is made in one place, and its arguments are names,
 //! borrows and numbers that were prepared in safe code before it. Nothing is computed, called or
 //! dereferenced inside a block.
 //!
@@ -432,7 +435,14 @@ fn taken_over(handed_out: CRYPT_INTEGER_BLOB) -> Zeroizing<Vec<u8>> {
     copy
 }
 
-/// Open the checked local item, not a command line or a URL. No arguments, no elevation.
+/// Hands a file or a folder to the system to be opened, as a double click on it does: with the
+/// program the system has for it, and a file that is a program is run.
+///
+/// `item` is a path that `opening` has checked a moment before: a whole path on a local disk, to
+/// a plain folder or a plain file. It is handed over as a path, with the verb `open`: it is no
+/// command line and no address, and the call gives it no arguments, no folder to work in and no
+/// other rights than this program has. That the system took it is all the answer says; what the
+/// program it started does is not this program's to see.
 pub(crate) fn open_item(item: &Path) -> io::Result<()> {
     let wide_path = wide(item.as_os_str())?;
     let path = wide_path.as_ptr();

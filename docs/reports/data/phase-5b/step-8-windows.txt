@@ -1,0 +1,593 @@
+Phase 5B, step 8. Local Windows release, 2026-12-14. No clipboard test. No file and no folder was opened by a script or by a test.
+The program was built twice from what is in this commit but for three tests: at 05:27 local time (17,756,672 bytes, SHA-256
+df7d08dbf52e7f2d...), and at 06:13, after those three tests had been added to two crates (17,756,672 bytes, SHA-256
+2bee17a821f85384...). No line of the program changed in between. The two differ in 22 bytes, which are the time of the build
+in three places and the number of its debug record; their code and every other section are the same byte for byte.
+The three end-to-end runs, the first isolation run and the harness script ran on the first. The ten smoke runs and the
+isolation run of the spare folder were made on both, and are shown as they ran on the second: a helper of the scripts
+that only those two use was changed after their first runs, so that it waits for a browser that has not let go yet.
+With the scripts as they are in this commit the end-to-end script then ran once more on the second build, with 2,000
+downloads on record: passed (131 checks).
+Rust: formatting and Clippy passed on the workspace; 1,708 tests passed in 36 test programs, 9 ignored. With the three that
+were added afterwards, the desktop program has 79 tests, which passed as it is developed and as it is built, and
+platform-services has 93. The harness with its measurement feature passed Clippy and 86 tests.
+One of the three puts a link in the place of a file and of a folder. This machine lets its user make no link, so here that
+test holds only that what is plain passes. It runs to its end where a link can be made: in the workflow's Linux job, and in
+its Windows job if the runner's user has that right.
+A mistake was made on purpose and found: step-8-a-mistake-on-purpose.txt.
+Interface: 477 tests in 38 files, type checks, lint and formatting passed.
+The generated types are up to date (85 files), the 18 architecture rules and the licence check passed, and the import
+audits passed: storage-tests 3 checks, platform-tests 3, desktop 2, engine 2.
+The harness script passed against programs built from this tree (98 checks).
+While the runs below ran, other programs kept the machine's processors 13 to 18 % busy.
+What was measured about a window that is opened again on a busy machine is in
+step-8-a-window-opened-again-on-a-busy-machine.txt.
+
+Smoke runs: first window in ms, connection in ms, how long the second launch ran in ms, and the page of
+the window it asked for connected in ms after that launch was started:
+ 1:  672,  1506,  41,  1060  passed (42 checks)
+ 2:  405,  1365,  39,  1070  passed (42 checks)
+ 3:  425,  1310,  37,  1077  passed (42 checks)
+ 4:  419,  1380,  52,  1140  passed (42 checks)
+ 5:  390,  1221,  39,  1148  passed (42 checks)
+ 6:  413,  1384,  45,  1062  passed (42 checks)
+ 7:  411,  1370,  35,  1053  passed (42 checks)
+ 8:  413,  1360,  39,  1052  passed (42 checks)
+ 9:  413,  1382,  37,   993  passed (42 checks)
+10:  412,  1311,  39,   597  passed (42 checks)  (with -Patience 8)
+
+smoke, the first of the ten
+ok    the patience this run was told is the patience its waits have  (told: 1; a wait of one second lasts up to 1000 ms)
+ok    told to keep to a folder, and not told which, the program does not start  (exit code 2)
+ok    and it has made nothing in the folder of this run
+ok    the program starts and shows its window  (672 ms)
+ok    the window carries the configured name  (Download Manager (dev))
+ok    the interface connects to the engine  (Engine: connected, version 0.1.0, protocol 1, 1506 ms after the start)
+ok    the page shows the list of the downloads, with no row in it, and says how a download is added  (rows the list says it has: 0; rows in the document: 0)
+ok    the window offers to add a download, and to add many
+ok    the groups beside the list and the status bar count nothing
+ok    the page no longer says that the program has no download engine
+ok    diagnostics report the database in the folder this run was given  (target\tmp\desktop-runs\smoke-25717caf\data\dlm.sqlite3)
+ok    the database file exists where the engine says it is
+ok    the folders it names for its data, its log and its cache are in that folder too  (named there: data, logs, cache)
+ok    it names nothing in the application's folder of the user
+ok    the WebView keeps its files in the folder of this run
+ok    diagnostics list the downloads among what the engine can do
+ok    diagnostics report the download engine as part of the program
+ok    diagnostics report the mode the engine is in
+ok    diagnostics say that sign-ins of downloads are kept sealed on this system
+ok    the engine found its database in order: it says nothing of one that was moved aside
+ok    the engine holds the lock of its data folder while the program runs
+ok    the settings are at their defaults, as in every new data folder
+ok    closing the window leaves the program running
+ok    the window is gone
+ok    the system WebView's processes end with the window
+ok    a second launch exits by itself  (exit code 0, 41 ms)
+ok    the second launch brings the window back in the first instance
+ok    exactly one instance is running
+ok    the new window connects to the same running engine  (1060 ms after the second launch)
+ok    opened while the WebView's folder was held, the window has its WebView in the spare folder
+ok    changed settings are shown once the engine has confirmed them
+ok    with the close button set to quit, closing the window quits the program
+ok    it exits with code 0  (exit code 0)
+ok    no process is left behind
+ok    both settings are still in place after a restart
+ok    --quit ends the program within 5 s  (138 ms)
+ok    the quit request and the program both exit with code 0
+ok    no child process is left
+ok    the database was closed cleanly: no write-ahead log remains
+ok    the lock of the data folder is free again when the program has quit
+ok    --quit with nothing running exits at once and starts nothing
+ok    the application's folder of the user is as it was before this run  (238 files in 74 folders: none was added and none written)
+smoke test: passed (42 checks)
+
+isolation
+ok    the patience this run was told is the patience its waits have  (told: 8; a wait of one second lasts up to 8000 ms)
+ok    control: the listeners notice a TCP connection and a UDP datagram  (port 52651)
+ok    the program starts in its diagnostic mode
+ok    it keeps its database and the files of its WebView in the folder of this run
+ok    the page finished its attempts and reported them  (14.9 s)
+ok    nothing reached the listeners  (0 arrivals)
+ok    the report covers all 20 kinds of attempt  (missing: )
+ok    no attempt succeeded
+
+        attempt      outcome    stopped by
+        fetch        refused    connect-src
+        xhr          refused    connect-src
+        websocket    refused    connect-src
+        eventsource  refused    connect-src
+        beacon       refused    connect-src
+        image        refused    img-src
+        media        refused    media-src
+        script       refused    script-src-elem
+        stylesheet   refused    style-src-elem
+        worker       refused    SecurityError: Failed to construct 'Worker': Script at 'http://127.0.0.1:52651/isolation-probe/worker' cannot be accessed from origin 'http://tauri.localhost'.
+        preconnect   no-signal  (the page cannot tell; the listeners decide)
+        prefetch     refused    default-src
+        webrtc       no-signal  (the page cannot tell; the listeners decide)
+        webtransport refused    connect-src
+        frame        refused    frame-src
+        popup        no-signal  (the page cannot tell; the listeners decide)
+        form         refused    form-action
+        names        no-signal  (the page cannot tell; only the network log shows a lookup)
+        link         no-signal  (the page cannot tell; the listeners decide)
+        navigation   no-signal  (the page cannot tell; the listeners decide)
+
+ok    after the navigation attempts the window still shows the application
+ok    no second window was opened
+ok    the WebView ended and left its network log
+ok    network log: it covers this run (it holds the navigation attempt)  (635 events, 0 unreadable)
+ok    network log: no name was looked up  (0 lookups)
+ok    network log: no connection was attempted  (0 attempts; 0 to the proxy address that leads nowhere)
+ok    network log: nothing was sent on any socket  (0 sends)
+ok    network log: every request that reached the network layer failed there  (5 requests, 0 not failed)
+            ERR_PROXY_CONNECTION_FAILED  https://config.edge.skype.com/config/v1/Edge/158.0.4370.61?(not shown)
+            ERR_PROXY_CONNECTION_FAILED  https://config.edge.skype.com/config/v1/Edge/158.0.4370.61?(not shown)
+            ERR_PROXY_CONNECTION_FAILED  http://link.isolation-probe-52651.invalid:52651/isolation-probe/names
+            ERR_PROXY_CONNECTION_FAILED  http://127.0.0.1:52651/isolation-probe/link
+            ERR_PROXY_CONNECTION_FAILED  http://127.0.0.1:52651/isolation-probe/navigation
+ok    the application's folder of the user is as it was before this run  (238 files in 74 folders: none was added and none written)
+report: target\tmp\isolation-test\isolation-report.json
+network log: target\tmp\isolation-test\network-log.json
+page isolation self-test: passed (17 checks)
+
+isolation, of the WebView in its spare folder
+ok    the patience this run was told is the patience its waits have  (told: 8; a wait of one second lasts up to 8000 ms)
+ok    control: the listeners notice a TCP connection and a UDP datagram  (port 50538)
+ok    the program starts in its diagnostic mode
+ok    it keeps its database and the files of its WebView in the folder of this run
+ok    the WebView that is tested is the one in the spare folder: the first holds the file that marks it as held, and nothing else  (files of the WebView outside the spare folder: 1)
+ok    the page finished its attempts and reported them  (14.9 s)
+ok    nothing reached the listeners  (0 arrivals)
+ok    the report covers all 20 kinds of attempt  (missing: )
+ok    no attempt succeeded
+
+        attempt      outcome    stopped by
+        fetch        refused    connect-src
+        xhr          refused    connect-src
+        websocket    refused    connect-src
+        eventsource  refused    connect-src
+        beacon       refused    connect-src
+        image        refused    img-src
+        media        refused    media-src
+        script       refused    script-src-elem
+        stylesheet   refused    style-src-elem
+        worker       refused    SecurityError: Failed to construct 'Worker': Script at 'http://127.0.0.1:50538/isolation-probe/worker' cannot be accessed from origin 'http://tauri.localhost'.
+        preconnect   no-signal  (the page cannot tell; the listeners decide)
+        prefetch     refused    default-src
+        webrtc       no-signal  (the page cannot tell; the listeners decide)
+        webtransport refused    connect-src
+        frame        refused    frame-src
+        popup        no-signal  (the page cannot tell; the listeners decide)
+        form         refused    form-action
+        names        no-signal  (the page cannot tell; only the network log shows a lookup)
+        link         no-signal  (the page cannot tell; the listeners decide)
+        navigation   no-signal  (the page cannot tell; the listeners decide)
+
+ok    after the navigation attempts the window still shows the application
+ok    no second window was opened
+ok    the WebView ended and left its network log
+ok    network log: it covers this run (it holds the navigation attempt)  (630 events, 0 unreadable)
+ok    network log: no name was looked up  (0 lookups)
+ok    network log: no connection was attempted  (0 attempts; 0 to the proxy address that leads nowhere)
+ok    network log: nothing was sent on any socket  (0 sends)
+ok    network log: every request that reached the network layer failed there  (5 requests, 0 not failed)
+            ERR_PROXY_CONNECTION_FAILED  https://config.edge.skype.com/config/v1/Edge/158.0.4370.61?(not shown)
+            ERR_PROXY_CONNECTION_FAILED  https://config.edge.skype.com/config/v1/Edge/158.0.4370.61?(not shown)
+            ERR_PROXY_CONNECTION_FAILED  http://link.isolation-probe-50538.invalid:50538/isolation-probe/names
+            ERR_PROXY_CONNECTION_FAILED  http://127.0.0.1:50538/isolation-probe/link
+            ERR_PROXY_CONNECTION_FAILED  http://127.0.0.1:50538/isolation-probe/navigation
+ok    the application's folder of the user is as it was before this run  (238 files in 74 folders: none was added and none written)
+report: target\tmp\isolation-test\isolation-report.json
+network log: target\tmp\isolation-test\network-log.json
+page isolation self-test: passed (18 checks)
+
+end to end, 100,000 downloads on record
+ok    the patience this run was told is the patience its waits have  (told: 1; a wait of one second lasts up to 1000 ms)
+ok    the test server listens on the loopback interface and says what it serves  (268435456 bytes at 127.0.0.1:65402, at most 262144 a second)
+ok    a hundred downloads are on record before the program starts: ninety-six paused, two complete, one failed, and one at work  (all 100; paused 96; completed 2; failed 1; downloading 1)
+ok    the engine's service fetched the newest of them for a moment and queued it again as it ended  (number 100; the service ended with exit code 0)
+ok    the program starts and shows its window  (589 ms)
+ok    the interface connects to the engine  (Engine: connected, version 0.1.0, protocol 1, 1598 ms after the start)
+ok    the status bar says that one download is at work: the engine took up what was on record, and the page had it counted  (1655 ms after the start)
+ok    beside it the status bar shows a rate, which the page can only have from the numbers the engine sends  (282 KiB/s)
+ok    the list says it has the hundred downloads that are on record  (rows it says it has: 100)
+ok    it shows them the newest first: the one at work with its size, how far it is, its rate and the time it still takes; the failed one; the two complete ones; and the paused ones  (0: from-the-test-server.bin 256 MiB 0 % 269 KiB/s 16:14 Fetching | 1: 404 Failed | 2: report.pdf 64.0 KiB 100 % Completed | 3: notes.txt 64.0 KiB 100 % Completed | 4: holiday-096.jpg Paused ... 24 rows in the document, the places 0 to 23)
+ok    of the hundred rows, those on screen and a few beside them are in the document, and no more  (24 rows in the document)
+ok    the groups beside the list count the downloads as the engine does  (All 100; At work 1; Waiting 0; Paused 96; Waits for you 0; Failed 1; Completed 2)
+ok    the window is minimised, and stays so until this script brings it back  (a moment after: Minimized; before it is brought back: Minimized)
+ok    the download goes on while the window is minimised  (1583056 bytes in 6025 ms; at the rate of the server about 1579418)
+ok    given the keys, the list names the row they are on: its first  (the keys were on DataItem 'from-the-test-server.bin 256 MiB 0 % 253 KiB/s 17:11 Fetching', which the document calls 'downloads-row-0')
+ok    brought back, the keys are where they were: on the row of the list that had them  (the keys are on DataItem 'from-the-test-server.bin 256 MiB 0 % Fetching', which the document calls 'downloads-row-0'; given back to what had them before: True)
+ok    brought back, the window shows the download at work and a rate again, in the status bar and in its row  (1 at work, 0 waiting; 255 KiB/s; from-the-test-server.bin 256 MiB 1 % 255 KiB/s 16:56 Fetching)
+ok    scrolled to its end, the list shows its last row, the oldest download, and its first rows are no longer in the document  (holiday-001.jpg Paused, after 110 ms; 24 rows in the document, from the place 76)
+ok    scrolled back, it shows its first rows again  (0: from-the-test-server.bin 256 MiB 1 % 259 KiB/s 16:37 Fetching | 1: 404 Failed ... 24 rows in the document, the places 0 to 23)
+ok    the head of the column Size, pressed, has the list sorted by size, the largest first: the download at work, the two complete ones, and then those whose size nobody knows  (0: from-the-test-server.bin 256 MiB 1 % 255 KiB/s 16:52 Fetching | 1: report.pdf 64.0 KiB 100 % Completed | 2: notes.txt 64.0 KiB 100 % Completed | 3: 404 Failed ... 24 rows in the document, the places 0 to 23; the head says: 'descending')
+ok    pressed again, it turns the list round: those whose size nobody knows first, the oldest of them at the top  (0: holiday-001.jpg Paused | 1: holiday-002.jpg Paused | 2: holiday-003.jpg Paused ... 24 rows in the document, the places 0 to 23; the head says: 'ascending')
+ok    pressed a third time, it gives the list its own order back, the newest first, and no head says that the list is sorted by its column  (0: from-the-test-server.bin 256 MiB 1 % 254 KiB/s 16:54 Fetching | 1: 404 Failed ... 24 rows in the document, the places 0 to 23; the heads of Name, Size and State say: '', '', '')
+ok    a text put into the search field has the engine look for it: the seven downloads with it in their addresses are shown, and the page says that seven were found  (7 found; rows the list says it has: 7; 0: holiday-096.jpg Paused | 1: holiday-095.jpg Paused ... 7 rows in the document, the places 0 to 6)
+ok    a text that no download has leaves the list with its heads and no row, and the page says that none was found  (0 found; rows the list says it has: 0)
+ok    the field emptied, the list shows all hundred again, and the page no longer says how many were found  (0: from-the-test-server.bin 256 MiB 1 % 257 KiB/s 16:39 Fetching | 1: 404 Failed ... 24 rows in the document, the places 0 to 23)
+ok    a group chosen beside the list shows the downloads of that group, here the two complete ones, and the table is called by the group  (the table is called 'Completed downloads'; rows it says it has: 2)
+ok    the first group shows all hundred again  (the table is called 'All downloads')
+ok    with nothing selected, no command above the list is offered, and each says why to whoever asks it  (Details: not offered ('Choose one download to see its details.'); Start, Pause, Resume, Stop, Remove: not offered ('No download is selected, and the keys are on none.'); More: offered)
+ok    the row of the download at work, selected as a screen reader selects a row, says that it is selected; Pause, Stop and Remove are offered for it, and Start and Resume say why they are not  (1 selected; Details: offered; Start: not offered ('Start does nothing for a download that is at work.'); Pause: offered; Resume: not offered ('Resume does nothing for a download that is at work.'); Stop, Remove, More: offered)
+ok    Pause, pressed for it, pauses the download: its row says so, and the status bar says that none is at work and shows no rate  (from-the-test-server.bin 256 MiB 2 % Paused, 116 ms after the press; 0 at work, 0 waiting)
+ok    the page says both to whoever listens and does not look: what the command did, and the state the selected download has come to  ('Pause: done for 1 download.'; 'from-the-test-server.bin: Paused')
+ok    paused, the download asks its server for nothing: no request and not a byte more in three seconds  (served: 5569552 bytes, and 5569552 three seconds later; requests: 5, and 5 later; a download at work would have had about 786432 bytes more)
+ok    for the paused download Pause is no longer offered, and says why; Start, Resume, Stop and Remove are  (Details, Start: offered; Pause: not offered ('Pause does nothing for a download that is paused.'); Resume, Stop, Remove, More: offered)
+ok    Resume takes it up again: its row shows its numbers, the status bar says that one download is at work, and the server is asked again and hands over more  (from-the-test-server.bin 256 MiB 2 % 338 KiB/s 12:40 Fetching, 646 ms after the press; 1 at work, 0 waiting; requests: 5 while it was paused, 6 now)
+ok    Stop stops it: its row says so, the status bar says that none is at work, and the group of the paused ones counts it  (from-the-test-server.bin 256 MiB 2 % Stopped; 0 at work, 0 waiting; Paused 97)
+ok    for the stopped download Resume is not offered, and says that Start begins it again; Start is offered  (Details, Start: offered; Pause: not offered ('Pause does nothing for a download that is stopped.'); Resume: not offered ('Resume does nothing for a download that is stopped. Start begins it again.'); Stop: not offered ('Stop does nothing for a download that is stopped.'); Remove, More: offered)
+ok    Start begins it again: its row shows its numbers, and the status bar one download at work and a rate  (from-the-test-server.bin 256 MiB 2 % 340 KiB/s 12:34 Fetching, 845 ms after the press; 1 at work, 0 waiting; 340 KiB/s)
+ok    Remove asks first: the question names the download and has a box for deleting its file, which is empty; ticked, the answer yes says that a file goes too; answered with no, nothing is removed  (the box was ticked at first: False; rows the list says it has after the answer no: 100)
+ok    asked again, the box is empty again. Answered with yes and the box left empty, the download is taken off the list, the groups count one fewer, and its file stays where it is  (the box was ticked when asked again: False; All 99; Completed 1; 'Remove: done for 1 download.'; notes.txt is on the disk: True)
+ok    with the box ticked, the download is taken off the list and its file is deleted: that file, and no other  (All 98; Completed 0; files that are gone from the folder of the downloads: report.pdf; files there now: 2)
+ok    the last button of the toolbar opens a menu, as a screen reader opens one: Copy address is offered in it, and Clear completed says that no download is complete; told to close, the menu goes  (Copy address: offered; Clear completed: not offered ('No download is complete.'); the button said that its menu was open: True; the menu went: True)
+  -Clipboard was not given: no address is copied, and the clipboard of this machine is left alone
+ok    the engine names its database, its data, its log and its cache in the folder of this run  (target\tmp\desktop-runs\e2e-d8ebe78c\data\dlm.sqlite3)
+ok    it names nothing in the application's folder of the user
+ok    the settings of the window are at their defaults: nobody has changed one in this data folder
+ok    a setting is changed through the window, and shown once the engine has confirmed it
+ok    before it is loaded again, the page shows its second view, and no list
+ok    loaded again, the page begins in its first view, the list, and connects to the engine again  (325 ms)
+ok    the program went on through it: the same process, and one of it
+ok    the new page shows the setting that was changed: it has read it from the engine
+ok    the new page shows the list of the ninety-eight downloads that are left, in its own order, with the numbers of the one at work, and has none of them selected  (0: from-the-test-server.bin 256 MiB 2 % 257 KiB/s 16:35 Fetching | 1: 404 Failed ... 24 rows in the document, the places 0 to 23)
+ok    its status bar says that the download is at work and shows its rate, and the download went on while the page was away  (1 at work, 0 waiting; 257 KiB/s; 271746 bytes meanwhile)
+ok    quit asks about the active download
+ok    with the WebView gone the transfer continues in the same process  (1059790 more bytes)
+ok    reopening the window shows the same download still at work  (1183 ms to a row with speed)
+ok    Stay in tray overrides quit on close once, without ending the process
+ok    --quit ends the program within 10 s, with exit code 0  (236 ms)
+ok    no process is left behind
+ok    the program's log is in the folder of this run, and says that the run was given one  (lines in the log: 37)
+ok    it says once that a page was loaded over another one, whose session with the engine ended  (times it says so: 1)
+ok    it says once that the window was minimised and its page told so, and once that the window was back  (minimised: 1; back: 1)
+ok    the program wrote its delivery report when it ended
+ok    the report says that the page subscribed at launch, reload and both reopens  (times it asked: 4)
+ok    both changed settings were handed to the window  (handed over: 2; not handed over: 0)
+ok    that the numbers of the download were handed to the window, and none of them could not be  (handed over: 87; not handed over: 0)
+ok    that the two removals were handed to the window, each once  (handed over: 2; not handed over: 0)
+ok    and that nothing else was sent to the window but what happened to the downloads
+ok    every event that was handed over has its second, within the time the program ran  (seconds with an event: 32; events: 99)
+ok    no progress messages delivered to a closed window  (0 in 2 whole seconds)
+ok    while the window could be seen, the numbers were handed to it second after second  (8 times in 2 whole seconds)
+ok    while it was minimised, nothing at all was handed to it: a page nobody sees follows no download and no numbers  (0 events in 3 whole seconds, from 1518 ms after it was minimised)
+ok    brought back, it was handed the numbers second after second again  (8 times in 2 whole seconds)
+ok    the program left the download on record as queued, with bytes it has fetched: the next start takes it up  (state: queued, bytes: 9315544)
+ok    the two downloads that were removed are no longer on record, and the others are as they were: ninety-six paused, one failed  (on record: 1 failed, 96 paused, 1 queued)
+ok    the test server was asked for the file of that download, and for nothing an engine must not ask  (10 requests on 6 connections)
+ok    restart finishes the saved file and the SHA-256 matches the original source  (b7477a611ad99252a24563ea99f8a5cc03b258bfd2f0fcb61a7a8f375809ef06)
+ok    restart did not fetch the saved prefix again  (9315544 saved, 259119912 served after restart)
+ok    100,000 downloads are put on record for a second run of the program, all of them paused, a thousand with each request  (added: 100000; on record: 100000, paused: 100000; 30.2 s)
+ok    the program starts on them, and its list says it has all 100,000  (rows it says it has: 100000; Engine: connected, version 0.1.0, protocol 1)
+ok    it shows the newest of them, each row at its place, and no more rows are in the document than for a list of a hundred  (0: part-099-0999.bin Paused | 1: part-099-0998.bin Paused ... 24 rows in the document, the places 0 to 23; shown 2052 ms after the start)
+ok    the groups count them, and the status bar says that none is at work and shows no rate  (All 100,000; At work 0; Waiting 0; Paused 100,000; Waits for you 0; Failed 0; Completed 0; 0 at work, 0 waiting)
+ok    scrolled to its end, the long list shows its last rows, each at its place, down to the download that was added first  (99976: part-000-0023.bin Paused ... 24 rows in the document, the places 99976 to 99999; shown 413 ms after the scroll)
+ok    scrolled to its middle, it shows the rows that stand there, each at its place  (49985: part-050-0014.bin Paused ... 30 rows in the document, the places 49985 to 50014; shown 468 ms after the scroll)
+ok    sorted by the head of the column Name, the long list begins anew at its first row, in the order the engine has it in: the oldest first  (0: part-000-0000.bin Paused ... 24 rows in the document, the places 0 to 23; the head says: 'ascending'; shown 395 ms after the head was pressed)
+ok    pressed again, the head turns the long list round  (0: part-099-0999.bin Paused ... 24 rows in the document, the places 0 to 23)
+ok    and pressed a third time, it gives the long list its own order back  (0: part-099-0999.bin Paused ... 24 rows in the document, the places 0 to 23)
+ok    searched for the addresses of one thousand of them, the long list shows that thousand, and the page says that 1,000 were found  (1,000 found, 725 ms after the text was put in; 0: part-049-0999.bin Paused ... 24 rows in the document, the places 0 to 23)
+ok    searched for the address of one download, it shows that one  (1 found; 0: part-049-0007.bin Paused ... 1 rows in the document, the places 0 to 0)
+ok    a button above the list selects everything it shows, the thousand, and the rows say that they are selected  (All 1,000 selected)
+ok    Pause, for everything that is selected, has the engine count what it would be for, and says that it does nothing for any of these paused downloads  ('Pause does nothing for any download that is listed here.')
+ok    Stop, for everything that is selected, says first how many downloads it is for, the thousand; answered with yes, it stops them all, and the page says so and has nothing selected any more  ('Stop: done for 1,000 downloads.', 1279 ms after the command was pressed; 0: part-049-0999.bin Stopped ... 24 rows in the document, the places 0 to 23)
+ok    Remove, for everything that is selected, asks with no box where none of the downloads is complete; answered with yes, it takes the thousand off the list: the search finds none of them, and the groups count 99,000  ('Remove: done for 1,000 downloads.', 1241 ms after the command was pressed; 0 found; All 99,000; Paused 99,000)
+ok    the field emptied, the long list shows the 99,000 downloads that are left, the newest first as before  (rows the list says it has: 99000; 0: part-099-0999.bin Paused ... 24 rows in the document, the places 0 to 23)
+ok    a group that holds none of them shows the list with its heads and no row, and says that no download is in the group  (No download is in this group.; rows the list says it has: 0)
+ok    and the first group shows all 99,000 again  (0: part-099-0999.bin Paused ... 24 rows in the document, the places 0 to 23)
+ok    --quit ends the second run within 10 s, with exit code 0, and no process is left behind  (815 ms)
+ok    the database of the long list was closed cleanly: no write-ahead log remains
+ok    the server of the downloads at rest was asked nothing by the program: what is paused, complete or failed is left alone, in a list of a hundred and in one of 100,000, and so is what is stopped or removed  (3 requests before the program started; 3 requests at the end)
+ok    the thousand that was stopped and removed is no longer on record: the engine's service counts 99,000 downloads there, all of them paused  (on record: 99000; paused: 99000; stopped: 0)
+ok    a third run of the program starts on a record that holds no download, and its window offers to add one and to add many  (Engine: connected, version 0.1.0, protocol 1)
+ok    the dialog that adds a download shows the folder this run names for downloads, says that it is a proposal, and leaves the box empty that would make it the folder for downloads  (the folder it shows: target\tmp\desktop-runs\e2e-d8ebe78c\adding\downloads)
+ok    the server is asked about the file when the address field is left, and not while the address is put into it: the dialog then shows the name, the size and the type the server says  (requests to the server: 0 before, 0 with the address in the field, 1 when the field was left)
+ok    a folder that is chosen in the system's own dialog, which the page asks the shell for, is the folder the dialog shows  (the system's dialog was there for 647 ms; the keys went back to what had them: True)
+ok    the download is added by the word of the dialog and by nothing before it: the dialog closes, the page says that the download was added, and its row says that it is complete  (marked-name-7q4z.bin 1.0 MiB 100 % Completed)
+ok    the file is in the folder that was chosen, under the name the dialog was given, and is the file the server says it serves  (SHA-256 of the file: 3296c04599b510c085ad76704de9a9935b603bbf7b99e93090bd1d5995117eee)
+ok    the password was typed into a field that says of itself that it shows none of what it holds
+ok    the folder that was chosen is the folder for downloads from then on, as its box said: the next dialog opens with it, proposes nothing, and has no box for it  (the folder it shows: target\tmp\desktop-runs\e2e-d8ebe78c\adding\marked-folder-7q4z)
+ok    a dialog that is opened again holds nothing of the one before: no address, no name, no page, no digest, no user and no password  (the field of the password says that it holds '')
+ok    an address that is on record already is not added: the dialog says which download has it, and offers to show that download, to add the address again, or to leave it  (It is marked-name-7q4z.bin: Completed, added 2026-12-14 05:36. Nothing was added.)
+ok    asked to show it, the page lists the download that has the address, found by that address, and selects it; nothing was added  (the list is searched for: http://127.0.0.1:57122/files/marked-path-7q4z/report.pdf?token=marked-query-7q4z)
+ok    a download that is added paused is on record paused, has learned nothing of its file, and its server is asked nothing while it rests  (kept.bin Paused; requests to the server: 3, and 3 a moment later)
+ok    a text file that is picked in the WebView's own file chooser is read for its addresses: the two it holds stand in the field, and nothing else of the file  (the file chooser was there for 653 ms; the keys went back to what had them: True; 2 addresses read.)
+ok    the addresses are checked before any is added, and no server is asked for it: each is listed with whether it would be taken, the two that would not be with the reason, and only what would be taken is ticked  (4 would be taken, 2 would not. No server has been asked. Requests to the server: 3 before the check, 3 after it)
+ok    what was left ticked is added, and nothing else: the page says that three downloads were added, each is fetched to its end as the server serves it, and the address whose tick was taken away and the two that would not be taken are not fetched  (files as the server serves them: from-a-file-1.bin, from-a-file-2.bin, many-1.bin)
+ok    Details shows what was saved for exists.bin  (exists.bin Waits for you)
+ok    a file is untouched until overwrite is confirmed
+ok    the panel and the file agree with the server after the answer for exists.bin
+ok    Details shows what was saved for signin.bin  (signin.bin Waits for you)
+ok    the panel and the file agree with the server after the answer for signin.bin
+ok    Details shows what was saved for expires.bin  (expires.bin 1.0 MiB 12 % Waits for you)
+ok    the panel and the file agree with the server after the answer for expires.bin
+ok    after its dialogs the page shows no user and no password that was typed into them
+ok    --quit ends the third run within 10 s, with exit code 0, and no process is left behind  (1863 ms)
+ok    the WebView's own files hold nothing that was typed into the dialogs or read by them: no address, no name of a file, no folder for downloads, no user and no password  (135 files, 7551381 bytes looked through; found: 0 ; not read: 0)
+ok    the WebView's own files name neither the text file that was picked nor the folder it was picked in  (they name neither)
+ok    the data folder holds the addresses, which are the record, and no user and no password as they were typed  (5 files, 193988 bytes looked through; found: 0 )
+ok    the program's log names no user, no password and no query of an address  (1 files, 6464 bytes looked through; found: 0 )
+ok    replacing an expired address kept saved bytes on the same record  (131072 bytes)
+ok    the engine's own service counts eight downloads on the record of the third run, seven complete and one paused, and names the folder that was chosen as the folder for downloads  (on record: 8; completed: 7; paused: 1)
+ok    the user and the password of the paused download are stored with it, sealed: the record says that they are there, and the data folder does not hold them as they were typed  (credentials_stored: True)
+ok    the server of the downloads that were added was asked for their files, and for nothing an engine must not ask  (14 requests on 13 connections)
+ok    the application's folder of the user is as it was before this run  (238 files in 74 folders: none was added and none written)
+end-to-end test: passed (131 checks)
+
+end to end, 2,000 downloads on record
+ok    the patience this run was told is the patience its waits have  (told: 1; a wait of one second lasts up to 1000 ms)
+ok    the test server listens on the loopback interface and says what it serves  (268435456 bytes at 127.0.0.1:62277, at most 262144 a second)
+ok    a hundred downloads are on record before the program starts: ninety-six paused, two complete, one failed, and one at work  (all 100; paused 96; completed 2; failed 1; downloading 1)
+ok    the engine's service fetched the newest of them for a moment and queued it again as it ended  (number 100; the service ended with exit code 0)
+ok    the program starts and shows its window  (587 ms)
+ok    the interface connects to the engine  (Engine: connected, version 0.1.0, protocol 1, 1555 ms after the start)
+ok    the status bar says that one download is at work: the engine took up what was on record, and the page had it counted  (1610 ms after the start)
+ok    beside it the status bar shows a rate, which the page can only have from the numbers the engine sends  (278 KiB/s)
+ok    the list says it has the hundred downloads that are on record  (rows it says it has: 100)
+ok    it shows them the newest first: the one at work with its size, how far it is, its rate and the time it still takes; the failed one; the two complete ones; and the paused ones  (0: from-the-test-server.bin 256 MiB 0 % 273 KiB/s 16:00 Fetching | 1: 404 Failed | 2: report.pdf 64.0 KiB 100 % Completed | 3: notes.txt 64.0 KiB 100 % Completed | 4: holiday-096.jpg Paused ... 24 rows in the document, the places 0 to 23)
+ok    of the hundred rows, those on screen and a few beside them are in the document, and no more  (24 rows in the document)
+ok    the groups beside the list count the downloads as the engine does  (All 100; At work 1; Waiting 0; Paused 96; Waits for you 0; Failed 1; Completed 2)
+ok    the window is minimised, and stays so until this script brings it back  (a moment after: Minimized; before it is brought back: Minimized)
+ok    the download goes on while the window is minimised  (1577816 bytes in 6014 ms; at the rate of the server about 1576534)
+ok    given the keys, the list names the row they are on: its first  (the keys were on DataItem 'from-the-test-server.bin 256 MiB 0 % 258 KiB/s 16:53 Fetching', which the document calls 'downloads-row-0')
+ok    brought back, the keys are where they were: on the row of the list that had them  (the keys are on DataItem 'from-the-test-server.bin 256 MiB 0 % Fetching', which the document calls 'downloads-row-0'; given back to what had them before: True)
+ok    brought back, the window shows the download at work and a rate again, in the status bar and in its row  (1 at work, 0 waiting; 256 KiB/s; from-the-test-server.bin 256 MiB 1 % 256 KiB/s 16:53 Fetching)
+ok    scrolled to its end, the list shows its last row, the oldest download, and its first rows are no longer in the document  (holiday-001.jpg Paused, after 113 ms; 24 rows in the document, from the place 76)
+ok    scrolled back, it shows its first rows again  (0: from-the-test-server.bin 256 MiB 1 % 257 KiB/s 16:46 Fetching | 1: 404 Failed ... 24 rows in the document, the places 0 to 23)
+ok    the head of the column Size, pressed, has the list sorted by size, the largest first: the download at work, the two complete ones, and then those whose size nobody knows  (0: from-the-test-server.bin 256 MiB 1 % 257 KiB/s 16:45 Fetching | 1: report.pdf 64.0 KiB 100 % Completed | 2: notes.txt 64.0 KiB 100 % Completed | 3: 404 Failed ... 24 rows in the document, the places 0 to 23; the head says: 'descending')
+ok    pressed again, it turns the list round: those whose size nobody knows first, the oldest of them at the top  (0: holiday-001.jpg Paused | 1: holiday-002.jpg Paused | 2: holiday-003.jpg Paused ... 24 rows in the document, the places 0 to 23; the head says: 'ascending')
+ok    pressed a third time, it gives the list its own order back, the newest first, and no head says that the list is sorted by its column  (0: from-the-test-server.bin 256 MiB 1 % 256 KiB/s 16:46 Fetching | 1: 404 Failed ... 24 rows in the document, the places 0 to 23; the heads of Name, Size and State say: '', '', '')
+ok    a text put into the search field has the engine look for it: the seven downloads with it in their addresses are shown, and the page says that seven were found  (7 found; rows the list says it has: 7; 0: holiday-096.jpg Paused | 1: holiday-095.jpg Paused ... 7 rows in the document, the places 0 to 6)
+ok    a text that no download has leaves the list with its heads and no row, and the page says that none was found  (0 found; rows the list says it has: 0)
+ok    the field emptied, the list shows all hundred again, and the page no longer says how many were found  (0: from-the-test-server.bin 256 MiB 1 % 256 KiB/s 16:45 Fetching | 1: 404 Failed ... 24 rows in the document, the places 0 to 23)
+ok    a group chosen beside the list shows the downloads of that group, here the two complete ones, and the table is called by the group  (the table is called 'Completed downloads'; rows it says it has: 2)
+ok    the first group shows all hundred again  (the table is called 'All downloads')
+ok    with nothing selected, no command above the list is offered, and each says why to whoever asks it  (Details: not offered ('Choose one download to see its details.'); Start, Pause, Resume, Stop, Remove: not offered ('No download is selected, and the keys are on none.'); More: offered)
+ok    the row of the download at work, selected as a screen reader selects a row, says that it is selected; Pause, Stop and Remove are offered for it, and Start and Resume say why they are not  (1 selected; Details: offered; Start: not offered ('Start does nothing for a download that is at work.'); Pause: offered; Resume: not offered ('Resume does nothing for a download that is at work.'); Stop, Remove, More: offered)
+ok    Pause, pressed for it, pauses the download: its row says so, and the status bar says that none is at work and shows no rate  (from-the-test-server.bin 256 MiB 2 % Paused, 293 ms after the press; 0 at work, 0 waiting)
+ok    the page says both to whoever listens and does not look: what the command did, and the state the selected download has come to  ('Pause: done for 1 download.'; 'from-the-test-server.bin: Paused')
+ok    paused, the download asks its server for nothing: no request and not a byte more in three seconds  (served: 5443282 bytes, and 5443282 three seconds later; requests: 5, and 5 later; a download at work would have had about 786432 bytes more)
+ok    for the paused download Pause is no longer offered, and says why; Start, Resume, Stop and Remove are  (Details, Start: offered; Pause: not offered ('Pause does nothing for a download that is paused.'); Resume, Stop, Remove, More: offered)
+ok    Resume takes it up again: its row shows its numbers, the status bar says that one download is at work, and the server is asked again and hands over more  (from-the-test-server.bin 256 MiB 2 % 349 KiB/s 12:16 Fetching, 842 ms after the press; 1 at work, 0 waiting; requests: 5 while it was paused, 6 now)
+ok    Stop stops it: its row says so, the status bar says that none is at work, and the group of the paused ones counts it  (from-the-test-server.bin 256 MiB 2 % Stopped; 0 at work, 0 waiting; Paused 97)
+ok    for the stopped download Resume is not offered, and says that Start begins it again; Start is offered  (Details, Start: offered; Pause: not offered ('Pause does nothing for a download that is stopped.'); Resume: not offered ('Resume does nothing for a download that is stopped. Start begins it again.'); Stop: not offered ('Stop does nothing for a download that is stopped.'); Remove, More: offered)
+ok    Start begins it again: its row shows its numbers, and the status bar one download at work and a rate  (from-the-test-server.bin 256 MiB 2 % 349 KiB/s 12:16 Fetching, 819 ms after the press; 1 at work, 0 waiting; 349 KiB/s)
+ok    Remove asks first: the question names the download and has a box for deleting its file, which is empty; ticked, the answer yes says that a file goes too; answered with no, nothing is removed  (the box was ticked at first: False; rows the list says it has after the answer no: 100)
+ok    asked again, the box is empty again. Answered with yes and the box left empty, the download is taken off the list, the groups count one fewer, and its file stays where it is  (the box was ticked when asked again: False; All 99; Completed 1; 'Remove: done for 1 download.'; notes.txt is on the disk: True)
+ok    with the box ticked, the download is taken off the list and its file is deleted: that file, and no other  (All 98; Completed 0; files that are gone from the folder of the downloads: report.pdf; files there now: 2)
+ok    the last button of the toolbar opens a menu, as a screen reader opens one: Copy address is offered in it, and Clear completed says that no download is complete; told to close, the menu goes  (Copy address: offered; Clear completed: not offered ('No download is complete.'); the button said that its menu was open: True; the menu went: True)
+  -Clipboard was not given: no address is copied, and the clipboard of this machine is left alone
+ok    the engine names its database, its data, its log and its cache in the folder of this run  (target\tmp\desktop-runs\e2e-19467877\data\dlm.sqlite3)
+ok    it names nothing in the application's folder of the user
+ok    the settings of the window are at their defaults: nobody has changed one in this data folder
+ok    a setting is changed through the window, and shown once the engine has confirmed it
+ok    before it is loaded again, the page shows its second view, and no list
+ok    loaded again, the page begins in its first view, the list, and connects to the engine again  (483 ms)
+ok    the program went on through it: the same process, and one of it
+ok    the new page shows the setting that was changed: it has read it from the engine
+ok    the new page shows the list of the ninety-eight downloads that are left, in its own order, with the numbers of the one at work, and has none of them selected  (0: from-the-test-server.bin 256 MiB 2 % 256 KiB/s 16:39 Fetching | 1: 404 Failed ... 24 rows in the document, the places 0 to 23)
+ok    its status bar says that the download is at work and shows its rate, and the download went on while the page was away  (1 at work, 0 waiting; 256 KiB/s; 275676 bytes meanwhile)
+ok    quit asks about the active download
+ok    with the WebView gone the transfer continues in the same process  (1058480 more bytes)
+ok    reopening the window shows the same download still at work  (1193 ms to a row with speed)
+ok    Stay in tray overrides quit on close once, without ending the process
+ok    --quit ends the program within 10 s, with exit code 0  (279 ms)
+ok    no process is left behind
+ok    the program's log is in the folder of this run, and says that the run was given one  (lines in the log: 37)
+ok    it says once that a page was loaded over another one, whose session with the engine ended  (times it says so: 1)
+ok    it says once that the window was minimised and its page told so, and once that the window was back  (minimised: 1; back: 1)
+ok    the program wrote its delivery report when it ended
+ok    the report says that the page subscribed at launch, reload and both reopens  (times it asked: 4)
+ok    both changed settings were handed to the window  (handed over: 2; not handed over: 0)
+ok    that the numbers of the download were handed to the window, and none of them could not be  (handed over: 84; not handed over: 0)
+ok    that the two removals were handed to the window, each once  (handed over: 2; not handed over: 0)
+ok    and that nothing else was sent to the window but what happened to the downloads
+ok    every event that was handed over has its second, within the time the program ran  (seconds with an event: 31; events: 96)
+ok    no progress messages delivered to a closed window  (0 in 3 whole seconds)
+ok    while the window could be seen, the numbers were handed to it second after second  (8 times in 2 whole seconds)
+ok    while it was minimised, nothing at all was handed to it: a page nobody sees follows no download and no numbers  (0 events in 4 whole seconds, from 1507 ms after it was minimised)
+ok    brought back, it was handed the numbers second after second again  (12 times in 3 whole seconds)
+ok    the program left the download on record as queued, with bytes it has fetched: the next start takes it up  (state: queued, bytes: 9134704)
+ok    the two downloads that were removed are no longer on record, and the others are as they were: ninety-six paused, one failed  (on record: 1 failed, 96 paused, 1 queued)
+ok    the test server was asked for the file of that download, and for nothing an engine must not ask  (9 requests on 6 connections)
+ok    restart finishes the saved file and the SHA-256 matches the original source  (b7477a611ad99252a24563ea99f8a5cc03b258bfd2f0fcb61a7a8f375809ef06)
+ok    restart did not fetch the saved prefix again  (9134704 saved, 259300752 served after restart)
+ok    2,000 downloads are put on record for a second run of the program, all of them paused, a thousand with each request  (added: 2000; on record: 2000, paused: 2000; 0.9 s)
+ok    the program starts on them, and its list says it has all 2,000  (rows it says it has: 2000; Engine: connected, version 0.1.0, protocol 1)
+ok    it shows the newest of them, each row at its place, and no more rows are in the document than for a list of a hundred  (0: part-001-0999.bin Paused | 1: part-001-0998.bin Paused ... 24 rows in the document, the places 0 to 23; shown 1532 ms after the start)
+ok    the groups count them, and the status bar says that none is at work and shows no rate  (All 2,000; At work 0; Waiting 0; Paused 2,000; Waits for you 0; Failed 0; Completed 0; 0 at work, 0 waiting)
+ok    scrolled to its end, the long list shows its last rows, each at its place, down to the download that was added first  (1976: part-000-0023.bin Paused ... 24 rows in the document, the places 1976 to 1999; shown 412 ms after the scroll)
+ok    scrolled to its middle, it shows the rows that stand there, each at its place  (985: part-001-0014.bin Paused ... 30 rows in the document, the places 985 to 1014; shown 473 ms after the scroll)
+ok    sorted by the head of the column Name, the long list begins anew at its first row, in the order the engine has it in: the oldest first  (0: part-000-0000.bin Paused ... 24 rows in the document, the places 0 to 23; the head says: 'ascending'; shown 390 ms after the head was pressed)
+ok    pressed again, the head turns the long list round  (0: part-001-0999.bin Paused ... 24 rows in the document, the places 0 to 23)
+ok    and pressed a third time, it gives the long list its own order back  (0: part-001-0999.bin Paused ... 24 rows in the document, the places 0 to 23)
+ok    searched for the addresses of one thousand of them, the long list shows that thousand, and the page says that 1,000 were found  (1,000 found, 630 ms after the text was put in; 0: part-000-0999.bin Paused ... 24 rows in the document, the places 0 to 23)
+ok    searched for the address of one download, it shows that one  (1 found; 0: part-000-0007.bin Paused ... 1 rows in the document, the places 0 to 0)
+ok    a button above the list selects everything it shows, the thousand, and the rows say that they are selected  (All 1,000 selected)
+ok    Pause, for everything that is selected, has the engine count what it would be for, and says that it does nothing for any of these paused downloads  ('Pause does nothing for any download that is listed here.')
+ok    Stop, for everything that is selected, says first how many downloads it is for, the thousand; answered with yes, it stops them all, and the page says so and has nothing selected any more  ('Stop: done for 1,000 downloads.', 598 ms after the command was pressed; 0: part-000-0999.bin Stopped ... 24 rows in the document, the places 0 to 23)
+ok    Remove, for everything that is selected, asks with no box where none of the downloads is complete; answered with yes, it takes the thousand off the list: the search finds none of them, and the groups count 1,000  ('Remove: done for 1,000 downloads.', 584 ms after the command was pressed; 0 found; All 1,000; Paused 1,000)
+ok    the field emptied, the long list shows the 1,000 downloads that are left, the newest first as before  (rows the list says it has: 1000; 0: part-001-0999.bin Paused ... 24 rows in the document, the places 0 to 23)
+ok    a group that holds none of them shows the list with its heads and no row, and says that no download is in the group  (No download is in this group.; rows the list says it has: 0)
+ok    and the first group shows all 1,000 again  (0: part-001-0999.bin Paused ... 24 rows in the document, the places 0 to 23)
+ok    --quit ends the second run within 10 s, with exit code 0, and no process is left behind  (705 ms)
+ok    the database of the long list was closed cleanly: no write-ahead log remains
+ok    the server of the downloads at rest was asked nothing by the program: what is paused, complete or failed is left alone, in a list of a hundred and in one of 2,000, and so is what is stopped or removed  (3 requests before the program started; 3 requests at the end)
+ok    the thousand that was stopped and removed is no longer on record: the engine's service counts 1,000 downloads there, all of them paused  (on record: 1000; paused: 1000; stopped: 0)
+ok    a third run of the program starts on a record that holds no download, and its window offers to add one and to add many  (Engine: connected, version 0.1.0, protocol 1)
+ok    the dialog that adds a download shows the folder this run names for downloads, says that it is a proposal, and leaves the box empty that would make it the folder for downloads  (the folder it shows: target\tmp\desktop-runs\e2e-19467877\adding\downloads)
+ok    the server is asked about the file when the address field is left, and not while the address is put into it: the dialog then shows the name, the size and the type the server says  (requests to the server: 0 before, 0 with the address in the field, 1 when the field was left)
+ok    a folder that is chosen in the system's own dialog, which the page asks the shell for, is the folder the dialog shows  (the system's dialog was there for 554 ms; the keys went back to what had them: True)
+ok    the download is added by the word of the dialog and by nothing before it: the dialog closes, the page says that the download was added, and its row says that it is complete  (marked-name-7q4z.bin 1.0 MiB 100 % Completed)
+ok    the file is in the folder that was chosen, under the name the dialog was given, and is the file the server says it serves  (SHA-256 of the file: 3296c04599b510c085ad76704de9a9935b603bbf7b99e93090bd1d5995117eee)
+ok    the password was typed into a field that says of itself that it shows none of what it holds
+ok    the folder that was chosen is the folder for downloads from then on, as its box said: the next dialog opens with it, proposes nothing, and has no box for it  (the folder it shows: target\tmp\desktop-runs\e2e-19467877\adding\marked-folder-7q4z)
+ok    a dialog that is opened again holds nothing of the one before: no address, no name, no page, no digest, no user and no password  (the field of the password says that it holds '')
+ok    an address that is on record already is not added: the dialog says which download has it, and offers to show that download, to add the address again, or to leave it  (It is marked-name-7q4z.bin: Completed, added 2026-12-14 05:38. Nothing was added.)
+ok    asked to show it, the page lists the download that has the address, found by that address, and selects it; nothing was added  (the list is searched for: http://127.0.0.1:63214/files/marked-path-7q4z/report.pdf?token=marked-query-7q4z)
+ok    a download that is added paused is on record paused, has learned nothing of its file, and its server is asked nothing while it rests  (kept.bin Paused; requests to the server: 3, and 3 a moment later)
+ok    a text file that is picked in the WebView's own file chooser is read for its addresses: the two it holds stand in the field, and nothing else of the file  (the file chooser was there for 463 ms; the keys went back to what had them: True; 2 addresses read.)
+ok    the addresses are checked before any is added, and no server is asked for it: each is listed with whether it would be taken, the two that would not be with the reason, and only what would be taken is ticked  (4 would be taken, 2 would not. No server has been asked. Requests to the server: 3 before the check, 3 after it)
+ok    what was left ticked is added, and nothing else: the page says that three downloads were added, each is fetched to its end as the server serves it, and the address whose tick was taken away and the two that would not be taken are not fetched  (files as the server serves them: from-a-file-1.bin, from-a-file-2.bin, many-1.bin)
+ok    Details shows what was saved for exists.bin  (exists.bin Waits for you)
+ok    a file is untouched until overwrite is confirmed
+ok    the panel and the file agree with the server after the answer for exists.bin
+ok    Details shows what was saved for signin.bin  (signin.bin Waits for you)
+ok    the panel and the file agree with the server after the answer for signin.bin
+ok    Details shows what was saved for expires.bin  (expires.bin 1.0 MiB 12 % Waits for you)
+ok    the panel and the file agree with the server after the answer for expires.bin
+ok    after its dialogs the page shows no user and no password that was typed into them
+ok    --quit ends the third run within 10 s, with exit code 0, and no process is left behind  (733 ms)
+ok    the WebView's own files hold nothing that was typed into the dialogs or read by them: no address, no name of a file, no folder for downloads, no user and no password  (135 files, 7558465 bytes looked through; found: 0 ; not read: 0)
+ok    the WebView's own files name neither the text file that was picked nor the folder it was picked in  (they name neither)
+ok    the data folder holds the addresses, which are the record, and no user and no password as they were typed  (5 files, 193988 bytes looked through; found: 0 )
+ok    the program's log names no user, no password and no query of an address  (1 files, 6463 bytes looked through; found: 0 )
+ok    replacing an expired address kept saved bytes on the same record  (131072 bytes)
+ok    the engine's own service counts eight downloads on the record of the third run, seven complete and one paused, and names the folder that was chosen as the folder for downloads  (on record: 8; completed: 7; paused: 1)
+ok    the user and the password of the paused download are stored with it, sealed: the record says that they are there, and the data folder does not hold them as they were typed  (credentials_stored: True)
+ok    the server of the downloads that were added was asked for their files, and for nothing an engine must not ask  (14 requests on 13 connections)
+ok    the application's folder of the user is as it was before this run  (238 files in 74 folders: none was added and none written)
+end-to-end test: passed (131 checks)
+
+end to end, 2,000 downloads on record, with -Patience 8
+Finished `release` profile [optimized] target(s) in 0.44s
+    Finished `release` profile [optimized] target(s) in 0.29s
+ok    the patience this run was told is the patience its waits have  (told: 8; a wait of one second lasts up to 8000 ms)
+ok    the test server listens on the loopback interface and says what it serves  (268435456 bytes at 127.0.0.1:62305, at most 262144 a second)
+ok    a hundred downloads are on record before the program starts: ninety-six paused, two complete, one failed, and one at work  (all 100; paused 96; completed 2; failed 1; downloading 1)
+ok    the engine's service fetched the newest of them for a moment and queued it again as it ended  (number 100; the service ended with exit code 0)
+ok    the program starts and shows its window  (542 ms)
+ok    the interface connects to the engine  (Engine: connected, version 0.1.0, protocol 1, 1546 ms after the start)
+ok    the status bar says that one download is at work: the engine took up what was on record, and the page had it counted  (1595 ms after the start)
+ok    beside it the status bar shows a rate, which the page can only have from the numbers the engine sends  (279 KiB/s)
+ok    the list says it has the hundred downloads that are on record  (rows it says it has: 100)
+ok    it shows them the newest first: the one at work with its size, how far it is, its rate and the time it still takes; the failed one; the two complete ones; and the paused ones  (0: from-the-test-server.bin 256 MiB 0 % 272 KiB/s 16:03 Fetching | 1: 404 Failed | 2: report.pdf 64.0 KiB 100 % Completed | 3: notes.txt 64.0 KiB 100 % Completed | 4: holiday-096.jpg Paused ... 24 rows in the document, the places 0 to 23)
+ok    of the hundred rows, those on screen and a few beside them are in the document, and no more  (24 rows in the document)
+ok    the groups beside the list count the downloads as the engine does  (All 100; At work 1; Waiting 0; Paused 96; Waits for you 0; Failed 1; Completed 2)
+ok    the window is minimised, and stays so until this script brings it back  (a moment after: Minimized; before it is brought back: Minimized)
+ok    the download goes on while the window is minimised  (4334696 bytes in 16520 ms; at the rate of the server about 4330619)
+ok    given the keys, the list names the row they are on: its first  (the keys were on DataItem 'from-the-test-server.bin 256 MiB 0 % 255 KiB/s 17:03 Fetching', which the document calls 'downloads-row-0')
+ok    brought back, the keys are where they were: on the row of the list that had them  (the keys are on DataItem 'from-the-test-server.bin 256 MiB 1 % Fetching', which the document calls 'downloads-row-0'; given back to what had them before: True)
+ok    brought back, the window shows the download at work and a rate again, in the status bar and in its row  (1 at work, 0 waiting; 257 KiB/s; from-the-test-server.bin 256 MiB 2 % 257 KiB/s 16:39 Fetching)
+ok    scrolled to its end, the list shows its last row, the oldest download, and its first rows are no longer in the document  (holiday-001.jpg Paused, after 89 ms; 24 rows in the document, from the place 76)
+ok    scrolled back, it shows its first rows again  (0: from-the-test-server.bin 256 MiB 2 % 256 KiB/s 16:36 Fetching | 1: 404 Failed ... 24 rows in the document, the places 0 to 23)
+ok    the head of the column Size, pressed, has the list sorted by size, the largest first: the download at work, the two complete ones, and then those whose size nobody knows  (0: from-the-test-server.bin 256 MiB 2 % 256 KiB/s 16:38 Fetching | 1: report.pdf 64.0 KiB 100 % Completed | 2: notes.txt 64.0 KiB 100 % Completed | 3: 404 Failed ... 24 rows in the document, the places 0 to 23; the head says: 'descending')
+ok    pressed again, it turns the list round: those whose size nobody knows first, the oldest of them at the top  (0: holiday-001.jpg Paused | 1: holiday-002.jpg Paused | 2: holiday-003.jpg Paused ... 24 rows in the document, the places 0 to 23; the head says: 'ascending')
+ok    pressed a third time, it gives the list its own order back, the newest first, and no head says that the list is sorted by its column  (0: from-the-test-server.bin 256 MiB 2 % 257 KiB/s 16:32 Fetching | 1: 404 Failed ... 24 rows in the document, the places 0 to 23; the heads of Name, Size and State say: '', '', '')
+ok    a text put into the search field has the engine look for it: the seven downloads with it in their addresses are shown, and the page says that seven were found  (7 found; rows the list says it has: 7; 0: holiday-096.jpg Paused | 1: holiday-095.jpg Paused ... 7 rows in the document, the places 0 to 6)
+ok    a text that no download has leaves the list with its heads and no row, and the page says that none was found  (0 found; rows the list says it has: 0)
+ok    the field emptied, the list shows all hundred again, and the page no longer says how many were found  (0: from-the-test-server.bin 256 MiB 2 % 257 KiB/s 16:31 Fetching | 1: 404 Failed ... 24 rows in the document, the places 0 to 23)
+ok    a group chosen beside the list shows the downloads of that group, here the two complete ones, and the table is called by the group  (the table is called 'Completed downloads'; rows it says it has: 2)
+ok    the first group shows all hundred again  (the table is called 'All downloads')
+ok    with nothing selected, no command above the list is offered, and each says why to whoever asks it  (Details: not offered ('Choose one download to see its details.'); Start, Pause, Resume, Stop, Remove: not offered ('No download is selected, and the keys are on none.'); More: offered)
+ok    the row of the download at work, selected as a screen reader selects a row, says that it is selected; Pause, Stop and Remove are offered for it, and Start and Resume say why they are not  (1 selected; Details: offered; Start: not offered ('Start does nothing for a download that is at work.'); Pause: offered; Resume: not offered ('Resume does nothing for a download that is at work.'); Stop, Remove, More: offered)
+ok    Pause, pressed for it, pauses the download: its row says so, and the status bar says that none is at work and shows no rate  (from-the-test-server.bin 256 MiB 3 % Paused, 332 ms after the press; 0 at work, 0 waiting)
+ok    the page says both to whoever listens and does not look: what the command did, and the state the selected download has come to  ('Pause: done for 1 download.'; 'from-the-test-server.bin: Paused')
+ok    paused, the download asks its server for nothing: no request and not a byte more in three seconds  (served: 8352752 bytes, and 8352752 three seconds later; requests: 6, and 6 later; a download at work would have had about 786432 bytes more)
+ok    for the paused download Pause is no longer offered, and says why; Start, Resume, Stop and Remove are  (Details, Start: offered; Pause: not offered ('Pause does nothing for a download that is paused.'); Resume, Stop, Remove, More: offered)
+ok    Resume takes it up again: its row shows its numbers, the status bar says that one download is at work, and the server is asked again and hands over more  (from-the-test-server.bin 256 MiB 3 % 340 KiB/s 12:28 Fetching, 626 ms after the press; 1 at work, 0 waiting; requests: 6 while it was paused, 7 now)
+ok    Stop stops it: its row says so, the status bar says that none is at work, and the group of the paused ones counts it  (from-the-test-server.bin 256 MiB 3 % Stopped; 0 at work, 0 waiting; Paused 97)
+ok    for the stopped download Resume is not offered, and says that Start begins it again; Start is offered  (Details, Start: offered; Pause: not offered ('Pause does nothing for a download that is stopped.'); Resume: not offered ('Resume does nothing for a download that is stopped. Start begins it again.'); Stop: not offered ('Stop does nothing for a download that is stopped.'); Remove, More: offered)
+ok    Start begins it again: its row shows its numbers, and the status bar one download at work and a rate  (from-the-test-server.bin 256 MiB 3 % 341 KiB/s 12:24 Fetching, 704 ms after the press; 1 at work, 0 waiting; 341 KiB/s)
+ok    Remove asks first: the question names the download and has a box for deleting its file, which is empty; ticked, the answer yes says that a file goes too; answered with no, nothing is removed  (the box was ticked at first: False; rows the list says it has after the answer no: 100)
+ok    asked again, the box is empty again. Answered with yes and the box left empty, the download is taken off the list, the groups count one fewer, and its file stays where it is  (the box was ticked when asked again: False; All 99; Completed 1; 'Remove: done for 1 download.'; notes.txt is on the disk: True)
+ok    with the box ticked, the download is taken off the list and its file is deleted: that file, and no other  (All 98; Completed 0; files that are gone from the folder of the downloads: report.pdf; files there now: 2)
+ok    the last button of the toolbar opens a menu, as a screen reader opens one: Copy address is offered in it, and Clear completed says that no download is complete; told to close, the menu goes  (Copy address: offered; Clear completed: not offered ('No download is complete.'); the button said that its menu was open: True; the menu went: True)
+  -Clipboard was not given: no address is copied, and the clipboard of this machine is left alone
+ok    the engine names its database, its data, its log and its cache in the folder of this run  (target\tmp\desktop-runs\e2e-64a3e831\data\dlm.sqlite3)
+ok    it names nothing in the application's folder of the user
+ok    the settings of the window are at their defaults: nobody has changed one in this data folder
+ok    a setting is changed through the window, and shown once the engine has confirmed it
+ok    before it is loaded again, the page shows its second view, and no list
+ok    loaded again, the page begins in its first view, the list, and connects to the engine again  (542 ms)
+ok    the program went on through it: the same process, and one of it
+ok    the new page shows the setting that was changed: it has read it from the engine
+ok    the new page shows the list of the ninety-eight downloads that are left, in its own order, with the numbers of the one at work, and has none of them selected  (0: from-the-test-server.bin 256 MiB 3 % 256 KiB/s 16:25 Fetching | 1: 404 Failed ... 24 rows in the document, the places 0 to 23)
+ok    its status bar says that the download is at work and shows its rate, and the download went on while the page was away  (1 at work, 0 waiting; 255 KiB/s; 330120 bytes meanwhile)
+ok    quit asks about the active download
+ok    with the WebView gone the transfer continues in the same process  (1076086 more bytes)
+ok    reopening the window shows the same download still at work  (1103 ms to a row with speed)
+ok    Stay in tray overrides quit on close once, without ending the process
+ok    --quit ends the program within 80 s, with exit code 0  (301 ms)
+ok    no process is left behind
+ok    the program's log is in the folder of this run, and says that the run was given one  (lines in the log: 37)
+ok    it says once that a page was loaded over another one, whose session with the engine ended  (times it says so: 1)
+ok    it says once that the window was minimised and its page told so, and once that the window was back  (minimised: 1; back: 1)
+ok    the program wrote its delivery report when it ended
+ok    the report says that the page subscribed at launch, reload and both reopens  (times it asked: 4)
+ok    both changed settings were handed to the window  (handed over: 2; not handed over: 0)
+ok    that the numbers of the download were handed to the window, and none of them could not be  (handed over: 90; not handed over: 0)
+ok    that the two removals were handed to the window, each once  (handed over: 2; not handed over: 0)
+ok    and that nothing else was sent to the window but what happened to the downloads
+ok    every event that was handed over has its second, within the time the program ran  (seconds with an event: 33; events: 102)
+ok    no progress messages delivered to a closed window  (0 in 3 whole seconds)
+ok    while the window could be seen, the numbers were handed to it second after second  (12 times in 3 whole seconds)
+ok    while it was minimised, nothing at all was handed to it: a page nobody sees follows no download and no numbers  (0 events in 4 whole seconds, from 12016 ms after it was minimised)
+ok    brought back, it was handed the numbers second after second again  (11 times in 3 whole seconds)
+ok    the program left the download on record as queued, with bytes it has fetched: the next start takes it up  (state: queued, bytes: 12344954)
+ok    the two downloads that were removed are no longer on record, and the others are as they were: ninety-six paused, one failed  (on record: 1 failed, 96 paused, 1 queued)
+ok    the test server was asked for the file of that download, and for nothing an engine must not ask  (11 requests on 6 connections)
+ok    restart finishes the saved file and the SHA-256 matches the original source  (b7477a611ad99252a24563ea99f8a5cc03b258bfd2f0fcb61a7a8f375809ef06)
+ok    restart did not fetch the saved prefix again  (12344954 saved, 256090502 served after restart)
+ok    2,000 downloads are put on record for a second run of the program, all of them paused, a thousand with each request  (added: 2000; on record: 2000, paused: 2000; 0.9 s)
+ok    the program starts on them, and its list says it has all 2,000  (rows it says it has: 2000; Engine: connected, version 0.1.0, protocol 1)
+ok    it shows the newest of them, each row at its place, and no more rows are in the document than for a list of a hundred  (0: part-001-0999.bin Paused | 1: part-001-0998.bin Paused ... 24 rows in the document, the places 0 to 23; shown 1463 ms after the start)
+ok    the groups count them, and the status bar says that none is at work and shows no rate  (All 2,000; At work 0; Waiting 0; Paused 2,000; Waits for you 0; Failed 0; Completed 0; 0 at work, 0 waiting)
+ok    scrolled to its end, the long list shows its last rows, each at its place, down to the download that was added first  (1976: part-000-0023.bin Paused ... 24 rows in the document, the places 1976 to 1999; shown 478 ms after the scroll)
+ok    scrolled to its middle, it shows the rows that stand there, each at its place  (985: part-001-0014.bin Paused ... 30 rows in the document, the places 985 to 1014; shown 417 ms after the scroll)
+ok    sorted by the head of the column Name, the long list begins anew at its first row, in the order the engine has it in: the oldest first  (0: part-000-0000.bin Paused ... 24 rows in the document, the places 0 to 23; the head says: 'ascending'; shown 383 ms after the head was pressed)
+ok    pressed again, the head turns the long list round  (0: part-001-0999.bin Paused ... 24 rows in the document, the places 0 to 23)
+ok    and pressed a third time, it gives the long list its own order back  (0: part-001-0999.bin Paused ... 24 rows in the document, the places 0 to 23)
+ok    searched for the addresses of one thousand of them, the long list shows that thousand, and the page says that 1,000 were found  (1,000 found, 669 ms after the text was put in; 0: part-000-0999.bin Paused ... 24 rows in the document, the places 0 to 23)
+ok    searched for the address of one download, it shows that one  (1 found; 0: part-000-0007.bin Paused ... 1 rows in the document, the places 0 to 0)
+ok    a button above the list selects everything it shows, the thousand, and the rows say that they are selected  (All 1,000 selected)
+ok    Pause, for everything that is selected, has the engine count what it would be for, and says that it does nothing for any of these paused downloads  ('Pause does nothing for any download that is listed here.')
+ok    Stop, for everything that is selected, says first how many downloads it is for, the thousand; answered with yes, it stops them all, and the page says so and has nothing selected any more  ('Stop: done for 1,000 downloads.', 865 ms after the command was pressed; 0: part-000-0999.bin Stopped ... 24 rows in the document, the places 0 to 23)
+ok    Remove, for everything that is selected, asks with no box where none of the downloads is complete; answered with yes, it takes the thousand off the list: the search finds none of them, and the groups count 1,000  ('Remove: done for 1,000 downloads.', 951 ms after the command was pressed; 0 found; All 1,000; Paused 1,000)
+ok    the field emptied, the long list shows the 1,000 downloads that are left, the newest first as before  (rows the list says it has: 1000; 0: part-001-0999.bin Paused ... 24 rows in the document, the places 0 to 23)
+ok    a group that holds none of them shows the list with its heads and no row, and says that no download is in the group  (No download is in this group.; rows the list says it has: 0)
+ok    and the first group shows all 1,000 again  (0: part-001-0999.bin Paused ... 24 rows in the document, the places 0 to 23)
+ok    --quit ends the second run within 80 s, with exit code 0, and no process is left behind  (751 ms)
+ok    the database of the long list was closed cleanly: no write-ahead log remains
+ok    the server of the downloads at rest was asked nothing by the program: what is paused, complete or failed is left alone, in a list of a hundred and in one of 2,000, and so is what is stopped or removed  (3 requests before the program started; 3 requests at the end)
+ok    the thousand that was stopped and removed is no longer on record: the engine's service counts 1,000 downloads there, all of them paused  (on record: 1000; paused: 1000; stopped: 0)
+ok    a third run of the program starts on a record that holds no download, and its window offers to add one and to add many  (Engine: connected, version 0.1.0, protocol 1)
+ok    the dialog that adds a download shows the folder this run names for downloads, says that it is a proposal, and leaves the box empty that would make it the folder for downloads  (the folder it shows: target\tmp\desktop-runs\e2e-64a3e831\adding\downloads)
+ok    the server is asked about the file when the address field is left, and not while the address is put into it: the dialog then shows the name, the size and the type the server says  (requests to the server: 0 before, 0 with the address in the field, 1 when the field was left)
+ok    a folder that is chosen in the system's own dialog, which the page asks the shell for, is the folder the dialog shows  (the system's dialog was there for 504 ms; the keys went back to what had them: True)
+ok    the download is added by the word of the dialog and by nothing before it: the dialog closes, the page says that the download was added, and its row says that it is complete  (marked-name-7q4z.bin 1.0 MiB 100 % Completed)
+ok    the file is in the folder that was chosen, under the name the dialog was given, and is the file the server says it serves  (SHA-256 of the file: 3296c04599b510c085ad76704de9a9935b603bbf7b99e93090bd1d5995117eee)
+ok    the password was typed into a field that says of itself that it shows none of what it holds
+ok    the folder that was chosen is the folder for downloads from then on, as its box said: the next dialog opens with it, proposes nothing, and has no box for it  (the folder it shows: target\tmp\desktop-runs\e2e-64a3e831\adding\marked-folder-7q4z)
+ok    a dialog that is opened again holds nothing of the one before: no address, no name, no page, no digest, no user and no password  (the field of the password says that it holds '')
+ok    an address that is on record already is not added: the dialog says which download has it, and offers to show that download, to add the address again, or to leave it  (It is marked-name-7q4z.bin: Completed, added 2026-12-14 05:39. Nothing was added.)
+ok    asked to show it, the page lists the download that has the address, found by that address, and selects it; nothing was added  (the list is searched for: http://127.0.0.1:63926/files/marked-path-7q4z/report.pdf?token=marked-query-7q4z)
+ok    a download that is added paused is on record paused, has learned nothing of its file, and its server is asked nothing while it rests  (kept.bin Paused; requests to the server: 3, and 3 a moment later)
+ok    a text file that is picked in the WebView's own file chooser is read for its addresses: the two it holds stand in the field, and nothing else of the file  (the file chooser was there for 500 ms; the keys went back to what had them: True; 2 addresses read.)
+ok    the addresses are checked before any is added, and no server is asked for it: each is listed with whether it would be taken, the two that would not be with the reason, and only what would be taken is ticked  (4 would be taken, 2 would not. No server has been asked. Requests to the server: 3 before the check, 3 after it)
+ok    what was left ticked is added, and nothing else: the page says that three downloads were added, each is fetched to its end as the server serves it, and the address whose tick was taken away and the two that would not be taken are not fetched  (files as the server serves them: from-a-file-1.bin, from-a-file-2.bin, many-1.bin)
+ok    Details shows what was saved for exists.bin  (exists.bin Waits for you)
+ok    a file is untouched until overwrite is confirmed
+ok    the panel and the file agree with the server after the answer for exists.bin
+ok    Details shows what was saved for signin.bin  (signin.bin Waits for you)
+ok    the panel and the file agree with the server after the answer for signin.bin
+ok    Details shows what was saved for expires.bin  (expires.bin 1.0 MiB 12 % Waits for you)
+ok    the panel and the file agree with the server after the answer for expires.bin
+ok    after its dialogs the page shows no user and no password that was typed into them
+ok    --quit ends the third run within 80 s, with exit code 0, and no process is left behind  (748 ms)
+ok    the WebView's own files hold nothing that was typed into the dialogs or read by them: no address, no name of a file, no folder for downloads, no user and no password  (136 files, 7558509 bytes looked through; found: 0 ; not read: 0)
+ok    the WebView's own files name neither the text file that was picked nor the folder it was picked in  (they name neither)
+ok    the data folder holds the addresses, which are the record, and no user and no password as they were typed  (5 files, 193988 bytes looked through; found: 0 )
+ok    the program's log names no user, no password and no query of an address  (1 files, 6354 bytes looked through; found: 0 )
+ok    replacing an expired address kept saved bytes on the same record  (131072 bytes)
+ok    the engine's own service counts eight downloads on the record of the third run, seven complete and one paused, and names the folder that was chosen as the folder for downloads  (on record: 8; completed: 7; paused: 1)
+ok    the user and the password of the paused download are stored with it, sealed: the record says that they are there, and the data folder does not hold them as they were typed  (credentials_stored: True)
+ok    the server of the downloads that were added was asked for their files, and for nothing an engine must not ask  (14 requests on 13 connections)
+ok    the application's folder of the user is as it was before this run  (238 files in 74 folders: none was added and none written)
+end-to-end test: passed (131 checks)
+
+harness
+harness test: passed (98 checks)

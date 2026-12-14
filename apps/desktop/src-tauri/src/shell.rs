@@ -335,16 +335,45 @@ pub(crate) async fn ask<P: Serialize>(
 }
 
 /// Another launch of the program was handed to this one. Its arguments say what it wanted.
+///
+/// The launch that was handed over waits until this returns, so nothing that takes long is done
+/// here: what it wanted is done after it was told that it was heard.
 fn second_launch<R: Runtime>(app: &AppHandle<R>, arguments: Vec<String>) {
+    // A launch that was told to quit and found nothing running has set nothing up and is on its
+    // way out (`start`): it has no window to show and nothing to quit.
+    if app.try_state::<ShellState>().is_none() {
+        return;
+    }
     // Diagnostic arguments belong to the launch that starts the program, never to a later one.
     let launch = Launch::parse(arguments.into_iter().skip(1), false);
     match launch.action {
         Action::Quit => request_quit(app),
-        Action::Show => window::show(app),
+        Action::Show => show_later(app),
     }
 }
 
-/// Quits the program: the window, the tray icon and the engine.
+/// Brings the window to the front when the thread that runs the windows is free for it, and not
+/// inside the call that asked.
+///
+/// A second launch is heard on the thread that runs the windows, and waits there for its answer,
+/// ten seconds at the most. A window that was closed is created again on that thread, with its
+/// WebView, which took 0.7 s on this project's machine at rest and, with its processors busy,
+/// from five seconds to more than those ten, measured: the launch that was handed over ended
+/// that much later, or gave up waiting (docs/roadmap.md, D93). From a task the request is handed
+/// to the loop of the windows instead, which comes to it once the launch has its answer.
+fn show_later<R: Runtime>(app: &AppHandle<R>) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let handle = app.clone();
+        if let Err(error) = app.run_on_main_thread(move || window::show(&handle)) {
+            tracing::warn!(%error, "the window could not be asked for");
+        }
+    });
+}
+
+/// What the page is asked before the program quits with downloads at work: under which number
+/// the question stands, how many downloads are at work where the engine could say, and whether
+/// there is a tray to stay in.
 #[derive(Clone, Copy, Serialize)]
 pub struct Question {
     ticket: u64,
@@ -381,12 +410,34 @@ impl Questions {
     }
 }
 
+/// Lets the channel to a page go, beside the thread that runs the windows.
+///
+/// Letting a channel go tells its WebView so: Tauri evaluates a line of script in it. On the
+/// thread that runs the windows that is done at once, in the middle of whatever that thread is
+/// doing. A window that is being taken down still has its WebView at the moment the shell hears
+/// of it, so a channel let go there calls into a WebView that is about to be closed. From a task
+/// the line is handed to the loop of the windows, which comes to it when the window is gone and
+/// tells nobody.
+///
+/// This was found while looking for why a window that was opened again on a busy machine took
+/// many seconds to show its page, and it was not the reason: the times were the same with it
+/// and without it (docs/roadmap.md, D93).
+fn let_go(channel: Option<tauri::ipc::Channel<Question>>) {
+    if let Some(channel) = channel {
+        tauri::async_runtime::spawn(async move {
+            drop(channel);
+        });
+    }
+}
+
 impl ShellState {
     pub fn subscribe_quit(&self, channel: tauri::ipc::Channel<Question>) {
         let mut questions = lock(&self.questions);
-        questions.channel = Some(channel.clone());
+        // The page before this one is gone, and its channel goes: not while the questions are held.
+        let before = questions.channel.replace(channel.clone());
         let waiting = questions.waiting;
         drop(questions);
+        let_go(before);
         if let Some(question) = waiting {
             let _sent = channel.send(question);
         }
@@ -402,7 +453,16 @@ pub fn answer_quit<R: Runtime>(
     lock(&state.questions).take(ticket, answer)?;
     match answer {
         Decision::Quit => quit(window.app_handle()),
-        Decision::Tray => window.destroy().map_err(|error| error.to_string())?,
+        Decision::Tray => {
+            // This answer is heard inside the WebView's own call to the shell. The window, and
+            // the WebView with it, is closed when that call has returned, and not inside it.
+            let window = window.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(error) = window.destroy() {
+                    tracing::warn!(%error, "the window could not be closed to the tray");
+                }
+            });
+        }
         Decision::Cancel => {}
     }
     Ok(())
@@ -450,6 +510,7 @@ pub fn request_quit<R: Runtime>(app: &AppHandle<R>) {
     });
 }
 
+/// Quits the program: the window, the tray icon and the engine.
 fn quit<R: Runtime>(app: &AppHandle<R>) {
     if let Some(state) = app.try_state::<ShellState>() {
         state.quitting.store(true, Ordering::SeqCst);
@@ -494,9 +555,12 @@ fn on_run_event<R: Runtime>(app: &AppHandle<R>, event: RunEvent) {
             event: WindowEvent::Destroyed,
             ..
         } => {
+            // The page of this window is gone, and whoever listened on its channel with it. The
+            // channel is let go beside this thread: here its WebView is being taken down.
+            let gone = lock(&state.questions).channel.take();
+            let_go(gone);
             // Whether it had a session is nothing anybody waits to hear: a window that is gone
             // has none from here on.
-            lock(&state.questions).channel = None;
             let _had_one = state.bridge.end_session(&label);
             // The window that follows it begins as one that can be seen.
             state.page_is_hidden.store(false, Ordering::SeqCst);
@@ -513,7 +577,46 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
+    use tauri::test::mock_builder;
+
     use super::*;
+
+    #[test]
+    fn a_second_launch_that_asks_for_the_window_is_given_it() {
+        let scratch = test_support::scratch_dir();
+        let state = ShellState::new(
+            None,
+            &Launch::default(),
+            Clock::start(),
+            None,
+            Some(scratch.path().join("webview")),
+        );
+        let app = mock_builder().manage(state).build(context()).unwrap();
+        assert!(app.get_webview_window(window::MAIN).is_none());
+
+        // What a launch without arguments hands over: the name it was started under.
+        second_launch(app.handle(), vec!["dlm-desktop".to_owned()]);
+
+        // The window is made after the launch has its answer, by whoever runs the windows.
+        let patience = Instant::now() + Duration::from_secs(20);
+        while app.get_webview_window(window::MAIN).is_none() && Instant::now() < patience {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.get_webview_window(window::MAIN).is_some());
+    }
+
+    #[test]
+    fn a_launch_that_is_handed_to_a_program_on_its_way_out_is_let_be() {
+        // A program that was started to quit another, and found none, has set nothing up.
+        let app = mock_builder().build(context()).unwrap();
+
+        second_launch(app.handle(), vec!["dlm-desktop".to_owned()]);
+        second_launch(app.handle(), vec!["dlm-desktop".to_owned(), "--quit".to_owned()]);
+
+        assert!(app.get_webview_window(window::MAIN).is_none());
+    }
 
     #[test]
     fn quit_requires_a_current_question_and_each_answer_is_used_once() {

@@ -4,11 +4,14 @@
 //! the operating system are allowed in that crate and in this module, and nowhere else.
 
 use std::io;
-
-pub const OPEN_SUPPORTED: bool = cfg!(windows);
 use std::path::Path;
 
 use tauri::{Manager, Runtime, Url, WebviewWindowBuilder};
+
+/// Whether the shell opens the file of a download, or its folder, on this system
+/// (`commands::shell_open`): on Windows so far, where `platform-services` has the call for it.
+/// The page is told, and where it is not so it offers to open nothing.
+pub const OPEN_SUPPORTED: bool = cfg!(windows);
 
 /// Whether `url` is inside the address from which the system WebView serves the bundled interface.
 ///
@@ -70,15 +73,20 @@ pub const SHELL_TELLS_THE_PAGE_OF_MINIMISING: bool = false;
 /// The bundled interface and the bridge are answered by the shell before a request reaches the
 /// network, so they work as before. While developing, the development server on this machine is
 /// the one exception.
+///
+/// The folder is `folder`, or the spare one below it while the WebView of a window that was
+/// closed still holds `folder` (`webview2::folder_to_start_in`). Whichever it is, it is given
+/// its restrictions before a WebView starts in it.
 #[cfg(windows)]
 pub fn isolate<'a, R: Runtime, M: Manager<R>>(
     builder: WebviewWindowBuilder<'a, R, M>,
     folder: &Path,
     development_server: Option<&Url>,
 ) -> io::Result<WebviewWindowBuilder<'a, R, M>> {
-    webview2::restrict_peer_connections(folder)?;
+    let folder = webview2::folder_to_start_in(folder);
+    webview2::restrict_peer_connections(&folder)?;
     Ok(builder
-        .data_directory(folder.to_path_buf())
+        .data_directory(folder)
         .additional_browser_args(&webview2::arguments(development_server)))
 }
 
@@ -118,6 +126,46 @@ mod webview2 {
     const PEER_CONNECTIONS: &str = "webrtc";
     const UDP_RULE: &str = "ip_handling_policy";
     const ONLY_THROUGH_THE_PROXY: &str = "disable_non_proxied_udp";
+
+    /// The file the browser of a WebView keeps below its folder for as long as the folder is its
+    /// own: the system removes the file when the browser lets go of it, however the browser ends.
+    const HELD_BY_A_BROWSER: [&str; 2] = ["EBWebView", "lockfile"];
+    /// The folder, below the WebView's own, for a WebView that starts while the first is held.
+    const SPARE: &str = "spare";
+
+    /// The folder a WebView is started in: `folder`, or the spare one below it while the browser
+    /// of a WebView that was closed still holds `folder`.
+    ///
+    /// A browser that is closing keeps its folder until it has stopped its own processes, and a
+    /// WebView that is started in that folder meanwhile waits for it. On a machine at rest the
+    /// folder is free half a second after the window was closed. With every processor busy with
+    /// other programs it was held for 11 to 18 seconds, measured, and a window that was opened
+    /// again within that time took 6 to 21 seconds to show its page (docs/roadmap.md, D93). A
+    /// WebView in another folder has a browser of its own and waits for nobody.
+    ///
+    /// The two folders are the same to the program. The WebView keeps nothing of a session in
+    /// either (`window::create`), and what it keeps there can be made again. Where both are
+    /// held, the first is waited for, as it was before there was a spare one. That the browser
+    /// keeps this file is how WebView2 is built and not something Microsoft promises: should it
+    /// stop, no folder looks held, and every WebView starts in the first, as before.
+    pub fn folder_to_start_in(folder: &Path) -> PathBuf {
+        let spare = folder.join(SPARE);
+        if is_held(folder) && !is_held(&spare) {
+            tracing::info!(
+                "the WebView that was closed still holds its folder, and the new one starts in the spare folder"
+            );
+            spare
+        } else {
+            folder.to_path_buf()
+        }
+    }
+
+    fn is_held(folder: &Path) -> bool {
+        HELD_BY_A_BROWSER
+            .iter()
+            .fold(folder.to_path_buf(), |path, part| path.join(part))
+            .exists()
+    }
 
     /// The arguments WebView2 is started with.
     pub fn arguments(development_server: Option<&Url>) -> String {
@@ -212,6 +260,26 @@ mod webview2 {
             let file = settings_file(folder);
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(file, contents).unwrap();
+        }
+
+        /// Puts the file there that a browser keeps in a folder for as long as the folder is its
+        /// own.
+        fn hold(folder: &Path) {
+            let file = folder.join("EBWebView").join("lockfile");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, b"").unwrap();
+        }
+
+        /// A program on the mock runtime whose WebView would keep its files in `folder`.
+        fn program(folder: &Path) -> tauri::App<tauri::test::MockRuntime> {
+            let state = ShellState::new(
+                None,
+                &Launch::default(),
+                Clock::start(),
+                None,
+                Some(folder.to_path_buf()),
+            );
+            mock_builder().manage(state).build(shell::context()).unwrap()
         }
 
         #[test]
@@ -315,14 +383,7 @@ mod webview2 {
         fn showing_the_window_restricts_its_webview_first() {
             let scratch = test_support::scratch_dir();
             let folder = scratch.path().join("webview");
-            let state = ShellState::new(
-                None,
-                &Launch::default(),
-                Clock::start(),
-                None,
-                Some(folder.clone()),
-            );
-            let app = mock_builder().manage(state).build(shell::context()).unwrap();
+            let app = program(&folder);
 
             window::show(app.handle());
 
@@ -331,6 +392,60 @@ mod webview2 {
                 settings_in(&folder)["webrtc"]["ip_handling_policy"],
                 "disable_non_proxied_udp"
             );
+            // Nobody held the folder, so there was no call for the spare one.
+            assert!(!folder.join("spare").exists());
+        }
+
+        #[test]
+        fn a_webview_starts_in_its_own_folder_while_no_browser_holds_it() {
+            let scratch = test_support::scratch_dir();
+            let folder = scratch.path().join("webview");
+
+            // A folder that is not there yet, as on the first start of all.
+            assert_eq!(folder_to_start_in(&folder), folder);
+            // And one a WebView has used and let go of: its files are there, the held file is not.
+            write_settings(&folder, "{}");
+            assert_eq!(folder_to_start_in(&folder), folder);
+            // The spare one being held is no reason to leave the first.
+            hold(&folder.join("spare"));
+            assert_eq!(folder_to_start_in(&folder), folder);
+        }
+
+        #[test]
+        fn while_a_closing_browser_holds_the_folder_a_webview_starts_in_the_spare_one() {
+            let scratch = test_support::scratch_dir();
+            let folder = scratch.path().join("webview");
+            hold(&folder);
+
+            assert_eq!(folder_to_start_in(&folder), folder.join("spare"));
+        }
+
+        #[test]
+        fn where_both_folders_are_held_the_first_is_waited_for() {
+            let scratch = test_support::scratch_dir();
+            let folder = scratch.path().join("webview");
+            hold(&folder);
+            hold(&folder.join("spare"));
+
+            assert_eq!(folder_to_start_in(&folder), folder);
+        }
+
+        #[test]
+        fn a_window_shown_while_the_folder_is_held_has_its_restrictions_in_the_spare_folder() {
+            let scratch = test_support::scratch_dir();
+            let folder = scratch.path().join("webview");
+            hold(&folder);
+            let app = program(&folder);
+
+            window::show(app.handle());
+
+            assert!(app.get_webview_window(window::MAIN).is_some());
+            assert_eq!(
+                settings_in(&folder.join("spare"))["webrtc"]["ip_handling_policy"],
+                "disable_non_proxied_udp"
+            );
+            // The folder that is held is left as it is: the browser that holds it is closing.
+            assert!(!settings_file(&folder).exists());
         }
 
         #[test]

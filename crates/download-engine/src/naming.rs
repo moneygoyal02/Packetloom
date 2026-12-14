@@ -209,60 +209,97 @@ pub fn extension_for(media_type: &str) -> Option<&'static str> {
 
 /// File types that run when they are opened: programs, scripts, installers and shortcuts. The
 /// one list of the engine for it; [`runs_when_opened`] and [`hides_an_executable`] read it.
+///
+/// It is a list of endings and judges a file by its name, never by what the file holds. It was
+/// gone through in step 8 of Phase 5B, before the desktop program opened a file by it
+/// (docs/roadmap.md, D93), against the kinds of file that Windows and the browsers treat with
+/// care for the same reason. What is in it starts a program, is run by a program the system
+/// or the user has installed for it, installs something, or sends whoever opens it somewhere
+/// else. A document that can hold macros is not in it, nor an archive or the image of a
+/// disk: opening one of those shows what it holds and runs nothing by itself.
 const RUNS_WHEN_OPENED: &[&str] = &[
+    // Programs of Windows, and what it runs as one.
     "exe",
     "scr",
     "com",
     "pif",
+    "cpl",
+    "msc",
+    "gadget",
+    // Scripts Windows runs with what it brings along.
     "bat",
     "cmd",
-    "msi",
-    "msp",
     "ps1",
+    "psm1",
+    "psd1",
+    "msh",
+    "vb",
     "vbs",
     "vbe",
+    "vba",
     "js",
     "jse",
+    "ws",
     "wsf",
     "wsh",
+    "wsc",
+    "sct",
     "hta",
-    "cpl",
-    "lnk",
-    "jar",
-    "reg",
-    "sh",
-    "command",
-    "app",
-    "desktop",
-    // Additional packages, interpreter scripts, management files and link types (D81).
+    // Installers, packages and what sets a system up.
+    "msi",
+    "msp",
+    "msu",
     "appx",
     "appxbundle",
     "msix",
     "msixbundle",
     "appinstaller",
     "application",
-    "gadget",
+    "appref-ms",
+    "xbap",
+    "reg",
+    "inf",
+    "diagcab",
+    "settingcontent-ms",
+    // Shortcuts and links: they send whoever opens them to a program or to an address.
+    "lnk",
+    "url",
+    "website",
+    "scf",
+    "search-ms",
+    "searchconnector-ms",
+    "library-ms",
+    // What a program that is installed runs: add-ins, help files with scripts, and scripts of
+    // interpreters a user may have.
+    "xll",
+    "chm",
+    "jar",
+    "jnlp",
     "py",
     "pyw",
     "pyz",
     "rb",
     "pl",
-    "psm1",
-    "psd1",
-    "msh",
-    "sct",
-    "wsc",
-    "vba",
-    "url",
-    "website",
-    "scf",
-    "search-ms",
-    "library-ms",
-    "msc",
-    "inf",
-    "chm",
-    "xll",
-    "xbap",
+    "ahk",
+    // macOS.
+    "app",
+    "command",
+    "terminal",
+    "pkg",
+    "mpkg",
+    "webloc",
+    "inetloc",
+    // Linux, and the shells of both.
+    "desktop",
+    "appimage",
+    "run",
+    "deb",
+    "rpm",
+    "sh",
+    "bash",
+    "zsh",
+    "csh",
+    "ksh",
 ];
 
 /// File types a user expects to be harmless to open.
@@ -625,6 +662,29 @@ mod tests {
             "example.py",
             "example.URL",
             "setup. exe",
+            // Kinds that have been used to run something on whoever opened them, and that no
+            // program shows as what they are.
+            "update.msu",
+            "printer.SettingContent-ms",
+            "fix.diagcab",
+            "tool.appref-ms",
+            "files.searchConnector-ms",
+            "viewer.jnlp",
+            "macro.vb",
+            "task.ws",
+            "keys.ahk",
+            // And those of the other two systems.
+            "Installer.pkg",
+            "Suite.mpkg",
+            "profile.terminal",
+            "page.webloc",
+            "share.inetloc",
+            "Viewer.AppImage",
+            "driver.run",
+            "tool.deb",
+            "tool.rpm",
+            "start.bash",
+            "start.zsh",
         ] {
             assert!(runs_when_opened(name), "{name:?}");
         }
@@ -633,6 +693,13 @@ mod tests {
             "film.mkv",
             "archive.tar.gz",
             "ubuntu.iso",
+            // A document that can hold macros, an archive and the image of a disk run nothing
+            // by being opened.
+            "sheet.xlsm",
+            "letter.docm",
+            "backup.zip",
+            "disk.vhdx",
+            "disk.dmg",
             "notes.exe.txt",
             "exe",
             "plain",
@@ -651,10 +718,28 @@ mod tests {
             "x.zip.lnk",
             "x.pdf.URL",
             "x.txt.pyw",
+            "x.pdf.diagcab",
+            "x.jpg.webloc",
         ] {
             assert!(hides_an_executable(name) && runs_when_opened(name), "{name}");
         }
         assert!(runs_when_opened("setup.exe") && !hides_an_executable("setup.exe"));
+    }
+
+    #[test]
+    fn the_list_of_what_runs_names_each_ending_once_and_as_it_is_compared() {
+        // A name is compared in lower case, so an ending that is written otherwise in the list
+        // would never be found; and none is taken for harmless at the same time.
+        let mut seen = std::collections::BTreeSet::new();
+        for ending in RUNS_WHEN_OPENED {
+            assert_eq!(ending.to_ascii_lowercase(), *ending, "{ending}");
+            assert!(!ending.is_empty() && !ending.contains(['.', ' ']), "{ending:?}");
+            assert!(seen.insert(*ending), "{ending} stands in the list twice");
+            assert!(!LOOKS_HARMLESS.contains(ending), "{ending}");
+        }
+        // The documents say how many there are (docs/security.md, section 10): an ending that
+        // is added or taken away changes this number, and that text with it.
+        assert_eq!(seen.len(), 74);
     }
 
     #[test]

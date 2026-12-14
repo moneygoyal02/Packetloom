@@ -1,17 +1,22 @@
 //! The commands the window may call. `build.rs` names them and `capabilities/main.json` grants
 //! them to the main window; nothing else can reach them.
 //!
-//! Each one is a thin wrapper: the engine bridge is in `bridge`, the diagnostics in `diagnostics`.
+//! Each one is a thin wrapper: the engine bridge is in `bridge`, the diagnostics in `diagnostics`,
+//! the dialogs of the system in `picker`, the question before a quit in `shell`, and what the
+//! system may be handed to open in `platform_services::opening`.
 
-use ipc_protocol::EventEnvelope;
+use std::path::Path;
+
+use ipc_protocol::{DownloadDetail, DownloadState, EventEnvelope, method};
+use platform_services::opening::Item;
 use serde::Serialize;
 use serde_json::Value;
 use tauri::ipc::{Channel, Invoke};
 use tauri::{Manager, Runtime, WebviewWindow};
 
 use crate::diagnostics::{Moment, ProbeResult};
-use crate::picker;
-use crate::shell::ShellState;
+use crate::shell::{self, Decision, Question, ShellState, ask, handshake};
+use crate::{picker, platform};
 
 /// Every command, as Tauri is handed them: the same names as in `build.rs`, which a test below
 /// holds this list to. The program and the tests use this one list, so that a test asks for
@@ -109,25 +114,69 @@ pub fn shell_reload<R: Runtime>(window: WebviewWindow<R>) -> Result<(), String> 
 ///
 /// If a dialog is open already, if the dialog could not be shown, or if the path of the folder
 /// is not Unicode text.
+#[tauri::command]
+pub async fn shell_pick_folder<R: Runtime>(
+    window: WebviewWindow<R>,
+    title: String,
+    start_in: Option<String>,
+) -> Result<Option<String>, String> {
+    let state = window.state::<ShellState>();
+    let Some(_open) = state.folder_dialog.begin() else {
+        return Err("a folder is being chosen already".to_owned());
+    };
+    let (answer, mut answered) = tauri::async_runtime::channel(1);
+    picker::ask(
+        &window,
+        picker::title_of(&title),
+        picker::starting_folder(start_in.as_deref()),
+        move |chosen| {
+            // Nobody waits any more only if the window has gone meanwhile.
+            let _gone = answer.try_send(chosen);
+        },
+    )
+    .map_err(|error| error.to_string())?;
+    match answered.recv().await.flatten() {
+        Some(folder) => picker::as_text(&folder).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// What of a download the shell is asked to open.
 #[derive(Clone, Copy, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Target {
+    /// Its completed file.
     File,
+    /// The folder it is in.
     Folder,
 }
 
-/// A separate session reads the record independently of any data held by the page.
+/// Has the system open the completed file of a download, or the folder a download is in
+/// (docs/phase-5b-plan.md, Decision C; docs/roadmap.md, D81).
+///
+/// The page names a download by its number and says which of the two it means. It hands over no
+/// path and no name: the shell reads the record itself, in a session of its own with the
+/// engine, so that what is opened is what the engine has on record and nothing the page says.
+/// The folder and the name on record are held to the checks of `platform_services::opening`,
+/// and a file is opened only for a download that is completed, with the length on record.
+///
+/// A file whose name is one that runs when it is opened, or that hides such a name behind
+/// another, is opened only when the user has said yes to a question of the system's own
+/// (`picker::confirm_program`). A question that is closed opens nothing, and the page is not
+/// told which it was. The checks are made again after the question.
+///
+/// # Errors
+///
+/// On a system where opening is not built; while a dialog of the system is open; if the engine
+/// does not answer or has no such download; if a file is asked for and the download is not
+/// completed or has no name; if the checks fail; or if the system did not take the item.
 #[tauri::command]
 pub async fn shell_open<R: Runtime>(
     window: WebviewWindow<R>,
     download_id: u64,
     target: Target,
 ) -> Result<(), String> {
-    use crate::shell::{ask, handshake};
-    use ipc_protocol::{DownloadDetail, DownloadState, method};
-    use platform_services::opening::Item;
-    use std::path::Path;
-    if !crate::platform::OPEN_SUPPORTED {
+    if !platform::OPEN_SUPPORTED {
         return Err("Opening is only available on Windows.".into());
     }
     let state = window.state::<ShellState>();
@@ -158,55 +207,35 @@ pub async fn shell_open<R: Runtime>(
             item
         }
     };
+    // The system is handed the item beside the threads that serve the page: it may take its time.
     tauri::async_runtime::spawn_blocking(move || item.open())
         .await
         .map_err(|_| "Opening was interrupted.")?
         .map_err(|error| error.to_string())
 }
 
+/// Opens the channel on which the shell asks the page of this window its one question: whether
+/// the program is to quit while downloads are at work (`shell::request_quit`). A question that
+/// waits for its answer is sent at once, so a page that was loaded again shows it too.
+///
+/// The answer says whether the shell opens files and folders on this system
+/// (`platform::OPEN_SUPPORTED`), so that the page offers it only where it is so.
 #[tauri::command]
-pub fn shell_subscribe<R: Runtime>(
-    window: WebviewWindow<R>,
-    channel: Channel<crate::shell::Question>,
-) -> bool {
+pub fn shell_subscribe<R: Runtime>(window: WebviewWindow<R>, channel: Channel<Question>) -> bool {
     window.state::<ShellState>().subscribe_quit(channel);
-    crate::platform::OPEN_SUPPORTED
+    platform::OPEN_SUPPORTED
 }
 
+/// Takes the page's answer to the question the shell asked before it quits: to quit, to stay in
+/// the tray, or to go back (`shell::answer_quit`). `ticket` is the number of the question.
+///
+/// # Errors
+///
+/// If the question is no longer the one that waits, each being answered once, or if the answer
+/// is to stay in the tray and there is none.
 #[tauri::command]
-pub fn shell_quit<R: Runtime>(
-    window: WebviewWindow<R>,
-    ticket: u64,
-    answer: crate::shell::Decision,
-) -> Result<(), String> {
-    crate::shell::answer_quit(&window, ticket, answer)
-}
-
-#[tauri::command]
-pub async fn shell_pick_folder<R: Runtime>(
-    window: WebviewWindow<R>,
-    title: String,
-    start_in: Option<String>,
-) -> Result<Option<String>, String> {
-    let state = window.state::<ShellState>();
-    let Some(_open) = state.folder_dialog.begin() else {
-        return Err("a folder is being chosen already".to_owned());
-    };
-    let (answer, mut answered) = tauri::async_runtime::channel(1);
-    picker::ask(
-        &window,
-        picker::title_of(&title),
-        picker::starting_folder(start_in.as_deref()),
-        move |chosen| {
-            // Nobody waits any more only if the window has gone meanwhile.
-            let _gone = answer.try_send(chosen);
-        },
-    )
-    .map_err(|error| error.to_string())?;
-    match answered.recv().await.flatten() {
-        Some(folder) => picker::as_text(&folder).map(Some),
-        None => Ok(None),
-    }
+pub fn shell_quit<R: Runtime>(window: WebviewWindow<R>, ticket: u64, answer: Decision) -> Result<(), String> {
+    shell::answer_quit(&window, ticket, answer)
 }
 
 #[cfg(test)]
@@ -253,6 +282,72 @@ mod tests {
 
         fn started() -> Self {
             Self::started_with(test_support::scratch_dir(), &Launch::default())
+        }
+
+        /// A program with the download engine inside, as the built one has it, on a data folder
+        /// below the folder of the test. Its engine goes directly to its sources, whatever
+        /// proxy the machine of the test is set to.
+        fn with_the_engine() -> Self {
+            let folder = test_support::scratch_dir();
+            let own = platform_services::paths::layout_below(folder.path());
+            let mut config = service_host::HostConfig::new(own);
+            // The folder of a test is no cloud folder, wherever the repository lies.
+            config.cloud_sync_roots.clear();
+            config.worker_threads = 2;
+            let engine = service_host::ServiceHost::start(config).unwrap();
+            let app = mock_builder()
+                .invoke_handler(handler())
+                .manage(ShellState::new(
+                    Some(engine),
+                    &Launch::default(),
+                    Clock::start(),
+                    None,
+                    Some(folder.path().join("webview")),
+                ))
+                .build(shell::context())
+                .unwrap();
+            let program = Self { app, folder };
+            let direct = json!({ "engine": { "proxy": { "kind": "none" } } });
+            program.asked(method::SETTINGS_SET, &direct);
+            program
+        }
+
+        /// What the engine answers to one request, in a session of the test's own.
+        fn asked(&self, method_name: &str, params: &Value) -> Value {
+            let state = self.app.state::<ShellState>();
+            let client = state.bridge.connect().unwrap();
+            tauri::async_runtime::block_on(async {
+                handshake(&client).await.unwrap();
+                ask(&client, 2, method_name, params).await.unwrap()
+            })
+        }
+
+        /// Adds a download of `source` into the folder of the test and returns its number.
+        fn added(&self, source: &str, start_paused: bool) -> u64 {
+            let params = json!({
+                "url": source,
+                "options": { "folder": self.folder.path(), "start_paused": start_paused },
+            });
+            self.asked(method::DOWNLOADS_ADD, &params)["id"].as_u64().unwrap()
+        }
+
+        /// The record of a download, once it is in `state`. The test fails if it does not get
+        /// there.
+        fn record_in(&self, id: u64, state: DownloadState) -> DownloadDetail {
+            let patience = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            loop {
+                let answer = self.asked(method::DOWNLOADS_GET, &json!({ "id": id, "history": 0 }));
+                let detail: DownloadDetail = serde_json::from_value(answer).unwrap();
+                if detail.download.state == state {
+                    return detail;
+                }
+                assert!(
+                    std::time::Instant::now() < patience,
+                    "the download is {:?} and was to be {state:?}",
+                    detail.download.state
+                );
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
         }
 
         fn window(&self, label: &str) -> WebviewWindow<MockRuntime> {
@@ -476,6 +571,113 @@ mod tests {
         )
         .unwrap_err();
         assert!(refused.to_string().contains("not allowed"), "{refused}");
+    }
+
+    /// The one answer of the checks of `platform_services::opening` to whatever does not pass.
+    const NOT_WHAT_IS_ON_RECORD: &str =
+        "The recorded item is missing, changed or not a plain local file or folder.";
+
+    // No test here opens anything: a file or a folder that is handed to the system is opened on
+    // the machine of the test. Each call below is one the command must refuse before it gets
+    // there, and the tests make sure of that before they call.
+
+    #[test]
+    fn nothing_is_opened_for_a_number_that_is_not_on_record_and_a_path_plays_no_part() {
+        let program = Program::with_the_engine();
+        let main = program.window(MAIN);
+        // Nothing is at either place: were one of them ever taken for what is to be opened, the
+        // checks would refuse it, and this test would fail without anything having been opened.
+        let not_there = program.folder.path().join("not-there.exe");
+        let no_folder = program.folder.path().join("no-such-folder");
+        if !platform::OPEN_SUPPORTED {
+            let refused = call(
+                &main,
+                BUNDLED_INTERFACE,
+                "shell_open",
+                json!({ "downloadId": 1, "target": "folder" }),
+            );
+            assert_eq!(refused, Err(json!("Opening is only available on Windows.")));
+            return;
+        }
+
+        for arguments in [
+            json!({ "downloadId": 987_654, "target": "file" }),
+            json!({ "downloadId": 987_654, "target": "folder" }),
+            // A page that hands over a path besides is heard no differently.
+            json!({ "downloadId": 987_654, "target": "file", "path": not_there }),
+            json!({ "downloadId": 987_654, "target": "folder", "folder": no_folder }),
+        ] {
+            let refused = call(&main, BUNDLED_INTERFACE, "shell_open", arguments.clone());
+            assert_eq!(refused, Err(json!("Download not found.")), "{arguments}");
+        }
+        // Without the number of a download the command is not reached, and there are two
+        // things it opens and no third.
+        for arguments in [
+            json!({ "path": not_there, "target": "file" }),
+            json!({ "downloadId": 987_654 }),
+            json!({ "downloadId": 987_654, "target": "program" }),
+            json!({ "downloadId": "987654", "target": "file" }),
+        ] {
+            let refused = call(&main, BUNDLED_INTERFACE, "shell_open", arguments.clone()).unwrap_err();
+            assert!(
+                refused.to_string().contains("invalid args"),
+                "{arguments}: {refused}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_file_of_a_download_is_opened_only_once_it_is_completed_and_while_it_is_as_on_record() {
+        let program = Program::with_the_engine();
+        let main = program.window(MAIN);
+        if !platform::OPEN_SUPPORTED {
+            return;
+        }
+        let content = vec![7_u8; 3_000];
+        let served = content.clone();
+        let server =
+            test_support::TestServer::start(move |_| test_support::Reply::bytes(200, served.clone()));
+        let open_the_file = |id: u64| {
+            call(
+                &main,
+                BUNDLED_INTERFACE,
+                "shell_open",
+                json!({ "downloadId": id, "target": "file" }),
+            )
+        };
+
+        // A download that has not been fetched has no file to open.
+        let paused = program.added(&server.url("/waits.bin"), true);
+        let _at_rest = program.record_in(paused, DownloadState::Paused);
+        assert_eq!(
+            open_the_file(paused),
+            Err(json!("Only a completed download can be opened."))
+        );
+
+        // One that is completed has, and the record says how long it is.
+        let completed = program.added(&server.url("/fetched.bin"), false);
+        let detail = program.record_in(completed, DownloadState::Completed);
+        let name = detail.download.file_name.as_deref().unwrap();
+        let file = Path::new(&detail.download.folder).join(name);
+        assert_eq!(std::fs::read(&file).unwrap(), content);
+        assert_eq!(detail.download.downloaded_size, 3_000);
+
+        // A file of another length is not the file that was downloaded.
+        let mut longer = content.clone();
+        longer.push(7);
+        std::fs::write(&file, &longer).unwrap();
+        assert_eq!(std::fs::metadata(&file).unwrap().len(), 3_001);
+        assert_eq!(open_the_file(completed), Err(json!(NOT_WHAT_IS_ON_RECORD)));
+
+        // A folder in its place is no file.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert_eq!(open_the_file(completed), Err(json!(NOT_WHAT_IS_ON_RECORD)));
+
+        // And a file that is gone is not opened, nor anything looked for in its stead.
+        std::fs::remove_dir(&file).unwrap();
+        assert!(!file.exists());
+        assert_eq!(open_the_file(completed), Err(json!(NOT_WHAT_IS_ON_RECORD)));
     }
 
     #[test]

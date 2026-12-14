@@ -8,6 +8,12 @@
     engine is part of the program, with the mode it is in. The window is read and operated through
     UI Automation, so the test sees and presses what a screen reader user would.
 
+    Since step 8 of Phase 5B the second launch finds the folder of the WebView held, as it is
+    while the browser of the window that was closed is still letting go of it: the test puts the
+    file there that such a browser keeps. The window that comes back must have its WebView in the
+    spare folder. So this test holds the window that is opened again at once, and the end-to-end
+    script the one that is opened again after the WebView has gone.
+
     No download is added here: since step 6 of Phase 5B the window can add one, and the
     end-to-end script does (scripts\desktop-e2e.ps1). So the engine has nothing to do while this
     runs, and the test opens no connection and needs no network. Since step 4 of Phase 5B the window
@@ -196,9 +202,18 @@ try {
     Add-Check $checks "the system WebView's processes end with the window" ([bool]$webViewGone)
 
     # --- A second launch ---------------------------------------------------------------------
+    # The folder of the WebView is made to look held, as it is while the browser of the window
+    # that was closed has not let go of it. On a machine at rest that is over in half a second.
+    # With every processor busy it lasted 11 to 18 seconds, measured, and a window that was
+    # opened again meanwhile took 6 to 21 seconds to show its page (docs/roadmap.md, D93). The
+    # window that comes back here must have its WebView in the spare folder, where it waits
+    # for nobody. The launch that asks for it is told at once that it was heard, and the time
+    # it took is said.
+    $held = Set-WebViewFolderHeld -Folder (Get-WebViewFolder)
+    $watch.Restart()
     $second = Start-Program
     $secondExited = $second.WaitForExit((Get-Patient 10000))
-    Add-Check $checks "a second launch exits by itself" ($secondExited -and $second.ExitCode -eq 0) "exit code $($second.ExitCode)"
+    Add-Check $checks "a second launch exits by itself" ($secondExited -and $second.ExitCode -eq 0) "exit code $($second.ExitCode), $($watch.ElapsedMilliseconds) ms"
     $window = Wait-MainWindow -ProcessId $program.Id -TimeoutMilliseconds 10000
     Add-Check $checks "the second launch brings the window back in the first instance" ($null -ne $window)
     Add-Check $checks "exactly one instance is running" (@(Get-RunningPrograms).Count -eq 1)
@@ -206,7 +221,11 @@ try {
         throw "The window did not come back."
     }
     $status = Wait-EngineStatus -Window $window
-    Add-Check $checks "the new window connects to the same running engine" ([bool]$status)
+    Add-Check $checks "the new window connects to the same running engine" ([bool]$status) "$($watch.ElapsedMilliseconds) ms after the second launch"
+    # A browser holds the spare folder now: the one of the window that came back.
+    Add-Check $checks "opened while the WebView's folder was held, the window has its WebView in the spare folder" (
+        Test-WebViewFolderHeld -Folder (Get-WebViewFolder -Spare))
+    Clear-WebViewFolderHeld -Held $held
 
     # --- Settings take effect ----------------------------------------------------------------
     Open-Settings -Window $window
