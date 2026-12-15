@@ -73,7 +73,10 @@
         numbers, their changes of state and the two removals.
       - The download is on record as queued again, with bytes it has fetched: the next start
         takes it up. The two that were removed are no longer on record, and the other
-        ninety-seven are as they were.
+        ninety-seven are as they were. Started again on the same record, the program shows its
+        window and its page connects; the engine finishes the file, which has the digest of its
+        source and was served nothing it held already; and the window shows the download at the
+        head of its list as complete. The three are judged each for itself.
       - A second run of the program, on a folder of its own inside the folder of this test, with
         a long list: -Records downloads, 100,000 unless told otherwise, put on record paused, a
         thousand with each request. The list says it has all of them and shows the newest; no
@@ -1271,18 +1274,51 @@ try {
     if ($server.Info.url -ne $serves.url -or $server.Info.sha256 -ne $serves.sha256) {
         throw 'The same loopback resource was not available for restart.'
     }
+    $watch.Restart()
     $program = Start-Program
     $window = Wait-MainWindow -ProcessId $program.Id -TimeoutMilliseconds 15000
-    $completeAfterQuit = Wait-ListRow -Window $window -Position 0 -Pattern '^from-the-test-server\.bin 256 MiB 100 % Completed$' -TimeoutMilliseconds 60000
+    # The new window is read as every window of this script is read: once its page says that
+    # it has reached the engine. Until the closing run of Phase 5B the row of the list was
+    # waited for straight away, and on a runner of the workflow that wait once ran out although
+    # the engine had finished the file (docs/roadmap.md, D96); what the page showed then was not
+    # recorded, and nothing but the row told the file. The checks below judge the page, the
+    # file and the server's count each for itself, and say what the page shows either way.
+    $connectedAgain = $null
+    if ($null -ne $window) {
+        $connectedAgain = Wait-EngineStatus -Window $window
+    }
+    $connectedSaid = 'the page did not say that it was connected'
+    if ($connectedAgain) {
+        $connectedSaid = "$connectedAgain"
+    }
+    Add-Check $checks 'started again on the same record, the program shows its window and its page connects to the engine' (
+        $null -ne $window -and [bool]$connectedAgain) "$connectedSaid, $($watch.ElapsedMilliseconds) ms after the start"
+    if ($null -eq $window) {
+        throw 'The restarted program showed no window.'
+    }
+    # The file is finished by the engine's own doing, and says so for itself: every byte under
+    # its final name, and no partial name beside it. The page is asked after that.
     $recoveredFile = Join-Path $destination 'from-the-test-server.bin'
+    $fileFinished = Wait-Until -TimeoutMilliseconds 60000 -IntervalMilliseconds 200 -Condition {
+        (Test-Path -LiteralPath $recoveredFile) -and
+        (Get-Item -LiteralPath $recoveredFile).Length -eq $fileSize -and
+        @(Get-ChildItem -LiteralPath $destination -Filter 'from-the-test-server.bin.*.dlmpart' -File).Count -eq 0
+    }
+    $wholeAt = $watch.ElapsedMilliseconds
     $savedBeforeQuit = [long](Get-JsonField $left 'bytes')
     $afterRestart = Get-ServedBytes -Server $server
     $recoveredHash = if (Test-Path -LiteralPath $recoveredFile) { Get-Sha256 -Path $recoveredFile } else { '' }
     Add-Check $checks 'restart finishes the saved file and the SHA-256 matches the original source' (
-        [bool]$completeAfterQuit -and $recoveredHash -eq $serves.sha256) "$recoveredHash"
+        [bool]$fileFinished -and $recoveredHash -eq $serves.sha256) "$recoveredHash; the file was whole $wholeAt ms after the start"
     Add-Check $checks 'restart did not fetch the saved prefix again' (
         $savedBeforeQuit -gt 0 -and $afterRestart -ge ($fileSize - $savedBeforeQuit) -and
         $afterRestart -le ($fileSize - $savedBeforeQuit + 65536)) "$savedBeforeQuit saved, $afterRestart served after restart"
+    # And the page: the finished download stands at the head of the list and says that it is
+    # complete. What the page shows is in the detail whether the check passes or not.
+    $completeAfterQuit = Wait-ListRow -Window $window -Position 0 -Pattern '^from-the-test-server\.bin 256 MiB 100 % Completed$' -TimeoutMilliseconds 15000
+    $barSaid = @(Get-StatusBarTexts -Window $window) -join ', '
+    Add-Check $checks 'the restarted window shows the finished download at the head of its list as complete' (
+        [bool]$completeAfterQuit) "$(Get-RowsSaid -Window $window -Most 2); the status bar: $barSaid"
     $null = Request-ProgramQuit
     if (-not $program.WaitForExit((Get-Patient 10000))) {
         throw 'The restarted program did not quit.'

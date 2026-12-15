@@ -778,3 +778,4 @@ at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2026-12-15T20:39:45,11,s11-harness,0,74,378.7,565.5,125
 2026-12-15T20:41:01,11,s11-recovery,0,289,1535.1,1944.8,85
 2026-12-15T20:47:35,11,s11-final-format,0,13,0,333,11
+2026-12-16T00:41:13,12,s11-ci-fix-e2e-2k,0,97,346.9,420.5,93
