@@ -293,3 +293,87 @@ async fn the_numbers_of_the_downloads_are_made_only_while_a_session_asks_for_the
 
     bench.end().await;
 }
+
+#[test]
+fn hidden_windows_discard_pending_finals_and_do_not_replay_them() {
+    let mut batch = super::ProgressBatch::default();
+    batch.subscribe(true);
+    batch.remember(1, 11);
+    assert!(batch.needs_tick(false));
+    batch.subscribe(false);
+    batch.remember(2, 22);
+    assert!(!batch.needs_tick(true));
+    batch.subscribe(true);
+    assert!(!batch.needs_tick(false));
+    assert!(batch.take_rows().is_empty());
+    assert!(batch.needs_tick(true));
+}
+
+#[test]
+fn a_superseded_or_removed_download_has_no_stale_sample_in_the_next_batch() {
+    let mut batch = super::ProgressBatch::default();
+    batch.subscribe(true);
+    batch.remember(1, 81);
+    batch.remember(2, 82);
+    batch.forget(1);
+    batch.forget(2);
+    batch.remember(1, 3);
+    assert_eq!(batch.take_rows(), [ipc_protocol::ProgressRow(1, 3, 0, 0)]);
+    assert!(batch.take_rows().is_empty());
+}
+
+#[test]
+fn final_samples_are_bounded_and_coalesced_by_id() {
+    let mut batch = super::ProgressBatch::default();
+    batch.subscribe(true);
+    for id in 1..=2000 {
+        batch.remember(id, 1);
+    }
+    batch.remember(1, 9);
+    let rows = batch.take_rows();
+    assert_eq!(rows.len(), super::ProgressBatch::LIMIT);
+    assert!(rows.contains(&ipc_protocol::ProgressRow(1, 9, 0, 0)));
+    assert!(!batch.needs_tick(false));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rapid_completions_share_the_timer_and_the_last_batch_survives_an_empty_queue() {
+    let content = Content::new(5102, KIB);
+    let file = FileResource::new(content);
+    let server = TestServer::start_with(Options::new(), move |request| file.respond(request));
+    let mut bench = Bench::start();
+    let start = Instant::now();
+    assert!(bench.to_service.send(ToService::NumbersWanted(true)).is_ok());
+    let mut expected = std::collections::HashSet::new();
+    for n in 0..24 {
+        let added = bench.add(server.url(&format!("/rapid-{n}.bin"))).await;
+        expected.insert(added.id);
+    }
+    let mut finished = expected.clone();
+    let told = bench
+        .told_until(|event| {
+            match event {
+                Event::DownloadUpdated(row) if row.state == DownloadState::Completed => {
+                    finished.remove(&row.id);
+                }
+                Event::DownloadProgress(data) => {
+                    for row in &data.rows {
+                        if (row.bytes_done(), row.bytes_per_second(), row.connections())
+                            == (content.len(), 0, 0)
+                        {
+                            expected.remove(&row.id());
+                        }
+                    }
+                }
+                _ => {}
+            }
+            finished.is_empty() && expected.is_empty()
+        })
+        .await;
+    let messages = numbers_of(&told);
+    assert!(messages.len() as u128 * 250 <= start.elapsed().as_millis() + 5);
+    for message in messages {
+        assert!(message.rows.windows(2).all(|pair| pair[0].id() < pair[1].id()));
+    }
+    bench.end().await;
+}

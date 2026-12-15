@@ -187,6 +187,47 @@ fn now_in_milliseconds() -> u64 {
     u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
 }
 
+/// Final samples share the regular timer, never a second path to the router.
+/// State changes do not wait for this buffer. Bound even a stalled timer: a
+/// completion's authoritative count is already in its immediate state event.
+#[derive(Default)]
+struct ProgressBatch {
+    wanted: bool,
+    finals: HashMap<u64, u64>,
+}
+
+impl ProgressBatch {
+    const LIMIT: usize = 1024;
+
+    fn subscribe(&mut self, wanted: bool) {
+        self.wanted = wanted;
+        if !wanted {
+            self.finals.clear();
+        }
+    }
+
+    fn needs_tick(&self, active: bool) -> bool {
+        self.wanted && (active || !self.finals.is_empty())
+    }
+
+    fn remember(&mut self, id: u64, bytes: u64) {
+        if self.wanted && (self.finals.len() < Self::LIMIT || self.finals.contains_key(&id)) {
+            self.finals.insert(id, bytes);
+        }
+    }
+
+    fn forget(&mut self, id: u64) {
+        self.finals.remove(&id);
+    }
+
+    fn take_rows(&mut self) -> Vec<ProgressRow> {
+        self.finals
+            .drain()
+            .map(|(id, bytes)| ProgressRow(id, bytes, 0, 0))
+            .collect()
+    }
+}
+
 struct Service {
     engine: Engine,
     database: Arc<Database>,
@@ -206,7 +247,7 @@ struct Service {
     /// that is heard.
     report_end: mpsc::UnboundedSender<Ended>,
     ends: mpsc::UnboundedReceiver<Ended>,
-    numbers_wanted: bool,
+    batch: ProgressBatch,
     /// Downloads that were given a new address and have not asked it yet. Such a download asks
     /// before it gives up what it holds, if the file there is not shown to be the same one
     /// (docs/phase-5a-plan.md, section 4.5). Kept in memory: after a start of the engine such
@@ -266,7 +307,7 @@ pub(crate) async fn run(
         changes,
         report_end,
         ends,
-        numbers_wanted: false,
+        batch: ProgressBatch::default(),
         new_addresses: HashSet::new(),
         side_tasks: JoinSet::new(),
         secrets,
@@ -283,7 +324,7 @@ pub(crate) async fn run(
         // The numbers are read while a session asks for them and something is at work. When
         // that begins, the first reading is one interval away: they are said at the rate of
         // the mode from the first message on.
-        let makes_numbers = service.numbers_wanted && !service.active.is_empty();
+        let makes_numbers = service.batch.needs_tick(!service.active.is_empty());
         if makes_numbers && !made_numbers {
             numbers.reset();
         }
@@ -307,8 +348,12 @@ pub(crate) async fn run(
                 // for anything.
                 Some(ToService::End) | None => service.ending = Some(Ending::Now),
             },
-            // No timer runs while nobody asks for the numbers, or nothing is at work.
-            _ = numbers.tick(), if makes_numbers => service.say_the_numbers(),
+            // A final sample keeps one tick alive after the last slot is freed.
+            _ = numbers.tick(), if makes_numbers => {
+                service.say_the_numbers();
+                // A late tick must not be followed by a catch-up burst.
+                numbers.reset();
+            },
         }
     }
     service.end(inbox).await;
@@ -364,7 +409,9 @@ impl Service {
     fn is_to_end(&self) -> bool {
         match self.ending {
             Some(Ending::Now) => true,
-            Some(Ending::WhenIdle) => self.active.is_empty() && self.waiting.is_empty(),
+            Some(Ending::WhenIdle) => {
+                self.active.is_empty() && self.waiting.is_empty() && self.batch.finals.is_empty()
+            }
             None => false,
         }
     }
@@ -457,6 +504,7 @@ impl Service {
 
     /// Has the engine take up the download whose turn it is.
     async fn place(&mut self, next: Next) {
+        self.batch.forget(next.id);
         // Asked once for each new address: the mark goes with the asking.
         let has_a_new_address = self.new_addresses.remove(&next.id);
         let how = Resume {
@@ -504,9 +552,15 @@ impl Service {
     fn written(&mut self, change: DownloadChange) {
         match change {
             DownloadChange::Added(row) => self.publish(Event::DownloadAdded(rows::summary(&row))),
-            DownloadChange::Removed(row) => self.publish(Event::DownloadRemoved(rows::summary(&row))),
+            DownloadChange::Removed(row) => {
+                self.batch.forget(unsigned(row.id));
+                self.publish(Event::DownloadRemoved(rows::summary(&row)));
+            }
             DownloadChange::Updated(row) => {
                 let row = rows::summary(&row);
+                if row.state == DownloadState::Queued {
+                    self.batch.forget(row.id);
+                }
                 let mut waits_now = None;
                 if let Some(active) = self.active.get_mut(&row.id) {
                     // The engine writes many things of a download at work that no list
@@ -543,15 +597,12 @@ impl Service {
         let Some(active) = self.active.remove(&end.id) else {
             return;
         };
-        if self.numbers_wanted {
+        if self.batch.wanted {
             // The last numbers of a download: its count, no speed and no connection.
             let last = *active.numbers.borrow();
             let last = (last.bytes, 0, 0);
             if active.numbers_told != Some(last) {
-                self.publish(Event::DownloadProgress(ProgressData {
-                    t: now_in_milliseconds(),
-                    rows: vec![ProgressRow(end.id, last.0, last.1, last.2)],
-                }));
+                self.batch.remember(end.id, last.0);
             }
         }
         if let Outcome::Failed(failure) = &end.outcome
@@ -620,12 +671,12 @@ impl Service {
     /// Whether any session wants the numbers of the downloads at work. One that begins to
     /// want them is told the numbers of every download at work, whatever was told before.
     fn want_numbers(&mut self, wanted: bool) {
-        if wanted && !self.numbers_wanted {
+        if wanted && !self.batch.wanted {
             for active in self.active.values_mut() {
                 active.numbers_told = None;
             }
         }
-        self.numbers_wanted = wanted;
+        self.batch.subscribe(wanted);
     }
 
     /// Does something beside this task, which goes on with what comes next: what waits for a
@@ -663,7 +714,7 @@ impl Service {
     /// Reads the numbers of the downloads at work and sends those that have changed, all in
     /// one message. With nothing changed, nothing is sent.
     fn say_the_numbers(&mut self) {
-        let mut rows = Vec::new();
+        let mut rows = self.batch.take_rows();
         for (id, active) in &mut self.active {
             let now = *active.numbers.borrow();
             let numbers = (

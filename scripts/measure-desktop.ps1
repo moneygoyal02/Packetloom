@@ -219,11 +219,18 @@ function Measure-Small {
     $completed = Wait-PageText -Window $main -Pattern '^Completed 1,000$' -TimeoutMilliseconds 240000
     $ms = $timer.ElapsedMilliseconds
     Require $completed 'Not all 1000 downloads completed.'
+    # Leave the delivery report open through the last tick.
+    Start-Sleep -Milliseconds 600
     $after = Read-Cost
     $peak = (Get-ProcessCounters -Process $program).PeakPrivateBytes
     Quit-Bench
     $delivery = Read-Delivery $reportFile
     $lost = @($delivery.events | Where-Object { $_.event -eq 'events.lost' -or $_.not_delivered -gt 0 })
+    $perSecond = @($delivery.seconds | Where-Object {
+        $_.event -eq 'download.progress'
+    } | ForEach-Object { [long]$_.delivered })
+    Require ($perSecond.Count -gt 0) 'No progress received during the burst.'
+    $peakRate = ($perSecond | Measure-Object -Maximum).Maximum
     $files = @(Get-ChildItem -LiteralPath (Join-Path $base 'small\downloads') -File)
     Require ($files.Count -eq 1000) 'File count mismatch.'
     foreach ($file in $files) {
@@ -234,7 +241,10 @@ function Measure-Small {
         host_cpu_s=$after.cpu - $before.cpu; web_cpu_s=$after.web_cpu - $before.web_cpu
         web_private_before=$before.web; web_private_after=$after.web; host_peak_private_bytes=$peak
         events=$delivery.events; lost_or_failed=$lost.Count
+        peak_per_second=$peakRate; progress_by_second=$perSecond
     }
+    Require ($lost.Count -eq 0) 'Lost or undelivered events.'
+    Require ($peakRate -le 4) 'Progress exceeded four messages in a second.'
 }
 
 
@@ -317,7 +327,7 @@ function Measure-List {
         @{id=$_; shown=$true; width=110}
     })}
     Setup-Records 'list' $addresses $true $layout
-    foreach ($iteration in 1..3) {
+    foreach ($iteration in 1..$Rounds) {
         $watch = [Diagnostics.Stopwatch]::StartNew()
         $script:program = Start-Program -Below 'empty'
         $main = Wait-MainWindow -ProcessId $program.Id
@@ -341,7 +351,7 @@ function Measure-List {
     $samples = @{}
     $result = $null
     $deadline = [Diagnostics.Stopwatch]::StartNew()
-    while ($deadline.Elapsed.TotalSeconds -lt 240) {
+    while ($deadline.Elapsed.TotalSeconds -lt 600) {
         $errorNode = Find-PageElementById -Window $main -Id 'bench-error'
         if ($errorNode) { throw "List benchmark: $($errorNode.Current.Name)" }
         $node = Find-PageElementById -Window $main -Id 'bench-result'
@@ -349,12 +359,21 @@ function Measure-List {
             $result = $node.Current.Name | ConvertFrom-Json
             if ($result.stage -eq 'done') { break }
             if (-not $samples.ContainsKey($result.stage)) {
-                $samples[$result.stage] = (Read-Cost).renderer
+                $cost = Read-Cost
+                Require ($cost.renderer -gt 0) 'No renderer at sample.'
+                $samples[$result.stage] = $cost.renderer
+                Record-Result @{
+                    kind='cycle'; stage=$result.stage; renderer=$cost.renderer
+                    rows=@(Get-ListRows -Window $main).Count; elapsed_ms=$deadline.ElapsedMilliseconds
+                    renderer_ids=@(Get-WebViewProcesses | Where-Object {
+                        $_.CommandLine -match '--type=renderer'
+                    } | ForEach-Object { [int]$_.ProcessId })
+                }
             }
         }
         Start-Sleep -Milliseconds 250
     }
-    Require ($result.stage -eq 'done' -and $result.samples.Count -eq 1000 -and $samples.Count -eq 2) 'Incomplete list measurements.'
+    Require ($result.stage -eq 'done' -and $result.samples.Count -eq 1000 -and $samples.Count -eq 9) 'Incomplete list measurements.'
     Record-Result @{kind='list'; sha256=Get-Sha256 $fixture; renderer_bytes=$samples; results=$result}
     # The last action was a search. Return to the unfiltered 100k list and let
     # normal WebView garbage collection run without forcing a collection.

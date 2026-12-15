@@ -29,23 +29,31 @@ async function measure() {
   // A short pause for the external private-byte reading.
   await new Promise((resolve) => setTimeout(resolve, 3000));
   const target = grid();
-  for (let page = 1; page <= 1000; page++) {
-    const position = page * 90;
-    const start = performance.now();
-    target.scrollTop = position * 28;
-    await until(
-      () =>
-        document.getElementById(`downloads-row-${position}`)?.textContent.includes("sample-") &&
-        ready(),
-    );
-    const count = rows().length;
-    if (count > 100) throw Error("row bound exceeded");
-    reportData.max = Math.max(reportData.max, count);
-    reportData.samples.push(Math.round((performance.now() - start) * 10) / 10);
+  // Same renderer, records and scroll positions, no forced garbage collection.
+  for (let cycle = 1; cycle <= 4; cycle++) {
+    for (let page = 1; page <= 1000; page++) {
+      const position = page * 90;
+      const start = performance.now();
+      target.scrollTop = position * 28;
+      await until(
+        () =>
+          document.getElementById(`downloads-row-${position}`)?.textContent.includes("sample-") &&
+          ready(),
+      );
+      const count = rows().length;
+      if (count > 100) throw Error("row bound exceeded");
+      reportData.max = Math.max(reportData.max, count);
+      if (cycle === 1) reportData.samples.push(Math.round((performance.now() - start) * 10) / 10);
+    }
+    reportData.final = rows().length;
+    report({ stage: `paged_${cycle}` });
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    target.scrollTop = 0;
+    await until(() => rows()[0]?.textContent.includes("sample-099999.bin") && ready());
+    await new Promise((resolve) => setTimeout(resolve, 30000));
+    report({ stage: `rest_${cycle}` });
+    await new Promise((resolve) => setTimeout(resolve, 3000));
   }
-  reportData.final = rows().length;
-  report({ stage: "paged" });
-  await new Promise((resolve) => setTimeout(resolve, 3000));
   const times = {};
   const timed = async (name, action, check) => {
     const start = performance.now();
