@@ -391,6 +391,31 @@ function Get-PageTexts {
     return $texts.ToArray()
 }
 
+# UI Automation returns a live tree. An element can disappear after FindAll, or
+# its provider can return a missing control type. Read the name and type once.
+# Never treat a missing type as a match for a requested kind.
+function Get-PageIdentity {
+    param([AllowNull()]$Element)
+    if ($null -eq $Element) { return $null }
+    try {
+        $current = $Element.Current
+        if ($null -eq $current) { return $null }
+        if ($null -eq $current.PSObject.Properties['ControlType']) { return $null }
+        $type = $current.ControlType
+        if ($type -isnot [System.Windows.Automation.ControlType]) { return $null }
+        $kindName = $type.ProgrammaticName
+        if (-not $kindName) { return $null }
+        return [pscustomobject]@{
+            Kind = $kindName -replace '^ControlType\.', ''
+            Name = [string]$current.Name
+        }
+    } catch [System.Windows.Automation.ElementNotAvailableException] {
+        return $null
+    } catch [System.Runtime.InteropServices.COMException] {
+        return $null
+    }
+}
+
 # The first element of the page with this name and, if given, this kind (Button, RadioButton, ...).
 function Find-PageElement {
     param(
@@ -399,11 +424,8 @@ function Find-PageElement {
         [string]$Kind
     )
     foreach ($element in (Get-PageElements -Window $Window)) {
-        if ($element.Current.Name -ne $Name) {
-            continue
-        }
-        $kindOfElement = $element.Current.ControlType.ProgrammaticName -replace "^ControlType\.", ""
-        if (-not $Kind -or $kindOfElement -eq $Kind) {
+        $identity = Get-PageIdentity -Element $element
+        if ($null -ne $identity -and $identity.Name -eq $Name -and (-not $Kind -or $identity.Kind -eq $Kind)) {
             return $element
         }
     }
@@ -461,8 +483,8 @@ function Find-PageButtonLike {
         [Parameter(Mandatory)][string]$Pattern
     )
     foreach ($element in (Get-PageElements -Window $Window)) {
-        $kind = $element.Current.ControlType.ProgrammaticName -replace "^ControlType\.", ""
-        if ($kind -eq "Button" -and "$($element.Current.Name)" -match $Pattern) {
+        $identity = Get-PageIdentity -Element $element
+        if ($null -ne $identity -and $identity.Kind -eq "Button" -and $identity.Name -match $Pattern) {
             return $element
         }
     }
@@ -932,10 +954,12 @@ function Get-PageCommands {
             [System.Windows.Automation.TreeScope]::Descendants,
             [System.Windows.Automation.Condition]::TrueCondition)
         foreach ($element in $inside) {
-            $kindOfElement = $element.Current.ControlType.ProgrammaticName -replace "^ControlType\.", ""
+            $identity = Get-PageIdentity -Element $element
+            if ($null -eq $identity) { continue }
+            $kindOfElement = $identity.Kind
             if ($kindOfElement -eq "Button" -or $kindOfElement -eq "MenuItem") {
                 $commands.Add([pscustomobject]@{
-                        Name    = "$($element.Current.Name)"
+                        Name    = $identity.Name
                         Offered = [bool]$element.Current.IsEnabled
                         Why     = "$($element.Current.HelpText)"
                     })
@@ -1875,7 +1899,9 @@ function Get-WindowOutline {
                 $lines.Add("a dialog of the system, of which nothing is read here")
                 break
             }
-            $kind = $element.Current.ControlType.ProgrammaticName -replace "^ControlType\.", ""
+            $identity = Get-PageIdentity -Element $element
+            if ($null -eq $identity) { continue }
+            $kind = $identity.Kind
             # A name may run over several lines, and may be long: one line of it is enough here.
             $name = ("$($element.Current.Name)" -replace "\s+", " ").Trim()
             if ($name.Length -gt 80) {

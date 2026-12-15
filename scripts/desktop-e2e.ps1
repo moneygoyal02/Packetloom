@@ -247,10 +247,12 @@ function Get-KeyboardFocus {
     param([Parameter(Mandatory)][System.Diagnostics.Process]$Program)
     try {
         $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
-        $kind = $focused.Current.ControlType.ProgrammaticName -replace "^ControlType\.", ""
+        $identity = Get-PageIdentity -Element $focused
+        if ($null -eq $identity) { throw 'No readable focused element.' }
+        $kind = $identity.Kind
         $owner = [int]$focused.Current.ProcessId
         $ofTheProgram = $owner -eq $Program.Id -or @(Get-WebViewProcesses | Where-Object { [int]$_.ProcessId -eq $owner }).Count -gt 0
-        $called = ("$($focused.Current.Name)" -replace "\s+", " ").Trim()
+        $called = ($identity.Name -replace "\s+", " ").Trim()
         return [pscustomobject]@{ On = "$kind '$called'"; Id = "$($focused.Current.AutomationId)"; OfTheProgram = $ofTheProgram }
     } catch {
         return [pscustomobject]@{ On = "nothing that can be read"; Id = ""; OfTheProgram = $false }
@@ -1465,7 +1467,11 @@ try {
     $watch.Restart()
     Invoke-PageCommand -Window $window -Name "Remove"
     $removeAsked = Wait-PageElement -Window $window -Name "Remove 1,000 downloads from the list?" -Kind "Window" -TimeoutMilliseconds 10000
-    $boxes = @(Get-PageElements -Window $window | Where-Object { $_.Current.ControlType.ProgrammaticName -eq "ControlType.CheckBox" })
+    # A missing type cannot prove there are no checkboxes. Query the provider directly.
+    $isBox = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [System.Windows.Automation.ControlType]::CheckBox)
+    $boxes = $removeAsked.FindAll([System.Windows.Automation.TreeScope]::Descendants, $isBox)
     Invoke-PageCommand -Window $window -Name "Remove 1,000 downloads"
     $removeSaid = Wait-PageText -Window $window -Pattern '^Remove: done for 1,000 downloads\.$' -TimeoutMilliseconds 30000
     $removedIn = $watch.ElapsedMilliseconds

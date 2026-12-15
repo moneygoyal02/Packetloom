@@ -167,6 +167,10 @@ jobs:
       # program they start keeps to a folder of its own below `target\tmp\desktop-runs`, and each
       # script checks at its end that the application's folder of the user is as it was: on a
       # runner, that it is not there.
+      - name: Strict-mode UI Automation regression
+        if: ${{ !cancelled() }}
+        shell: powershell
+        run: scripts\ui-identity-test.ps1
       - name: Smoke test
         if: ${{ !cancelled() }}
         shell: powershell
