@@ -249,7 +249,7 @@ Navigation sidebar (the views listed in the brief plus custom categories), toolb
 
 1. Rows live in a store keyed by download id. A row component subscribes to its own row only.
 2. The list is windowed twice: the engine returns only the rows for the current filter, sort and scroll position, and the table renders only visible rows.
-3. A progress event patches three numbers per affected row. Visible active rows re-render at most four times per second.
+3. A progress event patches three numbers per affected row. The service batches active and final samples together at most four times per second (twice in Economy). State events do not wait for progress. The last changed counts keep one tick alive while subscribed; details and the overload bound are in `api.md` under Numbers.
 4. When the window is hidden or minimised the page unsubscribes from progress and statistics and runs no timers.
 5. No continuous animation: progress bars change width without transitions, there are no perpetual spinners, and no blur or shadow effects on scrolling content. The reduced-motion preference is respected.
 6. The UI shows only what the engine's capability list contains. Missing features are disabled with the reason.

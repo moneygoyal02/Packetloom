@@ -165,7 +165,7 @@ Each failure shows a specific message, what the app did automatically, and the a
 | Security | Local-network policy, private-window capture, stored credentials |
 | Advanced | Logs, database maintenance, diagnostics export |
 
-Phase 5B builds the six pages whose settings have an effect by then: General, Downloads, Connections, Resource Management, Storage and Advanced (`roadmap.md`, D85). The others arrive with the phases that give them something to set.
+Phase 5B delivers six settings pages in the Windows desktop, with Diagnostics on Advanced: General, Downloads, Connections, Resource Management, Storage and Advanced (`roadmap.md`, D85). The others arrive with the phases that give them something to set.
 
 ### 4.11 Resource monitor
 
