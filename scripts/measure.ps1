@@ -46,6 +46,8 @@
 #>
 [CmdletBinding()]
 param(
+    # Measure a single state in a fresh run, independently of startup and the other states.
+    [ValidateSet('open', 'min', 'tray')][string]$IdleOnly,
     [int]$Starts = 10,
     [double]$IdleMinutes = 10,
     [double]$NetworkLogMinutes = 5,
@@ -410,6 +412,38 @@ $environment = [ordered]@{
     network_log_minutes          = $NetworkLogMinutes
     run_folders                  = "a folder of this run's own below target/tmp/desktop-runs; the settings are the defaults of a new data folder"
     note                         = "Other programs were running on this machine while it was measured."
+}
+
+if ($IdleOnly) {
+    $samples = New-Object System.Collections.Generic.List[object]
+    $program = Start-Program
+    try {
+        $window = Wait-MainWindow -ProcessId $program.Id
+        if ($null -eq $window) { throw 'No window to measure.' }
+        Wait-InterfaceReady -Window $window
+        Assert-RunKeepsToItsFolder -Folder $folders
+        if ($IdleOnly -eq 'min') { Set-WindowMinimized -Window $window }
+        if ($IdleOnly -eq 'tray') {
+            Close-Window -Window $window
+            if (-not (Wait-WebViewEnded)) { throw 'WebView still running.' }
+        }
+        Start-Sleep -Seconds $SettleSeconds
+        $row = Measure-Idle -State $IdleOnly -RootId $program.Id -Minutes $IdleMinutes -Samples $samples
+        if ($program.HasExited) { throw 'Process ended during measurement.' }
+        if ($IdleOnly -eq 'tray') {
+            if (Get-MainWindow -ProcessId $program.Id) { throw 'Unexpected restored window.' }
+        } elseif (((Get-WindowVisualState -Window $window) -eq 'Minimized') -ne ($IdleOnly -eq 'min')) {
+            throw 'Unexpected change of window state.'
+        }
+        $environment.starts = 0
+        $environment.network_log_minutes = 0
+        Write-Table -Rows $samples.ToArray() -Path (Join-Path $OutputFolder "$IdleOnly.csv")
+        Write-Json -Value @{environment=$environment; idle=$row} -Path (Join-Path $OutputFolder "$IdleOnly.json")
+        Write-Host ($row | ConvertTo-Json -Depth 4 -Compress)
+    } finally {
+        Stop-ProgramQuietly
+    }
+    exit (Complete-Runs)
 }
 
 # --- The start-up of two builds, in turns -----------------------------------------------------------

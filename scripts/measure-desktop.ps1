@@ -1,0 +1,418 @@
+# Windows UIA benchmarks on isolated folders. Ubuntu is opt-in; never open the ISO itself.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][ValidateSet('S9','Small','Ubuntu','List')][string]$Scenario,
+    [ValidateRange(1,3)][int]$Rounds = 3,
+    [ValidateRange(5,60)][int]$Seconds = 60
+)
+. (Join-Path $PSScriptRoot 'engine-common.ps1')
+Set-Patience 1
+Assert-ProgramNotRunning
+$ownBefore = Get-OwnFolderState
+$programs = Build-EnginePrograms -Profile release -SkipBuild
+$base = New-RunFolders -Name 'bench'
+$program = $null
+$service = $null
+$servers = @()
+$measurements = New-Object System.Collections.Generic.List[object]
+function Record-Result {
+    param($Value)
+    $measurements.Add($Value)
+    Write-Host ('RESULT ' + (($Value | ConvertTo-Json -Depth 6 -Compress) | Hide-UserFolder))
+}
+function Require {
+    param($Condition, [string]$Reason)
+    if (-not $Condition) { throw $Reason }
+}
+function Clock-Ms {
+    return [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+}
+function Ready-Window {
+    $main = Wait-MainWindow -ProcessId $program.Id
+    Require ($null -ne $main -and (Wait-EngineStatus -Window $main)) 'The engine did not connect.'
+    return $main
+}
+function Quit-Bench {
+    param([switch]$Active)
+    Require ((Request-ProgramQuit) -eq 0) 'Quit request failed.'
+    if ($Active) {
+        $main = Wait-MainWindow -ProcessId $program.Id
+        Invoke-PageButton -Window $main -Name 'Quit and resume next time'
+    }
+    Require ($program.WaitForExit(15000) -and $program.ExitCode -eq 0) 'Quit failed.'
+    Require (Wait-WebViewEnded) 'WebView did not finish.'
+}
+function Setup-Records {
+    param([string]$Below, [string[]]$Sources, [bool]$Paused, [hashtable]$Layout = @{})
+    $dir = Join-Path $base $Below
+    $files = Join-Path $dir 'downloads'
+    $null = New-Item -ItemType Directory -Force -Path $files
+    $script:service = Start-EngineService -Path $programs.Harness -DataDir (Join-Path $dir 'data')
+    $null = Send-ServiceHello -Service $service
+    $preferences = @{ engine = @{ mode = 'balanced'; proxy = @{kind='none'} } }
+    if ($Layout.Count) { $preferences.interface = $Layout }
+    $null = Get-ServiceResult -Service $service -Method 'settings.set' -Params $preferences
+    for ($begin = 0; $begin -lt $Sources.Count; $begin += 1000) {
+        $through = [Math]::Min($Sources.Count, $begin + 1000) - 1
+        $request = @{
+            urls = @($Sources[$begin..$through])
+            options = @{folder = $files; start_paused = $Paused}
+        }
+        $answer = Get-ServiceResult -Service $service -Method 'downloads.add_batch' -Params $request
+        Require (@($answer.items | Where-Object { $_.outcome -eq 'added' }).Count -eq ($through - $begin + 1)) 'Batch refused.'
+    }
+    $ended = Stop-EngineService -Service $service
+    $script:service = $null
+    Require ($ended.ExitCode -eq 0) 'Service failed.'
+}
+function Read-Cost {
+    $program.Refresh()
+    $wv = @(Get-WebViewProcesses)
+    $cpu = 0.0
+    $commit = 0.0
+    $renderer = 0.0
+    foreach ($proc in $wv) {
+        $cpu += ([double]$proc.UserModeTime + [double]$proc.KernelModeTime) / 1e7
+        $commit += [double]$proc.PrivatePageCount
+        if ($proc.CommandLine -match '--type=renderer') { $renderer += [double]$proc.PrivatePageCount }
+    }
+    return [pscustomobject]@{
+        at = Clock-Ms
+        cpu = $program.TotalProcessorTime.TotalSeconds
+        shell = $program.PrivateMemorySize64
+        web_cpu = $cpu
+        web = $commit
+        renderer = $renderer
+        web_processes = $wv.Count
+        ids = @($wv | ForEach-Object { [int]$_.ProcessId })
+    }
+}
+function Get-GpuSample {
+    param([int[]]$Ids)
+    if (-not $Ids) { return $null }
+    try {
+        $names = ($Ids | ForEach-Object { "Name LIKE 'pid`_$_`_%'" }) -join ' OR '
+        $engines = @(Get-CimInstance -ClassName Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -Filter $names -ErrorAction Stop |
+            Where-Object { $_.Name -match '^pid_(\d+)_' -and $Ids -contains [int]$Matches[1] })
+        if ($engines.Count -gt 0) {
+            return ($engines | Measure-Object UtilizationPercentage -Maximum).Maximum
+        }
+    } catch { return $null }
+}
+function Resume-Group {
+    param($Main, [string]$Count)
+    Invoke-PageCommand -Window $Main -Name "Select all $Count"
+    Require (Wait-PageText -Window $Main -Pattern "^All $Count selected$") 'Group selection failed.'
+    Invoke-PageCommand -Window $Main -Name 'Resume'
+    Invoke-PageCommand -Window $Main -Name "Resume $Count downloads"
+}
+function Read-Delivery {
+    param([string]$ReportFile)
+    $delivery = Get-Content -LiteralPath $ReportFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    Require ($delivery.delivered_beyond_the_seconds -eq 0) 'Delivery report incomplete.'
+    return $delivery
+}
+function Measure-Work {
+    param([int]$RoundIndex, [string[]]$Order)
+    $below = "round-$RoundIndex"
+    $reportFile = Join-Path $base "$below.json"
+    $addresses = @(foreach ($index in 0..2) {
+        "http://$($servers[$index].Info.address)/bench-$index.bin"
+    })
+    Setup-Records $below $addresses $true
+    $script:program = Start-Program -Below $below -Arguments @('--delivery-report', $reportFile)
+    $main = Ready-Window
+    Resume-Group $main '3'
+    Require (Wait-StatusBarText -Window $main -Pattern '^3 at work, 0 waiting$') 'Expected three active downloads.'
+    $previous = 'open'
+    $states = @()
+    foreach ($view in $Order) {
+        if ($previous -eq 'tray') {
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            $again = Start-Program -Below $below
+            Require ($again.WaitForExit(10000)) 'Second launch stalled.'
+            $main = Ready-Window
+            Require (Wait-ListRow -Window $main -Position 0 -Pattern 'Fetching$') 'First row not restored.'
+            Record-Result @{kind='reopen'; round=$RoundIndex; ms=$timer.ElapsedMilliseconds}
+        } elseif ($previous -eq 'min' -and $view -ne 'tray') {
+            Set-WindowRestored -Window $main
+        }
+        if ($view -eq 'min') { Set-WindowMinimized -Window $main }
+        if ($view -eq 'tray') {
+            Close-Window -Window $main
+            Require (Wait-Until -TimeoutMilliseconds 5000 -Condition {
+                -not (Get-MainWindow -ProcessId $program.Id)
+            }) 'Window not closed.'
+            Require (Wait-WebViewEnded) 'WebView still present.'
+        }
+        $previous = $view
+        Start-Sleep -Seconds 2
+        $startBytes = @($servers | ForEach-Object { Get-ServedBytes -Server $_ })
+        $samples = @(Read-Cost)
+        $loadStart = Get-MachineReading
+        $gpu = @()
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        for ($at = 5; $at -le $Seconds; $at += 5) {
+            $left = $at * 1000 - $watch.ElapsedMilliseconds
+            if ($left -gt 0) { Start-Sleep -Milliseconds $left }
+            $samples += Read-Cost
+            if ($at -lt $Seconds) { $gpu += @(Get-GpuSample -Ids $samples[-1].ids | Where-Object { $null -ne $_ }) }
+        }
+        $first = $samples[0]
+        $last = $samples[-1]
+        $elapsed = ($last.at - $first.at) / 1000
+        $bytes = @(foreach ($index in 0..2) { (Get-ServedBytes -Server $servers[$index]) - $startBytes[$index] })
+        Require (($bytes | Measure-Object -Minimum).Minimum -gt 0) 'A transfer stopped during the interval.'
+        if ($view -eq 'tray') { Require ($last.web_processes -eq 0) 'Tray retained WebView.' }
+        else { Require (((Get-WindowVisualState -Window $main) -eq 'Minimized') -eq ($view -eq 'min')) 'Window state changed.' }
+        $stable = (($first.ids | Sort-Object) -join ',') -eq (($last.ids | Sort-Object) -join ',')
+        $summary = [ordered]@{
+            kind = 'active'
+            round = $RoundIndex
+            view = $view
+            start = $first.at
+            end = $last.at
+            seconds = $elapsed
+            bytes = $bytes
+            host_cpu_pct_core = [Math]::Round(100 * ($last.cpu - $first.cpu) / $elapsed, 3)
+            web_cpu_pct_core = if ($stable) { [Math]::Round(100 * ($last.web_cpu - $first.web_cpu) / $elapsed, 3) } else { $null }
+            system_pct = Get-MachineLoad $loadStart (Get-MachineReading)
+            host_peak_private_bytes = (Get-ProcessCounters -Process $program).PeakPrivateBytes
+            host_private_mean_bytes = ($samples | Measure-Object shell -Average).Average
+            web_private_mean_bytes = ($samples | Measure-Object web -Average).Average
+            gpu_busiest_engine_pct = $gpu
+        }
+        $states += $summary
+        Write-Host "Measured $view round $RoundIndex"
+    }
+    Quit-Bench -Active
+    $delivery = Read-Delivery $reportFile
+    foreach ($state in $states) {
+        $firstSec = [Math]::Ceiling($state.start / 1000)
+        $until = [Math]::Floor($state.end / 1000)
+        $messages = @($delivery.seconds | Where-Object {
+            $_.event -eq 'download.progress' -and $_.unix_s -ge $firstSec -and $_.unix_s -lt $until
+        } | ForEach-Object { [long]$_.delivered })
+        $state['full_seconds'] = $until - $firstSec
+        $state['progress'] = 0
+        $state['peak_per_second'] = 0
+        if ($messages.Count) {
+            $state['progress'] = [long]($messages | Measure-Object -Sum).Sum
+            $state['peak_per_second'] = [long]($messages | Measure-Object -Maximum).Maximum
+        }
+        Record-Result $state
+        if ($state.view -eq 'open') { Require ($state.progress -gt 0) 'Progress missing.' }
+        else { Require ($state.progress -eq 0) 'Hidden window received progress.' }
+    }
+}
+
+function Measure-Small {
+    $server = $servers[0]
+    $addresses = @(foreach ($i in 1..1000) { "http://$($server.Info.address)/sample-$i.bin" })
+    Setup-Records 'small' $addresses $true
+    $reportFile = Join-Path $base 'small.json'
+    $script:program = Start-Program -Below 'small' -Arguments @('--delivery-report', $reportFile)
+    $main = Ready-Window
+    $before = Read-Cost
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    Resume-Group $main '1,000'
+    $completed = Wait-PageText -Window $main -Pattern '^Completed 1,000$' -TimeoutMilliseconds 240000
+    $ms = $timer.ElapsedMilliseconds
+    Require $completed 'Not all 1000 downloads completed.'
+    $after = Read-Cost
+    $peak = (Get-ProcessCounters -Process $program).PeakPrivateBytes
+    Quit-Bench
+    $delivery = Read-Delivery $reportFile
+    $lost = @($delivery.events | Where-Object { $_.event -eq 'events.lost' -or $_.not_delivered -gt 0 })
+    $files = @(Get-ChildItem -LiteralPath (Join-Path $base 'small\downloads') -File)
+    Require ($files.Count -eq 1000) 'File count mismatch.'
+    foreach ($file in $files) {
+        Require ((Get-Sha256 -Path $file.FullName) -eq $server.Info.sha256) 'File digest mismatch.'
+    }
+    Record-Result @{
+        kind='small'; files=$files.Count; bytes_each=$server.Info.size; elapsed_ms=$ms
+        host_cpu_s=$after.cpu - $before.cpu; web_cpu_s=$after.web_cpu - $before.web_cpu
+        web_private_before=$before.web; web_private_after=$after.web; host_peak_private_bytes=$peak
+        events=$delivery.events; lost_or_failed=$lost.Count
+    }
+}
+
+
+# One approved public source, with its previously verified publisher digest (Phase 5A).
+function Measure-Ubuntu {
+    $name = 'ubuntu-mini-iso-24.04.5-mini-iso-amd64.iso'
+    $source = "https://cdimage.ubuntu.com/ubuntu-mini-iso/releases/noble/release/$name"
+    $digest = 'd528bd5a55e287430cf2848a3e2a1799fb4c9737e1b2737c0d55913b65cda3cb'
+    $destination = Join-Path $base 'downloads'
+    $null = New-Item -ItemType Directory -Path $destination
+    $script:program = Start-Program
+    $main = Ready-Window
+    Require (Wait-StatusBarText -Window $main -Pattern '^Balanced mode$') 'Not Balanced.'
+    Invoke-PageButton -Window $main -Name 'Add'
+    $null = Wait-PageElement -Window $main -Name 'Address' -Kind 'Edit'
+    Require ((Get-PageFieldText -Window $main -Name 'Folder') -eq $destination) 'Wrong folder.'
+    Open-PageFold -Window $main -Name 'More options'
+    Set-PageFieldText -Window $main -Name 'Digest the file must have' -Text "sha-256:$digest"
+    Set-PageFieldText -Window $main -Name 'Address' -Text $source
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    Invoke-PageButton -Window $main -Name 'Add download'
+    $pattern = '^' + [regex]::Escape($name) + ' '
+    $row = Wait-ListRow -Window $main -Position 0 -Pattern $pattern -TimeoutMilliseconds 30000
+    Require $row 'No row after Add.'
+    Select-ListRow -Window $main -Position 0
+    $pauseAt = Wait-Until -TimeoutMilliseconds 180000 -IntervalMilliseconds 60 -Condition {
+        $item = Find-PageElementById -Window $main -Id 'downloads-row-0'
+        if ($null -ne $item) {
+            $words = [string]$item.Current.Name
+            if ($words -match 'Failed|Waits for you|Completed') { return $words }
+            if ($words -match '(\d+) %' -and [int]$Matches[1] -ge 31) { return $words }
+        }
+    }
+    Record-Result @{kind='before_pause'; row=$pauseAt; ms=$timer.ElapsedMilliseconds}
+    Require ($pauseAt -match 'Fetching') 'Cannot pause an inactive transfer.'
+    Invoke-PageCommand -Window $main -Name 'Pause'
+    $paused = Wait-ListRow -Window $main -Position 0 -Pattern ($pattern + '.*Paused$') -TimeoutMilliseconds 20000
+    Require $paused 'Pause was not confirmed.'
+    Close-Window -Window $main
+    Require ((Wait-WebViewEnded) -and -not $program.HasExited) 'Closing to tray failed.'
+    $again = Start-Program
+    Require ($again.WaitForExit(10000)) 'Reopen request failed.'
+    $main = Ready-Window
+    $restored = Wait-ListRow -Window $main -Position 0 -Pattern ($pattern + '.*Paused$')
+    Require ($restored -eq $paused) 'Saved state changed across reopening.'
+    Record-Result @{kind='tray'; paused=$paused; restored=$restored; ms=$timer.ElapsedMilliseconds}
+    Select-ListRow -Window $main -Position 0
+    Invoke-PageCommand -Window $main -Name 'Resume'
+    $done = Wait-ListRow -Window $main -Position 0 -Pattern ($pattern + '.*(Completed|Failed|Waits for you)$') -TimeoutMilliseconds 300000
+    $finishedAt = $timer.ElapsedMilliseconds
+    Require ($done -match 'Completed$') 'Download was not completed.'
+    $file = Join-Path $destination $name
+    $actual = Get-Sha256 -Path $file
+    $bytes = (Get-Item -LiteralPath $file).Length
+    Require ($bytes -eq 102651904 -and $actual -eq $digest) 'Size or SHA-256 mismatch.'
+    Quit-Bench
+    $script:service = Start-EngineService -Path $programs.Harness -DataDir (Join-Path $base 'data')
+    $null = Send-ServiceHello -Service $service
+    $list = Get-ServiceResult -Service $service -Method 'downloads.list' -Params @{length=2}
+    Require ($list.matching -eq 1) 'Expected one download.'
+    $detail = Get-ServiceResult -Service $service -Method 'downloads.get' -Params @{id=$list.rows[0].id; history=100}
+    $reused = @($detail.history | Where-Object { $_.kind -eq 'taken_up' } | ForEach-Object { $_.bytes })
+    Require ($reused.Count -gt 0 -and $reused[0] -gt 0 -and $detail.download.integrity -eq 'hash_verified') 'No verified resume.'
+    Record-Result @{
+        kind='ubuntu'; source=$source; bytes=$bytes; sha256=$actual; row=$done; reused=$reused
+        elapsed_ms=$finishedAt; integrity=$detail.download.integrity; generation=$detail.generation
+    }
+    $null = Stop-EngineService -Service $service
+    $script:service = $null
+}
+
+
+# The list-only executable is built by build-list-benchmark.ps1 from the release
+# assets. It refuses to start without a diagnostic data folder.
+function Measure-List {
+    $fixture = Join-Path (Get-RepositoryRoot) 'target\release\dlm-list-bench.exe'
+    Require (Test-Path -LiteralPath $fixture) 'Build the list benchmark first.'
+    $addresses = @(foreach ($n in 0..99999) { 'http://127.0.0.1:9/sample-{0:d6}.bin' -f $n })
+    $layout = @{columns = @('name','size','state','added','completed' | ForEach-Object {
+        @{id=$_; shown=$true; width=110}
+    })}
+    Setup-Records 'list' $addresses $true $layout
+    foreach ($iteration in 1..3) {
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        $script:program = Start-Program -Below 'empty'
+        $main = Wait-MainWindow -ProcessId $program.Id
+        Require (Wait-PageText -Window $main -Pattern '^No downloads yet$') 'Empty list did not load.'
+        $emptyMs = $watch.ElapsedMilliseconds
+        Record-Result @{
+            kind='empty'; iteration=$iteration; ms=$emptyMs; renderer=(Read-Cost).renderer
+        }
+        Quit-Bench
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        $script:program = Start-Program -Below 'list'
+        $main = Wait-MainWindow -ProcessId $program.Id
+        $first = Wait-ListRow -Window $main -Position 0 -Pattern '^sample-099999\.bin' -TimeoutMilliseconds 20000
+        $elapsed = $watch.ElapsedMilliseconds
+        Require ($first -and (Get-ListRowCount -Window $main) -eq 100000) 'Wrong list size.'
+        Record-Result @{kind='startup'; iteration=$iteration; ms=$elapsed; renderer=(Read-Cost).renderer; rows=@(Get-ListRows -Window $main).Count}
+        Quit-Bench
+    }
+    $script:program = Start-Program -Below 'list' -Path $fixture
+    $main = Ready-Window
+    $samples = @{}
+    $result = $null
+    $deadline = [Diagnostics.Stopwatch]::StartNew()
+    while ($deadline.Elapsed.TotalSeconds -lt 240) {
+        $errorNode = Find-PageElementById -Window $main -Id 'bench-error'
+        if ($errorNode) { throw "List benchmark: $($errorNode.Current.Name)" }
+        $node = Find-PageElementById -Window $main -Id 'bench-result'
+        if ($null -ne $node -and $node.Current.Name -like '{*') {
+            $result = $node.Current.Name | ConvertFrom-Json
+            if ($result.stage -eq 'done') { break }
+            if (-not $samples.ContainsKey($result.stage)) {
+                $samples[$result.stage] = (Read-Cost).renderer
+            }
+        }
+        Start-Sleep -Milliseconds 250
+    }
+    Require ($result.stage -eq 'done' -and $result.samples.Count -eq 1000 -and $samples.Count -eq 2) 'Incomplete list measurements.'
+    Record-Result @{kind='list'; sha256=Get-Sha256 $fixture; renderer_bytes=$samples; results=$result}
+    # The last action was a search. Return to the unfiltered 100k list and let
+    # normal WebView garbage collection run without forcing a collection.
+    Set-PageFieldText -Window $main -Name 'Search the downloads' -Text ''
+    Require (Wait-Until -TimeoutMilliseconds 10000 -Condition {
+        (Get-ListRowCount -Window $main) -eq 100000
+    }) 'Full list not restored.'
+    $cooldown = [Diagnostics.Stopwatch]::StartNew()
+    foreach ($moment in 0, 5, 15, 30, 60) {
+        $wait = $moment * 1000 - $cooldown.ElapsedMilliseconds
+        if ($wait -gt 0) { Start-Sleep -Milliseconds $wait }
+        $cost = Read-Cost
+        Record-Result @{
+            kind='cooldown'; ms=$cooldown.ElapsedMilliseconds; renderer=$cost.renderer
+            rows=@(Get-ListRows -Window $main).Count; records=Get-ListRowCount -Window $main
+        }
+    }
+    Quit-Bench
+}
+
+$finished = $false
+try {
+    Record-Result @{kind='build'; scenario=$Scenario; sha256=Get-Sha256 (Get-ProgramPath); started=(Get-Date).ToString('o')}
+    switch ($Scenario) {
+        'S9' {
+            foreach ($index in 0..2) {
+                $servers += Start-FaultServer -Path $programs.Server -Arguments @('--size','134217728','--rate-total','524288')
+            }
+            $orders = @('open min tray','min tray open','tray open min')
+            foreach ($round in 1..$Rounds) {
+                Measure-Work -RoundIndex $round -Order ($orders[$round - 1] -split ' ')
+            }
+        }
+        'Small' {
+            $servers += Start-FaultServer -Path $programs.Server -Arguments @('--size','1048576')
+            Measure-Small
+        }
+        'Ubuntu' { Measure-Ubuntu }
+        'List' { Measure-List }
+    }
+    $finished = $true
+} finally {
+    if ($null -ne $service) { Stop-EngineServiceByForce $service }
+    if ($null -ne $program -and -not $program.HasExited) {
+        try {
+            $null = Request-ProgramQuit
+            if (-not $program.WaitForExit(1500)) {
+                $main = Wait-MainWindow -ProcessId $program.Id
+                Invoke-PageButton -Window $main -Name 'Quit and resume next time'
+                $null = $program.WaitForExit(15000)
+            }
+        } catch { Write-Warning 'Test window cleanup incomplete.' }
+    }
+    foreach ($serverProcess in $servers) {
+        $account = Stop-FaultServer -Server $serverProcess
+        Require ($account.violations -eq 0) 'Unexpected server request.'
+    }
+    Require ($ownBefore -eq (Get-OwnFolderState)) 'The normal application folder changed.'
+    if ($finished -and (Wait-WebViewEnded)) { Remove-RunFolders }
+    else { Write-Host "Isolated run retained: $(Hide-UserFolder $base)" }
+}
