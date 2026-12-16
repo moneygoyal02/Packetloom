@@ -289,6 +289,37 @@ describe("the page's data about the downloads", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("compares the rows with the counts when the rows arrive after them, and reads the rows again then", async () => {
+    // The list and the counts are answered beside each other, in any order: on a runner of the
+    // workflow the counts of a page that was starting were there before its first rows, and
+    // when those rows arrived they were older than the counts (docs/roadmap.md, D96).
+    const { engine, data, asked } = setup();
+    engine.seed(3, (index) => ({ state: index === 0 ? "verifying" : "paused" }));
+    const lateRows = engine.hold("downloads.list");
+    await data.start();
+    await settle();
+    expect(data.counts.state.getState().counts).toMatchObject({ verifying: 1 });
+    expect(lateRows.waiting()).toBe(1);
+
+    // The download finishes while the first rows are on their way, the word of it is lost, and
+    // the counts are read once more before the rows arrive.
+    engine.quietly(() => {
+      engine.change(1, { state: "completed" });
+    });
+    data.counts.readAgain();
+    await settle();
+    expect(data.counts.state.getState().counts).toMatchObject({ verifying: 0, completed: 1 });
+    expect(data.list.rows.size).toBe(0);
+    const before = asked("downloads.list");
+    lateRows.end();
+    await settle();
+    await vi.advanceTimersByTimeAsync(STALE_READ_INTERVAL_MS);
+
+    expect(asked("downloads.list") - before).toBe(1);
+    expect(data.list.rows.get(1)?.state).toBe("completed");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("reads nothing more for counts that agree with the rows, however often they are read", async () => {
     const { engine, data, asked } = setup();
     engine.seed(4, (index) => ({ state: index < 2 ? "downloading" : "completed" }));

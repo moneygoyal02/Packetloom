@@ -1,4 +1,4 @@
-import type { DownloadCounts, DownloadSummary } from "@dlm/protocol";
+import type { DownloadSummary } from "@dlm/protocol";
 
 import type { EngineConnection } from "../bridge/engine";
 import { DetailStore } from "./detailStore";
@@ -31,12 +31,14 @@ import type { Visibility } from "./visibility";
  *
  * **When the counts disagree with the rows,** the rows are read again. The counts come by a
  * request and the rows are kept right by events, and an event can fail to reach the page
- * where a request does not: seen once on a runner of the workflow, where a download that
+ * where a request does not: seen on a runner of the workflow, where a download that
  * finished while the page was starting stayed shown as being checked for as long as the
  * window was open (docs/roadmap.md, D96). The rows the page holds are among all the
  * downloads, so more of them at work than the counts know of means that the rows are out of
- * date. The check costs one reading of the list at the most for each reading of the counts,
- * and nothing while the two agree.
+ * date. The two are compared whenever either of them has been read: each comes by a request
+ * of its own, the engine answers the two beside each other, and the counts can be there
+ * before the first rows are. The check costs one reading of the list at the most for each
+ * reading of the counts, and nothing while the two agree.
  *
  * **What is selected** is held here too, by the numbers of the downloads, with what a command
  * did and what is said of it (docs/phase-5b-plan.md, section 4.4). A download that is selected,
@@ -69,6 +71,10 @@ export class DownloadsData {
   private listeners: (() => void)[] = [];
   /** What ends everything else that `start` began. */
   private endings: (() => void)[] = [];
+  /** How many readings of the counts have arrived. */
+  private countsReadings = 0;
+  /** The reading of the counts the rows were last read again for, so that they are once. */
+  private rowsReadAgainFor = 0;
 
   constructor(connection: EngineConnection, visibility: Visibility) {
     this.connection = connection;
@@ -90,11 +96,13 @@ export class DownloadsData {
       // What the list has read of a selected download is newer than what was kept of it.
       if (now.phase === "ready") {
         this.selection.refreshed((id) => this.list.rows.get(id));
+        this.reconcileRowsWithTheCounts();
       }
     });
     this.counts.state.subscribe((now, before) => {
       if (now.counts !== null && now.counts !== before.counts) {
-        this.reconcileRowsWith(now.counts);
+        this.countsReadings += 1;
+        this.reconcileRowsWithTheCounts();
       }
     });
   }
@@ -205,9 +213,14 @@ export class DownloadsData {
   /**
    * Has the rows read again where they hold more downloads at work than the engine counts: the
    * counts are newer than the rows then, and the word that would have brought the rows up to
-   * date did not arrive.
+   * date did not arrive. Called when either has been read; the rows are read again once for
+   * a reading of the counts, however many times the two are compared.
    */
-  private reconcileRowsWith(counts: DownloadCounts): void {
+  private reconcileRowsWithTheCounts(): void {
+    const counts = this.counts.state.getState().counts;
+    if (counts === null || this.rowsReadAgainFor === this.countsReadings) {
+      return;
+    }
     const atWorkAmongTheCounts = countOf("at_work", counts);
     let atWorkAmongTheRows = 0;
     for (const id of this.list.rows.keys()) {
@@ -215,6 +228,7 @@ export class DownloadsData {
       if (row !== undefined && isAtWork(row.state)) {
         atWorkAmongTheRows += 1;
         if (atWorkAmongTheRows > atWorkAmongTheCounts) {
+          this.rowsReadAgainFor = this.countsReadings;
           this.list.everythingIsStale();
           return;
         }

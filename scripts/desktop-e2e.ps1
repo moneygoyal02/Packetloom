@@ -76,7 +76,9 @@
         ninety-seven are as they were. Started again on the same record, the program shows its
         window and its page connects; the engine finishes the file, which has the digest of its
         source and was served nothing it held already; and the window shows the download at the
-        head of its list as complete. The three are judged each for itself.
+        head of its list as complete. The three are judged each for itself. That run counts what
+        it hands to its window too: when it has quit, its delivery report says whether the words
+        of the download reached the window, and that none of them could not be handed over.
       - A second run of the program, on a folder of its own inside the folder of this test, with
         a long list: -Records downloads, 100,000 unless told otherwise, put on record paused, a
         thousand with each request. The list says it has all of them and shows the newest; no
@@ -1275,7 +1277,10 @@ try {
         throw 'The same loopback resource was not available for restart.'
     }
     $watch.Restart()
-    $program = Start-Program
+    # A counted run, like the first: what the program hands to the restarted window is read
+    # from its delivery report once it has quit, below.
+    $restartReport = Join-Path $folders 'delivery-report-restart.json'
+    $program = Start-Program -Arguments @('--delivery-report', $restartReport)
     $window = Wait-MainWindow -ProcessId $program.Id -TimeoutMilliseconds 15000
     # The new window is read as every window of this script is read: once its page says that
     # it has reached the engine. Until the closing run of Phase 5B the row of the list was
@@ -1325,6 +1330,35 @@ try {
     }
     $null = Stop-FaultServer -Server $server
     $server = $null
+    # What the program handed to the restarted window, from the report it wrote when it ended.
+    # A row that stayed behind on a runner of the workflow (docs/roadmap.md, D96) is explained
+    # by it: whether the words of the download's changes were handed to the window at all, in
+    # which seconds after the start, and whether any could not be. The words that were handed
+    # over are in the detail whether the check holds or not.
+    $restartWritten = Wait-Until -TimeoutMilliseconds 5000 -IntervalMilliseconds 100 -Condition {
+        Test-Path -LiteralPath $restartReport
+    }
+    $handedSaid = 'the program wrote no delivery report'
+    $handedOverWhole = $false
+    if ($restartWritten) {
+        $handed = Get-Content -LiteralPath $restartReport -Raw | ConvertFrom-Json
+        $changes = Get-Delivered -Report $handed -Name 'download.updated'
+        $numbersAfter = Get-Delivered -Report $handed -Name 'download.progress'
+        $lostWord = Get-Delivered -Report $handed -Name 'events.lost'
+        $notHanded = 0L
+        foreach ($row in @($handed.events)) {
+            $notHanded += [long]$row.not_delivered
+        }
+        $startSecond = [long][Math]::Floor([double]$handed.process_started_unix_ms / 1000)
+        $changesBySecond = @($handed.seconds | Where-Object { $_.event -eq 'download.updated' } |
+            ForEach-Object { "$([long]$_.unix_s - $startSecond) s: $($_.delivered)" })
+        $handedSaid = "download.updated handed over: $($changes.Delivered), by the second after the start: $(if ($changesBySecond.Count -gt 0) { $changesBySecond -join ', ' } else { 'none' }); " +
+            "download.progress: $($numbersAfter.Delivered); events.lost: $($lostWord.Delivered); not handed over, of every name: $notHanded; " +
+            "the page subscribed $($handed.subscriptions) time(s)"
+        $handedOverWhole = $notHanded -eq 0 -and $lostWord.Delivered -eq 0
+    }
+    Add-Check $checks 'the restarted program could hand every event to its window, and lost none on the way' (
+        $restartWritten -and $handedOverWhole) $handedSaid
 
     # --- A second run of the program, on a long list -------------------------------------------
     # The list of a hundred fits into one window of rows as the page reads them. This one does
