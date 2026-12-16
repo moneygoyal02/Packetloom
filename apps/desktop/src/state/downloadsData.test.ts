@@ -260,6 +260,59 @@ describe("the page's data about the downloads", () => {
     expect(asked("downloads.list") - before).toBeLessThanOrEqual(2);
   });
 
+  it("reads the rows again when the counts know of fewer downloads at work than the rows say", async () => {
+    // Seen on a runner of the workflow (docs/roadmap.md, D96): a download finished while the
+    // page was starting, the word of it never reached the page, and its row said for as long
+    // as the window was open that the file was being checked, beside counts that had nothing
+    // at work. The counts come by a request; the rows are kept right by events.
+    const { engine, data, asked } = setup();
+    engine.seed(3, (index) => ({ state: index === 0 ? "verifying" : "paused" }));
+    await data.start();
+    await settle();
+    await vi.advanceTimersByTimeAsync(STALE_READ_INTERVAL_MS);
+    expect(data.list.rows.get(1)?.state).toBe("verifying");
+    const before = { list: asked("downloads.list"), counts: asked("downloads.counts") };
+
+    // The engine finishes the download and its word of it is lost on the way; the next thing
+    // the page reads is the counts.
+    engine.quietly(() => {
+      engine.change(1, { state: "completed" });
+    });
+    data.counts.readAgain();
+    await settle();
+    await vi.advanceTimersByTimeAsync(STALE_READ_INTERVAL_MS);
+
+    expect(asked("downloads.counts") - before.counts).toBe(1);
+    expect(asked("downloads.list") - before.list).toBe(1);
+    expect(data.list.rows.get(1)?.state).toBe("completed");
+    expect(data.counts.state.getState().counts).toMatchObject({ verifying: 0, completed: 1 });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("reads nothing more for counts that agree with the rows, however often they are read", async () => {
+    const { engine, data, asked } = setup();
+    engine.seed(4, (index) => ({ state: index < 2 ? "downloading" : "completed" }));
+    await data.start();
+    await settle();
+    await vi.advanceTimersByTimeAsync(STALE_READ_INTERVAL_MS);
+    const before = asked("downloads.list");
+
+    for (let reading = 0; reading < 5; reading += 1) {
+      data.counts.readAgain();
+      await settle();
+      await vi.advanceTimersByTimeAsync(STALE_READ_INTERVAL_MS);
+    }
+    // A download that completes and says so changes its row at once; the counts that follow
+    // agree with the rows, and ask for no reading of the list beyond the one its change made.
+    engine.change(1, { state: "completed" });
+    await settle();
+    await vi.advanceTimersByTimeAsync(STALE_READ_INTERVAL_MS);
+
+    expect(asked("downloads.list") - before).toBe(1);
+    expect(data.list.rows.get(1)?.state).toBe("completed");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("drops the answer that arrives late for a list that was left, and shows the one that is looked at", async () => {
     const { engine, data } = setup();
     engine.seed(6, (index) => ({ state: index < 4 ? "completed" : "paused" }));

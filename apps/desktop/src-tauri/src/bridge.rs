@@ -92,15 +92,17 @@ impl Bridge {
             let deliveries = Arc::clone(&self.deliveries);
             tauri::async_runtime::spawn(async move {
                 while let Some(event) = events.recv().await {
-                    // The event goes to the window whole. Its name is kept beside it only in a
-                    // run that counts what was handed over.
-                    let name = deliveries.is_counting().then(|| event.event.clone());
+                    // The event goes to the window whole. Its name is kept beside it, for the
+                    // count of a run that counts what was handed over, and for the log where
+                    // it could not be: a word of the protocol, which says nothing of a download.
+                    let name = event.event.clone();
                     let delivered = lock(&sink).as_ref().is_some_and(|deliver| deliver(event));
-                    if let Some(name) = name {
-                        deliveries.count(&name, delivered);
-                    }
+                    deliveries.count(&name, delivered);
                     if !delivered {
-                        tracing::debug!("an engine event could not be delivered to the interface");
+                        // Said in the log, and not only in a counted run: a page that misses the
+                        // word of a change shows it out of date until it reads again
+                        // (docs/roadmap.md, D96).
+                        tracing::warn!(event = %name, "an engine event could not be delivered to the interface");
                     }
                 }
             });
