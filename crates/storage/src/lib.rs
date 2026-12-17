@@ -45,7 +45,7 @@ use tokio::sync::mpsc;
 pub use categories::{CATEGORY_TEXT_LIMITS, CategoryPatch, CategoryRow, NewCategory};
 pub use cipher::SecretKey;
 pub use downloads::{
-    DownloadPatch, DownloadRecord, DownloadRow, Durability, NewDownload, Recovered, ReferenceDigest,
+    DownloadPatch, DownloadRecord, DownloadRow, Durability, NewDownload, Queued, Recovered, ReferenceDigest,
     RequestedBy, SegmentRow, TEXT_LIMITS, text_limit,
 };
 pub use error::StorageError;
@@ -55,7 +55,9 @@ pub use lists::{
     LIST_TEXT_LIMIT, LIST_WINDOW_LIMIT, ListOrder, ListQuery, ListSort, ListWindow, StateCounts,
 };
 pub use migrations::LATEST_SCHEMA_VERSION;
-pub use queues::{NewQueue, QUEUE_NAME_LIMIT, QueueCounts, QueuePatch, QueueRow};
+pub use queues::{
+    Moved, NewQueue, QUEUE_NAME_LIMIT, QueueCounts, QueuePatch, QueueRow, ROWS_READ_BACK, RemovedQueue,
+};
 pub use schedules::{Fired, NewSchedule, SCHEDULE_TEXT_LIMITS, SchedulePatch, ScheduleRow};
 use secrets::Seal;
 pub use secrets::{Credentials, EngineSecret, ForgottenSecrets, OpenedSecrets, SECRET_FIELD_LIMIT};
@@ -408,9 +410,17 @@ impl Database {
             .await
     }
 
-    /// The downloads that are `queued`, in the order of their numbers, each with its priority.
-    pub async fn queued_downloads(&self) -> Result<Vec<(i64, Priority)>, StorageError> {
+    /// The downloads that are `queued`, queue by queue and in the order of their places, each
+    /// with its priority.
+    pub async fn queued_downloads(&self) -> Result<Vec<Queued>, StorageError> {
         self.reader.call(|connection| downloads::queued(connection)).await
+    }
+
+    /// The downloads of one queue that are `queued`, in the order of their places.
+    pub async fn queued_in_queue(&self, queue: i64) -> Result<Vec<Queued>, StorageError> {
+        self.reader
+            .call(move |connection| downloads::queued_in(connection, queue))
+            .await
     }
 
     /// The downloads that wait for the user under `attention` because of `error`, in the order
@@ -482,16 +492,67 @@ impl Database {
     }
 
     /// Takes a queue off the record; the downloads it holds go to the end of `move_to` in the
-    /// order they had. A queue that holds downloads is refused without one
-    /// ([`StorageError::QueueHoldsDownloads`]), and the default queue in any case. `None` for a
-    /// number that names no queue.
+    /// order they had, and whoever listens is told of each that is read back. A queue that
+    /// holds downloads is refused without one ([`StorageError::QueueHoldsDownloads`]), and the
+    /// default queue in any case. `None` for a number that names no queue.
     pub async fn remove_queue(
         &self,
         id: i64,
         move_to: Option<i64>,
-    ) -> Result<Option<QueueRow>, StorageError> {
+    ) -> Result<Option<RemovedQueue>, StorageError> {
+        let listener = self.listener();
         self.writer
-            .call(move |connection| queues::remove(connection, id, move_to))
+            .call(move |connection| {
+                let removed = queues::remove(connection, id, move_to)?;
+                if let Some(removed) = &removed {
+                    tell_of_the_moved(listener.as_ref(), &removed.moved);
+                }
+                Ok(removed)
+            })
+            .await
+    }
+
+    /// Puts the downloads named at the head of a queue, in the order they are named in, and
+    /// the rest of the queue behind them in the order they had. Each must be in the queue
+    /// ([`StorageError::NotInTheQueue`]). Returns the rows that changed, as [`Moved`] says;
+    /// whoever listens is told of each that is read back.
+    pub async fn reorder_queue(&self, queue: i64, ids: Vec<i64>) -> Result<Moved, StorageError> {
+        let listener = self.listener();
+        self.writer
+            .call(move |connection| {
+                let moved = queues::reorder(connection, queue, &ids)?;
+                tell_of_the_moved(listener.as_ref(), &moved);
+                Ok(moved)
+            })
+            .await
+    }
+
+    /// Moves one download of a queue to the place `to`, counted from 0 and no further than
+    /// the last place; the others close their ranks. Returns the rows that changed, and tells
+    /// whoever listens of each that is read back.
+    pub async fn move_within_queue(&self, queue: i64, download: i64, to: u64) -> Result<Moved, StorageError> {
+        let listener = self.listener();
+        self.writer
+            .call(move |connection| {
+                let moved = queues::move_within(connection, queue, download, to)?;
+                tell_of_the_moved(listener.as_ref(), &moved);
+                Ok(moved)
+            })
+            .await
+    }
+
+    /// Moves downloads to the end of another queue, in the order they are named in; the
+    /// queues they leave close their ranks. Returns the rows that changed: those moved, and
+    /// those behind them in the queues they left; whoever listens is told of each that is
+    /// read back.
+    pub async fn move_to_queue(&self, ids: Vec<i64>, queue: i64) -> Result<Moved, StorageError> {
+        let listener = self.listener();
+        self.writer
+            .call(move |connection| {
+                let moved = queues::move_to_queue(connection, &ids, queue)?;
+                tell_of_the_moved(listener.as_ref(), &moved);
+                Ok(moved)
+            })
             .await
     }
 
@@ -684,6 +745,12 @@ impl Database {
         self.reader.stop();
         self.writer.stop();
     }
+}
+
+/// Tells whoever listens of the rows a write of the places changed, as far as they were read
+/// back: a row beyond those is on record as it is, and whoever shows it reads it again.
+fn tell_of_the_moved(listener: Option<&mpsc::UnboundedSender<DownloadChange>>, moved: &Moved) {
+    tell(listener, moved.rows.iter().cloned().map(DownloadChange::Updated));
 }
 
 /// Tells whoever listens of what was just written. A listener that has gone is nobody.

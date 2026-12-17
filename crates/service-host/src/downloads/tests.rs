@@ -25,42 +25,58 @@ const KIB: u64 = 1024;
 /// No test waits longer than this for something that has to happen.
 const PATIENCE: Duration = Duration::from_secs(20);
 
+/// A download that waits on record, in the default queue, at the place of its number.
+fn queued(id: i64, priority: Priority) -> storage::Queued {
+    storage::Queued {
+        id,
+        priority,
+        queue_id: 1,
+        queue_position: u64::try_from(id).unwrap(),
+    }
+}
+
 #[test]
 fn after_a_start_what_was_being_finished_goes_first_and_what_was_at_work_before_what_waited() {
     let line = line_of_a_start(
         &[4, 9],
         &[7, 3],
         vec![
-            (2, Priority::Normal),
-            (3, Priority::Normal),
-            (5, Priority::High),
-            (6, Priority::Low),
-            (7, Priority::High),
-            (8, Priority::Normal),
+            queued(2, Priority::Normal),
+            queued(3, Priority::Normal),
+            // Being finished, and on record in another queue: it asks there.
+            storage::Queued {
+                queue_id: 2,
+                ..queued(4, Priority::Low)
+            },
+            queued(5, Priority::High),
+            queued(6, Priority::Low),
+            queued(7, Priority::High),
+            queued(8, Priority::Normal),
         ],
     );
     assert_eq!(
         line,
         [
-            (4, Rank::Finishing),
-            (9, Rank::Finishing),
+            (4, 2, Rank::Finishing),
+            // Being finished without a record that waits: the default queue.
+            (9, 1, Rank::Finishing),
             // At work when the run before ended, in the order of their numbers.
-            (3, Rank::Normal),
-            (7, Rank::High),
+            (3, 1, Rank::Normal),
+            (7, 1, Rank::High),
             // Only waiting then.
-            (2, Rank::Normal),
-            (5, Rank::High),
-            (6, Rank::Low),
-            (8, Rank::Normal),
+            (2, 1, Rank::Normal),
+            (5, 1, Rank::High),
+            (6, 1, Rank::Low),
+            (8, 1, Rank::Normal),
         ]
     );
 
-    // The turns that come of it: by rank, and within a rank in the order above.
-    let mut waiting = super::Waiting::default();
-    for (id, rank) in line {
+    // The turns that come of it in one line: by rank, and within a rank in the order above.
+    let mut waiting = super::waiting::Waiting::default();
+    for (id, _, rank) in line {
         waiting.push(id, rank, false);
     }
-    let turns: Vec<u64> = std::iter::from_fn(|| waiting.pop().map(|next| next.id)).collect();
+    let turns: Vec<u64> = std::iter::from_fn(|| waiting.pop(true).map(|next| next.id)).collect();
     assert_eq!(turns, [4, 9, 7, 5, 3, 2, 8, 6]);
 
     // Nothing on record: nobody asks for a place.

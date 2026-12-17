@@ -591,6 +591,16 @@ impl Download {
         self.stop.send_replace(true);
     }
 
+    /// Tells the download to give its place back: it ends as a download does when the engine
+    /// ends in order, at once and with everything it holds, and its record says that it is
+    /// `queued`; [`Download::finished`] returns with [`Outcome::Requeued`]. For a queue that
+    /// is stopped while its downloads are at work (docs/phase-6-plan.md, section 4.2): they
+    /// wait for their queue, and nobody has paused them.
+    pub fn give_back(&self) {
+        self.asked.say(Ending::Quit);
+        self.stop.send_replace(true);
+    }
+
     /// Ends the download as a program that is ended by force ends it: at once and wherever it
     /// is, with nothing closed in order and nothing more put on record. For tests of what the
     /// next start makes of what is left.

@@ -40,7 +40,10 @@
 
 mod adding;
 mod checksums;
+mod chooser;
 mod commands;
+mod queue_commands;
+mod queues;
 mod rows;
 mod secrets;
 mod settings;
@@ -66,8 +69,9 @@ use tokio::task::JoinSet;
 
 use crate::records::SqliteRecords;
 use crate::router::{Responder, RouterMessage};
+use queues::Queues;
 pub(crate) use secrets::Secrets;
-use waiting::{Next, Rank, Waiting};
+use waiting::{Next, Rank};
 
 /// How long the end of the service waits for what it cannot go on without: the downloads to
 /// come to rest, and the database to be let go of by whoever still holds it.
@@ -113,6 +117,9 @@ enum Tell {
     Stop,
     /// Another limit on its connections: `None` for as many as the mode allows.
     Limit(Option<usize>),
+    /// Its queue was stopped: it gives its place back and is `queued` again, with what it
+    /// holds (docs/phase-6-plan.md, section 4.2).
+    GiveBack,
 }
 
 /// A download at work has ended.
@@ -123,6 +130,8 @@ struct Ended {
 
 /// A download that has a place: it is at work in the engine.
 struct Active {
+    /// The queue the place is counted for.
+    queue: i64,
     tell: mpsc::UnboundedSender<Tell>,
     numbers: watch::Receiver<Progress>,
     /// The row as the subscribers were last told of it. A write that changes nothing of it is
@@ -239,7 +248,8 @@ struct Service {
     settings: settings::InForce,
     /// Told the mode whenever it is another: whoever answers `engine.info` reads it there.
     say_mode: watch::Sender<Option<ResourceMode>>,
-    waiting: Waiting,
+    /// The queues, each with its line of those who wait (docs/phase-6-plan.md, section 4.2).
+    queues: Queues,
     active: HashMap<u64, Active>,
     /// What the database says was written of a download, in the order of the writes.
     changes: mpsc::UnboundedReceiver<DownloadChange>,
@@ -302,7 +312,7 @@ pub(crate) async fn run(
         mode,
         settings: in_force,
         say_mode,
-        waiting: Waiting::default(),
+        queues: Queues::from_record(Vec::new()),
         active: HashMap::new(),
         changes,
         report_end,
@@ -383,6 +393,7 @@ async fn follow(
                 Some(Tell::Pause) => download.pause(),
                 Some(Tell::Stop) => download.stop(),
                 Some(Tell::Limit(limit)) => download.set_max_connections(limit),
+                Some(Tell::GiveBack) => download.give_back(),
                 // The service has let go of this download without a word, which it does only
                 // when it ends, after it has told the engine to end every download in order.
                 None => listening = false,
@@ -401,15 +412,13 @@ async fn follow(
 }
 
 /// What a request of a method this build serves asks for that it does not serve yet: the
-/// queue, the category or the limit of a download, which the words of Phase 6 bring to the
-/// list, to adding and to updating (docs/phase-6-plan.md, section 4.7). Named as the method
-/// and the field, for the refusal.
+/// category or the limit of a download, which the words of Phase 6 bring to the list, to
+/// adding and to updating (docs/phase-6-plan.md, section 4.7); the queue is served since
+/// subphase 6B. Named as the method and the field, for the refusal.
 fn names_what_is_not_served(command: &Command) -> Option<String> {
     let field = match command {
         Command::DownloadsList(params) => {
-            if params.queue.is_some() {
-                Some("queue")
-            } else if params.category.is_some() {
+            if params.category.is_some() {
                 Some("category")
             } else {
                 None
@@ -418,9 +427,7 @@ fn names_what_is_not_served(command: &Command) -> Option<String> {
         Command::DownloadsAdd(ipc_protocol::AddParams { options, .. })
         | Command::DownloadsAddBatch(ipc_protocol::AddBatchParams { options, .. }) => {
             options.as_ref().and_then(|options| {
-                if options.queue.is_some() {
-                    Some("queue")
-                } else if options.category.is_some() {
+                if options.category.is_some() {
                     Some("category")
                 } else if options.speed_limit.is_some() {
                     Some("speed_limit")
@@ -430,9 +437,7 @@ fn names_what_is_not_served(command: &Command) -> Option<String> {
             })
         }
         Command::DownloadsUpdate(params) => {
-            if params.queue.is_some() {
-                Some("queue")
-            } else if params.category.is_some() {
+            if params.category.is_some() {
                 Some("category")
             } else if params.speed_limit.is_some() {
                 Some("speed_limit")
@@ -463,8 +468,10 @@ impl Service {
     fn is_to_end(&self) -> bool {
         match self.ending {
             Some(Ending::Now) => true,
+            // A download that waits for its queue, which is idle, waits for nothing the engine
+            // does: it is not at work and will not be.
             Some(Ending::WhenIdle) => {
-                self.active.is_empty() && self.waiting.is_empty() && self.batch.finals.is_empty()
+                self.active.is_empty() && self.queues.nobody_asks() && self.batch.finals.is_empty()
             }
             None => false,
         }
@@ -487,6 +494,15 @@ impl Service {
                 return;
             }
         };
+        // The queues as they were when the run before ended: those that were running run
+        // (docs/phase-6-plan.md, section 4.2).
+        match self.database.list_queues().await {
+            Ok(rows) => self.queues = Queues::from_record(rows),
+            Err(error) => {
+                self.broken = Some(self.faults.internal("reading the queues", &error));
+                return;
+            }
+        }
         let queued = match self.database.queued_downloads().await {
             Ok(queued) => queued,
             Err(error) => {
@@ -496,10 +512,10 @@ impl Service {
         };
         let verifying: Vec<i64> = recovered.verifying.iter().map(|id| id.get()).collect();
         let interrupted: Vec<i64> = recovered.interrupted.iter().map(|id| id.get()).collect();
-        for (id, rank) in line_of_a_start(&verifying, &interrupted, queued) {
+        for (id, queue, rank) in line_of_a_start(&verifying, &interrupted, queued) {
             // None of them is started because the user asks for it now: a wait before its next
             // attempt that is on record is waited out.
-            self.waiting.push(id, rank, false);
+            self.queues.push(queue, id, rank, false);
         }
         if !interrupted.is_empty() || !verifying.is_empty() {
             tracing::info!(
@@ -548,16 +564,16 @@ impl Service {
     /// A place is not taken from a download that has one: where more are at work than the
     /// ceiling allows, after the mode was changed, none is started until enough have ended.
     async fn give_places(&mut self) {
-        while self.ending != Some(Ending::Now) && self.active.len() < self.ceiling() {
-            let Some(next) = self.waiting.pop() else {
+        while self.ending != Some(Ending::Now) {
+            let Some((queue, next)) = self.queues.next(self.ceiling(), self.active.len()) else {
                 break;
             };
-            self.place(next).await;
+            self.place(queue, next).await;
         }
     }
 
-    /// Has the engine take up the download whose turn it is.
-    async fn place(&mut self, next: Next) {
+    /// Has the engine take up the download whose turn it is, for a place of `queue`.
+    async fn place(&mut self, queue: i64, next: Next) {
         self.batch.forget(next.id);
         // Asked once for each new address: the mark goes with the asking.
         let has_a_new_address = self.new_addresses.remove(&next.id);
@@ -581,9 +597,11 @@ impl Service {
                 let (tell, told) = mpsc::unbounded_channel();
                 let numbers = download.watch_progress();
                 tokio::spawn(follow(next.id, download, told, self.report_end.clone()));
+                self.queues.took_a_place(queue);
                 self.active.insert(
                     next.id,
                     Active {
+                        queue,
                         tell,
                         numbers,
                         told: None,
@@ -605,13 +623,17 @@ impl Service {
     /// Something was written of a download: the subscribers of `downloads` are told.
     fn written(&mut self, change: DownloadChange) {
         match change {
-            DownloadChange::Added(row) => self.publish(Event::DownloadAdded(rows::summary(&row))),
+            DownloadChange::Added(row) => {
+                let summary = self.summary(&row);
+                self.publish(Event::DownloadAdded(summary));
+            }
             DownloadChange::Removed(row) => {
                 self.batch.forget(unsigned(row.id));
-                self.publish(Event::DownloadRemoved(rows::summary(&row)));
+                let summary = self.summary(&row);
+                self.publish(Event::DownloadRemoved(summary));
             }
             DownloadChange::Updated(row) => {
-                let row = rows::summary(&row);
+                let row = self.summary(&row);
                 if row.state == DownloadState::Queued {
                     self.batch.forget(row.id);
                 }
@@ -646,11 +668,23 @@ impl Service {
         }
     }
 
+    /// The row of a download as a client is told it: with whether its queue holds it back
+    /// (docs/phase-6-plan.md, section 4.2), which the record does not say and the service knows.
+    fn summary(&self, row: &storage::DownloadRow) -> DownloadSummary {
+        rows::summary(row, |queue, id| self.queues.holds(queue, id))
+    }
+
     /// A download at work has ended: its place is free.
     async fn ended(&mut self, end: Ended) {
         let Some(active) = self.active.remove(&end.id) else {
             return;
         };
+        self.queues.gave_a_place_back(active.queue);
+        if end.outcome == Outcome::Requeued && active.remove.is_none() {
+            // Its queue was stopped while it was at work: it stands first in the line of its
+            // queue, which takes it up again when it runs.
+            self.put_back_at_the_head(end.id).await;
+        }
         if self.batch.wanted {
             // The last numbers of a download: its count, no speed and no connection.
             let last = *active.numbers.borrow();
@@ -673,6 +707,28 @@ impl Service {
             self.remove_what_was_stopped_for_it(end.id, delete_file).await;
         }
         self.give_places().await;
+    }
+
+    /// Puts a download that gave its place back at the head of the line of its queue, as its
+    /// record has it: `queued`, in that queue, with that priority. One whose record says
+    /// something else by now, or is gone, is left as its record says.
+    async fn put_back_at_the_head(&mut self, id: u64) {
+        let rows = match self.database.download_rows(vec![number(id)]).await {
+            Ok(rows) => rows,
+            Err(error) => {
+                let _ = self.faults.internal(
+                    "reading the record of a download that gave its place back",
+                    &error,
+                );
+                return;
+            }
+        };
+        if let Some(Some(row)) = rows.into_iter().next()
+            && row.status == DownloadState::Queued
+        {
+            self.queues
+                .push_at_the_head(row.queue_id, id, Rank::from(row.priority));
+        }
     }
 
     /// Waits until the downloads of `ended_on_record` that still have a place have given it
@@ -880,17 +936,36 @@ impl Service {
                 });
                 tracing::info!(mode = %params.mode, "the engine was asked to shut down");
             }
+            // The queues (docs/phase-6-plan.md, section 4.2; subphase 6B).
+            Command::QueuesList => self.queues_list(respond),
+            Command::QueuesCreate(params) => {
+                let answer = self.queues_create(params).await;
+                respond.answer(answer);
+            }
+            Command::QueuesUpdate(params) => {
+                let answer = self.queues_update(params).await;
+                respond.answer(answer);
+            }
+            Command::QueuesDelete(params) => {
+                let answer = self.queues_delete(params).await;
+                respond.answer(answer);
+            }
+            Command::QueuesReorder(params) => {
+                let answer = self.queues_reorder(params).await;
+                respond.answer(answer);
+            }
+            Command::QueuesStart(params) => {
+                let answer = self.queues_run(params.ids, true).await;
+                respond.answer(answer);
+            }
+            Command::QueuesStop(params) => {
+                let answer = self.queues_run(params.ids, false).await;
+                respond.answer(answer);
+            }
             // The words of Phase 6 (docs/phase-6-plan.md, section 4.7), not served yet: each
             // is refused as `unsupported`, and the handshake lists no capability for it, so
             // that a page built against the words finds the engine honest (subphase 6A).
             not_yet @ (Command::DownloadsFetchChecksum(_)
-            | Command::QueuesList
-            | Command::QueuesCreate(_)
-            | Command::QueuesUpdate(_)
-            | Command::QueuesDelete(_)
-            | Command::QueuesReorder(_)
-            | Command::QueuesStart(_)
-            | Command::QueuesStop(_)
             | Command::SchedulesList
             | Command::SchedulesCreate(_)
             | Command::SchedulesUpdate(_)
@@ -1033,19 +1108,31 @@ fn unsigned(id: i64) -> u64 {
 fn line_of_a_start(
     verifying: &[i64],
     interrupted: &[i64],
-    queued: Vec<(i64, ipc_protocol::Priority)>,
-) -> Vec<(u64, Rank)> {
-    let (were_at_work, were_waiting): (Vec<_>, Vec<_>) =
-        queued.into_iter().partition(|(id, _)| interrupted.contains(id));
-    verifying
+    queued: Vec<storage::Queued>,
+) -> Vec<(u64, i64, Rank)> {
+    let queue_of = |id: i64| {
+        queued
+            .iter()
+            .find(|waiting| waiting.id == id)
+            .map(|waiting| waiting.queue_id)
+    };
+    let being_finished: Vec<(u64, i64, Rank)> = verifying
         .iter()
-        .map(|id| (unsigned(*id), Rank::Finishing))
-        .chain(
-            were_at_work
-                .into_iter()
-                .chain(were_waiting)
-                .map(|(id, priority)| (unsigned(id), Rank::from(priority))),
-        )
+        .map(|id| (unsigned(*id), queue_of(*id).unwrap_or(1), Rank::Finishing))
+        .collect();
+    let (were_at_work, were_waiting): (Vec<_>, Vec<_>) = queued
+        .into_iter()
+        .filter(|waiting| !verifying.contains(&waiting.id))
+        .partition(|waiting| interrupted.contains(&waiting.id));
+    being_finished
+        .into_iter()
+        .chain(were_at_work.into_iter().chain(were_waiting).map(|waiting| {
+            (
+                unsigned(waiting.id),
+                waiting.queue_id,
+                Rank::from(waiting.priority),
+            )
+        }))
         .collect()
 }
 

@@ -48,6 +48,8 @@ fn newest_first(length: u32) -> ListQuery {
         order: ListOrder::Descending,
         offset: 0,
         length,
+        queue: None,
+        category: None,
     }
 }
 
@@ -70,7 +72,11 @@ fn matches(row: &DownloadRow, query: &ListQuery) -> bool {
         in_one_case(&row.file_name).contains(&in_one_case(text))
             || row.url.to_ascii_lowercase().contains(&text.to_ascii_lowercase())
     });
-    in_a_state && holds_the_text
+    let in_the_queue = query.queue.is_none_or(|queue| row.queue_id == queue);
+    let in_the_category = query
+        .category
+        .is_none_or(|category| row.category_id == Some(category));
+    in_a_state && holds_the_text && in_the_queue && in_the_category
 }
 
 /// The order of an ascending list: by the key, and by the number where the key is the same.
@@ -82,6 +88,7 @@ fn in_order(left: &DownloadRow, right: &DownloadRow, sort: ListSort) -> Ordering
         ListSort::Size => left.total_size.cmp(&right.total_size),
         ListSort::State => left.status.as_str().cmp(right.status.as_str()),
         ListSort::Completed => left.completed_at.cmp(&right.completed_at),
+        ListSort::Position => left.queue_position.cmp(&right.queue_position),
     };
     by_the_key.then(left.id.cmp(&right.id))
 }
@@ -141,6 +148,10 @@ struct Given {
     size: Option<u64>,
     added: i64,
     completed: Option<i64>,
+    /// The queue, 1 or 2 (Phase 6). The place in it is given by the order of `put`.
+    queue: i64,
+    /// The category, 1, or none.
+    category: Option<i64>,
 }
 
 impl Given {
@@ -152,7 +163,19 @@ impl Given {
             size: None,
             added: 0,
             completed: None,
+            queue: 1,
+            category: None,
         }
+    }
+
+    fn in_queue(mut self, queue: i64) -> Self {
+        self.queue = queue;
+        self
+    }
+
+    fn of_category(mut self, category: i64) -> Self {
+        self.category = Some(category);
+        self
     }
 
     fn address(mut self, address: &str) -> Self {
@@ -176,19 +199,28 @@ impl Given {
     }
 }
 
-/// Replaces what is on record by `given`. The numbers start at 1, in the order of `given`.
+/// Replaces what is on record by `given`. The numbers start at 1, in the order of `given`, and
+/// so do the places in each queue. A second queue and one category are there for them.
 fn put(connection: &Connection, given: &[Given]) {
-    connection.execute_batch("BEGIN; DELETE FROM downloads;").unwrap();
+    connection
+        .execute_batch(
+            "BEGIN; DELETE FROM downloads;
+             INSERT OR IGNORE INTO queues (id, name) VALUES (2, 'Second');
+             INSERT OR IGNORE INTO categories (id, name) VALUES (1, 'Video');",
+        )
+        .unwrap();
     {
         let mut insert = connection
             .prepare_cached(
                 "INSERT INTO downloads
                    (id, url, filename, name_folded, destination, total_size, status, created_at, updated_at,
-                    url_hash, completed_at, queue_id, queue_position)
-                 VALUES (?1, ?2, ?3, ?4, 'C:\\Downloads', ?5, ?6, ?7, ?7, 0, ?8, 1, ?1 - 1)",
+                    url_hash, completed_at, queue_id, queue_position, category_id)
+                 VALUES (?1, ?2, ?3, ?4, 'C:\\Downloads', ?5, ?6, ?7, ?7, 0, ?8, ?9, ?10, ?11)",
             )
             .unwrap();
+        let mut places = std::collections::BTreeMap::new();
         for (index, download) in given.iter().enumerate() {
+            let place = places.entry(download.queue).or_insert(0_i64);
             insert
                 .execute(params![
                     i64::try_from(index).unwrap() + 1,
@@ -199,8 +231,12 @@ fn put(connection: &Connection, given: &[Given]) {
                     download.state.as_str(),
                     download.added,
                     download.completed,
+                    download.queue,
+                    *place,
+                    download.category,
                 ])
                 .unwrap();
+            *place += 1;
         }
     }
     connection.execute_batch("COMMIT;").unwrap();
@@ -1053,15 +1089,21 @@ fn any_download() -> impl Strategy<Value = Given> {
         prop::option::of(0_u64..4),
         0_i64..4,
         prop::option::of(0_i64..3),
+        1_i64..3,
+        prop::option::of(Just(1_i64)),
     )
-        .prop_map(|(name, tail, state, size, added, completed)| Given {
-            name,
-            address: format!("http://h/{tail}"),
-            state,
-            size,
-            added,
-            completed,
-        })
+        .prop_map(
+            |(name, tail, state, size, added, completed, queue, category)| Given {
+                name,
+                address: format!("http://h/{tail}"),
+                state,
+                size,
+                added,
+                completed,
+                queue,
+                category,
+            },
+        )
 }
 
 fn any_query() -> impl Strategy<Value = ListQuery> {
@@ -1075,15 +1117,26 @@ fn any_query() -> impl Strategy<Value = ListQuery> {
         prop_oneof![Just(ListOrder::Ascending), Just(ListOrder::Descending)],
         0_u64..30,
         0_u32..12,
+        prop::option::of(1_i64..3),
+        prop::option::of(Just(1_i64)),
     )
-        .prop_map(|(states, text, sort, order, offset, length)| ListQuery {
-            states,
-            text,
-            sort,
-            order,
-            offset,
-            length,
-        })
+        .prop_map(
+            |(states, text, sort, order, offset, length, queue, category)| ListQuery {
+                states,
+                text,
+                // The order of the places is for a list of one queue.
+                sort: if sort == ListSort::Position && queue.is_none() {
+                    ListSort::Added
+                } else {
+                    sort
+                },
+                order,
+                offset,
+                length,
+                queue,
+                category,
+            },
+        )
 }
 
 fn one_thread() -> tokio::runtime::Runtime {
@@ -1249,6 +1302,10 @@ const SOME_STATES: [&[DownloadState]; 3] = [
 
 const ORDERS: [ListOrder; 2] = [ListOrder::Ascending, ListOrder::Descending];
 
+/// The keys a list of everything is sorted by: every key but the place in the queue, which is
+/// for a list of one queue (its own tests are with those of the queues).
+const SORTS_OF_EVERYTHING: &[ListSort] = ListSort::OF_EVERYTHING;
+
 fn index_of(sort: ListSort) -> &'static str {
     match sort {
         ListSort::Added => "idx_downloads_created",
@@ -1256,6 +1313,7 @@ fn index_of(sort: ListSort) -> &'static str {
         ListSort::Size => "idx_downloads_size",
         ListSort::State => "idx_downloads_status",
         ListSort::Completed => "idx_downloads_completed",
+        ListSort::Position => "idx_downloads_queue",
     }
 }
 
@@ -1265,7 +1323,7 @@ fn a_list_is_walked_in_the_index_of_its_key_and_nothing_is_sorted() {
     Database::open(&path).unwrap().close();
     let connection = raw(&path);
 
-    for sort in ListSort::ALL {
+    for sort in SORTS_OF_EVERYTHING {
         for order in ORDERS {
             let query = ListQuery {
                 sort: *sort,
@@ -1305,14 +1363,20 @@ fn downloads_are_counted_in_an_index_and_gathered_through_the_states_or_from_the
     let connection = raw(&path);
 
     // Counting reads no record.
-    let steps = plan(&connection, &lists::count_statement(None));
+    let steps = plan(
+        &connection,
+        &lists::count_statement(lists::Among::EVERYTHING, None),
+    );
     assert_eq!(steps.len(), 1, "{steps:?}");
     assert!(
         steps[0].starts_with("SCAN downloads USING COVERING INDEX "),
         "{steps:?}"
     );
     for states in SOME_STATES {
-        let steps = plan(&connection, &lists::count_statement(Some(states)));
+        let steps = plan(
+            &connection,
+            &lists::count_statement(lists::Among::EVERYTHING, Some(states)),
+        );
         assert_eq!(
             steps,
             ["SEARCH downloads USING COVERING INDEX idx_downloads_status (status=?)"],
@@ -1320,7 +1384,7 @@ fn downloads_are_counted_in_an_index_and_gathered_through_the_states_or_from_the
         );
     }
 
-    for sort in ListSort::ALL {
+    for sort in SORTS_OF_EVERYTHING {
         for order in ORDERS {
             let query = ListQuery {
                 sort: *sort,
@@ -1551,6 +1615,8 @@ fn history(count: usize, seed: u64) -> Vec<Given> {
                 size,
                 added,
                 completed,
+                queue: 1,
+                category: None,
             }
         })
         .collect()
@@ -1604,7 +1670,7 @@ fn a_short_and_a_long_history() -> (
 fn a_window_costs_the_same_in_a_long_history_as_in_a_short_one() {
     let ((_small_folder, small), (_large_folder, large)) = a_short_and_a_long_history();
 
-    for sort in ListSort::ALL {
+    for sort in SORTS_OF_EVERYTHING {
         for order in ORDERS {
             let first = ListQuery {
                 sort: *sort,
@@ -1829,7 +1895,7 @@ async fn time_the_windows(
         groups.push((name, Some(states.to_vec())));
     }
     let mut slowest: f64 = 0.0;
-    for sort in ListSort::ALL {
+    for sort in SORTS_OF_EVERYTHING {
         for order in orders {
             for (group, states) in &groups {
                 let counting = ListQuery {
@@ -1923,6 +1989,8 @@ async fn time_the_texts(database: &Database, all: &[DownloadRow], label: &str) {
                     order: ListOrder::Descending,
                     offset: 0,
                     length: LIST_WINDOW_LIMIT,
+                    queue: None,
+                    category: None,
                 };
                 let model = expected(all, &query);
                 let ways: &[Way] = if states.is_some() {
@@ -2529,5 +2597,164 @@ async fn a_note_in_the_history_of_every_download_is_measured() {
         plain / DOWNLOADS as u64,
         in_their_runs / notes as u64,
         later / notes as u64,
+    );
+}
+
+#[tokio::test]
+async fn a_list_of_one_queue_is_in_the_order_of_its_places_and_walked_in_the_index_of_the_queues() {
+    let (_folder, path) = scratch_database();
+    let database = Database::open(&path).unwrap();
+    let fill = raw(&path);
+    put(
+        &fill,
+        &[
+            Given::new("a.bin", DownloadState::Paused).added(5),
+            Given::new("b.bin", DownloadState::Queued).added(4).in_queue(2),
+            Given::new("c.bin", DownloadState::Queued).added(3),
+            Given::new("d.bin", DownloadState::Completed)
+                .added(2)
+                .in_queue(2)
+                .of_category(1),
+            Given::new("e.bin", DownloadState::Queued).added(1).in_queue(2),
+        ],
+    );
+    // In the queue's order, from the first place; and from its end.
+    let in_order = ListQuery {
+        sort: ListSort::Position,
+        order: ListOrder::Ascending,
+        queue: Some(2),
+        ..newest_first(10)
+    };
+    let window = listed_every_way(&database, &in_order).await;
+    assert_eq!(names(&window), ["b.bin", "d.bin", "e.bin"]);
+    assert_eq!(window.matching, 3);
+    let from_the_end = ListQuery {
+        order: ListOrder::Descending,
+        ..in_order.clone()
+    };
+    assert_eq!(
+        names(&listed_every_way(&database, &from_the_end).await),
+        ["e.bin", "d.bin", "b.bin"]
+    );
+    // Of some states only, passed in the index of the queues without a record read; and by
+    // another key within the queue.
+    let waiting = ListQuery {
+        states: Some(vec![DownloadState::Queued]),
+        ..in_order.clone()
+    };
+    assert_eq!(
+        names(&listed_every_way(&database, &waiting).await),
+        ["b.bin", "e.bin"]
+    );
+    let newest_of_the_queue = ListQuery {
+        queue: Some(2),
+        ..newest_first(10)
+    };
+    assert_eq!(
+        names(&listed_every_way(&database, &newest_of_the_queue).await),
+        ["b.bin", "d.bin", "e.bin"]
+    );
+    // The other queue, and a queue that holds nothing.
+    let first_queue = ListQuery {
+        queue: Some(1),
+        ..in_order.clone()
+    };
+    assert_eq!(
+        names(&listed_every_way(&database, &first_queue).await),
+        ["a.bin", "c.bin"]
+    );
+    let nobody = ListQuery {
+        queue: Some(77),
+        ..in_order.clone()
+    };
+    let empty = listed_every_way(&database, &nobody).await;
+    assert!(empty.rows.is_empty());
+    assert_eq!(empty.matching, 0);
+    // A list of every queue has no order of places to be in.
+    let of_no_queue = ListQuery {
+        queue: None,
+        ..in_order
+    };
+    assert!(matches!(
+        database.list_downloads(of_no_queue).await,
+        Err(StorageError::PositionOfNoQueue)
+    ));
+    // The list of a queue walks the index of the queues.
+    let walk = lists::walk_statement(
+        &ListQuery {
+            sort: ListSort::Position,
+            order: ListOrder::Ascending,
+            queue: Some(2),
+            ..newest_first(10)
+        },
+        None,
+    );
+    assert!(
+        walk.sql.contains("INDEXED BY idx_downloads_queue"),
+        "{}",
+        walk.sql
+    );
+    assert!(
+        walk.sql.contains("ORDER BY queue_position ASC, id ASC"),
+        "{}",
+        walk.sql
+    );
+    let count = lists::count_statement(
+        lists::Among {
+            queue: Some(2),
+            category: None,
+        },
+        Some(&[DownloadState::Queued]),
+    );
+    assert!(
+        count.sql.contains("INDEXED BY idx_downloads_queue"),
+        "{}",
+        count.sql
+    );
+}
+
+#[tokio::test]
+async fn a_list_of_one_category_holds_its_downloads_in_the_order_asked_for() {
+    let (_folder, path) = scratch_database();
+    let database = Database::open(&path).unwrap();
+    let fill = raw(&path);
+    put(
+        &fill,
+        &[
+            Given::new("a.mkv", DownloadState::Paused).added(1).of_category(1),
+            Given::new("b.bin", DownloadState::Queued).added(2),
+            Given::new("c.mkv", DownloadState::Completed)
+                .added(3)
+                .of_category(1)
+                .in_queue(2),
+        ],
+    );
+    let of_the_category = ListQuery {
+        category: Some(1),
+        ..newest_first(10)
+    };
+    let window = listed_every_way(&database, &of_the_category).await;
+    assert_eq!(names(&window), ["c.mkv", "a.mkv"]);
+    assert_eq!(window.matching, 2);
+    // Within one queue as well, and a category nobody is in.
+    let in_the_second_queue = ListQuery {
+        queue: Some(2),
+        category: Some(1),
+        ..newest_first(10)
+    };
+    assert_eq!(
+        names(&listed_every_way(&database, &in_the_second_queue).await),
+        ["c.mkv"]
+    );
+    let nobody = ListQuery {
+        category: Some(9),
+        ..newest_first(10)
+    };
+    assert_eq!(listed_every_way(&database, &nobody).await.matching, 0);
+    let gather = lists::gather_statement(&of_the_category, None, None, true);
+    assert!(
+        gather.sql.contains("INDEXED BY idx_downloads_category"),
+        "{}",
+        gather.sql
     );
 }

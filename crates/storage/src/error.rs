@@ -77,4 +77,16 @@ pub enum StorageError {
     /// A queue that holds downloads was to be removed without a queue for them to go to.
     #[error("queue {queue} holds {count} downloads, and no queue was named for them to go to")]
     QueueHoldsDownloads { queue: i64, count: u64 },
+
+    /// A list of every queue was to be sorted by the place in the queue, which the places of
+    /// different queues say nothing about.
+    #[error("a list is sorted by the place in the queue only for a list of one queue")]
+    PositionOfNoQueue,
+
+    /// A download that was to be reordered within a queue is not in that queue.
+    #[error("download {download} is not in queue {queue}")]
+    NotInTheQueue { download: i64, queue: i64 },
+
+    #[error("there is no download number {0}")]
+    NoSuchDownload(i64),
 }

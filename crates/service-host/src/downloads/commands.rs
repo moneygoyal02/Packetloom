@@ -25,7 +25,7 @@ use storage::{DownloadPatch, DownloadRow, Durability, ListOrder, ListQuery, List
 use super::adding::{absolute_folder, digest_of, file_name_of, refusal};
 use super::secrets::to_be_stored;
 use super::waiting::{How, Rank};
-use super::{Service, Tell, encode, number, rows};
+use super::{Service, Tell, encode, number, rows, unsigned};
 use crate::records::digest_text;
 use crate::router::Responder;
 
@@ -141,13 +141,13 @@ fn step(verb: Verb, id: u64, standing: Standing, attention: Option<AttentionKind
 /// What follows the write of a command, for one download.
 enum Then {
     Tell(Tell),
-    /// It waits for a place, with this rank.
-    InLine(Rank),
+    /// It waits for a place in the line of this queue, as one the user started by hand.
+    InLine(i64),
     OutOfTheLine,
 }
 
 /// The numbers a request names, each once, in the order in which they were named first.
-fn each_once(ids: Vec<u64>) -> Vec<u64> {
+pub(super) fn each_once(ids: Vec<u64>) -> Vec<u64> {
     let mut seen = HashSet::with_capacity(ids.len());
     ids.into_iter().filter(|id| seen.insert(*id)).collect()
 }
@@ -310,14 +310,23 @@ const fn order_of(order: ipc_protocol::ListOrder) -> ListOrder {
 
 /// What a request for a list asks of the database.
 fn query_of(params: ListParams) -> ListQuery {
+    let queue = params.queue.map(number);
     ListQuery {
         states: params.states,
         // A text of no characters is no text.
         text: params.text.filter(|text| !text.is_empty()),
-        sort: sort_of(params.sort.unwrap_or_default()),
+        // A list of one queue is in the queue's order, unless a sort is named
+        // (docs/phase-6-plan.md, section 4.8).
+        sort: match params.sort {
+            Some(sort) => sort_of(sort),
+            None if queue.is_some() => ListSort::Position,
+            None => sort_of(ipc_protocol::ListSort::default()),
+        },
         order: order_of(params.order.unwrap_or_default()),
         offset: params.offset.unwrap_or(0),
         length: params.length,
+        queue,
+        category: params.category.map(number),
     }
 }
 
@@ -325,7 +334,7 @@ impl Service {
     fn standing(&self, id: u64, on_record: DownloadState) -> Standing {
         if self.active.contains_key(&id) {
             Standing::AtWork
-        } else if self.waiting.contains(id) {
+        } else if self.queues.contains(id) {
             Standing::InLine
         } else {
             Standing::AtRest(on_record)
@@ -389,7 +398,7 @@ impl Service {
                             .attention(None);
                         writes.push((row.id, queued));
                     }
-                    then.push((id, Then::InLine(Rank::from(row.priority))));
+                    then.push((id, Then::InLine(row.queue_id)));
                 }
                 Step::Rest(state) => {
                     writes.push((row.id, DownloadPatch::new().status(state)));
@@ -411,10 +420,11 @@ impl Service {
         for (id, then) in then {
             match then {
                 Then::Tell(word) => self.tell(id, word),
-                // The user asked for it now.
-                Then::InLine(rank) => self.waiting.push(id, rank, true),
+                // The user started it by hand: it goes before the rest of its queue, and
+                // runs whether its queue is running or idle (docs/phase-6-plan.md, section 4.2).
+                Then::InLine(queue) => self.queues.push_by_hand(queue, id),
                 Then::OutOfTheLine => {
-                    self.waiting.remove(id);
+                    self.queues.remove(id);
                 }
             }
         }
@@ -523,10 +533,10 @@ impl Service {
             self.engine.keep_credentials(DownloadId::new(row.id), credentials);
         }
         if goes_on {
-            self.waiting.push_answered(id, rank, how);
+            self.queues.push_answered(row.queue_id, id, rank, how);
             self.give_places().await;
         }
-        encode(rows::summary(&row))
+        encode(self.summary(&row))
     }
 
     /// `downloads.refresh_url`: a new address for a download that is on record
@@ -626,10 +636,10 @@ impl Service {
         self.engine.take_new_address(DownloadId::new(row.id), address);
         self.new_addresses.insert(id);
         if goes_on {
-            self.waiting.push(id, Rank::from(row.priority), true);
+            self.queues.push(row.queue_id, id, Rank::from(row.priority), true);
             self.give_places().await;
         }
-        encode(rows::summary(&row))
+        encode(self.summary(&row))
     }
 
     /// Tells a download at work. One that has ended a moment ago hears nothing, and has ended
@@ -723,7 +733,7 @@ impl Service {
         match self.database.remove_downloads(numbers).await {
             Ok(_) => {
                 for id in gone {
-                    self.waiting.remove(id);
+                    self.queues.remove(id);
                     self.new_addresses.remove(&id);
                     self.engine.forget_credentials(DownloadId::new(number(id)));
                 }
@@ -743,14 +753,31 @@ impl Service {
     /// and what the file must be, changes only while the download is not at work and not
     /// complete: the engine has read it by then. The name and the folder change only while
     /// nothing of the file is on the disk.
+    ///
+    /// Its queue can change at any time too: the download goes to the end of the queue named,
+    /// and the queue it leaves closes its ranks, in a write of its own after the rest
+    /// (docs/phase-6-plan.md, section 4.2). One that waits goes to the line of the other
+    /// queue; one that is at work keeps its place, which is counted for the other queue from
+    /// here on.
     pub(super) async fn update(&mut self, params: UpdateParams) -> Result<Value, ErrorBody> {
         let id = params.id;
         let Some(row) = self.rows_at_rest(&[id]).await?.pop().flatten() else {
             return Err(ErrorBody::not_found(id));
         };
         if params.is_empty() {
-            return encode(rows::summary(&row));
+            return encode(self.summary(&row));
         }
+        // A queue that is not there refuses the request before anything is written.
+        let queue = match params.queue {
+            Some(queue) if self.queues.row(number(queue)).is_none() => {
+                return Err(ErrorBody::new(
+                    ErrorCode::NotFound,
+                    format!("there is no queue {queue}"),
+                ));
+            }
+            Some(queue) => Some(number(queue)).filter(|queue| *queue != row.queue_id),
+            None => None,
+        };
         let at_work = self.active.contains_key(&id);
         let mut patch = DownloadPatch::new();
 
@@ -832,18 +859,27 @@ impl Service {
             }
         }
 
-        let written = self
-            .database
-            .update_downloads(vec![(row.id, patch)], Durability::Full)
-            .await
-            .map_err(|error| self.faults.internal("downloads.update", &error))?;
-        let Some(row) = written.into_iter().next().flatten() else {
-            return Err(ErrorBody::not_found(id));
+        let row = if patch.is_empty() {
+            row
+        } else {
+            let written = self
+                .database
+                .update_downloads(vec![(row.id, patch)], Durability::Full)
+                .await
+                .map_err(|error| self.faults.internal("downloads.update", &error))?;
+            let Some(row) = written.into_iter().next().flatten() else {
+                return Err(ErrorBody::not_found(id));
+            };
+            row
+        };
+        let row = match queue {
+            Some(queue) => self.move_to_queue(row, queue).await?,
+            None => row,
         };
 
         // What holds at once.
         if params.priority.is_some() {
-            self.waiting.rank(id, Rank::from(row.priority));
+            self.queues.rank(id, Rank::from(row.priority));
         }
         if let Some(limit) = limit {
             let limit = limit.map(|limit| usize::try_from(limit).unwrap_or(usize::MAX));
@@ -852,10 +888,38 @@ impl Service {
         if checks_again {
             // The file is on the disk and needs no connection: it goes before the others, and
             // is read when its turn comes.
-            self.waiting.push(id, Rank::Finishing, true);
+            self.queues.push(row.queue_id, id, Rank::Finishing, true);
+        }
+        if checks_again || queue.is_some() {
             self.give_places().await;
         }
-        encode(rows::summary(&row))
+        encode(self.summary(&row))
+    }
+
+    /// Moves a download to the end of another queue, on record and in the lines, and returns
+    /// its row as the write left it. The rows that changed are told as every write is; the
+    /// two queues' counts have changed, and `queue.updated` says so of each.
+    async fn move_to_queue(&mut self, row: DownloadRow, queue: i64) -> Result<DownloadRow, ErrorBody> {
+        let id = unsigned(row.id);
+        let from = row.queue_id;
+        let moved = self
+            .database
+            .move_to_queue(vec![row.id], queue)
+            .await
+            .map_err(|error| self.refusal_of_a_queue("downloads.update", error))?;
+        let row = moved
+            .rows
+            .into_iter()
+            .find(|moved| moved.id == row.id)
+            .unwrap_or(row);
+        if let Some(active) = self.active.get_mut(&id) {
+            active.queue = queue;
+            self.queues.moved_a_place(from, queue);
+        } else {
+            self.queues.move_to(id, queue);
+        }
+        self.say_queues_updated(&[from, queue]).await;
+        Ok(row)
     }
 
     /// `downloads.compute_digest`: the SHA-256 of the file a download completed, read from the
@@ -932,10 +996,16 @@ impl Service {
     pub(super) fn list(&mut self, params: ListParams, respond: Responder) {
         let database = Arc::clone(&self.database);
         let faults = self.faults.clone();
+        // Which queues hold their downloads back, as it is now: the rows are read beside.
+        let held = self.queues.held_back();
         self.beside(async move {
             let answer = match database.list_downloads(query_of(params)).await {
                 Ok(window) => encode(ListResult {
-                    rows: window.rows.iter().map(rows::summary).collect(),
+                    rows: window
+                        .rows
+                        .iter()
+                        .map(|row| rows::summary(row, |queue, id| held.holds(queue, id)))
+                        .collect(),
                     matching: window.matching,
                 }),
                 Err(error) => Err(faults.internal("downloads.list", &error)),
@@ -969,6 +1039,7 @@ impl Service {
     pub(super) fn get(&mut self, params: GetParams, respond: Responder) {
         let database = Arc::clone(&self.database);
         let faults = self.faults.clone();
+        let held = self.queues.held_back();
         self.beside(async move {
             let entries = usize::try_from(params.history_entries()).unwrap_or(usize::MAX);
             let read = async {
@@ -976,7 +1047,9 @@ impl Service {
                     return Ok(None);
                 };
                 let history = database.download_events(record.row.id, entries).await?;
-                Ok::<_, storage::StorageError>(Some(rows::detail(&record, &history)))
+                Ok::<_, storage::StorageError>(Some(rows::detail(&record, &history, |queue, id| {
+                    held.holds(queue, id)
+                })))
             };
             let answer = match read.await {
                 Ok(Some(detail)) => encode(detail),
@@ -1316,6 +1389,8 @@ mod tests {
                 order: ListOrder::Ascending,
                 offset: 0,
                 length: 50,
+                queue: None,
+                category: None,
             }
         );
         let asked = query_of(ListParams {
@@ -1337,11 +1412,39 @@ mod tests {
                 order: ListOrder::Descending,
                 offset: 100,
                 length: 0,
+                queue: None,
+                category: None,
             }
         );
-        // Every sort key and both directions have their counterpart.
+        // Every sort key and both directions have their counterpart; the order of a queue is
+        // the database's own, which a list of one queue asks for without a word.
         let keys: Vec<ListSort> = ipc_protocol::ListSort::ALL.iter().copied().map(sort_of).collect();
-        assert_eq!(keys, ListSort::ALL);
+        assert_eq!(keys, ListSort::OF_EVERYTHING);
+        let of_a_queue = query_of(ListParams {
+            states: None,
+            text: None,
+            sort: None,
+            order: None,
+            offset: None,
+            length: 50,
+            queue: Some(2),
+            category: Some(3),
+        });
+        assert_eq!(
+            (of_a_queue.sort, of_a_queue.queue, of_a_queue.category),
+            (ListSort::Position, Some(2), Some(3))
+        );
+        let of_a_queue_by_name = query_of(ListParams {
+            states: None,
+            text: None,
+            sort: Some(ipc_protocol::ListSort::Name),
+            order: None,
+            offset: None,
+            length: 50,
+            queue: Some(2),
+            category: None,
+        });
+        assert_eq!(of_a_queue_by_name.sort, ListSort::Name);
         assert_eq!(
             [
                 order_of(ipc_protocol::ListOrder::Ascending),

@@ -54,11 +54,25 @@ pub enum ListSort {
     /// When the download was completed. One that is not complete comes before every one that
     /// is.
     Completed,
+    /// The place in the queue (Phase 6). For a list of one queue only: the places of different
+    /// queues say nothing of each other, so a list of every queue is not sorted by it.
+    Position,
 }
 
 impl ListSort {
     /// Every sort key, in the order of the enumeration.
-    pub const ALL: &'static [Self] = &[Self::Added, Self::Name, Self::Size, Self::State, Self::Completed];
+    pub const ALL: &'static [Self] = &[
+        Self::Added,
+        Self::Name,
+        Self::Size,
+        Self::State,
+        Self::Completed,
+        Self::Position,
+    ];
+
+    /// The sort keys a list of every queue takes: all but the place in a queue.
+    pub const OF_EVERYTHING: &'static [Self] =
+        &[Self::Added, Self::Name, Self::Size, Self::State, Self::Completed];
 
     /// The column a list of this key is ordered by.
     const fn column(self) -> &'static str {
@@ -68,11 +82,13 @@ impl ListSort {
             Self::Size => "total_size",
             Self::State => "status",
             Self::Completed => "completed_at",
+            Self::Position => "queue_position",
         }
     }
 
     /// The index that holds the downloads in the order of this key. Each begins with the column
-    /// of the key and the number of the download, and holds the state.
+    /// of the key and the number of the download, and holds the state; the one of the places
+    /// begins with the queue, and holds the places of a queue in their order.
     const fn index(self) -> &'static str {
         match self {
             Self::Added => "idx_downloads_created",
@@ -80,12 +96,20 @@ impl ListSort {
             Self::Size => "idx_downloads_size",
             Self::State => INDEX_OF_THE_STATES,
             Self::Completed => "idx_downloads_completed",
+            Self::Position => INDEX_OF_THE_QUEUES,
         }
     }
 }
 
 /// The index of `status`, in which the downloads of one state lie together, by their numbers.
 const INDEX_OF_THE_STATES: &str = "idx_downloads_status";
+
+/// The index of the queues: the downloads of a queue lie together, in the order of their
+/// places, each with its state (docs/database.md, section 3.6).
+const INDEX_OF_THE_QUEUES: &str = "idx_downloads_queue";
+
+/// The index of the categories: the downloads of a category lie together, the newest first.
+const INDEX_OF_THE_CATEGORIES: &str = "idx_downloads_category";
 
 /// The direction of a list. A descending list is the ascending one read from its end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -128,6 +152,11 @@ pub struct ListQuery {
     /// How many rows the window holds at the most, up to [`LIST_WINDOW_LIMIT`]. A window of no
     /// rows gives the count alone.
     pub length: u32,
+    /// The queue whose downloads the list holds (Phase 6). `None`: every queue. A list sorted
+    /// by [`ListSort::Position`] names one.
+    pub queue: Option<i64>,
+    /// The category whose downloads the list holds. `None`: every category.
+    pub category: Option<i64>,
 }
 
 /// How many downloads are on record in each state, and how many there are, at one moment.
@@ -252,28 +281,92 @@ fn in_the_order(query: &ListQuery) -> String {
     format!("ORDER BY {} {direction}, id {direction}", query.sort.column())
 }
 
+/// Where the downloads of a list lie: in one queue, in one category, in both, or anywhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Among {
+    pub(crate) queue: Option<i64>,
+    pub(crate) category: Option<i64>,
+}
+
+impl Among {
+    /// Anywhere.
+    pub(crate) const EVERYTHING: Self = Self {
+        queue: None,
+        category: None,
+    };
+
+    const fn of(query: &ListQuery) -> Self {
+        Self {
+            queue: query.queue,
+            category: query.category,
+        }
+    }
+
+    /// The conditions that keep a statement to this part of the record, and the index in which
+    /// that part lies together: the downloads of a queue in the index of the queues, those of
+    /// a category in the index of the categories, and those of both in the queue's, where the
+    /// category of each is read from its record. `None` for everything.
+    fn condition(self, statement: &mut Statement) -> Option<(String, &'static str)> {
+        let mut conditions = Vec::with_capacity(2);
+        let mut index = None;
+        if let Some(queue) = self.queue {
+            let place = statement.place(Value::Integer(queue));
+            conditions.push(format!("queue_id = {place}"));
+            index = Some(INDEX_OF_THE_QUEUES);
+        }
+        if let Some(category) = self.category {
+            let place = statement.place(Value::Integer(category));
+            conditions.push(format!("category_id = {place}"));
+            index.get_or_insert(INDEX_OF_THE_CATEGORIES);
+        }
+        index.map(|index| (conditions.join(" AND "), index))
+    }
+}
+
 /// Counts the downloads in `states`, or all of them, in an index and without reading a record.
 /// All of them are counted a page of the index at a time; those of some states, an entry at a
-/// time.
-pub(crate) fn count_statement(states: Option<&[DownloadState]>) -> Statement {
+/// time. Those of one queue or one category are counted an entry at a time in the index where
+/// they lie together, which holds the state of each; of a category it does not, and the
+/// records of its downloads are read for their states.
+pub(crate) fn count_statement(among: Among, states: Option<&[DownloadState]>) -> Statement {
     let mut statement = Statement::default();
-    statement.sql = match states {
+    let mut conditions = Vec::with_capacity(2);
+    let mut index = None;
+    if let Some((condition, where_together)) = among.condition(&mut statement) {
+        conditions.push(condition);
+        index = Some(where_together);
+    }
+    if let Some(states) = states {
+        conditions.push(in_the_states(&mut statement, states));
+        index.get_or_insert(INDEX_OF_THE_STATES);
+    }
+    statement.sql = match index {
         None => "SELECT count(*) FROM downloads".to_owned(),
-        Some(states) => {
-            let condition = in_the_states(&mut statement, states);
-            format!("SELECT count(*) FROM downloads INDEXED BY {INDEX_OF_THE_STATES} WHERE {condition}")
-        }
+        Some(index) => format!(
+            "SELECT count(*) FROM downloads INDEXED BY {index} WHERE {}",
+            conditions.join(" AND ")
+        ),
     };
     statement
 }
 
 /// Reads the window by walking the index of the sort key. `INDEXED BY` makes the statement fail
-/// where it cannot be answered that way, instead of being answered in another.
+/// where it cannot be answered that way, instead of being answered in another. A list of one
+/// queue in the order of its places walks the index of the queues, in which they lie together
+/// in that order.
 pub(crate) fn walk_statement(query: &ListQuery, states: Option<&[DownloadState]>) -> Statement {
     let mut statement = Statement::default();
-    let condition = match states {
-        None => String::new(),
-        Some(states) => format!(" WHERE {}", in_the_states(&mut statement, states)),
+    let mut conditions = Vec::with_capacity(2);
+    if let Some((condition, _)) = Among::of(query).condition(&mut statement) {
+        conditions.push(condition);
+    }
+    if let Some(states) = states {
+        conditions.push(in_the_states(&mut statement, states));
+    }
+    let condition = if conditions.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {}", conditions.join(" AND "))
     };
     let length = statement.place(Value::Integer(i64::from(query.length)));
     let offset = statement.place(Value::Integer(i64::try_from(query.offset).unwrap_or(i64::MAX)));
@@ -299,9 +392,19 @@ pub(crate) fn gather_statement(
     through_the_states: bool,
 ) -> Statement {
     let mut statement = Statement::default();
-    let mut conditions = Vec::with_capacity(2);
-    let from = match states {
-        Some(states) => {
+    let mut conditions = Vec::with_capacity(3);
+    // The downloads of one queue or one category lie together in an index of their own, and
+    // are found there, whatever else is asked.
+    let together = Among::of(query).condition(&mut statement);
+    let from = match (&together, states) {
+        (Some((condition, index)), _) => {
+            conditions.push(condition.clone());
+            if let Some(states) = states {
+                conditions.push(in_the_states(&mut statement, states));
+            }
+            format!("downloads INDEXED BY {index}")
+        }
+        (None, Some(states)) => {
             conditions.push(in_the_states(&mut statement, states));
             if through_the_states {
                 format!("downloads INDEXED BY {INDEX_OF_THE_STATES}")
@@ -309,7 +412,7 @@ pub(crate) fn gather_statement(
                 "downloads NOT INDEXED".to_owned()
             }
         }
-        None => "downloads NOT INDEXED".to_owned(),
+        (None, None) => "downloads NOT INDEXED".to_owned(),
     };
     if let Some(text) = text {
         conditions.push(holds_the_text(&mut statement, text));
@@ -350,8 +453,12 @@ pub(crate) fn from_the_nearer_end(query: &ListQuery, matching: u64) -> (ListQuer
     (turned, true)
 }
 
-fn count(transaction: &Transaction<'_>, states: Option<&[DownloadState]>) -> Result<u64, StorageError> {
-    let statement = count_statement(states);
+fn count(
+    transaction: &Transaction<'_>,
+    among: Among,
+    states: Option<&[DownloadState]>,
+) -> Result<u64, StorageError> {
+    let statement = count_statement(among, states);
     let mut prepared = transaction.prepare_cached(&statement.sql)?;
     let count: i64 = prepared.query_row(params_from_iter(statement.values), |row| row.get(0))?;
     Ok(u64::try_from(count).unwrap_or_default())
@@ -362,20 +469,24 @@ fn count(transaction: &Transaction<'_>, states: Option<&[DownloadState]>) -> Res
 /// A group that holds most of a history is counted by what it leaves out: every download is in
 /// one state, so the group holds all downloads but those of the other states, and those are
 /// few. Counting the group itself would pass nearly every entry of the index.
-fn counted(transaction: &Transaction<'_>, states: Option<&[DownloadState]>) -> Result<u64, StorageError> {
+fn counted(
+    transaction: &Transaction<'_>,
+    among: Among,
+    states: Option<&[DownloadState]>,
+) -> Result<u64, StorageError> {
     let Some(states) = states.filter(|states| holds_most_of_a_history(states)) else {
-        return count(transaction, states);
+        return count(transaction, among, states);
     };
     let others: Vec<DownloadState> = DownloadState::ALL
         .iter()
         .copied()
         .filter(|state| !states.contains(state))
         .collect();
-    let all = count(transaction, None)?;
+    let all = count(transaction, among, None)?;
     let in_the_others = if others.is_empty() {
         0
     } else {
-        count(transaction, Some(&others))?
+        count(transaction, among, Some(&others))?
     };
     Ok(all.saturating_sub(in_the_others))
 }
@@ -393,7 +504,7 @@ fn counted(transaction: &Transaction<'_>, states: Option<&[DownloadState]>) -> R
 /// meanwhile.
 pub(crate) fn counts(connection: &mut Connection) -> Result<StateCounts, StorageError> {
     let transaction = connection.transaction()?;
-    let all = count(&transaction, None)?;
+    let all = count(&transaction, Among::EVERYTHING, None)?;
     let mut of_each = Vec::with_capacity(DownloadState::ALL.len());
     let mut in_the_others: u64 = 0;
     for state in DownloadState::ALL {
@@ -401,7 +512,7 @@ pub(crate) fn counts(connection: &mut Connection) -> Result<StateCounts, Storage
             // Said below, when the others are counted.
             0
         } else {
-            count(&transaction, Some(&[*state]))?
+            count(&transaction, Among::EVERYTHING, Some(&[*state]))?
         };
         in_the_others = in_the_others.saturating_add(in_it);
         of_each.push((*state, in_it));
@@ -531,6 +642,9 @@ pub(crate) fn window(
             length: text.len(),
         });
     }
+    if query.sort == ListSort::Position && query.queue.is_none() {
+        return Err(StorageError::PositionOfNoQueue);
+    }
     let states = query.states.as_deref().map(each_once);
     // Every state there is: the same as any state, and read as that.
     let states = states
@@ -542,6 +656,7 @@ pub(crate) fn window(
             matching: 0,
         });
     }
+    let among = Among::of(query);
 
     // One transaction of reading: the count and the rows are of the same moment, whatever is
     // written meanwhile.
@@ -558,13 +673,18 @@ pub(crate) fn window(
             gathered(&transaction, query, states, text, through_the_states)?
         }
         (_, None) => {
-            let matching = counted(&transaction, states)?;
+            let matching = counted(&transaction, among, states)?;
             if query.length == 0 || query.offset >= matching {
                 // The window holds nothing: the count is all there is to say.
                 ListWindow {
                     rows: Vec::new(),
                     matching,
                 }
+            } else if among != Among::EVERYTHING && query.sort != ListSort::Position {
+                // The downloads of a queue or a category lie together in an index of their
+                // own, and are gathered there, whatever the list is sorted by: a walk in the
+                // index of the sort key would pass the downloads of every other queue.
+                gathered(&transaction, query, states, None, true)?
             } else if way.gathers_the_few()
                 && states.is_some()
                 && matching.saturating_mul(GATHERED_IF_ONE_IN) <= highest_number(&transaction)?

@@ -171,7 +171,13 @@ async fn a_priority_no_build_of_today_writes_is_read_as_the_side_it_is_on() {
     assert_eq!(row_of(&database, ids[0]).await.priority, Priority::High);
     assert_eq!(row_of(&database, ids[1]).await.priority, Priority::Low);
     assert_eq!(
-        database.queued_downloads().await.unwrap(),
+        database
+            .queued_downloads()
+            .await
+            .unwrap()
+            .iter()
+            .map(|queued| (queued.id, queued.priority))
+            .collect::<Vec<_>>(),
         [(ids[0], Priority::High), (ids[1], Priority::Low)]
     );
 }
@@ -931,7 +937,13 @@ async fn the_downloads_that_wait_are_listed_with_their_priorities_and_rows_are_r
 
     // Queued, and nothing else: not the one that is at work, not the one that is paused.
     assert_eq!(
-        database.queued_downloads().await.unwrap(),
+        database
+            .queued_downloads()
+            .await
+            .unwrap()
+            .iter()
+            .map(|queued| (queued.id, queued.priority))
+            .collect::<Vec<_>>(),
         [(ids[1], Priority::High), (ids[3], Priority::Low)]
     );
 

@@ -133,8 +133,9 @@ impl Responder {
     }
 }
 
-/// What this engine build implements. A capability is listed only once its feature works.
-const CAPABILITIES: &[Capability] = &[Capability::Settings, Capability::Downloads];
+/// What this engine build implements. A capability is listed only once its feature works:
+/// the queues since Phase 6, subphase 6B (docs/phase-6-plan.md, section 5).
+const CAPABILITIES: &[Capability] = &[Capability::Settings, Capability::Downloads, Capability::Queues];
 
 struct Session {
     /// Set by a successful `engine.hello`.
@@ -1394,7 +1395,10 @@ mod tests {
 
             let before = info(&mut bench.router).await;
             assert_eq!(before.mode, Some(ResourceMode::Balanced));
-            assert_eq!(before.capabilities, [Capability::Settings, Capability::Downloads]);
+            assert_eq!(
+                before.capabilities,
+                [Capability::Settings, Capability::Downloads, Capability::Queues]
+            );
 
             bench.say_mode.send_replace(Some(ResourceMode::Economy));
             assert_eq!(info(&mut bench.router).await.mode, Some(ResourceMode::Economy));

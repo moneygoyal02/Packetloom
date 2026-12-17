@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use ipc_protocol::{ConflictPolicy, OnComplete, Priority, Recurrence, ResourceMode, Weekday};
 
 use crate::{
-    CategoryPatch, Database, Fired, NewCategory, NewDownload, NewQueue, NewSchedule, QueueCounts, QueuePatch,
-    QueueRow, RequestedBy, SchedulePatch, StorageError,
+    CategoryPatch, Database, Fired, Moved, NewCategory, NewDownload, NewQueue, NewSchedule, QueueCounts,
+    QueuePatch, QueueRow, ROWS_READ_BACK, RequestedBy, SchedulePatch, StorageError,
 };
 
 fn scratch_database() -> (test_support::TempDir, PathBuf) {
@@ -323,7 +323,18 @@ async fn a_queue_is_written_changed_and_removed_with_its_downloads_carried_to_an
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(removed.name, "Late");
+    assert_eq!(removed.queue.name, "Late");
+    // The rows that moved, read back in their new queue, for whoever tells the subscribers.
+    assert_eq!(removed.moved.changed, 2);
+    assert_eq!(
+        removed
+            .moved
+            .rows
+            .iter()
+            .map(|row| (row.id, row.queue_id, row.queue_position))
+            .collect::<Vec<_>>(),
+        [(2, day.id, 1), (3, day.id, 2)]
+    );
     assert_eq!(
         places(&database).await,
         [(1, day.id, 0), (2, day.id, 1), (3, day.id, 2)]
@@ -643,6 +654,157 @@ async fn the_places_of_a_hundred_thousand_downloads_cost_what_the_roadmap_says()
     );
 }
 
+/// M4 (docs/phase-6-plan.md, section 9): what the order of a queue costs with a hundred
+/// thousand downloads in it. The last download moved to the top and the first to the end, each
+/// of which writes every other row's place; one removed from the middle, which writes the half
+/// behind it; the list of the queue at its end; and the read of the queue's waiting downloads
+/// in their order, which the service makes after every reorder. Each three times, the median
+/// and the range printed. Beside the move to the top, a list is read on the reader connection
+/// every few milliseconds: how long a read waits while the write holds the database says what
+/// the write does to a window that reads while it runs. Run by hand with `--release --ignored
+/// --nocapture`; the numbers go to docs/roadmap.md (6B).
+#[tokio::test]
+#[ignore = "a measurement, run by hand: a hundred thousand downloads"]
+async fn m4_the_order_of_a_queue_of_a_hundred_thousand_costs_what_the_report_says() {
+    use std::time::{Duration, Instant};
+
+    use crate::{ListOrder, ListQuery, ListSort};
+
+    let (_folder, path) = scratch_database();
+    let database = std::sync::Arc::new(Database::open(&path).unwrap());
+    let thousands: i64 = std::env::var("DLM_PLACES_THOUSANDS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(100);
+    // All of them waiting for a place, as a queue that is idle holds them: the read of the
+    // queue's waiting downloads is of every row.
+    for thousand in 0..thousands {
+        let batch: Vec<NewDownload> = (0..1000)
+            .map(|number| NewDownload {
+                paused: false,
+                ..download(
+                    &format!("https://files.example/part-{thousand}-{number}.bin"),
+                    None,
+                )
+            })
+            .collect();
+        database.add_downloads(batch).await.unwrap();
+    }
+    let count = u64::try_from(thousands * 1000).unwrap();
+    let last_place = count - 1;
+
+    /// Three runs of one thing: its median and its range, in milliseconds.
+    fn said(name: &str, runs: &[Duration]) -> String {
+        let mut millis: Vec<u128> = runs.iter().map(Duration::as_millis).collect();
+        millis.sort_unstable();
+        format!(
+            "{name}: median {} ms (range {} to {} ms)",
+            millis[millis.len() / 2],
+            millis[0],
+            millis[millis.len() - 1]
+        )
+    }
+
+    // A read of the end of the queue, as the window reads it: fifty rows of one queue in the
+    // order of their places, counted and gathered through the index of the queues.
+    let at_the_end = || ListQuery {
+        states: None,
+        text: None,
+        sort: ListSort::Position,
+        order: ListOrder::Ascending,
+        offset: last_place.saturating_sub(49),
+        length: 50,
+        queue: Some(1),
+        category: None,
+    };
+
+    let mut to_the_top = Vec::new();
+    let mut to_the_end = Vec::new();
+    let mut from_the_middle = Vec::new();
+    let mut listed = Vec::new();
+    let mut followed = Vec::new();
+    let mut reads_beside: Vec<Duration> = Vec::new();
+    let mut rows_changed = Vec::new();
+    for run in 0..3 {
+        let order = database.queued_in_queue(1).await.unwrap();
+        let order: Vec<i64> = order.iter().map(|waiting| waiting.id).collect();
+        let (first, last) = (order[0], order[order.len() - 1]);
+
+        // The last to the top, with a reader beside: a list every five milliseconds, each
+        // timed, for as long as the write runs.
+        let reader = std::sync::Arc::clone(&database);
+        let query = at_the_end();
+        let reading = tokio::spawn(async move {
+            let mut waits = Vec::new();
+            let started = Instant::now();
+            // Reads for about as long as a write takes, and a little beyond.
+            while started.elapsed() < Duration::from_millis(1500) {
+                let one = Instant::now();
+                reader.list_downloads(query.clone()).await.unwrap();
+                waits.push(one.elapsed());
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            waits
+        });
+        let started = Instant::now();
+        let moved = database.move_within_queue(1, last, 0).await.unwrap();
+        to_the_top.push(started.elapsed());
+        rows_changed.push(moved.changed);
+        let waits = reading.await.unwrap();
+        if run == 0 {
+            reads_beside = waits;
+        }
+
+        // The service follows the record after every reorder: the queue's waiting downloads
+        // in their order.
+        let started = Instant::now();
+        let order = database.queued_in_queue(1).await.unwrap();
+        followed.push(started.elapsed());
+        assert_eq!(order[0].id, last);
+
+        // The first to the end.
+        let started = Instant::now();
+        database.move_within_queue(1, first, last_place).await.unwrap();
+        to_the_end.push(started.elapsed());
+
+        // One removed from the middle, and put back at the end so that the count stays.
+        let middle = database.queued_in_queue(1).await.unwrap()[usize::try_from(count / 2).unwrap()].id;
+        let started = Instant::now();
+        database.remove_downloads(vec![middle]).await.unwrap();
+        from_the_middle.push(started.elapsed());
+        database
+            .add_downloads(vec![NewDownload {
+                paused: false,
+                ..download(&format!("https://files.example/again-{run}.bin"), None)
+            }])
+            .await
+            .unwrap();
+
+        // The list at the end of the queue.
+        let started = Instant::now();
+        let window = database.list_downloads(at_the_end()).await.unwrap();
+        listed.push(started.elapsed());
+        assert_eq!(window.rows.len(), 50);
+        assert_eq!(window.matching, count);
+    }
+    let longest_read = reads_beside.iter().max().copied().unwrap_or_default();
+    let reads: Vec<u128> = reads_beside.iter().map(Duration::as_millis).collect();
+    println!(
+        "M4 with {count} downloads in one queue: {}; {}; {}; {}; {}; rows written by a move to the top: {:?}; reads of the list beside the move to the top: {} reads, the longest {} ms, all: {reads:?} ms",
+        said("the last moved to the top", &to_the_top),
+        said("the first moved to the end", &to_the_end),
+        said("one removed from the middle", &from_the_middle),
+        said("the list of the queue at its end", &listed),
+        said(
+            "the waiting downloads of the queue read in their order",
+            &followed
+        ),
+        rows_changed,
+        reads_beside.len(),
+        longest_read.as_millis()
+    );
+}
+
 /// What the statement that adds a download costs, by itself, with and without the place that
 /// is read from the index: run by hand, for the comparison of the forty-sixth run of the
 /// workflow (docs/roadmap.md, D96).
@@ -688,4 +850,174 @@ fn the_statement_that_adds_a_download_costs_what_it_costs() {
         transaction.commit().unwrap();
         println!("{name}: twenty thousand in {} ms", started.elapsed().as_millis());
     }
+}
+
+/// The numbers of the downloads of a queue, in the order of their places.
+async fn order_of(database: &Database, queue: i64) -> Vec<i64> {
+    let mut rows: Vec<(u64, i64)> = database
+        .downloads()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|row| row.queue_id == queue)
+        .map(|row| (row.queue_position, row.id))
+        .collect();
+    rows.sort_unstable();
+    // Dense from 0.
+    assert!(
+        rows.iter()
+            .enumerate()
+            .all(|(place, (position, _))| *position == place as u64),
+        "{rows:?}"
+    );
+    rows.into_iter().map(|(_, id)| id).collect()
+}
+
+fn ids_of(moved: &Moved) -> Vec<i64> {
+    moved.rows.iter().map(|row| row.id).collect()
+}
+
+#[tokio::test]
+async fn the_downloads_named_go_to_the_head_of_their_queue_in_that_order_and_the_rest_keep_theirs() {
+    let (_folder, path) = scratch_database();
+    let database = Database::open(&path).unwrap();
+    let night = database.add_queue(queue("Night")).await.unwrap();
+    database
+        .add_downloads(
+            (1..=6)
+                .map(|number| download(&format!("https://files.example/{number}"), None))
+                .chain(std::iter::once(download(
+                    "https://files.example/n",
+                    Some(night.id),
+                )))
+                .collect(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(order_of(&database, 1).await, [1, 2, 3, 4, 5, 6]);
+
+    // Two to the head, in the order named: those between and behind close up, and only the
+    // rows whose place changed are written and read back.
+    let moved = database.reorder_queue(1, vec![5, 2]).await.unwrap();
+    assert_eq!(order_of(&database, 1).await, [5, 2, 1, 3, 4, 6]);
+    // 2 stands at the second place as before, and 6 at the last: neither is written.
+    assert_eq!(moved.changed, 4);
+    assert_eq!(ids_of(&moved), [1, 3, 4, 5]);
+    assert!(moved.rows.iter().all(|row| row.queue_id == 1));
+    // Named twice counts once; the whole order given is the whole order.
+    let moved = database
+        .reorder_queue(1, vec![6, 6, 4, 3, 1, 2, 5])
+        .await
+        .unwrap();
+    assert_eq!(order_of(&database, 1).await, [6, 4, 3, 1, 2, 5]);
+    assert_eq!(moved.changed, 6);
+    // Nothing named, or the order it has: nothing changes.
+    assert_eq!(database.reorder_queue(1, vec![]).await.unwrap(), Moved::default());
+    assert_eq!(
+        database.reorder_queue(1, vec![6, 4]).await.unwrap(),
+        Moved::default()
+    );
+    // A download of another queue, one that is not there, and a queue that is not there.
+    assert!(matches!(
+        database.reorder_queue(1, vec![7]).await,
+        Err(StorageError::NotInTheQueue {
+            download: 7,
+            queue: 1
+        })
+    ));
+    assert!(matches!(
+        database.reorder_queue(1, vec![99]).await,
+        Err(StorageError::NoSuchDownload(99))
+    ));
+    assert!(matches!(
+        database.reorder_queue(77, vec![1]).await,
+        Err(StorageError::NoSuchQueue(77))
+    ));
+    assert_eq!(order_of(&database, 1).await, [6, 4, 3, 1, 2, 5]);
+    assert_eq!(order_of(&database, night.id).await, [7]);
+}
+
+#[tokio::test]
+async fn one_download_moves_to_a_place_of_its_queue_and_those_between_close_their_ranks() {
+    let (_folder, path) = scratch_database();
+    let database = Database::open(&path).unwrap();
+    database
+        .add_downloads(
+            (1..=6)
+                .map(|number| download(&format!("https://files.example/{number}"), None))
+                .collect(),
+        )
+        .await
+        .unwrap();
+
+    // Up: those from the place it goes to up to the one it leaves step down.
+    let moved = database.move_within_queue(1, 5, 1).await.unwrap();
+    assert_eq!(order_of(&database, 1).await, [1, 5, 2, 3, 4, 6]);
+    assert_eq!(ids_of(&moved), [2, 3, 4, 5]);
+    assert_eq!(moved.changed, 4);
+    // Down: those behind it up to the place it goes to step up.
+    let moved = database.move_within_queue(1, 1, 3).await.unwrap();
+    assert_eq!(order_of(&database, 1).await, [5, 2, 3, 1, 4, 6]);
+    assert_eq!(ids_of(&moved), [1, 2, 3, 5]);
+    // To the end, or beyond it: the last place.
+    database.move_within_queue(1, 5, 99).await.unwrap();
+    assert_eq!(order_of(&database, 1).await, [2, 3, 1, 4, 6, 5]);
+    // To where it is: nothing.
+    assert_eq!(
+        database.move_within_queue(1, 4, 3).await.unwrap(),
+        Moved::default()
+    );
+    assert!(matches!(
+        database.move_within_queue(2, 4, 0).await,
+        Err(StorageError::NotInTheQueue {
+            download: 4,
+            queue: 2
+        })
+    ));
+}
+
+#[tokio::test]
+async fn downloads_moved_to_another_queue_stand_at_its_end_and_the_queue_they_left_closes_up() {
+    let (_folder, path) = scratch_database();
+    let database = Database::open(&path).unwrap();
+    let night = database.add_queue(queue("Night")).await.unwrap();
+    database
+        .add_downloads(vec![
+            download("https://files.example/a", None),
+            download("https://files.example/b", None),
+            download("https://files.example/c", None),
+            download("https://files.example/d", Some(night.id)),
+        ])
+        .await
+        .unwrap();
+
+    let moved = database.move_to_queue(vec![1, 3, 4], night.id).await.unwrap();
+    // 4 was there already and stays; 1 and 3 come behind it in the order named; 2 closes up.
+    assert_eq!(order_of(&database, night.id).await, [4, 1, 3]);
+    assert_eq!(order_of(&database, 1).await, [2]);
+    assert_eq!(ids_of(&moved), [1, 2, 3]);
+    assert_eq!(moved.changed, 3);
+    assert!(matches!(
+        database.move_to_queue(vec![99], night.id).await,
+        Err(StorageError::NoSuchDownload(99))
+    ));
+    assert!(matches!(
+        database.move_to_queue(vec![1], 77).await,
+        Err(StorageError::NoSuchQueue(77))
+    ));
+}
+
+#[tokio::test]
+async fn a_write_that_changes_many_places_reads_a_thousand_of_them_back_and_counts_the_rest() {
+    let (_folder, path) = scratch_database();
+    let database = Database::open(&path).unwrap();
+    let batch: Vec<NewDownload> = (0..1500)
+        .map(|number| download(&format!("https://files.example/{number}"), None))
+        .collect();
+    database.add_downloads(batch).await.unwrap();
+    let moved = database.move_within_queue(1, 1500, 0).await.unwrap();
+    assert_eq!(moved.changed, 1500);
+    assert_eq!(moved.rows.len(), ROWS_READ_BACK);
+    assert_eq!(moved.rows[0].id, 1);
+    assert_eq!(order_of(&database, 1).await[0], 1500);
 }

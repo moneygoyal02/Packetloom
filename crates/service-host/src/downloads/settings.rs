@@ -526,9 +526,10 @@ impl Service {
             Ok(written) => {
                 for ((id, priority), row) in waits.into_iter().zip(written) {
                     // One that was removed meanwhile is not there to go on.
-                    if row.is_some() {
+                    if let Some(row) = row {
                         // The user has answered it now: it asks at once when its turn comes.
-                        self.waiting.push(unsigned(id), Rank::from(priority), true);
+                        self.queues
+                            .push(row.queue_id, unsigned(id), Rank::from(priority), true);
                     }
                 }
             }

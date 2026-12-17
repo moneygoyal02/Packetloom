@@ -5,7 +5,9 @@ import {
   type AddBatchResult,
   type AddOptions,
   type BatchItem,
+  type CreateQueueParams,
   type Credentials,
+  type DeleteQueueParams,
   type DownloadCounts,
   type DownloadDetail,
   type DownloadState,
@@ -24,9 +26,13 @@ import {
   type ProgressRow,
   type ProxyChange,
   type ProxyChoice,
+  type Queue,
+  type QueueCounts,
+  type ReorderQueueParams,
   type Settings,
   type SettingsPatch,
   type Topic,
+  type UpdateQueueParams,
 } from "@dlm/protocol";
 
 import type { Transport } from "../bridge/transport";
@@ -73,22 +79,15 @@ function isAbsolute(folder: string): boolean {
 type Answers = { [M in MethodName]?: (params: MethodMap[M]["params"]) => MethodMap[M]["result"] };
 
 /**
- * The words of Phase 6 (docs/phase-6-plan.md, section 4.7): the queues, the schedules, the
- * categories, and the checksum a dialog has the engine fetch. The engine knows them since
- * subphase 6A and serves them from 6B on, each with its capability; until then it answers
- * each with `unsupported`, and so does this fake, so that a page built against the words
- * finds the engine honest. The subphase that serves a word takes it out of this list and
- * answers it below.
+ * The words of Phase 6 (docs/phase-6-plan.md, section 4.7): the schedules, the categories, and
+ * the checksum a dialog has the engine fetch. The engine knows them since subphase 6A and
+ * serves them subphase by subphase, each with its capability; until then it answers each with
+ * `unsupported`, and so does this fake, so that a page built against the words finds the
+ * engine honest. The subphase that serves a word takes it out of this list and answers it
+ * below: the queues since 6B.
  */
 const NOT_SERVED_YET: readonly MethodName[] = [
   "downloads.fetch_checksum",
-  "queues.list",
-  "queues.create",
-  "queues.update",
-  "queues.delete",
-  "queues.reorder",
-  "queues.start",
-  "queues.stop",
   "schedules.list",
   "schedules.create",
   "schedules.update",
@@ -219,7 +218,7 @@ export class FakeEngine implements Transport {
   info: EngineInfo = {
     engine_version: "9.9.9",
     protocol: 1,
-    capabilities: ["settings", "downloads"],
+    capabilities: ["settings", "downloads", "queues"],
     schema_version: 1,
     paths: {
       data_dir: "/data",
@@ -269,6 +268,27 @@ export class FakeEngine implements Transport {
   /** The downloads on record, by number. */
   private readonly rows = new Map<number, DownloadSummary>();
   private nextDownload = 1;
+  /**
+   * The queues on record, by number, without their counts, which are counted when they are
+   * asked for (Phase 6, subphase 6B). The default queue is there from the start.
+   */
+  private readonly queues = new Map<number, Omit<Queue, "counts">>([
+    [
+      1,
+      {
+        id: 1,
+        name: "Downloads",
+        priority: "normal",
+        max_active: 5,
+        enabled: true,
+        running: true,
+        is_default: true,
+      },
+    ],
+  ]);
+  private nextQueue = 2;
+  /** The first free place of each queue, by the number of the queue: behind its last row. */
+  private readonly places = new Map<number, number>();
   private readonly held = new Map<MethodName, (() => void)[]>();
   /** While true, what happens to the record is told to nobody. */
   private quiet = false;
@@ -322,6 +342,13 @@ export class FakeEngine implements Transport {
     "downloads.resume": ({ ids }) => this.command("resume", ids),
     "downloads.stop": ({ ids }) => this.command("stop", ids),
     "downloads.remove": ({ ids, delete_file: deleteFile }) => this.removeMany(ids, deleteFile),
+    "queues.list": () => ({ queues: this.queuesSaid() }),
+    "queues.create": (params) => this.createQueue(params),
+    "queues.update": (params) => this.updateQueue(params),
+    "queues.delete": (params) => this.deleteQueue(params),
+    "queues.reorder": (params) => this.reorderQueue(params),
+    "queues.start": ({ ids }) => this.runQueues(ids, true),
+    "queues.stop": ({ ids }) => this.runQueues(ids, false),
   };
 
   /** Makes the next request for `method` fail with the given error. */
@@ -395,7 +422,7 @@ export class FakeEngine implements Transport {
     if (before === undefined) {
       throw new Error(`the fake engine has no download ${String(id)}`);
     }
-    const row = { ...before, ...patch, id };
+    const row = this.withHeld({ ...before, ...patch, id });
     this.rows.set(id, row);
     this.send("download.updated", row);
     return row;
@@ -933,6 +960,8 @@ export class FakeEngine implements Transport {
   private record(given: Partial<DownloadSummary>): DownloadSummary {
     const id = this.nextDownload;
     this.nextDownload += 1;
+    const queue = given.queue ?? 1;
+    const place = this.places.get(queue) ?? 0;
     const row: DownloadSummary = {
       url: `${SCHEME}://files.example/file-${String(id)}.bin`,
       folder: "D:/Downloads",
@@ -942,11 +971,264 @@ export class FakeEngine implements Transport {
       range_support: "unknown",
       integrity: "pending",
       added_at: 1_796_124_000_000 + id * 1000,
+      // At the end of its queue, unless the test says where.
+      queue,
+      queue_position: place,
       ...given,
       id,
     };
-    this.rows.set(id, row);
-    return row;
+    this.places.set(queue, Math.max(place, row.queue_position ?? 0) + 1);
+    const said = this.withHeld(row);
+    this.rows.set(id, said);
+    return said;
+  }
+
+  // --- The queues (docs/phase-6-plan.md, sections 4.2 and 4.7) --------------------------------
+
+  /** The rows of a queue, in the order of their places. */
+  private rowsOfQueue(queue: number): DownloadSummary[] {
+    return [...this.rows.values()]
+      .filter((row) => (row.queue ?? 1) === queue)
+      .sort(
+        (left, right) =>
+          (left.queue_position ?? 0) - (right.queue_position ?? 0) || left.id - right.id,
+      );
+  }
+
+  /**
+   * The row with the word on whether its queue holds it back: a download that is `queued` in a
+   * queue that is idle waits for the queue, and the row says so; otherwise the row says nothing
+   * of it.
+   */
+  private withHeld(row: DownloadSummary): DownloadSummary {
+    const queue = this.queues.get(row.queue ?? 1);
+    const held = row.state === "queued" && queue !== undefined && !(queue.running && queue.enabled);
+    const rest: DownloadSummary = { ...row };
+    delete rest.held_by_queue;
+    return held ? { ...rest, held_by_queue: true } : rest;
+  }
+
+  /** A queue as `queues.list` gives it: with how many downloads it holds at this moment. */
+  private queueSaid(queue: Omit<Queue, "counts">): Queue {
+    const counts: QueueCounts = { waiting: 0, active: 0, all: 0 };
+    for (const row of this.rowsOfQueue(queue.id)) {
+      counts.all += 1;
+      if (row.state === "queued") {
+        counts.waiting += 1;
+      } else if (AT_WORK.includes(row.state) || row.state === "processing") {
+        counts.active += 1;
+      }
+    }
+    return { ...queue, counts };
+  }
+
+  /** Every queue, the default first, then in the order they were made. */
+  private queuesSaid(): Queue[] {
+    return [...this.queues.values()]
+      .sort(
+        (left, right) => Number(right.is_default) - Number(left.is_default) || left.id - right.id,
+      )
+      .map((queue) => this.queueSaid(queue));
+  }
+
+  /** A queue that must be there. */
+  private queue(id: number): Omit<Queue, "counts"> {
+    const queue = this.queues.get(id);
+    if (queue === undefined) {
+      throw new Refusal("not_found", `there is no queue ${String(id)}`);
+    }
+    return queue;
+  }
+
+  /** A name a queue can have, that no other queue has. */
+  private checkQueueName(name: string, except?: number): void {
+    if (name.length === 0 || name.length > 64) {
+      throw new Refusal("bad_request", "name must be between 1 and 64 characters");
+    }
+    for (const queue of this.queues.values()) {
+      if (queue.name === name && queue.id !== except) {
+        throw new Refusal("conflict", `a queue is called ${JSON.stringify(name)} already`);
+      }
+    }
+  }
+
+  private createQueue(params: CreateQueueParams): Queue {
+    this.checkQueueName(params.name);
+    const maxActive = params.max_active ?? LIMITS.activeDownloads;
+    if (!Number.isInteger(maxActive) || maxActive < 1 || maxActive > LIMITS.activeDownloads) {
+      throw new Refusal("bad_request", "max_active must be between 1 and 5");
+    }
+    if (params.speed_limit !== undefined && params.speed_limit < 8192) {
+      throw new Refusal("bad_request", "speed_limit must be at least 8192");
+    }
+    const id = this.nextQueue;
+    this.nextQueue += 1;
+    const queue: Omit<Queue, "counts"> = {
+      id,
+      name: params.name,
+      priority: params.priority ?? "normal",
+      max_active: maxActive,
+      ...(params.speed_limit === undefined ? {} : { speed_limit: params.speed_limit }),
+      enabled: params.enabled ?? true,
+      running: params.running ?? true,
+      is_default: false,
+    };
+    this.queues.set(id, queue);
+    const said = this.queueSaid(queue);
+    this.send("queue.added", said);
+    return said;
+  }
+
+  private updateQueue(params: UpdateQueueParams): Queue {
+    const before = this.queue(params.id);
+    if (params.name !== undefined) {
+      this.checkQueueName(params.name, params.id);
+    }
+    if (before.is_default && params.enabled === false) {
+      throw new Refusal("conflict", "the default queue cannot be disabled or removed");
+    }
+    const clears = params.clear?.includes("speed_limit") === true;
+    if (clears && params.speed_limit !== undefined) {
+      throw new Refusal(
+        "bad_request",
+        "speed_limit cannot be given a value and be cleared in one request",
+      );
+    }
+    const { speed_limit: limitBefore, ...rest } = before;
+    const limit = clears ? undefined : (params.speed_limit ?? limitBefore);
+    const after: Omit<Queue, "counts"> = {
+      ...rest,
+      name: params.name ?? before.name,
+      priority: params.priority ?? before.priority,
+      max_active: params.max_active ?? before.max_active,
+      ...(limit === undefined ? {} : { speed_limit: limit }),
+      enabled: params.enabled ?? before.enabled,
+    };
+    this.queues.set(params.id, after);
+    this.sayQueueChanged(params.id);
+    return this.queueSaid(after);
+  }
+
+  private deleteQueue(params: DeleteQueueParams): Record<string, never> {
+    const queue = this.queue(params.id);
+    if (queue.is_default) {
+      throw new Refusal("conflict", "the default queue cannot be disabled or removed");
+    }
+    const held = this.rowsOfQueue(params.id);
+    if (held.length > 0) {
+      if (params.move_to === undefined || params.move_to === params.id) {
+        throw new Refusal(
+          "conflict",
+          `queue ${String(params.id)} holds ${String(held.length)} download(s): move_to has to say where they go`,
+        );
+      }
+      const target = this.queue(params.move_to);
+      let place = this.places.get(target.id) ?? 0;
+      this.queues.delete(params.id);
+      this.places.delete(params.id);
+      for (const row of held) {
+        this.change(row.id, { queue: target.id, queue_position: place });
+        place += 1;
+      }
+      this.places.set(target.id, place);
+      this.send("queue.removed", this.queueSaid(queue));
+      this.sayQueueChanged(target.id);
+    } else {
+      this.queues.delete(params.id);
+      this.send("queue.removed", this.queueSaid(queue));
+    }
+    return {};
+  }
+
+  private reorderQueue(params: ReorderQueueParams): Record<string, never> {
+    this.queue(params.id);
+    const rows = this.rowsOfQueue(params.id);
+    let order: DownloadSummary[];
+    if (params.ids !== undefined) {
+      const named = [...new Set(params.ids)].map((id) => {
+        const row = this.rows.get(id);
+        if (row === undefined) {
+          throw new Refusal("not_found", `there is no download ${String(id)}`);
+        }
+        if ((row.queue ?? 1) !== params.id) {
+          throw new Refusal(
+            "bad_request",
+            `download ${String(id)} is not in queue ${String(params.id)}`,
+          );
+        }
+        return row;
+      });
+      order = [...named, ...rows.filter((row) => !named.includes(row))];
+    } else if (params.move !== undefined) {
+      const moved = this.rows.get(params.move.download);
+      if (moved === undefined) {
+        throw new Refusal("not_found", `there is no download ${String(params.move.download)}`);
+      }
+      if ((moved.queue ?? 1) !== params.id) {
+        throw new Refusal(
+          "bad_request",
+          `download ${String(moved.id)} is not in queue ${String(params.id)}`,
+        );
+      }
+      const others = rows.filter((row) => row.id !== moved.id);
+      const to = Math.min(params.move.to, others.length);
+      order = [...others.slice(0, to), moved, ...others.slice(to)];
+    } else {
+      throw new Refusal("bad_request", "exactly one of ids and move has to be given");
+    }
+    order.forEach((row, place) => {
+      if (row.queue_position !== place) {
+        this.change(row.id, { queue_position: place });
+      }
+    });
+    this.places.set(params.id, order.length);
+    return {};
+  }
+
+  /**
+   * `queues.start` and `queues.stop`: the one word of each queue named. A stop takes the
+   * queue's downloads at work out of their places: they are `queued` again, held by the queue.
+   */
+  private runQueues(ids: number[], running: boolean): IdsResult {
+    const result: IdsResult = { accepted: [], refused: [] };
+    for (const id of this.named(ids)) {
+      const queue = this.queues.get(id);
+      if (queue === undefined) {
+        result.refused.push({
+          id,
+          error: refusalOf("not_found", `there is no queue ${String(id)}`),
+        });
+        continue;
+      }
+      if (queue.running !== running) {
+        this.queues.set(id, { ...queue, running });
+        if (!running) {
+          for (const row of this.rowsOfQueue(id)) {
+            if (AT_WORK.includes(row.state)) {
+              this.change(row.id, { state: "queued" });
+            }
+          }
+        }
+        this.sayQueueChanged(id);
+      }
+      result.accepted.push(id);
+    }
+    return result;
+  }
+
+  /**
+   * Tells whoever follows the queues of a queue as it is now, with its counts. Its rows say
+   * afresh whether the queue holds them, without a word of their own: whoever shows them reads
+   * them again on the queue's word, as the engine has it.
+   */
+  private sayQueueChanged(id: number): void {
+    const queue = this.queues.get(id);
+    if (queue !== undefined) {
+      for (const row of this.rowsOfQueue(id)) {
+        this.rows.set(row.id, this.withHeld(row));
+      }
+      this.send("queue.updated", this.queueSaid(queue));
+    }
   }
 
   /**
@@ -970,9 +1252,12 @@ export class FakeEngine implements Transport {
     if (new TextEncoder().encode(text).length > LIMITS.listTextBytes) {
       throw new Refusal("bad_request", "text must be at most 1024 bytes long");
     }
-    const sort = params.sort ?? "added";
+    // A list of one queue is in the queue's order unless a sort is named.
+    const sort = params.sort ?? (params.queue === undefined ? "added" : "position");
     const key = (row: DownloadSummary): number | string => {
       switch (sort) {
+        case "position":
+          return row.queue_position ?? 0;
         case "added":
           return row.added_at;
         case "name":
@@ -989,6 +1274,7 @@ export class FakeEngine implements Transport {
     };
     const looked = text.toLowerCase();
     const matching = [...this.rows.values()]
+      .filter((row) => params.queue === undefined || (row.queue ?? 1) === params.queue)
       .filter((row) => params.states === undefined || params.states.includes(row.state))
       .filter(
         (row) =>

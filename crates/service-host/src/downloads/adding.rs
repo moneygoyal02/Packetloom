@@ -24,7 +24,7 @@ use serde_json::Value;
 use super::checksums::Listed;
 use super::secrets::to_be_stored;
 use super::waiting::Rank;
-use super::{Service, encode, rows, unsigned};
+use super::{Service, encode, number, unsigned};
 use crate::records::new_download;
 use crate::router::Responder;
 
@@ -99,6 +99,9 @@ struct Given {
     paused: bool,
     again: bool,
     origin: RequestOrigin,
+    /// The queue the downloads go into; `None` for the default (docs/phase-6-plan.md,
+    /// section 4.2).
+    queue: Option<i64>,
 }
 
 impl Given {
@@ -161,6 +164,7 @@ impl Given {
                 .credentials
                 .map(|credentials| Credentials::new(credentials.user, credentials.password)),
             origin: origin_of(role),
+            queue: options.queue.map(number),
         })
     }
 
@@ -246,6 +250,7 @@ impl Service {
     /// waits for one unless it was to start paused.
     pub(super) async fn add(&mut self, role: Role, params: AddParams) -> Result<Value, ErrorBody> {
         let given = Given::read(role, params.options, self.folder_of_the_settings())?;
+        self.must_have_the_queue(&given)?;
         match self.add_all(vec![params.url], &given, false).await?.pop() {
             Some(BatchItem::Added { download }) => encode(download),
             Some(BatchItem::Refused { error }) => Err(error),
@@ -261,8 +266,21 @@ impl Service {
     pub(super) async fn add_batch(&mut self, role: Role, params: AddBatchParams) -> Result<Value, ErrorBody> {
         let check_only = params.checks_only();
         let given = Given::read(role, params.options, self.folder_of_the_settings())?;
+        self.must_have_the_queue(&given)?;
         let items = self.add_all(params.urls, &given, check_only).await?;
         encode(AddBatchResult { items })
+    }
+
+    /// A request that names a queue names one that is there: otherwise the whole request is
+    /// refused, and nothing is put on record.
+    fn must_have_the_queue(&self, given: &Given) -> Result<(), ErrorBody> {
+        match given.queue {
+            Some(queue) if self.queues.row(queue).is_none() => Err(ErrorBody::new(
+                ErrorCode::NotFound,
+                format!("there is no queue {}", unsigned(queue)),
+            )),
+            _ => Ok(()),
+        }
     }
 
     /// Checks addresses and, unless they are only to be checked, puts on record those that are
@@ -346,6 +364,7 @@ impl Service {
                     let mut download = new_download(&record);
                     download.priority = given.priority;
                     download.paused = given.paused;
+                    download.queue = given.queue;
                     new.push(download);
                     // What the request gives goes before what was written into the address.
                     credentials.push(given.credentials.clone().or(written_into_the_address));
@@ -377,9 +396,10 @@ impl Service {
                 self.engine.keep_credentials(DownloadId::new(row.id), credentials);
             }
             if !given.paused {
-                // The user asked for it now.
-                self.waiting
-                    .push(unsigned(row.id), Rank::from(given.priority), true);
+                // The user asked for it now. It waits in its queue like any other: one that is
+                // idle keeps it (docs/phase-6-plan.md, section 4.2).
+                self.queues
+                    .push(row.queue_id, unsigned(row.id), Rank::from(given.priority), true);
             }
         }
         self.give_places().await;
@@ -388,7 +408,7 @@ impl Service {
             .into_iter()
             .map(|place| match place.map(|index| added.get(index)) {
                 Ok(Some(row)) => BatchItem::Added {
-                    download: rows::summary(row),
+                    download: self.summary(row),
                 },
                 Ok(None) => BatchItem::Refused {
                     error: self

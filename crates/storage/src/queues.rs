@@ -11,6 +11,7 @@ use ipc_protocol::{DownloadState, Priority};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use crate::StorageError;
+use crate::downloads::{self, DownloadRow, Durability};
 
 /// Everything that is recorded of a queue.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -314,15 +315,25 @@ pub(crate) fn update(
     Ok(Some(after))
 }
 
+/// A queue that was taken off the record, with the downloads that went to another queue with
+/// it, as far as they are read back ([`Moved`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemovedQueue {
+    /// The row as it was.
+    pub queue: QueueRow,
+    /// The rows of the downloads it held, in their new queue.
+    pub moved: Moved,
+}
+
 /// Takes a queue off the record. The downloads it holds go to the end of `move_to`, in the
 /// order they had; without a queue to go to, a queue that holds downloads is refused, and so
-/// is the default queue in any case. Returns the row as it was; `None` for a number that names
-/// no queue.
+/// is the default queue in any case. Returns the row as it was, with the rows that moved;
+/// `None` for a number that names no queue.
 pub(crate) fn remove(
     connection: &mut Connection,
     id: i64,
     move_to: Option<i64>,
-) -> Result<Option<QueueRow>, StorageError> {
+) -> Result<Option<RemovedQueue>, StorageError> {
     let transaction = connection.transaction()?;
     let Some(before) = row(&transaction, id)? else {
         return Ok(None);
@@ -333,11 +344,13 @@ pub(crate) fn remove(
     let held: i64 = transaction
         .prepare_cached("SELECT count(*) FROM downloads WHERE queue_id = ?1")?
         .query_row(params![id], |row| row.get(0))?;
+    let mut moved = Moved::default();
     if held > 0 {
         match move_to {
             Some(target) if target != id => {
                 must_exist(&transaction, target)?;
-                move_every_download(&transaction, id, target)?;
+                let changed = move_every_download(&transaction, id, target)?;
+                moved = read_back(&transaction, &changed)?;
             }
             _ => {
                 return Err(StorageError::QueueHoldsDownloads {
@@ -351,7 +364,7 @@ pub(crate) fn remove(
         .prepare_cached("DELETE FROM queues WHERE id = ?1")?
         .execute(params![id])?;
     transaction.commit()?;
-    Ok(Some(before))
+    Ok(Some(RemovedQueue { queue: before, moved }))
 }
 
 /// The first free place of a queue: behind the last place it has, which is one seek in the
@@ -366,31 +379,241 @@ pub(crate) fn first_free_place(connection: &Connection, queue: i64) -> Result<i6
 /// Moves every download of `from` to the end of `to`, in the order they had. The places of
 /// `to` are dense, so the place behind its last is the first free place, and those of `from`
 /// are dense too, so adding it keeps them so. The first free place of `to` is found once,
-/// before the rows move.
-fn move_every_download(transaction: &Transaction<'_>, from: i64, to: i64) -> Result<(), StorageError> {
+/// before the rows move. Returns the numbers of the rows that moved.
+fn move_every_download(transaction: &Transaction<'_>, from: i64, to: i64) -> Result<Vec<i64>, StorageError> {
     let first_free = first_free_place(transaction, to)?;
-    transaction
-        .prepare_cached(
-            "UPDATE downloads SET queue_id = ?2, queue_position = queue_position + ?3 WHERE queue_id = ?1",
-        )?
-        .execute(params![from, to, first_free])?;
-    Ok(())
+    let mut update = transaction.prepare_cached(
+        "UPDATE downloads SET queue_id = ?2, queue_position = queue_position + ?3 WHERE queue_id = ?1
+         RETURNING id",
+    )?;
+    let rows = update.query_map(params![from, to, first_free], |row| row.get(0))?;
+    let mut moved = Vec::new();
+    for id in rows {
+        moved.push(id?);
+    }
+    Ok(moved)
 }
 
 /// Numbers the downloads of a queue again, dense from 0 and in the order they have, after some
 /// of them went: one pass over the queue in the order of its index, and a write of the rows
-/// behind the first gap only.
-pub(crate) fn close_the_gaps(transaction: &Transaction<'_>, queue: i64) -> Result<(), StorageError> {
-    transaction
-        .prepare_cached(
-            "WITH placed AS (
-               SELECT id, row_number() OVER (ORDER BY queue_position, id) - 1 AS place
-               FROM downloads WHERE queue_id = ?1
-             )
-             UPDATE downloads SET queue_position = placed.place
-             FROM placed
-             WHERE downloads.id = placed.id AND downloads.queue_position <> placed.place",
-        )?
-        .execute(params![queue])?;
-    Ok(())
+/// behind the first gap only. Returns the numbers of the rows written.
+pub(crate) fn close_the_gaps(transaction: &Transaction<'_>, queue: i64) -> Result<Vec<i64>, StorageError> {
+    let mut update = transaction.prepare_cached(
+        "WITH placed AS (
+           SELECT id, row_number() OVER (ORDER BY queue_position, id) - 1 AS place
+           FROM downloads WHERE queue_id = ?1
+         )
+         UPDATE downloads SET queue_position = placed.place
+         FROM placed
+         WHERE downloads.id = placed.id AND downloads.queue_position <> placed.place
+         RETURNING downloads.id",
+    )?;
+    let rows = update.query_map(params![queue], |row| row.get(0))?;
+    let mut written = Vec::new();
+    for id in rows {
+        written.push(id?);
+    }
+    Ok(written)
+}
+
+/// What a write that changes the places of downloads left: the rows whose place or queue
+/// changed, as far as they are read back, and how many changed in all. A write that moves a
+/// download to the head of a long queue changes the place of every download behind it; the
+/// rows of the first [`ROWS_READ_BACK`] of them are read back, for whoever tells the
+/// subscribers, and the rest are counted.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Moved {
+    /// The rows that changed, in the order of their numbers: at most [`ROWS_READ_BACK`].
+    pub rows: Vec<DownloadRow>,
+    /// How many rows changed in all.
+    pub changed: u64,
+}
+
+/// How many of the rows a write changed are read back with it.
+pub const ROWS_READ_BACK: usize = 1000;
+
+/// The rows of the numbers given, in the order of the numbers, as far as they are read back.
+fn read_back(transaction: &Transaction<'_>, changed: &[i64]) -> Result<Moved, StorageError> {
+    let mut ids: Vec<i64> = changed.to_vec();
+    ids.sort_unstable();
+    ids.dedup();
+    let read: Vec<i64> = ids.iter().copied().take(ROWS_READ_BACK).collect();
+    let rows = downloads::rows(transaction, &read)?
+        .into_iter()
+        .flatten()
+        .collect();
+    Ok(Moved {
+        rows,
+        changed: u64::try_from(ids.len()).unwrap_or(u64::MAX),
+    })
+}
+
+/// The queue a download is in. `NotInTheQueue` where it is not in `queue`, and `NotFound`
+/// where there is no such download.
+fn must_be_in(transaction: &Transaction<'_>, queue: i64, download: i64) -> Result<i64, StorageError> {
+    let in_queue: Option<i64> = transaction
+        .prepare_cached("SELECT queue_id FROM downloads WHERE id = ?1")?
+        .query_row(params![download], |row| row.get(0))
+        .optional()?;
+    match in_queue {
+        Some(found) if found == queue => Ok(found),
+        Some(_) => Err(StorageError::NotInTheQueue { download, queue }),
+        None => Err(StorageError::NoSuchDownload(download)),
+    }
+}
+
+/// Puts the downloads named at the head of a queue, in the order they are named in, and the
+/// rest of the queue behind them in the order they had: the places stay dense from 0. Every
+/// download named must be in the queue. One transaction, synced, however many rows change;
+/// a row is written only where its place changes. Returns the rows that changed, read back
+/// as [`Moved`] says.
+pub(crate) fn reorder(connection: &mut Connection, queue: i64, ids: &[i64]) -> Result<Moved, StorageError> {
+    downloads::with_durability(connection, Durability::Full, |connection| {
+        let transaction = connection.transaction()?;
+        must_exist(&transaction, queue)?;
+        // The downloads named, each once, with the place each is to have: in a table of the
+        // transaction's own, so that a thousand are given to the statement at once.
+        transaction.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS reorder_named (id INTEGER PRIMARY KEY, place INTEGER NOT NULL);
+             DELETE FROM reorder_named;",
+        )?;
+        let mut named = 0_i64;
+        {
+            let mut insert = transaction
+                .prepare_cached("INSERT OR IGNORE INTO reorder_named (id, place) VALUES (?1, ?2)")?;
+            for id in ids {
+                must_be_in(&transaction, queue, *id)?;
+                if insert.execute(params![id, named])? > 0 {
+                    named += 1;
+                }
+            }
+        }
+        let changed: Vec<i64> = {
+            let mut update = transaction.prepare_cached(
+                "WITH queue_rows AS (
+                   SELECT d.id, d.queue_position, n.place AS named_place
+                   FROM downloads d LEFT JOIN temp.reorder_named n ON n.id = d.id
+                   WHERE d.queue_id = ?1
+                 ),
+                 placed AS (
+                   SELECT id,
+                     CASE WHEN named_place IS NOT NULL THEN named_place
+                          ELSE ?2 + row_number() OVER (PARTITION BY named_place IS NULL ORDER BY queue_position, id) - 1
+                     END AS place
+                   FROM queue_rows
+                 )
+                 UPDATE downloads SET queue_position = placed.place
+                 FROM placed
+                 WHERE downloads.id = placed.id AND downloads.queue_position <> placed.place
+                 RETURNING downloads.id",
+            )?;
+            let rows = update.query_map(params![queue, named], |row| row.get(0))?;
+            let mut changed = Vec::new();
+            for id in rows {
+                changed.push(id?);
+            }
+            changed
+        };
+        transaction.execute("DELETE FROM reorder_named", [])?;
+        let moved = read_back(&transaction, &changed)?;
+        transaction.commit()?;
+        Ok(moved)
+    })
+}
+
+/// Moves one download of a queue to the place `to`, counted from 0 and no further than the
+/// last place, and closes the ranks of the others: the rows between the two places are
+/// written, and no other. One transaction, synced. Returns the rows that changed.
+pub(crate) fn move_within(
+    connection: &mut Connection,
+    queue: i64,
+    download: i64,
+    to: u64,
+) -> Result<Moved, StorageError> {
+    downloads::with_durability(connection, Durability::Full, |connection| {
+        let transaction = connection.transaction()?;
+        must_be_in(&transaction, queue, download)?;
+        let from: i64 = transaction
+            .prepare_cached("SELECT queue_position FROM downloads WHERE id = ?1")?
+            .query_row(params![download], |row| row.get(0))?;
+        let last = first_free_place(&transaction, queue)? - 1;
+        let to = i64::try_from(to).unwrap_or(i64::MAX).min(last).max(0);
+        if to == from {
+            transaction.commit()?;
+            return Ok(Moved::default());
+        }
+        let mut changed = vec![download];
+        {
+            // Those between make room: a step down for the download that goes up, and up for
+            // the one that goes down. The index of the queues is written for each of them.
+            let (statement, low, high) = if to < from {
+                (
+                    "UPDATE downloads SET queue_position = queue_position + 1
+                     WHERE queue_id = ?1 AND queue_position >= ?2 AND queue_position < ?3 RETURNING id",
+                    to,
+                    from,
+                )
+            } else {
+                (
+                    "UPDATE downloads SET queue_position = queue_position - 1
+                     WHERE queue_id = ?1 AND queue_position > ?2 AND queue_position <= ?3 RETURNING id",
+                    from,
+                    to,
+                )
+            };
+            let mut update = transaction.prepare_cached(statement)?;
+            let rows = update.query_map(params![queue, low, high], |row| row.get(0))?;
+            for id in rows {
+                changed.push(id?);
+            }
+        }
+        transaction
+            .prepare_cached("UPDATE downloads SET queue_position = ?2 WHERE id = ?1")?
+            .execute(params![download, to])?;
+        let moved = read_back(&transaction, &changed)?;
+        transaction.commit()?;
+        Ok(moved)
+    })
+}
+
+/// Moves downloads to the end of another queue, in the order they are named in; a download
+/// that is in that queue already stays where it is. The queues they leave close their ranks.
+/// One transaction, synced. Returns the rows that changed: the downloads moved, and those
+/// behind them in the queues they left.
+pub(crate) fn move_to_queue(
+    connection: &mut Connection,
+    ids: &[i64],
+    queue: i64,
+) -> Result<Moved, StorageError> {
+    downloads::with_durability(connection, Durability::Full, |connection| {
+        let transaction = connection.transaction()?;
+        must_exist(&transaction, queue)?;
+        let mut next = first_free_place(&transaction, queue)?;
+        let mut left = std::collections::BTreeSet::new();
+        let mut changed = Vec::new();
+        for id in ids {
+            let from: Option<i64> = transaction
+                .prepare_cached("SELECT queue_id FROM downloads WHERE id = ?1")?
+                .query_row(params![id], |row| row.get(0))
+                .optional()?;
+            let Some(from) = from else {
+                return Err(StorageError::NoSuchDownload(*id));
+            };
+            if from == queue {
+                continue;
+            }
+            transaction
+                .prepare_cached("UPDATE downloads SET queue_id = ?2, queue_position = ?3 WHERE id = ?1")?
+                .execute(params![id, queue, next])?;
+            next += 1;
+            left.insert(from);
+            changed.push(*id);
+        }
+        for from in left {
+            changed.extend(close_the_gaps(&transaction, from)?);
+        }
+        let moved = read_back(&transaction, &changed)?;
+        transaction.commit()?;
+        Ok(moved)
+    })
 }

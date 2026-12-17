@@ -627,7 +627,7 @@ fn check_text(column: &'static str, value: &str) -> Result<(), StorageError> {
     }
 }
 
-fn with_durability<T>(
+pub(crate) fn with_durability<T>(
     connection: &mut Connection,
     durability: Durability,
     work: impl FnOnce(&mut Connection) -> Result<T, StorageError>,
@@ -1004,7 +1004,7 @@ pub(crate) fn remove(
         // A download that goes out takes its place with it, and the others of its queue close
         // up behind it, in one pass for each queue however many went.
         for queue in queues_touched {
-            queues::close_the_gaps(&transaction, queue)?;
+            let _written = queues::close_the_gaps(&transaction, queue)?;
         }
         transaction.commit()?;
         Ok(rows)
@@ -1277,15 +1277,67 @@ pub(crate) fn find_by_url(
         .collect()
 }
 
-/// The downloads that wait for a place, in the order of their numbers, each with its priority.
-pub(crate) fn queued(connection: &Connection) -> Result<Vec<(i64, Priority)>, StorageError> {
-    let mut statement = connection
-        .prepare_cached("SELECT id, priority FROM downloads WHERE status = 'queued' ORDER BY id")?;
-    let found = statement.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))?;
+/// A download that waits for a place: its number, its priority, and where it stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Queued {
+    pub id: i64,
+    pub priority: Priority,
+    pub queue_id: i64,
+    pub queue_position: u64,
+}
+
+/// The downloads that wait for a place, queue by queue and in the order of their places, each
+/// with its priority: read in the index of the queues, which has them in that order.
+pub(crate) fn queued(connection: &Connection) -> Result<Vec<Queued>, StorageError> {
+    let mut statement = connection.prepare_cached(
+        "SELECT id, priority, queue_id, queue_position FROM downloads INDEXED BY idx_downloads_queue
+         WHERE status = 'queued' ORDER BY queue_id, queue_position, id",
+    )?;
+    let found = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, i64>(2)?,
+            row.get::<_, i64>(3)?,
+        ))
+    })?;
     let mut waiting = Vec::new();
     for one in found {
-        let (id, priority) = one?;
-        waiting.push((id, priority_of(priority)));
+        let (id, priority, queue_id, queue_position) = one?;
+        waiting.push(Queued {
+            id,
+            priority: priority_of(priority),
+            queue_id,
+            queue_position: unsigned("queue_position", queue_position)?,
+        });
+    }
+    Ok(waiting)
+}
+
+/// The downloads of one queue that wait for a place, in the order of their places: what the
+/// line of the queue follows after the places were changed.
+pub(crate) fn queued_in(connection: &Connection, queue: i64) -> Result<Vec<Queued>, StorageError> {
+    let mut statement = connection.prepare_cached(
+        "SELECT id, priority, queue_id, queue_position FROM downloads INDEXED BY idx_downloads_queue
+         WHERE queue_id = ?1 AND status = 'queued' ORDER BY queue_position, id",
+    )?;
+    let found = statement.query_map(params![queue], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, i64>(2)?,
+            row.get::<_, i64>(3)?,
+        ))
+    })?;
+    let mut waiting = Vec::new();
+    for one in found {
+        let (id, priority, queue_id, queue_position) = one?;
+        waiting.push(Queued {
+            id,
+            priority: priority_of(priority),
+            queue_id,
+            queue_position: unsigned("queue_position", queue_position)?,
+        });
     }
     Ok(waiting)
 }

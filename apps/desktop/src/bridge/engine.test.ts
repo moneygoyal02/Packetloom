@@ -64,23 +64,79 @@ describe("EngineConnection", () => {
     const engine = new FakeEngine();
     const connection = connect(engine);
 
+    // The queues are served since subphase 6B; the rest of the words wait for theirs.
     const info = await connection.call("engine.info");
-    expect(info.capabilities).toEqual(["settings", "downloads"]);
+    expect(info.capabilities).toEqual(["settings", "downloads", "queues"]);
     for (const attempt of [
-      connection.call("queues.list"),
       connection.call("schedules.list"),
       connection.call("categories.list"),
-      connection.call("queues.create", { name: "Night" }),
       connection.call("downloads.fetch_checksum", { url: `${SECURE}files.example/SHA256SUMS` }),
     ]) {
       await expect(attempt).rejects.toMatchObject({
         name: "EngineError",
         code: "unsupported",
         message: expect.stringMatching(
-          /^this engine build does not serve (queues|schedules|categories|downloads)\./,
+          /^this engine build does not serve (schedules|categories|downloads)\./,
         ) as string,
       });
     }
+  });
+
+  it("is served the queues as the engine serves them since subphase 6B: made, listed with their counts, told of, and taken away", async () => {
+    const engine = new FakeEngine();
+    const connection = connect(engine);
+    // Listened for, so that the fake sends them: what it sent is in `engine.sent`.
+    for (const event of [
+      "queue.added",
+      "queue.updated",
+      "queue.removed",
+      "download.added",
+      "download.updated",
+    ] as const) {
+      await connection.on(event, () => undefined);
+    }
+
+    const listed = await connection.call("queues.list");
+    expect(listed.queues).toEqual([
+      expect.objectContaining({ id: 1, name: "Downloads", is_default: true, running: true }),
+    ]);
+    const night = await connection.call("queues.create", {
+      name: "Night",
+      priority: "high",
+      max_active: 1,
+      running: false,
+    });
+    expect(night).toMatchObject({ id: 2, priority: "high", max_active: 1, running: false });
+    await expect(connection.call("queues.create", { name: "Night" })).rejects.toMatchObject({
+      code: "conflict",
+    });
+
+    // A download in the idle queue waits for it, and its row says so.
+    const held = engine.add({ queue: night.id });
+    expect(held).toMatchObject({ queue: night.id, queue_position: 0, held_by_queue: true });
+    const counted = await connection.call("queues.list");
+    expect(counted.queues[1]?.counts).toEqual({ waiting: 1, active: 0, all: 1 });
+    const started = await connection.call("queues.start", { ids: [night.id, 99] });
+    expect(started).toEqual({
+      accepted: [night.id],
+      refused: [{ id: 99, error: expect.objectContaining({ code: "not_found" }) as unknown }],
+    });
+    const list = await connection.call("downloads.list", { length: 10, queue: night.id });
+    expect(list.rows.map((row) => row.held_by_queue)).toEqual([undefined]);
+
+    await expect(connection.call("queues.delete", { id: night.id })).rejects.toMatchObject({
+      code: "conflict",
+    });
+    await connection.call("queues.delete", { id: night.id, move_to: 1 });
+    expect(engine.row(held.id)).toMatchObject({ queue: 1, queue_position: 0 });
+    expect(engine.sent).toEqual([
+      "queue.added",
+      "download.added",
+      "queue.updated",
+      "download.updated",
+      "queue.removed",
+      "queue.updated",
+    ]);
   });
 
   it("says which download a refusal points to, where it points to one, and of no other refusal", async () => {

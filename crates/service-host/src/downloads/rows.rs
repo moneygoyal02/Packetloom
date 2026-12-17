@@ -15,7 +15,7 @@ use std::borrow::Cow;
 use download_engine::name_from_address;
 use download_engine::naming::{hides_an_executable, runs_when_opened};
 use ipc_protocol::{
-    DownloadCounts, DownloadDetail, DownloadSummary, FilePart, HistoryEntry, MAX_SAFE_INTEGER,
+    DownloadCounts, DownloadDetail, DownloadState, DownloadSummary, FilePart, HistoryEntry, MAX_SAFE_INTEGER,
     ReferenceDigest,
 };
 use storage::{DownloadRecord, DownloadRow, EventRow, StateCounts};
@@ -44,10 +44,14 @@ fn called(row: &DownloadRow) -> Cow<'_, str> {
     }
 }
 
-/// The row of a download as a list shows it.
-pub(crate) fn summary(row: &DownloadRow) -> DownloadSummary {
+/// The row of a download as a list shows it, with whether its queue holds it back: a download
+/// that is `queued` in a queue that is idle waits for the queue, not for a place, unless the
+/// user started it by hand (docs/phase-6-plan.md, section 4.2). `held` says that of a queue and
+/// a download, which the record does not know and the service does.
+pub(crate) fn summary(row: &DownloadRow, held: impl Fn(i64, u64) -> bool) -> DownloadSummary {
+    let id = unsigned(row.id);
     DownloadSummary {
-        id: unsigned(row.id),
+        id,
         url: row.url.clone(),
         file_name: Some(called(row).into_owned()),
         folder: row.destination.clone(),
@@ -64,11 +68,10 @@ pub(crate) fn summary(row: &DownloadRow) -> DownloadSummary {
         completed_at: row.completed_at.map(unsigned),
         next_retry_at: row.next_retry_at.map(unsigned),
         // The queue and the place of the download are on record since the seventh migration
-        // (Phase 6, subphase 6A); whether its queue holds it back is the service's to say
-        // when it serves the queues (6B), and until then nothing is said of it.
+        // (Phase 6, subphase 6A); whether its queue holds it back is said only where it does.
         queue: Some(unsigned(row.queue_id)),
         queue_position: Some(row.queue_position),
-        held_by_queue: None,
+        held_by_queue: (row.status == DownloadState::Queued && held(row.queue_id, id)).then_some(true),
         category: row.category_id.map(unsigned),
     }
 }
@@ -86,10 +89,15 @@ pub(crate) fn counts(counted: &StateCounts) -> DownloadCounts {
 }
 
 /// Everything that is on record of one download, with the newest entries of its history.
-pub(crate) fn detail(record: &DownloadRecord, history: &[EventRow]) -> DownloadDetail {
+/// `held` as for [`summary`].
+pub(crate) fn detail(
+    record: &DownloadRecord,
+    history: &[EventRow],
+    held: impl Fn(i64, u64) -> bool,
+) -> DownloadDetail {
     let row = &record.row;
     DownloadDetail {
-        download: summary(row),
+        download: summary(row, held),
         // A part is on record with the gap behind it. What a client is told of is the part.
         parts: record
             .segments
@@ -157,6 +165,11 @@ mod tests {
 
     use super::*;
 
+    /// No queue holds anything back.
+    fn nothing_held(_queue: i64, _id: u64) -> bool {
+        false
+    }
+
     fn row() -> DownloadRow {
         DownloadRow {
             id: 17,
@@ -205,7 +218,7 @@ mod tests {
 
     #[test]
     fn a_download_that_was_just_added_says_what_is_known_and_leaves_the_rest_out() {
-        let said = summary(&row());
+        let said = summary(&row(), nothing_held);
         assert_eq!(
             serde_json::to_value(&said).unwrap(),
             serde_json::json!({
@@ -221,12 +234,44 @@ mod tests {
                 "integrity": "pending",
                 "added_at": 1_796_556_000_123_u64,
                 // In the default queue, at its first place: on record since the seventh
-                // migration. Whether the queue holds it back is not said before the queues
-                // are served (Phase 6, subphase 6B), and a category it has none.
+                // migration. Its queue does not hold it back, so nothing is said of that, and
+                // a category it has none.
                 "queue": 1,
                 "queue_position": 0,
             })
         );
+    }
+
+    #[test]
+    fn a_download_that_waits_for_its_queue_says_so_and_no_other_does() {
+        // The queue of the row holds it back: it is `queued`, and the queue is idle.
+        let held = summary(&row(), |queue, id| queue == 1 && id == 17);
+        assert_eq!(held.held_by_queue, Some(true));
+        assert!(
+            serde_json::to_string(&held)
+                .unwrap()
+                .contains("\"held_by_queue\":true")
+        );
+        // The same queue, which holds every other download back: this one the user started
+        // by hand.
+        let asking = summary(&row(), |queue, id| queue == 1 && id != 17);
+        assert_eq!(asking.held_by_queue, None);
+        // A download that is not `queued` waits for no queue, whatever its queue does.
+        let at_rest = DownloadRow {
+            status: DownloadState::Paused,
+            ..row()
+        };
+        assert_eq!(summary(&at_rest, |_, _| true).held_by_queue, None);
+        let detailed = detail(
+            &DownloadRecord {
+                row: row(),
+                segments: Vec::new(),
+                credentials_stored: false,
+            },
+            &[],
+            |_, _| true,
+        );
+        assert_eq!(detailed.download.held_by_queue, Some(true));
     }
 
     #[test]
@@ -242,7 +287,7 @@ mod tests {
                 url: address.to_owned(),
                 ..row()
             };
-            assert_eq!(summary(&unnamed).file_name.as_deref(), Some(name));
+            assert_eq!(summary(&unnamed, nothing_held).file_name.as_deref(), Some(name));
         }
         // A name on record is the name, whatever the address ends with: the user's before the
         // download has started, and the file's afterwards.
@@ -250,7 +295,10 @@ mod tests {
             file_name: "Minutes.docx".to_owned(),
             ..row()
         };
-        assert_eq!(summary(&named).file_name.as_deref(), Some("Minutes.docx"));
+        assert_eq!(
+            summary(&named, nothing_held).file_name.as_deref(),
+            Some("Minutes.docx")
+        );
     }
 
     #[test]
@@ -270,7 +318,7 @@ mod tests {
             next_retry_at: Some(1_796_556_060_000),
             ..row()
         };
-        let said = summary(&waiting);
+        let said = summary(&waiting, nothing_held);
         assert_eq!(said.file_name.as_deref(), Some("film (1).mkv"));
         assert_eq!(
             (said.total_size, said.downloaded_size),
@@ -302,7 +350,7 @@ mod tests {
             integrity: IntegrityLevel::HashVerified,
             ..row()
         };
-        let said = summary(&completed);
+        let said = summary(&completed, nothing_held);
         assert_eq!(
             (said.completed_at, said.integrity),
             (Some(1_796_556_090_000), IntegrityLevel::HashVerified)
@@ -320,7 +368,7 @@ mod tests {
             completed_at: Some(i64::MAX),
             ..row()
         };
-        let said = summary(&odd);
+        let said = summary(&odd, nothing_held);
         assert_eq!(
             (
                 said.id,
@@ -401,7 +449,7 @@ mod tests {
             event(4, HistoryKind::State, Some(r#"{"state":"levitating"}"#)),
         ];
 
-        let said = detail(&record, &history);
+        let said = detail(&record, &history, nothing_held);
         assert_eq!(said.download.id, 17);
         assert_eq!(
             said.parts,
@@ -466,7 +514,7 @@ mod tests {
             credentials_stored: true,
             ..record
         };
-        assert!(detail(&with_a_secret, &history).credentials_stored);
+        assert!(detail(&with_a_secret, &history, nothing_held).credentials_stored);
     }
 
     #[test]
@@ -513,7 +561,7 @@ mod tests {
             event(10, HistoryKind::Noted, Some(r#"{"note":"something_new"}"#)),
         ];
 
-        let said = detail(&record, &history).history;
+        let said = detail(&record, &history, nothing_held).history;
         let nothing = |id: u64, kind: HistoryKind| HistoryEntry {
             at: 1_796_556_000_000 + id,
             kind,
@@ -574,7 +622,7 @@ mod tests {
                 segments: Vec::new(),
                 credentials_stored: false,
             };
-            let said = detail(&record, &[]);
+            let said = detail(&record, &[], nothing_held);
             (said.runs_when_opened, said.hides_an_executable)
         };
         for (name, runs, hides) in [
@@ -606,7 +654,7 @@ mod tests {
             segments: Vec::new(),
             credentials_stored: false,
         };
-        let written = serde_json::to_value(detail(&record, &[])).unwrap();
+        let written = serde_json::to_value(detail(&record, &[], nothing_held)).unwrap();
         assert_eq!(written["runs_when_opened"], serde_json::json!(false));
         assert_eq!(written["hides_an_executable"], serde_json::json!(false));
     }

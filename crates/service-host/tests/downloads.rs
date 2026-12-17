@@ -25,8 +25,8 @@ use ipc_protocol::{
     EngineSettingsPatch, ErrorBody, ErrorCode, EventEnvelope, EventsLost, FilePart, GeneralSettings,
     HelloResult, HistoryEntry, HistoryKind, HistoryRetention, IdsResult, IntegrityLevel, InterfaceSettings,
     ListColumn, ListOrder, ListResult, ListSort, ModeChanged, NoteKind, Priority, ProbeResult, ProgressData,
-    ProxyChoice, RangeSupport, RequestEnvelope, ResourceMode, ResponseEnvelope, Settings, SettingsPatch,
-    ShutdownMode, ShutdownResult, Theme, TopicsResult, method,
+    ProxyChoice, Queue, QueueCounts, QueuesResult, RangeSupport, RequestEnvelope, ResourceMode,
+    ResponseEnvelope, Settings, SettingsPatch, ShutdownMode, ShutdownResult, Theme, TopicsResult, method,
 };
 use platform_services::keys::{KeptKey, KeyFile};
 use platform_services::{AppIdentity, AppPaths, LockError, paths};
@@ -203,6 +203,10 @@ enum Heard {
     MovedAside(String),
     /// Events for this session were dropped: how many.
     Lost(u64),
+    /// A queue was made, changed or removed (Phase 6, subphase 6B).
+    QueueAdded(Queue),
+    QueueUpdated(Queue),
+    QueueRemoved(Queue),
 }
 
 impl Heard {
@@ -220,6 +224,9 @@ impl Heard {
                 Self::MovedAside(serde_json::from_value::<DatabaseMovedAside>(data).unwrap().path)
             }
             "events.lost" => Self::Lost(serde_json::from_value::<EventsLost>(data).unwrap().count),
+            "queue.added" => Self::QueueAdded(serde_json::from_value(data).unwrap()),
+            "queue.updated" => Self::QueueUpdated(serde_json::from_value(data).unwrap()),
+            "queue.removed" => Self::QueueRemoved(serde_json::from_value(data).unwrap()),
             other => panic!("an event this test does not know: {other}"),
         }
     }
@@ -233,7 +240,10 @@ impl Heard {
             | Self::Mode(_)
             | Self::Settings(_)
             | Self::MovedAside(_)
-            | Self::Lost(_) => None,
+            | Self::Lost(_)
+            | Self::QueueAdded(_)
+            | Self::QueueUpdated(_)
+            | Self::QueueRemoved(_) => None,
         }
     }
 
@@ -303,7 +313,10 @@ fn places_given(heard: &[Heard]) -> (usize, Vec<u64>) {
             | Heard::Mode(_)
             | Heard::Settings(_)
             | Heard::MovedAside(_)
-            | Heard::Lost(_) => {}
+            | Heard::Lost(_)
+            | Heard::QueueAdded(_)
+            | Heard::QueueUpdated(_)
+            | Heard::QueueRemoved(_) => {}
         }
         most = most.max(at_work.len());
     }
@@ -360,7 +373,10 @@ impl Session {
                 json!({ "protocols": [1], "client": { "role": "ui", "name": "test", "version": "0" } }),
             )
             .await;
-        assert_eq!(hello.capabilities, [Capability::Settings, Capability::Downloads]);
+        assert_eq!(
+            hello.capabilities,
+            [Capability::Settings, Capability::Downloads, Capability::Queues]
+        );
         if !topics.is_empty() {
             let subscribed: TopicsResult = session
                 .ok(method::EVENTS_SUBSCRIBE, json!({ "topics": topics }))
@@ -1138,7 +1154,11 @@ fn a_change_of_mode_takes_no_place_away_and_gives_the_new_places_at_once() {
         let mut session = Session::connect(&host, &["downloads", "settings"]).await;
         let info: EngineInfo = session.ok(method::ENGINE_INFO, Value::Null).await;
         assert_eq!(info.mode, Some(ResourceMode::Balanced));
-        assert_eq!(info.capabilities, [Capability::Settings, Capability::Downloads]);
+        // The queues among the capabilities since Phase 6, subphase 6B.
+        assert_eq!(
+            info.capabilities,
+            [Capability::Settings, Capability::Downloads, Capability::Queues]
+        );
 
         let changed: ModeChanged = session
             .ok(method::ENGINE_SET_MODE, json!({ "mode": "performance" }))
@@ -9551,6 +9571,735 @@ fn what_the_interface_remembers_is_kept_by_the_engine_and_told_like_any_setting(
                 ..remembered.clone()
             })
         );
+    });
+    host.shutdown();
+}
+
+// --- The queues (docs/phase-6-plan.md, sections 4.2 and 4.7; subphase 6B) -------------------
+
+/// The rows of a list of one queue, in the queue's order.
+async fn rows_of_queue(session: &Session, queue: u64) -> Vec<DownloadSummary> {
+    let list: ListResult = session
+        .ok(method::DOWNLOADS_LIST, json!({ "length": 500, "queue": queue }))
+        .await;
+    assert_eq!(list.matching, list.rows.len() as u64);
+    list.rows
+}
+
+/// The queue and the place of each row, by the number of the download.
+fn placed(rows: &[DownloadSummary]) -> Vec<(u64, u64, u64)> {
+    rows.iter()
+        .map(|row| (row.id, row.queue.unwrap(), row.queue_position.unwrap()))
+        .collect()
+}
+
+/// The queue the session is told of next, under the event named.
+async fn next_queue_event(session: &mut Session, event: &str) -> Queue {
+    let heard = session
+        .until(event, |heard| {
+            matches!(
+                (event, heard),
+                ("queue.added", Heard::QueueAdded(_))
+                    | ("queue.updated", Heard::QueueUpdated(_))
+                    | ("queue.removed", Heard::QueueRemoved(_))
+            )
+        })
+        .await;
+    match heard.last().unwrap() {
+        Heard::QueueAdded(queue) | Heard::QueueUpdated(queue) | Heard::QueueRemoved(queue) => queue.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn queues_are_made_changed_started_stopped_and_removed_and_each_change_is_told() {
+    let content = Content::new(9610, 8 * KIB);
+    let files = server(content);
+    let lab = Lab::new();
+    let host = lab.start();
+
+    run(async {
+        let mut session = Session::connect(&host, &["queues", "downloads"]).await;
+
+        // The default queue is there from the start, and holds nothing.
+        let listed: QueuesResult = session.ok(method::QUEUES_LIST, json!({})).await;
+        assert_eq!(listed.queues.len(), 1);
+        let default = &listed.queues[0];
+        assert_eq!(
+            (
+                default.id,
+                default.name.as_str(),
+                default.priority,
+                default.max_active,
+                default.speed_limit,
+                default.enabled,
+                default.running,
+                default.is_default,
+            ),
+            (1, "Downloads", Priority::Normal, 5, None, true, true, true)
+        );
+        assert_eq!(default.counts, QueueCounts::default());
+
+        // A queue is made with what the request says, and the rest as a queue is without a
+        // word; everybody who follows the queues hears of it.
+        let night: Queue = session
+            .ok(
+                method::QUEUES_CREATE,
+                json!({ "name": "Night", "priority": "high", "max_active": 1, "running": false }),
+            )
+            .await;
+        assert_eq!(
+            (
+                night.id,
+                night.priority,
+                night.max_active,
+                night.speed_limit,
+                night.enabled,
+                night.running,
+                night.is_default,
+            ),
+            (2, Priority::High, 1, None, true, false, false)
+        );
+        assert_eq!(next_queue_event(&mut session, "queue.added").await, night);
+        let plain: Queue = session
+            .ok(method::QUEUES_CREATE, json!({ "name": "Plain" }))
+            .await;
+        assert_eq!(
+            (
+                plain.id,
+                plain.priority,
+                plain.max_active,
+                plain.enabled,
+                plain.running
+            ),
+            (3, Priority::Normal, 5, true, true)
+        );
+        assert_eq!(next_queue_event(&mut session, "queue.added").await, plain);
+
+        // What is refused: a name another queue has, a queue that is not there, the default
+        // queue disabled, a limit below the least.
+        let taken = session
+            .refused(method::QUEUES_CREATE, json!({ "name": "Night" }))
+            .await;
+        assert_eq!(taken.code, ErrorCode::Conflict);
+        assert!(taken.message.contains("Night"), "{taken:?}");
+        let unknown = session
+            .refused(method::QUEUES_UPDATE, json!({ "id": 99, "name": "Nobody" }))
+            .await;
+        assert_eq!(unknown.code, ErrorCode::NotFound);
+        let default_disabled = session
+            .refused(method::QUEUES_UPDATE, json!({ "id": 1, "enabled": false }))
+            .await;
+        assert_eq!(default_disabled.code, ErrorCode::Conflict);
+        let too_slow = session
+            .refused(
+                method::QUEUES_CREATE,
+                json!({ "name": "Slow", "speed_limit": 100 }),
+            )
+            .await;
+        assert_eq!(too_slow.code, ErrorCode::BadRequest);
+
+        // Downloads added into the idle queue wait for it: `queued`, held by their queue, at
+        // the places they were added in. One added into the default queue, paused, is held
+        // by nothing.
+        let first = session
+            .add(&lab, &files.url("/first.bin"), json!({ "queue": night.id }))
+            .await;
+        let second = session
+            .add(&lab, &files.url("/second.bin"), json!({ "queue": night.id }))
+            .await;
+        let paused = session
+            .add(&lab, &files.url("/paused.bin"), json!({ "start_paused": true }))
+            .await;
+        for (row, place) in [(&first, 0), (&second, 1)] {
+            assert_eq!(
+                (row.state, row.queue, row.queue_position, row.held_by_queue),
+                (DownloadState::Queued, Some(night.id), Some(place), Some(true)),
+                "{row:?}"
+            );
+        }
+        assert_eq!(
+            (
+                paused.state,
+                paused.queue,
+                paused.queue_position,
+                paused.held_by_queue
+            ),
+            (DownloadState::Paused, Some(1), Some(0), None)
+        );
+        let into_nowhere = session
+            .refused(
+                method::DOWNLOADS_ADD,
+                json!({ "url": files.url("/nowhere.bin"), "options": lab.options(json!({ "queue": 77 })) }),
+            )
+            .await;
+        assert_eq!(into_nowhere.code, ErrorCode::NotFound);
+        // The list of the queue is in the queue's order, and the counts say what it holds.
+        assert_eq!(
+            placed(&rows_of_queue(&session, night.id).await),
+            [(first.id, night.id, 0), (second.id, night.id, 1)]
+        );
+        assert!(
+            rows_of_queue(&session, night.id)
+                .await
+                .iter()
+                .all(|row| row.held_by_queue == Some(true))
+        );
+        let listed: QueuesResult = session.ok(method::QUEUES_LIST, json!({})).await;
+        let counts: Vec<(u64, QueueCounts)> = listed
+            .queues
+            .iter()
+            .map(|queue| (queue.id, queue.counts))
+            .collect();
+        assert_eq!(
+            counts,
+            [
+                (
+                    1,
+                    QueueCounts {
+                        waiting: 0,
+                        active: 0,
+                        all: 1
+                    }
+                ),
+                (
+                    night.id,
+                    QueueCounts {
+                        waiting: 2,
+                        active: 0,
+                        all: 2
+                    }
+                ),
+                (plain.id, QueueCounts::default()),
+            ]
+        );
+        // The rows and the groups say the same of what the queue holds back.
+        session.told_so_far();
+
+        // Changed: the name, the priority and a limit of its own, which is taken away again.
+        let late: Queue = session
+            .ok(
+                method::QUEUES_UPDATE,
+                json!({ "id": night.id, "name": "Late", "priority": "normal", "speed_limit": 65536 }),
+            )
+            .await;
+        assert_eq!(
+            (
+                late.name.as_str(),
+                late.priority,
+                late.speed_limit,
+                late.counts.waiting
+            ),
+            ("Late", Priority::Normal, Some(65536), 2)
+        );
+        assert_eq!(next_queue_event(&mut session, "queue.updated").await, late);
+        let without: Queue = session
+            .ok(
+                method::QUEUES_UPDATE,
+                json!({ "id": night.id, "clear": ["speed_limit"] }),
+            )
+            .await;
+        assert_eq!(without.speed_limit, None);
+        assert_eq!(next_queue_event(&mut session, "queue.updated").await, without);
+        let both = session
+            .refused(
+                method::QUEUES_UPDATE,
+                json!({ "id": night.id, "speed_limit": 65536, "clear": ["speed_limit"] }),
+            )
+            .await;
+        assert_eq!(both.code, ErrorCode::BadRequest);
+
+        // A download moved to another queue goes to its end; the row says so, and so do the
+        // counts of both queues.
+        let moved: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_UPDATE,
+                json!({ "id": paused.id, "queue": night.id }),
+            )
+            .await;
+        assert_eq!(
+            (
+                moved.queue,
+                moved.queue_position,
+                moved.state,
+                moved.held_by_queue
+            ),
+            (Some(night.id), Some(2), DownloadState::Paused, None)
+        );
+        // Told: the row as the write left it, and both queues with their counts, in whatever
+        // order the row's write and the answer come.
+        let heard = session.hear_for(Duration::from_millis(400)).await;
+        assert!(
+            heard.iter().any(|heard| matches!(heard, Heard::Updated(row) if row.id == paused.id && row.queue == Some(night.id) && row.queue_position == Some(2))),
+            "{heard:?}"
+        );
+        assert!(
+            heard.iter().any(
+                |heard| matches!(heard, Heard::QueueUpdated(queue) if queue.id == 1 && queue.counts.all == 0)
+            ),
+            "{heard:?}"
+        );
+        assert!(
+            heard.iter().any(|heard| matches!(heard, Heard::QueueUpdated(queue) if queue.id == night.id && queue.counts.all == 3)),
+            "{heard:?}"
+        );
+        let to_nowhere = session
+            .refused(method::DOWNLOADS_UPDATE, json!({ "id": paused.id, "queue": 77 }))
+            .await;
+        assert_eq!(to_nowhere.code, ErrorCode::NotFound);
+
+        // Reordered: the downloads named go first, in that order; then one moved to a place.
+        session.told_so_far();
+        let _: ipc_protocol::Nothing = session
+            .ok(
+                method::QUEUES_REORDER,
+                json!({ "id": night.id, "ids": [paused.id, first.id] }),
+            )
+            .await;
+        assert_eq!(
+            placed(&rows_of_queue(&session, night.id).await),
+            [
+                (paused.id, night.id, 0),
+                (first.id, night.id, 1),
+                (second.id, night.id, 2)
+            ]
+        );
+        let heard = session.hear_for(Duration::from_millis(300)).await;
+        let told: BTreeSet<(u64, u64)> = heard
+            .iter()
+            .filter_map(|heard| match heard {
+                Heard::Updated(row) => Some((row.id, row.queue_position.unwrap())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            told,
+            BTreeSet::from([(paused.id, 0), (first.id, 1), (second.id, 2)]),
+            "{heard:?}"
+        );
+        let _: ipc_protocol::Nothing = session
+            .ok(
+                method::QUEUES_REORDER,
+                json!({ "id": night.id, "move": { "download": second.id, "to": 0 } }),
+            )
+            .await;
+        assert_eq!(
+            placed(&rows_of_queue(&session, night.id).await),
+            [
+                (second.id, night.id, 0),
+                (paused.id, night.id, 1),
+                (first.id, night.id, 2)
+            ]
+        );
+        let elsewhere = session
+            .refused(method::QUEUES_REORDER, json!({ "id": 1, "ids": [first.id] }))
+            .await;
+        assert_eq!(elsewhere.code, ErrorCode::BadRequest);
+        let nobody = session
+            .refused(
+                method::QUEUES_REORDER,
+                json!({ "id": night.id, "move": { "download": 99, "to": 0 } }),
+            )
+            .await;
+        assert_eq!(nobody.code, ErrorCode::NotFound);
+
+        // Stopped and started: the one word, told of each time, and taken for a queue that is
+        // where the command leads already.
+        let stopped: IdsResult = session.ok(method::QUEUES_STOP, json!({ "ids": [1, 99] })).await;
+        assert_eq!(
+            taken_and_refused(&stopped),
+            (vec![1], vec![(99, ErrorCode::NotFound)])
+        );
+        let told = next_queue_event(&mut session, "queue.updated").await;
+        assert_eq!((told.id, told.running), (1, false));
+        let again: IdsResult = session.ok(method::QUEUES_STOP, json!({ "ids": [1] })).await;
+        assert_eq!(taken_and_refused(&again), (vec![1], vec![]));
+        let started: IdsResult = session.ok(method::QUEUES_START, json!({ "ids": [1] })).await;
+        assert_eq!(taken_and_refused(&started), (vec![1], vec![]));
+        let told = next_queue_event(&mut session, "queue.updated").await;
+        assert_eq!((told.id, told.running), (1, true));
+
+        // Removed: not while it holds downloads without a word of where they go, and the
+        // default never; with the word, its downloads go to the end of the other queue in
+        // their order, and the other queue's counts are told.
+        let holds = session
+            .refused(method::QUEUES_DELETE, json!({ "id": night.id }))
+            .await;
+        assert_eq!(holds.code, ErrorCode::Conflict);
+        assert!(holds.message.contains("3 download"), "{holds:?}");
+        let to_itself = session
+            .refused(
+                method::QUEUES_DELETE,
+                json!({ "id": night.id, "move_to": night.id }),
+            )
+            .await;
+        assert_eq!(to_itself.code, ErrorCode::BadRequest);
+        let the_default = session
+            .refused(method::QUEUES_DELETE, json!({ "id": 1, "move_to": plain.id }))
+            .await;
+        assert_eq!(the_default.code, ErrorCode::Conflict);
+        let _: ipc_protocol::Nothing = session.ok(method::QUEUES_DELETE, json!({ "id": plain.id })).await;
+        assert_eq!(next_queue_event(&mut session, "queue.removed").await.id, plain.id);
+        session.told_so_far();
+        let _: ipc_protocol::Nothing = session
+            .ok(method::QUEUES_DELETE, json!({ "id": night.id, "move_to": 1 }))
+            .await;
+        let heard = session
+            .until(
+                "the default queue's counts",
+                |heard| matches!(heard, Heard::QueueUpdated(queue) if queue.id == 1),
+            )
+            .await;
+        assert!(
+            heard
+                .iter()
+                .any(|heard| matches!(heard, Heard::QueueRemoved(queue) if queue.id == night.id)),
+            "{heard:?}"
+        );
+        assert_eq!(
+            placed(&rows_of_queue(&session, 1).await),
+            [(second.id, 1, 0), (paused.id, 1, 1), (first.id, 1, 2)]
+        );
+        let listed: QueuesResult = session.ok(method::QUEUES_LIST, json!({})).await;
+        assert_eq!(listed.queues.len(), 1);
+        let gone = session
+            .refused(method::QUEUES_DELETE, json!({ "id": night.id }))
+            .await;
+        assert_eq!(gone.code, ErrorCode::NotFound);
+
+        // The default queue runs: the two that waited for their queue run to their end.
+        session
+            .until_all(&[first.id, second.id], DownloadState::Completed)
+            .await;
+        assert_file_is(&lab.downloads().join("first.bin"), content);
+        assert_file_is(&lab.downloads().join("second.bin"), content);
+        assert_eq!(session.states().await[&paused.id], DownloadState::Paused);
+    });
+    host.shutdown();
+}
+
+#[test]
+fn a_free_place_goes_by_the_priority_of_the_queues_before_the_priority_of_the_downloads() {
+    // The first download holds the one place of the Economy mode for two seconds.
+    let slow = Content::new(9620, 512 * KIB);
+    let quick = Content::new(9621, 16 * KIB);
+    let holder = slow_server(slow);
+    let files = server(quick);
+    let lab = Lab::new();
+    let host = lab.start();
+
+    run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        let _: ModeChanged = session
+            .ok(method::ENGINE_SET_MODE, json!({ "mode": "economy" }))
+            .await;
+        let fast: Queue = session
+            .ok(
+                method::QUEUES_CREATE,
+                json!({ "name": "Fast", "priority": "high" }),
+            )
+            .await;
+        let slow_lane: Queue = session
+            .ok(
+                method::QUEUES_CREATE,
+                json!({ "name": "Slow", "priority": "low" }),
+            )
+            .await;
+        let first = session.add(&lab, &holder.url("/holder.bin"), json!({})).await;
+        session.until_state(first.id, DownloadState::Downloading).await;
+
+        // Added in the order that priority alone would reverse: the queue decides first, and
+        // the download's own priority within it.
+        let in_slow = session
+            .add(
+                &lab,
+                &files.url("/slow-high.bin"),
+                json!({ "queue": slow_lane.id, "priority": "high" }),
+            )
+            .await;
+        let in_default_low = session
+            .add(&lab, &files.url("/default-low.bin"), json!({ "priority": "low" }))
+            .await;
+        let in_default_high = session
+            .add(
+                &lab,
+                &files.url("/default-high.bin"),
+                json!({ "priority": "high" }),
+            )
+            .await;
+        let in_fast = session
+            .add(
+                &lab,
+                &files.url("/fast-low.bin"),
+                json!({ "queue": fast.id, "priority": "low" }),
+            )
+            .await;
+        let everyone = [
+            first.id,
+            in_slow.id,
+            in_default_low.id,
+            in_default_high.id,
+            in_fast.id,
+        ];
+        let heard = session.until_all(&everyone, DownloadState::Completed).await;
+        let (most, order) = places_given(&heard);
+        assert_eq!(most, 1);
+        assert_eq!(
+            order,
+            [
+                first.id,
+                in_fast.id,
+                in_default_high.id,
+                in_default_low.id,
+                in_slow.id
+            ]
+        );
+        assert_file_is(&lab.downloads().join("holder.bin"), slow);
+        for name in [
+            "slow-high.bin",
+            "default-low.bin",
+            "default-high.bin",
+            "fast-low.bin",
+        ] {
+            assert_file_is(&lab.downloads().join(name), quick);
+        }
+    });
+    host.shutdown();
+}
+
+#[test]
+fn among_queues_of_one_priority_the_places_take_turns_and_every_queue_gets_one_first() {
+    // Each file takes a little over half a second: three requests, a quarter of a second apart.
+    let content = Content::new(9630, 160 * KIB);
+    let server = slow_server(content);
+    let lab = Lab::new();
+    let host = lab.start();
+
+    run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        let other: Queue = session
+            .ok(method::QUEUES_CREATE, json!({ "name": "Other" }))
+            .await;
+        // Both queues idle while the downloads are added: the places are given when both run,
+        // in one giving.
+        let stopped: IdsResult = session
+            .ok(method::QUEUES_STOP, json!({ "ids": [1, other.id] }))
+            .await;
+        assert_eq!(stopped.accepted, [1, other.id]);
+        let mut ours = Vec::new();
+        let mut theirs = Vec::new();
+        for number in 0..3 {
+            let row = session
+                .add(
+                    &lab,
+                    &server.url(&format!("/ours-{number}.bin")),
+                    json!({ "max_connections": 1 }),
+                )
+                .await;
+            assert_eq!(
+                (row.state, row.held_by_queue),
+                (DownloadState::Queued, Some(true))
+            );
+            ours.push(row.id);
+            let row = session
+                .add(
+                    &lab,
+                    &server.url(&format!("/theirs-{number}.bin")),
+                    json!({ "max_connections": 1, "queue": other.id }),
+                )
+                .await;
+            assert_eq!(
+                (row.state, row.held_by_queue),
+                (DownloadState::Queued, Some(true))
+            );
+            theirs.push(row.id);
+        }
+        assert!(
+            session
+                .hear_for(Duration::from_millis(300))
+                .await
+                .iter()
+                .all(|heard| matches!(heard, Heard::Added(_)))
+        );
+
+        let started: IdsResult = session
+            .ok(method::QUEUES_START, json!({ "ids": [1, other.id] }))
+            .await;
+        assert_eq!(started.accepted, [1, other.id]);
+        let everyone: Vec<u64> = ours.iter().chain(&theirs).copied().collect();
+        let heard = session.until_all(&everyone, DownloadState::Completed).await;
+        let (most, order) = places_given(&heard);
+        // Balanced: three places, given in one moment: the first queue gets one, the other
+        // its one, the first a second. From then on each place that comes free goes to the
+        // queue that got one the longest ago: the other's second, the first's third, the
+        // other's third. Downloads that are given places in one moment say so in any order.
+        assert_eq!(most, 3);
+        assert_eq!(order.len(), 6, "{order:?}");
+        assert_eq!(
+            BTreeSet::from([order[0], order[1], order[2]]),
+            BTreeSet::from([ours[0], theirs[0], ours[1]]),
+            "{order:?}"
+        );
+        assert_eq!(
+            BTreeSet::from([order[3], order[4], order[5]]),
+            BTreeSet::from([theirs[1], ours[2], theirs[2]]),
+            "{order:?}"
+        );
+        for number in 0..3 {
+            assert_file_is(&lab.downloads().join(format!("ours-{number}.bin")), content);
+            assert_file_is(&lab.downloads().join(format!("theirs-{number}.bin")), content);
+        }
+    });
+    host.shutdown();
+}
+
+#[test]
+fn a_stopped_queue_takes_its_downloads_out_of_their_places_and_a_start_takes_them_up_first() {
+    // Two seconds for each file.
+    let content = Content::new(9640, 512 * KIB);
+    let server = slow_server(content);
+    let lab = Lab::new();
+
+    let host = lab.start();
+    let (night_id, held_id, by_hand_id, in_default_id) = run(async {
+        let mut session = Session::connect(&host, &["downloads", "queues"]).await;
+        let night: Queue = session
+            .ok(method::QUEUES_CREATE, json!({ "name": "Night", "max_active": 1 }))
+            .await;
+        let at_work = session
+            .add(&lab, &server.url("/at-work.bin"), json!({ "queue": night.id }))
+            .await;
+        session.until_state(at_work.id, DownloadState::Downloading).await;
+        eventually("a piece of the file to arrive", || {
+            a_piece_has_arrived(&server, "/at-work.bin")
+        })
+        .await;
+
+        // Stopped: the download gives its place back and is `queued` again, with what it
+        // holds, and its queue holds it.
+        let stopped: IdsResult = session
+            .ok(method::QUEUES_STOP, json!({ "ids": [night.id] }))
+            .await;
+        assert_eq!(stopped.accepted, [night.id]);
+        let heard = session.until_state(at_work.id, DownloadState::Queued).await;
+        let row = last_row(&heard);
+        assert_eq!((row.held_by_queue, row.queue), (Some(true), Some(night.id)));
+        assert!(row.downloaded_size > 0, "{row:?}");
+        assert!(
+            heard.iter().any(
+                |heard| matches!(heard, Heard::QueueUpdated(queue) if queue.id == night.id && !queue.running)
+            ),
+            "{heard:?}"
+        );
+        let served_before = requests_for(&server, "/at-work.bin").len();
+        assert!(session.hear_for(Duration::from_millis(500)).await.is_empty());
+        assert_eq!(requests_for(&server, "/at-work.bin").len(), served_before);
+
+        // Another download of the idle queue waits for it; started by hand, it runs, within
+        // the queue's ceiling of one. The first, which stands first in the line, waits.
+        let held = session
+            .add(&lab, &server.url("/held.bin"), json!({ "queue": night.id }))
+            .await;
+        let by_hand = session
+            .add(&lab, &server.url("/by-hand.bin"), json!({ "queue": night.id }))
+            .await;
+        assert_eq!(
+            (held.held_by_queue, by_hand.held_by_queue),
+            (Some(true), Some(true))
+        );
+        let started: IdsResult = session
+            .ok(method::DOWNLOADS_START, json!({ "ids": [by_hand.id] }))
+            .await;
+        assert_eq!(started.accepted, [by_hand.id]);
+        session.until_state(by_hand.id, DownloadState::Downloading).await;
+        let rows = rows_of_queue(&session, night.id).await;
+        let said: Vec<(u64, DownloadState, Option<bool>)> = rows
+            .iter()
+            .map(|row| (row.id, row.state, row.held_by_queue))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                (at_work.id, DownloadState::Queued, Some(true)),
+                (held.id, DownloadState::Queued, Some(true)),
+                (by_hand.id, DownloadState::Downloading, None),
+            ]
+        );
+        session.until_state(by_hand.id, DownloadState::Completed).await;
+        assert_file_is(&lab.downloads().join("by-hand.bin"), content);
+        // Nothing else of the idle queue was taken up.
+        assert_eq!(session.states().await[&at_work.id], DownloadState::Queued);
+
+        // Started again: the one that was at work is taken up first, and its file is whole in
+        // the end without the saved part being fetched again.
+        let in_default = session.add(&lab, &server.url("/in-default.bin"), json!({})).await;
+        session
+            .until_state(in_default.id, DownloadState::Downloading)
+            .await;
+        let started: IdsResult = session
+            .ok(method::QUEUES_START, json!({ "ids": [night.id] }))
+            .await;
+        assert_eq!(started.accepted, [night.id]);
+        let heard = session.until_state(at_work.id, DownloadState::Completed).await;
+        assert!(
+            heard.iter().any(
+                |heard| matches!(heard, Heard::QueueUpdated(queue) if queue.id == night.id && queue.running)
+            ),
+            "{heard:?}"
+        );
+        assert_file_is(&lab.downloads().join("at-work.bin"), content);
+        let (_, order) = places_given(&heard);
+        assert_eq!(order.first(), Some(&at_work.id), "{order:?}");
+        assert!(
+            requests_for(&server, "/at-work.bin")
+                .iter()
+                .skip(served_before)
+                .all(|request| request.range().is_some_and(|range| range.0 > 0)),
+            "{:?}",
+            requests_for(&server, "/at-work.bin")
+        );
+        // The queue is stopped once more, for the next run of the engine: the other download
+        // of the queue, which was taken up when the first had ended, is `queued` again and
+        // held. The download of the default queue runs to its end meanwhile, or has.
+        let stopped: IdsResult = session
+            .ok(method::QUEUES_STOP, json!({ "ids": [night.id] }))
+            .await;
+        assert_eq!(stopped.accepted, [night.id]);
+        session.until_state(held.id, DownloadState::Queued).await;
+        if session.states().await[&in_default.id] != DownloadState::Completed {
+            session.until_state(in_default.id, DownloadState::Completed).await;
+        }
+        assert_file_is(&lab.downloads().join("in-default.bin"), content);
+        (night.id, held.id, by_hand.id, in_default.id)
+    });
+    host.shutdown();
+
+    // The next run finds the queues as they were: the idle one holds its download, which
+    // runs when the queue is started.
+    let host = lab.start();
+    run(async {
+        let mut session = Session::connect(&host, &["downloads", "queues"]).await;
+        let listed: QueuesResult = session.ok(method::QUEUES_LIST, json!({})).await;
+        let night = listed.queues.iter().find(|queue| queue.id == night_id).unwrap();
+        assert!(!night.running);
+        assert_eq!((night.counts.waiting, night.counts.all), (1, 3));
+        let states = session.states().await;
+        assert_eq!(states[&held_id], DownloadState::Queued);
+        assert_eq!(states[&by_hand_id], DownloadState::Completed);
+        assert_eq!(states[&in_default_id], DownloadState::Completed);
+        let held = rows_of_queue(&session, night_id)
+            .await
+            .into_iter()
+            .find(|row| row.id == held_id)
+            .unwrap();
+        assert_eq!(held.held_by_queue, Some(true));
+        assert!(session.hear_for(Duration::from_millis(500)).await.is_empty());
+        let started: IdsResult = session
+            .ok(method::QUEUES_START, json!({ "ids": [night_id] }))
+            .await;
+        assert_eq!(started.accepted, [night_id]);
+        session.until_state(held_id, DownloadState::Completed).await;
+        assert_file_is(&lab.downloads().join("held.bin"), content);
     });
     host.shutdown();
 }
