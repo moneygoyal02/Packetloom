@@ -171,7 +171,11 @@ try {
     Add-Check $checks "it names nothing in the application's folder of the user" ($ofTheUser.Count -eq 0)
     Add-Check $checks "the WebView keeps its files in the folder of this run" (
         Test-Path -LiteralPath (Join-Path $folders "cache\webview\EBWebView"))
-    Add-Check $checks "diagnostics list the downloads among what the engine can do" ($said -contains "settings, downloads")
+    # The capabilities as the engine lists them, in their order: the settings and the downloads
+    # first, and behind them what Phase 6 adds subphase by subphase (the queues since 6B, the
+    # limits since 6C). The check holds the first two and the form of the rest.
+    $capabilities = @($said | Where-Object { $_ -match '^settings, downloads(, [a-z]+)*$' })
+    Add-Check $checks "diagnostics list the downloads among what the engine can do" ($capabilities.Count -eq 1) "$($capabilities -join ' | ')"
     Add-Check $checks "diagnostics report the download engine as part of the program" (
         ($said -contains "Download engine") -and ($said -contains "Part of this program"))
     Add-Check $checks "diagnostics report the mode the engine is in" (
