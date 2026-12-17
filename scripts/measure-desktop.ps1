@@ -273,7 +273,7 @@ function Measure-Ubuntu {
     $pauseAt = Wait-Until -TimeoutMilliseconds 180000 -IntervalMilliseconds 60 -Condition {
         $item = Find-PageElementById -Window $main -Id 'downloads-row-0'
         if ($null -ne $item) {
-            $words = [string]$item.Current.Name
+            $words = Get-ListRowText -Row $item
             if ($words -match 'Failed|Waits for you|Completed') { return $words }
             if ($words -match '(\d+) %' -and [int]$Matches[1] -ge 31) { return $words }
         }

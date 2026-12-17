@@ -723,9 +723,41 @@ function Get-ListRowCount {
     }
 }
 
+# What a row says: its cells one after the other, each read afresh, with a space between them
+# and no cell that says nothing. That is the text the WebView makes the name of the row from,
+# and the name is not what is read. On a runner of the workflow (WebView2 131.0.2903.86) the
+# name of a row stayed as it was after the cell of its state had changed, for as long as the
+# window was open, while the cells themselves said the new state, and the name came up to date
+# only once the page had been read in other ways; the development machine's WebView2 (159) did
+# not do that (docs/roadmap.md, D96). A row of no cells, which there is none, says its name.
+function Get-ListRowText {
+    param([Parameter(Mandatory)]$Row)
+    $request = New-Object System.Windows.Automation.CacheRequest
+    $request.Add([System.Windows.Automation.AutomationElement]::NameProperty)
+    $request.Push()
+    try {
+        $cells = $Row.FindAll(
+            [System.Windows.Automation.TreeScope]::Children,
+            [System.Windows.Automation.Condition]::TrueCondition)
+    } finally {
+        $request.Pop()
+    }
+    $said = New-Object System.Collections.Generic.List[string]
+    foreach ($cell in $cells) {
+        $text = ("$($cell.Cached.Name)" -replace "\s+", " ").Trim()
+        if ($text) {
+            $said.Add($text)
+        }
+    }
+    if ($said.Count -eq 0) {
+        return ("$($Row.Current.Name)" -replace "\s+", " ").Trim()
+    }
+    return ($said -join " ")
+}
+
 # The rows of the list that are in the document, in their order: each with its place among all
-# rows, counted from 0, and what it says, its cells one after the other. They are read in one
-# request, however many there are.
+# rows, counted from 0, and what it says, its cells one after the other. The rows are found in
+# one request, however many there are, and the cells of each in one more.
 function Get-ListRows {
     param([Parameter(Mandatory)]$Window)
     $rows = New-Object System.Collections.Generic.List[object]
@@ -735,7 +767,6 @@ function Get-ListRows {
     }
     $request = New-Object System.Windows.Automation.CacheRequest
     $request.Add([System.Windows.Automation.AutomationElement]::AutomationIdProperty)
-    $request.Add([System.Windows.Automation.AutomationElement]::NameProperty)
     $request.Push()
     try {
         $found = $grid.FindAll(
@@ -748,7 +779,7 @@ function Get-ListRows {
         if ("$($element.Cached.AutomationId)" -match '^downloads-row-(\d+)$') {
             $rows.Add([pscustomobject]@{
                     Position = [int]$Matches[1]
-                    Text     = ("$($element.Cached.Name)" -replace "\s+", " ").Trim()
+                    Text     = Get-ListRowText -Row $element
                 })
         }
     }
@@ -768,7 +799,7 @@ function Wait-ListRow {
         try {
             $row = Find-PageElementById -Window $Window -Id "downloads-row-$Position"
             if ($null -ne $row) {
-                $text = ("$($row.Current.Name)" -replace "\s+", " ").Trim()
+                $text = Get-ListRowText -Row $row
                 if ($text -and $text -ne $script:ListRowOnItsWay -and ($Pattern -eq "" -or $text -match $Pattern)) {
                     $text
                 }
