@@ -245,6 +245,65 @@ function Get-UnixMilliseconds {
     return [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
 }
 
+# What the cells of the row at a place say, one by one, as UI Automation names each: the name
+# of the row is made from them by the WebView, and the two are read apart from each other.
+function Get-RowCellsSaid {
+    param([Parameter(Mandatory)]$Window, [Parameter(Mandatory)][int]$Position)
+    try {
+        $row = Find-PageElementById -Window $Window -Id "downloads-row-$Position"
+        if ($null -eq $row) {
+            return 'no such row is in the document'
+        }
+        $cells = $row.FindAll(
+            [System.Windows.Automation.TreeScope]::Children,
+            [System.Windows.Automation.Condition]::TrueCondition)
+        $texts = @(foreach ($cell in $cells) { ("$($cell.Current.Name)" -replace '\s+', ' ').Trim() })
+        return ($texts -join ' | ')
+    } catch {
+        return "the cells could not be read: $($_.Exception.Message)"
+    }
+}
+
+# The text of the document where it matches a pattern, through UI Automation's pattern for
+# text: what the WebView gives for the text of the page, apart from the names of its elements.
+function Get-DocumentTextLike {
+    param([Parameter(Mandatory)]$Window, [Parameter(Mandatory)][string]$Pattern)
+    try {
+        $isDocument = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::Document)
+        $document = $Window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $isDocument)
+        if ($null -eq $document) {
+            return 'the page has no document'
+        }
+        $text = $document.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+        $found = @([regex]::Matches($text, $Pattern) | ForEach-Object { ($_.Value -replace '\s+', ' ').Trim() })
+        if ($found.Count -eq 0) {
+            return 'nothing of the kind in the text'
+        }
+        return ($found -join ' | ')
+    } catch {
+        return "the text could not be read: $($_.Exception.Message)"
+    }
+}
+
+# The version of the WebView2 runtime this machine has, as its installer records it.
+function Get-WebViewRuntimeVersion {
+    foreach ($key in @(
+            'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
+            'HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
+            'HKCU:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}')) {
+        try {
+            $version = (Get-ItemProperty -Path $key -ErrorAction Stop).pv
+            if ($version) {
+                return "$version"
+            }
+        } catch {
+        }
+    }
+    return 'not recorded'
+}
+
 # Where the keys go at this moment: what kind of element has them, what it is called and what
 # its name in the document is, and whether it belongs to the program, which is its own process
 # and those of its WebView.
@@ -1319,11 +1378,20 @@ try {
         $savedBeforeQuit -gt 0 -and $afterRestart -ge ($fileSize - $savedBeforeQuit) -and
         $afterRestart -le ($fileSize - $savedBeforeQuit + 65536)) "$savedBeforeQuit saved, $afterRestart served after restart"
     # And the page: the finished download stands at the head of the list and says that it is
-    # complete. What the page shows is in the detail whether the check passes or not.
+    # complete. What the page shows is in the detail whether the check passes or not, read in
+    # three ways that UI Automation has for it: the name of the row, which the WebView makes
+    # from the cells; the names of the cells one by one; and the text of the document around
+    # the row, through the pattern for text. On a runner of the workflow the row kept its
+    # name of a moment before while the counts beside it were new (docs/roadmap.md, D96); the
+    # three readings say whether the page or the name of the row is what stayed behind. The
+    # groups beside the list and the version of the WebView's runtime stand with them.
     $completeAfterQuit = Wait-ListRow -Window $window -Position 0 -Pattern '^from-the-test-server\.bin 256 MiB 100 % Completed$' -TimeoutMilliseconds 15000
     $barSaid = @(Get-StatusBarTexts -Window $window) -join ', '
+    $cellsSaid = Get-RowCellsSaid -Window $window -Position 0
+    $documentSaid = Get-DocumentTextLike -Window $window -Pattern 'from-the-test-server\.bin[^\r\n]*'
+    $groupsSaid = @(Get-PageTexts -Window $window | Where-Object { $_ -match '^(At work|Waiting|Completed) \d+$' }) -join ', '
     Add-Check $checks 'the restarted window shows the finished download at the head of its list as complete' (
-        [bool]$completeAfterQuit) "$(Get-RowsSaid -Window $window -Most 2); the status bar: $barSaid"
+        [bool]$completeAfterQuit) "$(Get-RowsSaid -Window $window -Most 2); the cells of row 0: $cellsSaid; the document's text of the row: $documentSaid; the groups: $groupsSaid; the status bar: $barSaid; WebView2 runtime $(Get-WebViewRuntimeVersion)"
     $null = Request-ProgramQuit
     if (-not $program.WaitForExit((Get-Patient 10000))) {
         throw 'The restarted program did not quit.'

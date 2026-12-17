@@ -700,3 +700,150 @@ it.each(["Enter", "toolbar", "double click"])(
     expect(data.downloads.selection.state.getState().rows.has(row.id)).toBe(true);
   },
 );
+
+describe("a download that finishes while the page is starting", () => {
+  // The restart of the end-to-end script (docs/roadmap.md, D96): the page starts on a record
+  // whose newest download is at work, and the download finishes within a moment of the page's
+  // first readings. The engine's two words of it, `verifying` and `completed`, can fall before
+  // the subscription is answered, while the first list is on its way, between the two readings
+  // or after both; a last message of the numbers follows the end. The row says "Completed"
+  // whichever way they fall.
+  function restartEngine(): { engine: FakeEngine; id: number } {
+    const engine = new FakeEngine();
+    engine.seed(24, (index) => {
+      if (index === 23) {
+        return {
+          file_name: "from-the-test-server.bin",
+          state: "downloading",
+          total_size: 268435456,
+          downloaded_size: 200000000,
+        };
+      }
+      if (index === 22) {
+        return { file_name: "404", state: "failed" };
+      }
+      return {
+        file_name: `holiday-${String(index)}.jpg`,
+        state: index < 2 ? "completed" : "paused",
+      };
+    });
+    return { engine, id: 24 };
+  }
+
+  /** What the cells of the first row say, one after the other. */
+  function firstRowSays(): string {
+    const [first] = rows();
+    if (first === undefined) {
+      return "";
+    }
+    return within(first)
+      .getAllByRole("gridcell")
+      .map((cell) => (cell.textContent ?? "").replace(/\s+/g, " ").trim())
+      .filter((cellText) => cellText !== "")
+      .join(" ");
+  }
+
+  /** A moment in which a message of the engine arrives on its own, as it does in the shell. */
+  async function aMoment(): Promise<void> {
+    await act(async () => {
+      await new Promise((resolve) => {
+        setTimeout(resolve, 0);
+      });
+    });
+  }
+
+  type Falls =
+    | "after both readings"
+    | "while the list is on its way"
+    | "around the list, one on each side"
+    | "before the subscription is answered"
+    | "while the list is on its way, after the counts"
+    | "while both readings are on their way, the counts answered last";
+
+  it.each<Falls>([
+    "after both readings",
+    "while the list is on its way",
+    "around the list, one on each side",
+    "before the subscription is answered",
+    "while the list is on its way, after the counts",
+    "while both readings are on their way, the counts answered last",
+  ])("shows the download complete when its end falls %s", async (falls) => {
+    const { engine, id } = restartEngine();
+    const data = pageData(engine);
+    renderView(data);
+    const checking = () => {
+      engine.change(id, {
+        state: "verifying",
+        downloaded_size: 268435456,
+        integrity: "size_verified",
+      });
+    };
+    const complete = () => {
+      engine.change(id, { state: "completed", completed_at: 1_796_124_537_000 });
+    };
+    const lastNumbers = () => {
+      engine.progress([[id, 268435456, 0, 0]]);
+    };
+    const held = {
+      list:
+        falls === "after both readings" || falls === "before the subscription is answered"
+          ? null
+          : engine.hold("downloads.list"),
+      counts:
+        falls === "while both readings are on their way, the counts answered last"
+          ? engine.hold("downloads.counts")
+          : null,
+      ack: falls === "before the subscription is answered" ? engine.hold("events.subscribe") : null,
+    };
+
+    void data.downloads.start();
+    if (held.ack !== null) {
+      await waitFor(() => {
+        expect(held.ack?.waiting()).toBe(1);
+      });
+    } else if (held.list !== null) {
+      await waitFor(() => {
+        expect(held.list?.waiting()).toBe(1);
+      });
+      if (falls === "while the list is on its way, after the counts") {
+        await waitFor(() => {
+          expect(data.downloads.counts.state.getState().counts).not.toBeNull();
+        });
+      }
+    } else {
+      await untilRead(data.downloads);
+    }
+
+    await act(async () => {
+      checking();
+    });
+    await aMoment();
+    if (falls === "around the list, one on each side") {
+      await act(async () => {
+        held.list?.end();
+      });
+      await aMoment();
+    }
+    await act(async () => {
+      complete();
+    });
+    await aMoment();
+    await act(async () => {
+      held.ack?.end();
+      held.list?.end();
+    });
+    await aMoment();
+    await act(async () => {
+      held.counts?.end();
+      lastNumbers();
+    });
+
+    await untilRead(data.downloads);
+    expect(data.downloads.list.rows.get(id)?.state).toBe("completed");
+    expect(firstRowSays()).toBe("from-the-test-server.bin 256 MiB 100 % Completed");
+    expect(data.downloads.counts.state.getState().counts).toMatchObject({
+      verifying: 0,
+      downloading: 0,
+    });
+  });
+});

@@ -792,3 +792,8 @@ at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2026-12-16T11:57:13,12,s11-restart-probe-c-rate-150000000,0,21,519.4,555.8,31
 2026-12-16T12:00:25,12,s11-restart-probe-d-rate-0,0,34,1038.2,1086,59
 2026-12-16T12:10:23,12,s11-ci-fix-interface-checks,0,55,1.2,462.6,61
+2026-12-16T13:21:16,11,s11-ci-fix-2-interface-checks,0,83,1.2,192.2,61
+2026-12-17T19:17:55,11,s11-restart-page-probe-1,1,13,0.1,28.3,7
+2026-12-17T19:23:27,11,s11-restart-page-probe-2,0,20,0.2,3.1,7
+2026-12-17T19:24:08,11,s11-ci-fix-3-interface-checks,1,37,0,457.4,17
+2026-12-17T19:25:15,11,s11-ci-fix-4-interface-checks,0,66,1.2,17.6,61
