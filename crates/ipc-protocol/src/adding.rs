@@ -108,6 +108,38 @@ pub struct ProbeResult {
     pub redirects: u32,
 }
 
+/// The parameters of `downloads.fetch_checksum` (docs/roadmap.md, D85): the address of a
+/// checksum file, which the engine fetches as the dialog asks for it, by the rules of a
+/// download's first request and through the way in force. Nothing is put on record.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(deny_unknown_fields)]
+pub struct FetchChecksumParams {
+    pub url: String,
+}
+
+impl fmt::Debug for FetchChecksumParams {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("FetchChecksumParams")
+            .finish_non_exhaustive()
+    }
+}
+
+/// What `downloads.fetch_checksum` answers with: the text the server gave, at most 64 KiB, as
+/// `checksum_text` of a download that is added afterwards.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ChecksumText {
+    pub text: String,
+}
+
+impl fmt::Debug for ChecksumText {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("ChecksumText").finish_non_exhaustive()
+    }
+}
+
 /// What a download is given beside its address. Every field may be left out.
 #[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, optional_fields))]
@@ -156,6 +188,18 @@ pub struct AddOptions {
     /// address is refused, and the refusal names that download.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub again: Option<bool>,
+    /// The queue the download goes into, at its end (docs/phase-6-plan.md, section 4.2). Left
+    /// out: the default queue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<u64>,
+    /// Its category, with the folder and the policy of that category where the request names
+    /// none (section 4.6). Left out: the category its name or its kind gives it, or none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<u64>,
+    /// The most bytes a second this download takes, at least 8 KiB. Left out: what its queue
+    /// and the whole allow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_limit: Option<u64>,
 }
 
 impl AddOptions {
@@ -199,6 +243,13 @@ impl AddOptions {
         if let Some(credentials) = &self.credentials {
             credentials.validate("options.credentials")?;
         }
+        if let Some(queue) = self.queue {
+            limits::whole("options.queue", queue)?;
+        }
+        if let Some(category) = self.category {
+            limits::whole("options.category", category)?;
+        }
+        limits::speed_limit("options.speed_limit", self.speed_limit)?;
         Ok(())
     }
 

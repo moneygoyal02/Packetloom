@@ -794,6 +794,11 @@ fn a_download_that_is_added_runs_to_its_end_and_its_file_is_the_servers() {
                 added_at: added.added_at,
                 completed_at: None,
                 next_retry_at: None,
+                // In the default queue, first in it: the first download of this record.
+                queue: Some(1),
+                queue_position: Some(0),
+                held_by_queue: None,
+                category: None,
             }
         );
         assert!(added.added_at >= before && added.added_at <= now_in_milliseconds());
@@ -4178,6 +4183,8 @@ fn a_download_from_a_page_reaches_the_local_network_only_when_the_user_allows_it
             max_connections: None,
             priority: Priority::Normal,
             paused: false,
+            queue: None,
+            category: None,
         };
         let rows = database
             .add_downloads(vec![captured("allowed.bin"), captured("not-allowed.bin")])
@@ -5915,8 +5922,10 @@ fn settings_at_first() -> Settings {
                 entries: 10_000,
             },
             snapshots: true,
+            speed_limit: None,
         }),
         interface: None,
+        in_force: None,
     }
 }
 
@@ -5994,8 +6003,10 @@ fn the_settings_of_the_engine_are_said_changed_and_kept_for_the_next_run() {
                     entries: 500,
                 },
                 snapshots: false,
+                speed_limit: None,
             }),
             interface: None,
+            in_force: None,
         };
         assert_eq!(changed, expected);
         // Whoever follows the settings is told the mode, as `engine.set_mode` tells it, and

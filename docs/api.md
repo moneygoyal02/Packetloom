@@ -571,6 +571,42 @@ Built in step 1 of Phase 5B (`phase-5b-plan.md` §4.9; `roadmap.md`, D85) as typ
 
 **Shown by test** (`crates/ipc-protocol/tests`, `crates/storage/src`, `crates/service-host/src/router.rs` and `src/downloads/rows.rs`, `crates/service-host/tests/downloads.rs` and `tests/host.rs`, `crates/download-engine/tests/resumption/notes.rs`, `apps/desktop/src/bridge/engine.test.ts`): each word in its good and its refused forms; the counts through the service against the lists, state by state, and in the database against a count that reads every record; a session that is held back while 5,000 events are made for it, which reads 4,096 of them, then the word that 904 were lost, then what happened afterwards, and whose requests are answered throughout; in the router, that nothing overtakes that word, that the count is the one of the moment it is sent, and that a session which has gone is told nothing; the notes of a download in its history, also after the engine was started again; the two fields of the detail by the engine's own list; a host that was told the folder says it and puts nothing there, and one that was not says nothing; what the interface remembers through a restart, with each refusal; and in the interface, that `events.lost` is listened for without a subscription. For the name of step 6 (`crates/download-engine/src/asking.rs`, `crates/storage/src/list_tests.rs`, `crates/service-host/src/downloads/rows.rs` and `tests/downloads.rs`): what an address is called, for addresses with and without a path, with a query and with percent-encoding; downloads nobody named, which a list has in the order of those names and finds by them in either case; the name of the user taken away again; a server that names the file otherwise in its first answer, whose name the file and the row then have; and a new address for a download without a name.
 
+### 1.12 The words of Phase 6, as built in subphase 6A
+
+Built in subphase 6A of Phase 6 (`phase-6-plan.md` §4.7 and §5; `roadmap.md`, D97 to D103) as types of `crates/ipc-protocol`, with their TypeScript generated into `packages/protocol/src/generated`. **An engine of this subphase knows every word below and serves none of them:** each method is refused with `unsupported` ("this engine build does not serve …"), after the handshake and the check of its role, and the handshake lists no capability for them. A page built against the words finds the engine honest, and the subphase that serves a word lists its capability with it: `queues` in 6B, `limits` in 6C, `scheduler` in 6D, `categories` in 6E.
+
+| Word | What it is |
+|---|---|
+| `queues`, `scheduler`, `categories`, `limits` | Four capabilities, listed by no engine yet |
+| `queues.list`, `queues.create`, `queues.update`, `queues.delete`, `queues.reorder`, `queues.start`, `queues.stop` | The methods of the queues: the lines the downloads wait in, each with a priority, a ceiling of 1 to 5 places and a limit of its own; a default queue is always there |
+| `schedules.list`, `schedules.create`, `schedules.update`, `schedules.delete` | The methods of the schedules: when queues start and stop, as the clock on the wall shows it, and what a start holds in force |
+| `categories.list`, `categories.create`, `categories.update`, `categories.delete` | The methods of the categories: what a download is sorted into when it is added, with a folder and a rule for the name of the file |
+| `downloads.fetch_checksum` | A method: the text a server answers for the address of a checksum file, at most 64 KiB, for a dialog that adds a download with it (`roadmap.md`, D85) |
+| `queue.added`, `queue.updated`, `queue.removed`, `schedule.added`, `schedule.updated`, `schedule.removed`, `schedule.fired`, `category.added`, `category.updated`, `category.removed` | Events, under the topic `queues`. A session may subscribe to the topic now; nothing is sent under it yet |
+| `queue`, `queue_position`, `held_by_queue`, `category`, of a row | Four fields of the row of a download. `queue` and `queue_position` are said since this subphase, from the record (`database.md` §3.6): every download is in the default queue until the queues are served. `held_by_queue` and `category` are left out |
+| `queue`, `category`, of a list | Two parameters of `downloads.list` beside its states and its text, both optional. Read, and not served: a list that names either is refused as `unsupported` |
+| `queue`, `category`, `speed_limit`, of the options that add | Three options of `downloads.add` and `downloads.add_batch`. Read, and not served: a request that names one is refused as `unsupported` |
+| `queue`, `category`, `speed_limit`, of `downloads.update` | Likewise, with `category` and `speed_limit` among what `clear` can take away |
+| `engine.speed_limit` | A setting of the engine: the most bytes a second for everything, at least 8 KiB; `clear` takes it away. Stored and said back since this subphase, in force from 6C |
+| `in_force`, of the settings | What a schedule holds in force while its window lasts: the schedule, and the limit and the mode it holds. Left out until a schedule fires |
+
+| Limit | Value |
+|---|---|
+| The name of a queue, a schedule or a category | 1 to 64 characters, none of them a control character |
+| A limit on bytes a second: of the engine, a queue, a schedule's start or a download | 8,192 to 2⁴⁰ |
+| The ceiling of a queue, `max_active` | 1 to 5 |
+| The queues a schedule names | 1 to 64, none twice |
+| The endings a category sorts by; one ending | 64; 32 bytes, lowercase, without the dot |
+| The kinds a category sorts by; one kind | 32; 128 bytes |
+| The rule for a name | 255 bytes, with the fields `{name}`, `{stem}`, `{ext}`, `{host}` and `{date}` and no other |
+| The text of a checksum file | 64 KiB |
+
+- **The form of a time** is `HH:MM`, and for a schedule that fires once `YYYY-MM-DDTHH:MM`, checked by the protocol for its form and its numbers; which instant it is, the engine decides with the machine's zone when the time comes (D102). The recurrence is `{ "kind": "once" }`, `{ "kind": "daily" }` or `{ "kind": "weekly", "days": [...] }` with at least one day of the week.
+- **What a start holds** (`on_start`) is a limit and a mode, both optional. **What happens when the window ends** with nothing left (`on_complete`) is `none` or `quit_app`; `sleep` and `shutdown` are words of the vocabulary that no engine serves before Phase 12 (D98), and a schedule that names one is refused as `unsupported`.
+- **A value is taken away by name,** as everywhere in this protocol: `clear` of `queues.update` takes `speed_limit`; of `schedules.update` `stop`, `speed_limit` and `mode`; of `categories.update` `folder`, `name_rule` and `conflict_policy`. A field that is left out, or `null`, says nothing.
+- **`limits.set` is not a word** (D99): the three limits are set where what they belong to is set.
+- **Shown by test** (`crates/ipc-protocol/tests/wire_format.rs`, `download_messages.rs`, `settings_messages.rs`; `crates/service-host/tests/host.rs`, `src/downloads/rows.rs`; `apps/desktop/src/bridge/engine.test.ts`): every word above pinned to the character in both directions; the limits by what is refused one beyond each; the sixteen methods refused as `unsupported` by a host of this subphase, each after the handshake, and the handshake listing the two capabilities it listed before; the row of a download saying its queue and its place; and the page's fake engine refusing the words as the engine does.
+
 ## 2. Native-messaging protocol
 
 ### 2.1 Transport

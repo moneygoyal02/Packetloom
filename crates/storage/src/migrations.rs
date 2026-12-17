@@ -59,6 +59,17 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../migrations/0006_noted_events.sql"),
         then: None,
     },
+    // Phase 6, subphase 6A: the queues, the schedules and the categories (docs/roadmap.md, D97
+    // to D103). Three tables and a table of pairs are new; `downloads` is made anew with the
+    // queue, the place in it and the category of a download, and the three tables that refer to
+    // it with it, every row as it was. Every download on record goes into the default queue at
+    // the place its number gives it, in the statement that copies the rows: the plan foresaw a
+    // part in code for that, and SQL numbers the rows in one pass.
+    Migration {
+        version: 7,
+        sql: include_str!("../migrations/0007_queues_schedules_categories.sql"),
+        then: None,
+    },
 ];
 
 /// The fourth migration writes every name a second time, in the form the lists compare
@@ -92,7 +103,7 @@ fn fold_the_names(transaction: &Transaction<'_>) -> Result<(), StorageError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: u32 = 6;
+pub const LATEST_SCHEMA_VERSION: u32 = 7;
 
 pub(crate) fn current_version(connection: &Connection) -> Result<u32, StorageError> {
     Ok(connection.pragma_query_value(None, "user_version", |row| row.get(0))?)
@@ -816,7 +827,6 @@ mod tests {
 
     #[test]
     fn the_sixth_migration_keeps_every_row_of_a_database_of_each_earlier_version() {
-        assert_eq!(LATEST_SCHEMA_VERSION, 6);
         for version in 1..=5 {
             // A database as a build of that version left it, with every table it had filled.
             // The downloads are written as a build of the third version wrote them, and what
@@ -855,7 +865,7 @@ mod tests {
                 "from version {version}"
             );
 
-            apply(&mut connection).unwrap();
+            apply_up_to(&mut connection, 6).unwrap();
             assert_eq!(current_version(&connection).unwrap(), 6, "from version {version}");
 
             // Every row is there with every value it had, under the number it had: those of
@@ -1097,5 +1107,624 @@ mod tests {
         ] {
             assert_eq!(after.execute(statement, []).is_ok(), taken, "{statement}");
         }
+    }
+
+    /// The tables of a database of the sixth version.
+    const TABLES_OF_THE_SIXTH: [&str; 9] = [
+        "'attention_kinds'",
+        "'download_secrets'",
+        "'downloads'",
+        "'engine_secrets'",
+        "'event_kinds'",
+        "'events'",
+        "'numbers_given'",
+        "'segments'",
+        "'settings'",
+    ];
+
+    /// Every row of every table of the sixth version but `downloads`, which gains columns.
+    const ROWS_OF_THE_SIXTH: [&str; 8] = [
+        "SELECT * FROM settings ORDER BY key",
+        "SELECT * FROM segments ORDER BY id",
+        "SELECT * FROM events ORDER BY id",
+        "SELECT * FROM download_secrets ORDER BY download_id",
+        "SELECT * FROM engine_secrets ORDER BY name",
+        "SELECT * FROM attention_kinds ORDER BY word",
+        "SELECT * FROM numbers_given ORDER BY of_what",
+        "SELECT * FROM event_kinds ORDER BY word",
+    ];
+
+    /// What a build of the sixth version could have written beside the rest: an entry of the
+    /// kind that version brought.
+    const A_NOTE_OF_THE_SIXTH: &str = "
+        INSERT INTO events (id, download_id, event_type, timestamp, details)
+          VALUES (21, 9, 'noted', 320, '{\"note\":\"volume_cannot_sync\"}');";
+
+    /// A database as a build of `version` left it, with every table it had filled. The
+    /// downloads are written as a build of the third version wrote them, and what only a later
+    /// version can hold is put beside them when the database has been brought up to that
+    /// version.
+    fn database_of_an_earlier_build(version: u32) -> Connection {
+        let mut connection = database_at(version.min(3));
+        connection.execute_batch(SETTINGS).unwrap();
+        if version >= 2 {
+            fill(&connection);
+        }
+        if version >= 4 {
+            apply_up_to(&mut connection, 4).unwrap();
+            connection.execute_batch(HISTORY_AND_SECRETS).unwrap();
+        }
+        if version >= 5 {
+            apply_up_to(&mut connection, 5).unwrap();
+            connection.execute_batch(A_HISTORY_OF_EVERY_KIND).unwrap();
+        }
+        if version >= 6 {
+            apply_up_to(&mut connection, 6).unwrap();
+            connection.execute_batch(A_NOTE_OF_THE_SIXTH).unwrap();
+        }
+        assert_eq!(current_version(&connection).unwrap(), version);
+        connection
+    }
+
+    #[test]
+    fn the_seventh_migration_keeps_every_row_of_a_database_of_each_earlier_version() {
+        assert_eq!(LATEST_SCHEMA_VERSION, 7);
+        for version in 1..=6 {
+            let mut connection = database_of_an_earlier_build(version);
+            // What the sixth version makes of it is what the seventh has to keep.
+            apply_up_to(&mut connection, 6).unwrap();
+            let before = ROWS_OF_THE_SIXTH.map(|query| rows(&connection, query));
+            let downloads_before = rows(&connection, "SELECT * FROM downloads ORDER BY id");
+            let entries = match version {
+                6 => 9,
+                5 => 8,
+                4 => 3,
+                _ => 0,
+            };
+            assert_eq!(before[2].len(), entries, "from version {version}");
+
+            apply(&mut connection).unwrap();
+            assert_eq!(current_version(&connection).unwrap(), 7, "from version {version}");
+
+            // Every row of every other table is there with every value it had, under the
+            // number it had: those of the three tables that were made anew beside `downloads`,
+            // which were copied, and those of every table that was not touched.
+            for (query, before) in ROWS_OF_THE_SIXTH.iter().zip(&before) {
+                assert_eq!(
+                    &rows(&connection, query),
+                    before,
+                    "{query}, from version {version}"
+                );
+            }
+            // Every download is there with every value it had, and three columns more: in the
+            // default queue, at the place its number gives it among all, dense from 0, and of
+            // no category.
+            let downloads_after = rows(&connection, "SELECT * FROM downloads ORDER BY id");
+            assert_eq!(
+                downloads_after.len(),
+                downloads_before.len(),
+                "from version {version}"
+            );
+            for (place, (after, before)) in downloads_after.iter().zip(&downloads_before).enumerate() {
+                assert_eq!(after.len(), before.len() + 3, "three columns are new");
+                assert_eq!(after[..before.len()], before[..], "from version {version}");
+                assert_eq!(
+                    after[before.len()..],
+                    ["1".to_owned(), place.to_string(), "NULL".to_owned()],
+                    "from version {version}"
+                );
+            }
+            // The default queue is there, and alone: enabled, running, with the ceiling of the
+            // mode and no limit of its own. No category and no schedule is made up.
+            assert_eq!(
+                rows(&connection, "SELECT * FROM queues"),
+                [["1", "'Downloads'", "'normal'", "5", "NULL", "1", "1", "1"]],
+                "from version {version}"
+            );
+            for table in ["categories", "schedules", "schedule_queues"] {
+                assert_eq!(
+                    rows(&connection, &format!("SELECT count(*) FROM {table}")),
+                    [["0"]],
+                    "{table}, from version {version}"
+                );
+            }
+            // Nothing points at a row that is not there, the file is in order, and nothing of
+            // the making is left behind: four tables are new, and none of SQLite's making.
+            assert!(rows(&connection, "PRAGMA foreign_key_check").is_empty());
+            assert_eq!(rows(&connection, "PRAGMA integrity_check"), [["'ok'"]]);
+            let mut tables: Vec<[&str; 1]> = TABLES_OF_THE_SIXTH.map(|name| [name]).to_vec();
+            tables.extend([
+                ["'categories'"],
+                ["'queues'"],
+                ["'schedule_queues'"],
+                ["'schedules'"],
+            ]);
+            tables.sort_unstable();
+            assert_eq!(
+                rows(
+                    &connection,
+                    "SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name"
+                ),
+                tables,
+                "from version {version}"
+            );
+
+            // What belongs to a download still goes with it: its parts, its history and its
+            // secret, through the tables that were made anew.
+            connection
+                .execute_batch(
+                    "INSERT INTO downloads (id, url, filename, destination, status, created_at, updated_at, url_hash,
+                                            queue_id, queue_position)
+                       VALUES (100, 'http://files.example/new.bin', '', 'C:\\Downloads', 'queued', 1, 1, 1, 1, 50);
+                     INSERT INTO segments (download_id, start_byte, end_byte) VALUES (100, 0, 9);
+                     INSERT INTO events (download_id, event_type, timestamp) VALUES (100, 'added', 1);
+                     INSERT INTO download_secrets (download_id, nonce, ciphertext) VALUES (100, x'00', x'01');",
+                )
+                .unwrap_or_else(|error| panic!("from version {version}: {error}"));
+            let of_no_download = rows(
+                &connection,
+                "SELECT count(*) FROM events WHERE download_id IS NULL",
+            );
+            connection.execute("DELETE FROM downloads", []).unwrap();
+            for table in ["downloads", "segments", "download_secrets"] {
+                assert_eq!(
+                    rows(&connection, &format!("SELECT count(*) FROM {table}")),
+                    [["0"]],
+                    "{table}, from version {version}"
+                );
+            }
+            assert_eq!(
+                rows(
+                    &connection,
+                    "SELECT count(*) FROM events WHERE download_id IS NOT NULL"
+                ),
+                [["0"]],
+                "from version {version}"
+            );
+            assert_eq!(
+                rows(
+                    &connection,
+                    "SELECT count(*) FROM events WHERE download_id IS NULL"
+                ),
+                of_no_download,
+                "from version {version}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_seventh_migration_adds_the_columns_the_indexes_and_the_tables_and_changes_nothing_else() {
+        let before = database_at(6);
+        let after = database_at(7);
+
+        // Every table that was not touched is as it was written when it was made: every column,
+        // limit, word and reference, and every index.
+        for table in [
+            "'settings'",
+            "'attention_kinds'",
+            "'engine_secrets'",
+            "'numbers_given'",
+            "'event_kinds'",
+        ] {
+            let written = format!("SELECT sql FROM sqlite_schema WHERE name = {table}");
+            assert_eq!(rows(&after, &written), rows(&before, &written), "{table}");
+            let indexes = format!(
+                "SELECT name, \"unique\", origin, partial FROM pragma_index_list({table}) ORDER BY name"
+            );
+            assert_eq!(rows(&after, &indexes), rows(&before, &indexes), "{table}");
+        }
+        // The three tables that were made anew beside `downloads` have the columns they had:
+        // name, type, whether it may be empty, its default, and its place in the key; and they
+        // refer to what they referred to, under the name it has again.
+        for table in ["segments", "events", "download_secrets"] {
+            let columns =
+                format!("SELECT name, type, \"notnull\", dflt_value, pk FROM pragma_table_info('{table}')");
+            assert_eq!(rows(&after, &columns), rows(&before, &columns), "{table}");
+            let references = format!(
+                "SELECT \"table\", \"from\", \"to\", on_update, on_delete FROM pragma_foreign_key_list('{table}') ORDER BY \"table\""
+            );
+            assert_eq!(rows(&after, &references), rows(&before, &references), "{table}");
+            let indexes = format!(
+                "SELECT name, \"unique\", origin, partial FROM pragma_index_list('{table}') ORDER BY name"
+            );
+            assert_eq!(rows(&after, &indexes), rows(&before, &indexes), "{table}");
+            assert_eq!(
+                rows(
+                    &after,
+                    &format!("SELECT strict FROM pragma_table_list('{table}')")
+                ),
+                [["1"]],
+                "{table}"
+            );
+        }
+
+        // `downloads` has the columns it had, in their order, and three more behind them.
+        let columns = "SELECT name, type, \"notnull\", dflt_value, pk FROM pragma_table_info('downloads')";
+        let (columns_before, columns_after) = (rows(&before, columns), rows(&after, columns));
+        assert_eq!(columns_after.len(), columns_before.len() + 3);
+        assert_eq!(columns_after[..columns_before.len()], columns_before[..]);
+        assert_eq!(
+            columns_after[columns_before.len()..],
+            [
+                ["'queue_id'", "'INTEGER'", "1", "NULL", "0"],
+                ["'queue_position'", "'INTEGER'", "1", "'0'", "0"],
+                ["'category_id'", "'INTEGER'", "0", "NULL", "0"],
+            ]
+        );
+        assert_eq!(
+            rows(&after, "SELECT strict FROM pragma_table_list('downloads')"),
+            [["1"]]
+        );
+        // It refers to what it referred to, and to the queue and the category: a queue that
+        // holds a download cannot go, and a category that goes leaves its downloads without one.
+        let references = |connection: &Connection| {
+            let mut found = rows(
+                connection,
+                "SELECT \"table\", \"from\", \"to\", on_update, on_delete FROM pragma_foreign_key_list('downloads')",
+            );
+            found.sort();
+            found
+        };
+        assert_eq!(
+            references(&before),
+            [
+                [
+                    "'attention_kinds'",
+                    "'attention_kind'",
+                    "'word'",
+                    "'NO ACTION'",
+                    "'NO ACTION'"
+                ],
+                ["'downloads'", "'parent_id'", "'id'", "'NO ACTION'", "'CASCADE'"],
+            ]
+        );
+        assert_eq!(
+            references(&after),
+            [
+                [
+                    "'attention_kinds'",
+                    "'attention_kind'",
+                    "'word'",
+                    "'NO ACTION'",
+                    "'NO ACTION'"
+                ],
+                [
+                    "'categories'",
+                    "'category_id'",
+                    "'id'",
+                    "'NO ACTION'",
+                    "'SET NULL'"
+                ],
+                ["'downloads'", "'parent_id'", "'id'", "'NO ACTION'", "'CASCADE'"],
+                ["'queues'", "'queue_id'", "'id'", "'NO ACTION'", "'NO ACTION'"],
+            ]
+        );
+        // Its indexes are those of the lists, as they were, and two more: the downloads of a
+        // queue in their order, and those of a category.
+        let every_index = "SELECT name, tbl_name, sql FROM sqlite_schema WHERE type = 'index' AND sql IS NOT NULL ORDER BY name";
+        let mut expected = rows(&before, every_index);
+        expected.push(vec![
+            "'idx_downloads_category'".to_owned(),
+            "'downloads'".to_owned(),
+            "'CREATE INDEX idx_downloads_category  ON downloads(category_id, created_at DESC)'".to_owned(),
+        ]);
+        expected.push(vec![
+            "'idx_downloads_queue'".to_owned(),
+            "'downloads'".to_owned(),
+            "'CREATE INDEX idx_downloads_queue     ON downloads(queue_id, queue_position, status)'"
+                .to_owned(),
+        ]);
+        expected.push(vec![
+            "'idx_queues_default'".to_owned(),
+            "'queues'".to_owned(),
+            "'CREATE UNIQUE INDEX idx_queues_default ON queues(is_default) WHERE is_default = 1'".to_owned(),
+        ]);
+        expected.sort();
+        assert_eq!(rows(&after, every_index), expected);
+        for (index, columns) in [
+            ("idx_downloads_queue", "queue_id, queue_position, status"),
+            ("idx_downloads_category", "category_id, created_at"),
+        ] {
+            assert_eq!(
+                rows(
+                    &after,
+                    &format!("SELECT group_concat(name, ', ') FROM pragma_index_info('{index}')")
+                ),
+                [[format!("'{columns}'")]],
+                "{index}"
+            );
+        }
+
+        // The new tables take values in the types of their columns only, and are written as
+        // the plan has them (docs/phase-6-plan.md, section 4.7).
+        for table in ["queues", "categories", "schedules", "schedule_queues"] {
+            assert_eq!(
+                rows(
+                    &after,
+                    &format!("SELECT strict FROM pragma_table_list('{table}')")
+                ),
+                [["1"]],
+                "{table}"
+            );
+        }
+        assert_eq!(
+            rows(&after, "SELECT name FROM pragma_table_info('queues')"),
+            [
+                ["'id'"],
+                ["'name'"],
+                ["'priority'"],
+                ["'max_active'"],
+                ["'speed_limit_bps'"],
+                ["'enabled'"],
+                ["'running'"],
+                ["'is_default'"]
+            ]
+        );
+        assert_eq!(
+            rows(&after, "SELECT name FROM pragma_table_info('categories')"),
+            [
+                ["'id'"],
+                ["'name'"],
+                ["'folder'"],
+                ["'extensions'"],
+                ["'mime_prefixes'"],
+                ["'name_rule'"],
+                ["'conflict_policy'"],
+                ["'is_builtin'"],
+                ["'sort_order'"]
+            ]
+        );
+        assert_eq!(
+            rows(&after, "SELECT name FROM pragma_table_info('schedules')"),
+            [
+                ["'id'"],
+                ["'name'"],
+                ["'start_time'"],
+                ["'stop_time'"],
+                ["'recurrence'"],
+                ["'enabled'"],
+                ["'start_speed_limit'"],
+                ["'start_mode'"],
+                ["'on_complete'"],
+                ["'last_start_fired_at'"],
+                ["'last_stop_fired_at'"]
+            ]
+        );
+        assert_eq!(
+            rows(
+                &after,
+                "SELECT name, pk FROM pragma_table_info('schedule_queues')"
+            ),
+            [["'schedule_id'", "1"], ["'queue_id'", "2"]]
+        );
+        assert_eq!(
+            rows(&after, "SELECT wr FROM pragma_table_list('schedule_queues')"),
+            [["1"]]
+        );
+    }
+
+    #[test]
+    fn the_tables_of_the_seventh_migration_refuse_what_they_must() {
+        // `fill` writes as a build of the third version wrote; the migration puts every
+        // download into the default queue, at a place of its own.
+        let mut connection = database_at(3);
+        connection.execute_batch(SETTINGS).unwrap();
+        fill(&connection);
+        apply(&mut connection).unwrap();
+        assert_eq!(
+            rows(
+                &connection,
+                "SELECT id, queue_id, queue_position FROM downloads ORDER BY id"
+            ),
+            [["7", "1", "0"], ["9", "1", "1"], ["12", "1", "2"]]
+        );
+
+        // A second queue is taken, and a second default is not. A name is there once, is short,
+        // and is not empty. Each number is held to its range, and each word to its list.
+        for (statement, taken) in [
+            ("INSERT INTO queues (name) VALUES ('Night')", true),
+            (
+                "INSERT INTO queues (name, is_default) VALUES ('Another default', 1)",
+                false,
+            ),
+            ("INSERT INTO queues (name) VALUES ('Night')", false),
+            ("INSERT INTO queues (name) VALUES ('')", false),
+            ("INSERT INTO queues (name) VALUES (printf('%.256c', 'n'))", true),
+            ("INSERT INTO queues (name) VALUES (printf('%.257c', 'n'))", false),
+            ("INSERT INTO queues (name, priority) VALUES ('p', 'high')", true),
+            (
+                "INSERT INTO queues (name, priority) VALUES ('q', 'urgent')",
+                false,
+            ),
+            ("INSERT INTO queues (name, max_active) VALUES ('r', 1)", true),
+            ("INSERT INTO queues (name, max_active) VALUES ('s', 0)", false),
+            ("INSERT INTO queues (name, max_active) VALUES ('t', 6)", false),
+            (
+                "INSERT INTO queues (name, speed_limit_bps) VALUES ('u', 8192)",
+                true,
+            ),
+            (
+                "INSERT INTO queues (name, speed_limit_bps) VALUES ('v', 8191)",
+                false,
+            ),
+            ("INSERT INTO queues (name, enabled) VALUES ('w', 2)", false),
+            ("INSERT INTO queues (name, running) VALUES ('x', 'yes')", false),
+        ] {
+            assert_eq!(connection.execute(statement, []).is_ok(), taken, "{statement}");
+        }
+
+        // A download is in a queue that is there, at a place that is a whole number; a queue
+        // that holds downloads cannot go, and so the default queue cannot while anything is on
+        // record. One that holds none can.
+        for (statement, taken) in [
+            (
+                "INSERT INTO downloads (id, url, filename, destination, status, created_at, updated_at, url_hash)
+                   VALUES (20, 'http://files.example/d.bin', '', 'C:\\Downloads', 'queued', 1, 1, 1)",
+                false,
+            ),
+            (
+                "INSERT INTO downloads (id, url, filename, destination, status, created_at, updated_at, url_hash, queue_id)
+                   VALUES (20, 'http://files.example/d.bin', '', 'C:\\Downloads', 'queued', 1, 1, 1, 77)",
+                false,
+            ),
+            (
+                "INSERT INTO downloads (id, url, filename, destination, status, created_at, updated_at, url_hash,
+                                        queue_id, queue_position)
+                   VALUES (20, 'http://files.example/d.bin', '', 'C:\\Downloads', 'queued', 1, 1, 1, 1, -1)",
+                false,
+            ),
+            (
+                "INSERT INTO downloads (id, url, filename, destination, status, created_at, updated_at, url_hash,
+                                        queue_id, queue_position)
+                   VALUES (20, 'http://files.example/d.bin', '', 'C:\\Downloads', 'queued', 1, 1, 1, 2, 0)",
+                true,
+            ),
+            ("DELETE FROM queues WHERE id = 1", false),
+            ("DELETE FROM queues WHERE id = 2", false),
+            ("DELETE FROM queues WHERE name = 'p'", true),
+        ] {
+            assert_eq!(connection.execute(statement, []).is_ok(), taken, "{statement}");
+        }
+
+        // A category is named once, and a download of a category that goes is of none.
+        for (statement, taken) in [
+            ("INSERT INTO categories (id, name) VALUES (5, 'Video')", true),
+            ("INSERT INTO categories (name) VALUES ('Video')", false),
+            (
+                "INSERT INTO categories (name, conflict_policy) VALUES ('Music', 'rename')",
+                true,
+            ),
+            (
+                "INSERT INTO categories (name, conflict_policy) VALUES ('Archives', 'keep')",
+                false,
+            ),
+            (
+                "INSERT INTO categories (name, name_rule) VALUES ('Named', printf('%.255c', 'r'))",
+                true,
+            ),
+            (
+                "INSERT INTO categories (name, name_rule) VALUES ('Too long', printf('%.256c', 'r'))",
+                false,
+            ),
+            (
+                "INSERT INTO categories (name, extensions) VALUES ('Many', printf('%.4097c', 'e'))",
+                false,
+            ),
+            (
+                "INSERT INTO categories (name, is_builtin) VALUES ('Builtin', 2)",
+                false,
+            ),
+            ("UPDATE downloads SET category_id = 5 WHERE id = 7", true),
+            ("UPDATE downloads SET category_id = 99 WHERE id = 9", false),
+            ("DELETE FROM categories WHERE id = 5", true),
+        ] {
+            assert_eq!(connection.execute(statement, []).is_ok(), taken, "{statement}");
+        }
+        assert_eq!(
+            rows(&connection, "SELECT category_id FROM downloads WHERE id = 7"),
+            [["NULL"]]
+        );
+
+        // A schedule has a name and a start, times of a few characters, a recurrence of a
+        // word, a mode and an action from their lists, and a limit of at least 8 KiB. A pair
+        // of a schedule and a queue is there once, and goes with either.
+        for (statement, taken) in [
+            (
+                "INSERT INTO schedules (id, name, start_time, recurrence) VALUES (3, 'Night', '23:00', 'daily')",
+                true,
+            ),
+            (
+                "INSERT INTO schedules (name, start_time, recurrence) VALUES ('', '23:00', 'daily')",
+                false,
+            ),
+            (
+                "INSERT INTO schedules (name, start_time, stop_time, recurrence) VALUES ('Once', '2026-12-31T23:00', '2027-01-01T06:00', 'once')",
+                true,
+            ),
+            (
+                "INSERT INTO schedules (name, start_time, recurrence) VALUES ('Long', '2026-12-31T23:00:0', 'once')",
+                false,
+            ),
+            (
+                "INSERT INTO schedules (name, start_time, recurrence) VALUES ('Week', '08:00', 'weekly:1,2,3,4,5')",
+                true,
+            ),
+            (
+                "INSERT INTO schedules (name, start_time, recurrence) VALUES ('Week', '08:00', printf('%.33c', 'w'))",
+                false,
+            ),
+            (
+                "INSERT INTO schedules (name, start_time, recurrence, start_speed_limit) VALUES ('Slow', '08:00', 'daily', 8192)",
+                true,
+            ),
+            (
+                "INSERT INTO schedules (name, start_time, recurrence, start_speed_limit) VALUES ('Slower', '08:00', 'daily', 100)",
+                false,
+            ),
+            (
+                "INSERT INTO schedules (name, start_time, recurrence, start_mode) VALUES ('Eco', '08:00', 'daily', 'economy')",
+                true,
+            ),
+            (
+                "INSERT INTO schedules (name, start_time, recurrence, start_mode) VALUES ('Turbo', '08:00', 'daily', 'turbo')",
+                false,
+            ),
+            (
+                "INSERT INTO schedules (name, start_time, recurrence, on_complete) VALUES ('Quit', '08:00', 'daily', 'quit_app')",
+                true,
+            ),
+            (
+                "INSERT INTO schedules (name, start_time, recurrence, on_complete) VALUES ('Sleep', '08:00', 'daily', 'sleep')",
+                true,
+            ),
+            (
+                "INSERT INTO schedules (name, start_time, recurrence, on_complete) VALUES ('Reboot', '08:00', 'daily', 'reboot')",
+                false,
+            ),
+            (
+                "INSERT INTO schedules (name, start_time, recurrence, enabled) VALUES ('Off', '08:00', 'daily', 3)",
+                false,
+            ),
+            (
+                "INSERT INTO schedule_queues (schedule_id, queue_id) VALUES (3, 2)",
+                true,
+            ),
+            (
+                "INSERT INTO schedule_queues (schedule_id, queue_id) VALUES (3, 2)",
+                false,
+            ),
+            (
+                "INSERT INTO schedule_queues (schedule_id, queue_id) VALUES (3, 77)",
+                false,
+            ),
+            (
+                "INSERT INTO schedule_queues (schedule_id, queue_id) VALUES (77, 2)",
+                false,
+            ),
+            (
+                "INSERT INTO schedule_queues (schedule_id, queue_id) VALUES (3, 1)",
+                true,
+            ),
+        ] {
+            assert_eq!(connection.execute(statement, []).is_ok(), taken, "{statement}");
+        }
+        connection
+            .execute("DELETE FROM schedules WHERE id = 3", [])
+            .unwrap();
+        assert_eq!(rows(&connection, "SELECT count(*) FROM schedule_queues"), [["0"]]);
+        connection
+            .execute_batch(
+                "INSERT INTO schedules (id, name, start_time, recurrence) VALUES (40, 'Night', '23:00', 'daily');
+                 INSERT INTO schedule_queues (schedule_id, queue_id) VALUES (40, 2);
+                 DELETE FROM downloads WHERE queue_id = 2;
+                 DELETE FROM queues WHERE id = 2;",
+            )
+            .unwrap();
+        assert_eq!(rows(&connection, "SELECT count(*) FROM schedule_queues"), [["0"]]);
+        assert_eq!(
+            rows(&connection, "SELECT count(*) FROM schedules WHERE id = 40"),
+            [["1"]]
+        );
+        assert!(rows(&connection, "PRAGMA foreign_key_check").is_empty());
     }
 }

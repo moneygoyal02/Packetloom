@@ -184,8 +184,8 @@ fn put(connection: &Connection, given: &[Given]) {
             .prepare_cached(
                 "INSERT INTO downloads
                    (id, url, filename, name_folded, destination, total_size, status, created_at, updated_at,
-                    url_hash, completed_at)
-                 VALUES (?1, ?2, ?3, ?4, 'C:\\Downloads', ?5, ?6, ?7, ?7, 0, ?8)",
+                    url_hash, completed_at, queue_id, queue_position)
+                 VALUES (?1, ?2, ?3, ?4, 'C:\\Downloads', ?5, ?6, ?7, ?7, 0, ?8, 1, ?1 - 1)",
             )
             .unwrap();
         for (index, download) in given.iter().enumerate() {
@@ -735,6 +735,8 @@ fn wanted(url: &str, name: Option<&str>) -> NewDownload {
         max_connections: None,
         priority: Priority::Normal,
         paused: false,
+        queue: None,
+        category: None,
     }
 }
 
@@ -1726,8 +1728,9 @@ async fn a_list_is_read_while_a_write_is_open_and_shows_what_was_on_record_befor
     let write = database.writer.call(move |connection| {
         let transaction = connection.transaction()?;
         transaction.execute(
-            "INSERT INTO downloads (url, filename, name_folded, destination, status, created_at, updated_at, url_hash)
-             VALUES ('http://example.org/second', 'second.bin', 'second.bin', 'C:\\Downloads', 'queued', 1, 1, 0)",
+            "INSERT INTO downloads (url, filename, name_folded, destination, status, created_at, updated_at, url_hash,
+                                    queue_id, queue_position)
+             VALUES ('http://example.org/second', 'second.bin', 'second.bin', 'C:\\Downloads', 'queued', 1, 1, 0, 1, 1)",
             [],
         )?;
         inside_transaction.send(()).unwrap();

@@ -400,6 +400,60 @@ async fn follow(
     let _ = report_end.send(Ended { id, outcome });
 }
 
+/// What a request of a method this build serves asks for that it does not serve yet: the
+/// queue, the category or the limit of a download, which the words of Phase 6 bring to the
+/// list, to adding and to updating (docs/phase-6-plan.md, section 4.7). Named as the method
+/// and the field, for the refusal.
+fn names_what_is_not_served(command: &Command) -> Option<String> {
+    let field = match command {
+        Command::DownloadsList(params) => {
+            if params.queue.is_some() {
+                Some("queue")
+            } else if params.category.is_some() {
+                Some("category")
+            } else {
+                None
+            }
+        }
+        Command::DownloadsAdd(ipc_protocol::AddParams { options, .. })
+        | Command::DownloadsAddBatch(ipc_protocol::AddBatchParams { options, .. }) => {
+            options.as_ref().and_then(|options| {
+                if options.queue.is_some() {
+                    Some("queue")
+                } else if options.category.is_some() {
+                    Some("category")
+                } else if options.speed_limit.is_some() {
+                    Some("speed_limit")
+                } else {
+                    None
+                }
+            })
+        }
+        Command::DownloadsUpdate(params) => {
+            if params.queue.is_some() {
+                Some("queue")
+            } else if params.category.is_some() {
+                Some("category")
+            } else if params.speed_limit.is_some() {
+                Some("speed_limit")
+            } else if params.clear.as_ref().is_some_and(|clear| {
+                clear.iter().any(|word| {
+                    matches!(
+                        word,
+                        ipc_protocol::UpdateClear::Category | ipc_protocol::UpdateClear::SpeedLimit
+                    )
+                })
+            }) {
+                Some("clear")
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    field.map(|field| format!("{} with {field}", command.method()))
+}
+
 impl Service {
     fn publish(&self, event: Event) {
         // A router that has gone has no session to send to.
@@ -750,6 +804,13 @@ impl Service {
             respond.answer(Err(broken.clone()));
             return;
         }
+        // A request that names a queue, a category or a limit of a download asks for what the
+        // words of Phase 6 bring and this build does not serve yet (subphase 6A): refused as
+        // `unsupported`, as the methods of those words are, and not quietly left out.
+        if let Some(not_served) = names_what_is_not_served(&command) {
+            respond.answer(Err(ErrorBody::unsupported(&not_served)));
+            return;
+        }
         match command {
             // These wait for a server or read many rows: they are answered beside this task.
             Command::DownloadsProbe(params) => self.probe(role, params, respond),
@@ -818,6 +879,27 @@ impl Service {
                     (ShutdownMode::WhenIdle, _) => Ending::WhenIdle,
                 });
                 tracing::info!(mode = %params.mode, "the engine was asked to shut down");
+            }
+            // The words of Phase 6 (docs/phase-6-plan.md, section 4.7), not served yet: each
+            // is refused as `unsupported`, and the handshake lists no capability for it, so
+            // that a page built against the words finds the engine honest (subphase 6A).
+            not_yet @ (Command::DownloadsFetchChecksum(_)
+            | Command::QueuesList
+            | Command::QueuesCreate(_)
+            | Command::QueuesUpdate(_)
+            | Command::QueuesDelete(_)
+            | Command::QueuesReorder(_)
+            | Command::QueuesStart(_)
+            | Command::QueuesStop(_)
+            | Command::SchedulesList
+            | Command::SchedulesCreate(_)
+            | Command::SchedulesUpdate(_)
+            | Command::SchedulesDelete(_)
+            | Command::CategoriesList
+            | Command::CategoriesCreate(_)
+            | Command::CategoriesUpdate(_)
+            | Command::CategoriesDelete(_)) => {
+                respond.answer(Err(ErrorBody::unsupported(not_yet.method())));
             }
             // The router answers these itself: nothing of them is this task's to do.
             other @ (Command::EngineHello(_)

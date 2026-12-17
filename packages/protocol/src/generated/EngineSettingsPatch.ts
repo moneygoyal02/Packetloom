@@ -36,6 +36,11 @@ max_connections_per_download?: number, history?: HistoryRetention,
  */
 snapshots?: boolean,
 /**
+ * Bytes a second for everything, at least 8 KiB. It holds at once, for the next piece
+ * every download takes.
+ */
+speed_limit?: number,
+/**
  * What the engine is to have none of any more. Taking a value away is said here, by name:
  * a field that is left out, or `null`, says nothing in any request.
  */

@@ -28,6 +28,19 @@ file_name?: string,
  */
 folder?: string,
 /**
+ * The queue the download goes to, at its end (docs/phase-6-plan.md, section 4.2).
+ */
+queue?: number,
+/**
+ * Its category from here on; its folder follows only while nothing of the file is on the
+ * disk (section 4.6).
+ */
+category?: number,
+/**
+ * The most bytes a second the download takes, at least 8 KiB.
+ */
+speed_limit?: number,
+/**
  * What the download is to have none of its own of any more. Taking a value away is said
  * here, by name: a field that is left out, or `null`, says nothing in any request.
  */

@@ -10,8 +10,9 @@ use ipc_protocol::{
 use rusqlite::Connection;
 
 use crate::{
-    Database, DownloadPatch, DownloadRow, Durability, LATEST_SCHEMA_VERSION, NewDownload, Recovered,
-    ReferenceDigest, RequestedBy, SegmentRow, StorageError, TEXT_LIMITS,
+    CATEGORY_TEXT_LIMITS, Database, DownloadPatch, DownloadRow, Durability, LATEST_SCHEMA_VERSION,
+    NewDownload, QUEUE_NAME_LIMIT, Recovered, ReferenceDigest, RequestedBy, SCHEDULE_TEXT_LIMITS, SegmentRow,
+    StorageError, TEXT_LIMITS,
 };
 
 fn scratch_database() -> (test_support::TempDir, PathBuf) {
@@ -39,6 +40,8 @@ fn plain(url: &str) -> NewDownload {
         max_connections: None,
         priority: Priority::Normal,
         paused: false,
+        queue: None,
+        category: None,
     }
 }
 
@@ -67,6 +70,8 @@ async fn a_new_download_is_recorded_as_queued_with_what_was_asked_for() {
         max_connections: Some(4),
         priority: Priority::Normal,
         paused: false,
+        queue: None,
+        category: None,
     };
     let id = database.add_download(asked.clone()).await.unwrap();
     let record = database.download(id).await.unwrap().unwrap();
@@ -599,8 +604,8 @@ fn the_tables_refuse_what_is_beyond_the_limits_the_code_names() {
     let connection = raw(&path);
     connection
         .execute(
-            "INSERT INTO downloads (url, filename, destination, status, created_at, updated_at, url_hash)
-             VALUES ('http://example.org/a', '', 'C:\\Downloads', 'queued', 0, 0, 0)",
+            "INSERT INTO downloads (url, filename, destination, status, created_at, updated_at, url_hash, queue_id)
+             VALUES ('http://example.org/a', '', 'C:\\Downloads', 'queued', 0, 0, 0, 1)",
             [],
         )
         .unwrap();
@@ -656,12 +661,16 @@ fn every_column_that_takes_text_or_bytes_has_a_limit_or_takes_one_of_a_few_words
         tables.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(),
         [
             "attention_kinds",
+            "categories",
             "download_secrets",
             "downloads",
             "engine_secrets",
             "event_kinds",
             "events",
             "numbers_given",
+            "queues",
+            "schedule_queues",
+            "schedules",
             "segments",
             "settings"
         ]
@@ -683,7 +692,9 @@ fn every_column_that_takes_text_or_bytes_has_a_limit_or_takes_one_of_a_few_words
                 ["TEXT", "INTEGER", "BLOB"].contains(&kind.as_str()),
                 "{table}.{column} is {kind}"
             );
-            let limited = sql.contains(&format!("octet_length({column}) <="));
+            // A limit is an upper bound, or a range for a name that may not be empty either.
+            let limited = sql.contains(&format!("octet_length({column}) <="))
+                || sql.contains(&format!("octet_length({column}) BETWEEN"));
             if kind == "BLOB" {
                 assert!(limited, "{table}.{column} takes bytes without a limit");
                 binary.push(format!("{table}.{column}"));
@@ -705,12 +716,23 @@ fn every_column_that_takes_text_or_bytes_has_a_limit_or_takes_one_of_a_few_words
                     "{table}.{column} takes text without a limit"
                 );
                 // The limits the code names are the ones of the tables.
-                if table == "downloads" && limited {
+                let named_in_the_code: Option<&[(&str, usize)]> = match table.as_str() {
+                    "downloads" => Some(TEXT_LIMITS),
+                    "categories" => Some(CATEGORY_TEXT_LIMITS),
+                    "schedules" => Some(SCHEDULE_TEXT_LIMITS),
+                    "queues" => Some(&[("name", QUEUE_NAME_LIMIT)]),
+                    _ => None,
+                };
+                if let Some(limits) = named_in_the_code
+                    && limited
+                {
                     assert!(
-                        TEXT_LIMITS.iter().any(|(name, limit)| {
-                            *name == column && sql.contains(&format!("octet_length({column}) <= {limit}"))
+                        limits.iter().any(|(name, limit)| {
+                            *name == column
+                                && (sql.contains(&format!("octet_length({column}) <= {limit}"))
+                                    || sql.contains(&format!("octet_length({column}) BETWEEN 1 AND {limit}")))
                         }),
-                        "downloads.{column}: the limit in the code is not the one of the table"
+                        "{table}.{column}: the limit in the code is not the one of the table"
                     );
                 }
             }
@@ -749,8 +771,8 @@ fn a_part_cannot_claim_more_than_its_length_or_lie_before_its_start() {
     connection.pragma_update(None, "foreign_keys", "ON").unwrap();
     connection
         .execute(
-            "INSERT INTO downloads (url, filename, destination, status, created_at, updated_at, url_hash)
-             VALUES ('http://example.org/a', '', 'C:\\Downloads', 'queued', 0, 0, 0)",
+            "INSERT INTO downloads (url, filename, destination, status, created_at, updated_at, url_hash, queue_id)
+             VALUES ('http://example.org/a', '', 'C:\\Downloads', 'queued', 0, 0, 0, 1)",
             [],
         )
         .unwrap();
@@ -804,7 +826,7 @@ async fn a_database_of_the_first_version_gains_the_tables_and_keeps_its_settings
     // added: the history, the tables of secrets and the table of words; with the fifth
     // version, numbers of downloads that are given once; and with the sixth, of Phase 5B, the
     // kinds of an entry of the history as a table of words, with the word for a note.
-    assert_eq!(LATEST_SCHEMA_VERSION, 6);
+    assert_eq!(LATEST_SCHEMA_VERSION, 7);
     assert_eq!(database.load_settings().await.unwrap().general.theme, Theme::Dark);
     let id = database
         .add_download(plain("http://example.org/a"))

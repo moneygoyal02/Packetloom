@@ -40,8 +40,10 @@ fn told_nothing() -> Settings {
             max_connections_per_download: None,
             history: HistoryRetention::default(),
             snapshots: true,
+            speed_limit: None,
         }),
         interface: None,
+        in_force: None,
     }
 }
 
@@ -128,6 +130,7 @@ async fn the_settings_of_the_engine_are_what_is_stored_and_for_the_rest_what_hol
             }),
             snapshots: Some(false),
             clear: None,
+            speed_limit: None,
         }),
         interface: None,
     };
@@ -156,8 +159,10 @@ async fn the_settings_of_the_engine_are_what_is_stored_and_for_the_rest_what_hol
                 entries: 500,
             },
             snapshots: false,
+            speed_limit: None,
         }),
         interface: None,
+        in_force: None,
     };
     assert_eq!(written, expected);
 
@@ -199,8 +204,10 @@ async fn the_settings_of_the_engine_are_what_is_stored_and_for_the_rest_what_hol
             max_connections_per_download: Some(1),
             history: HistoryRetention { days: 1, entries: 1 },
             snapshots: true,
+            speed_limit: None,
         }),
         interface: None,
+        in_force: None,
     };
     assert_eq!(
         database.load_settings_over(other_defaults.clone()).await.unwrap(),
@@ -213,6 +220,7 @@ async fn the_settings_of_the_engine_are_what_is_stored_and_for_the_rest_what_hol
             general: expected.general,
             engine: None,
             interface: None,
+            in_force: None,
         }
     );
 
@@ -618,6 +626,8 @@ async fn the_downloads_that_wait_for_one_answer_are_found_together() {
                 max_connections: None,
                 priority,
                 paused: false,
+                queue: None,
+                category: None,
             })
             .await
             .unwrap();

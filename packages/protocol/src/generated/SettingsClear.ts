@@ -4,4 +4,4 @@
  * What `settings.set` can take away from the settings of the engine, so that it has none
  * of its own.
  */
-export type SettingsClear = "download_folder" | "max_active_downloads" | "max_connections_per_download" | "proxy_credentials";
+export type SettingsClear = "download_folder" | "max_active_downloads" | "max_connections_per_download" | "proxy_credentials" | "speed_limit";

@@ -58,6 +58,7 @@ fn first_settings() -> EngineSettings {
         max_connections_per_download: None,
         history: HistoryRetention::default(),
         snapshots: true,
+        speed_limit: None,
     }
 }
 
@@ -81,6 +82,7 @@ fn the_settings_of_the_engine_have_the_documented_shape() {
         general: GeneralSettings::default(),
         engine: Some(first_settings()),
         interface: None,
+        in_force: None,
     };
     assert_eq!(to_json(&first), FIRST);
     assert_eq!(read_and_written::<Settings>(FIRST), first);
@@ -106,8 +108,10 @@ fn the_settings_of_the_engine_have_the_documented_shape() {
                 entries: 500,
             },
             snapshots: false,
+            speed_limit: None,
         }),
         interface: None,
+        in_force: None,
     };
     assert_eq!(to_json(&everything), EVERYTHING);
     assert_eq!(read_and_written::<Settings>(EVERYTHING), everything);
@@ -517,7 +521,7 @@ fn what_a_patch_for_the_engine_cannot_say_is_refused() {
 #[test]
 fn what_is_taken_away_is_named_and_is_not_given_a_value_in_the_same_request() {
     let all = engine_patch(json!({
-        "clear": ["download_folder", "max_active_downloads", "max_connections_per_download", "proxy_credentials"]
+        "clear": ["download_folder", "max_active_downloads", "max_connections_per_download", "proxy_credentials", "speed_limit"]
     }));
     assert_eq!(all.clear.as_deref(), Some(SettingsClear::ALL));
     for what in SettingsClear::ALL {
@@ -542,6 +546,7 @@ fn what_is_taken_away_is_named_and_is_not_given_a_value_in_the_same_request() {
                 "credentials": { "user": "me", "password": "secret" }
             } }),
         ),
+        ("speed_limit", json!({ "speed_limit": 1048576 })),
     ] {
         let mut sent = value;
         sent["clear"] = json!([what]);
@@ -560,7 +565,7 @@ fn what_is_taken_away_is_named_and_is_not_given_a_value_in_the_same_request() {
     // More entries than there is to take away can only be repetition.
     assert_eq!(
         refused(json!({ "clear": [
-            "download_folder", "download_folder", "download_folder", "download_folder", "download_folder"
+            "download_folder", "download_folder", "download_folder", "download_folder", "download_folder", "download_folder"
         ] })),
         "engine.clear names something more than once"
     );
@@ -653,6 +658,7 @@ fn the_general_part_of_a_patch_is_applied_by_the_types_and_the_part_of_the_engin
         general: GeneralSettings::default(),
         engine: Some(first_settings()),
         interface: None,
+        in_force: None,
     };
     let patch = patch_of(json!({
         "general": { "theme": "dark" },
@@ -709,6 +715,7 @@ fn what_the_interface_remembers_has_the_documented_shape() {
             sort: Some(ListSort::Completed),
             order: Some(ListOrder::Descending),
         }),
+        in_force: None,
     };
     let text = FIRST.replacen(
         r#""snapshots":true}}"#,

@@ -60,6 +60,20 @@ pub struct DownloadSummary {
     /// When the next attempt is due, for a download that waits for one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_retry_at: Option<u64>,
+    /// The queue the download is in (docs/phase-6-plan.md, section 4.2). Left out by an
+    /// engine without queues.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<u64>,
+    /// Its position in its queue, counted from 0. Left out likewise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_position: Option<u64>,
+    /// Whether the download is `queued` and its queue is idle: it waits for the queue to
+    /// run, not for a place. Left out where it is not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_by_queue: Option<bool>,
+    /// Its category, where it has one (docs/phase-6-plan.md, section 4.6).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<u64>,
 }
 
 /// A part of a file that is on the disk for sure.

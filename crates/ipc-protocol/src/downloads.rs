@@ -302,6 +302,10 @@ vocabulary! {
         Digest => "digest",
         /// The name the user gave the file: the server's proposal, or the address, decides.
         FileName => "file_name",
+        /// Its category: it has none, and its folder stays as it is (Phase 6).
+        Category => "category",
+        /// Its own limit on bytes a second: it takes what its queue and the whole allow (Phase 6).
+        SpeedLimit => "speed_limit",
     }
 }
 

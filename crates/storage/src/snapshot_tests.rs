@@ -55,6 +55,8 @@ fn plain(url: &str) -> NewDownload {
         max_connections: None,
         priority: Priority::Normal,
         paused: false,
+        queue: None,
+        category: None,
     }
 }
 

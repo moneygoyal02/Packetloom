@@ -78,6 +78,36 @@ pub const COLUMN_WIDTH_LEAST: u32 = 40;
 /// The widest a column is remembered as.
 pub const COLUMN_WIDTH_MOST: u32 = 2_000;
 
+/// The longest name of a queue, a schedule or a category, in characters (docs/phase-6-plan.md,
+/// section 4.7). Its bytes are held to the column of its table, four for each character at
+/// the most.
+pub const NAME_CHARS: usize = 64;
+
+/// The least a limit on bytes a second can be: the limiter takes bytes in pieces of a tenth
+/// of a second of the rate, and a smaller limit would make them too small to be worth a wait.
+pub const SPEED_LIMIT_LEAST: u64 = 8 * 1024;
+
+/// The most a limit on bytes a second can be: a tebibyte, beyond any link.
+pub const SPEED_LIMIT_MOST: u64 = 1 << 40;
+
+/// The most endings a category names.
+pub const EXTENSIONS_MOST: usize = 64;
+
+/// The longest ending of a file name a category names, in bytes, without its dot.
+pub const EXTENSION_BYTES: usize = 32;
+
+/// The most kinds of file, as a server states them, a category names.
+pub const MIME_PREFIXES_MOST: usize = 32;
+
+/// The longest kind of file a category names, in bytes: `video/`, or a whole kind.
+pub const MIME_PREFIX_BYTES: usize = 128;
+
+/// The longest rule for the name of a file, in bytes: what a name can be at the most.
+pub const NAME_RULE_BYTES: usize = FILE_NAME_BYTES;
+
+/// The most queues one schedule is for.
+pub const SCHEDULE_QUEUES_MOST: usize = 64;
+
 /// A number on the wire is exact as a JavaScript number (docs/api.md, section 1.3).
 pub(crate) fn whole(field: &str, value: u64) -> Result<(), ErrorBody> {
     if value > MAX_SAFE_INTEGER {
@@ -124,6 +154,36 @@ pub(crate) fn between_one_and(field: &str, value: Option<u32>, most: u32) -> Res
         Some(value) if value == 0 || value > most => Err(ErrorBody::bad_request(format!(
             "{field} must be between 1 and {most}"
         ))),
+        _ => Ok(()),
+    }
+}
+
+/// A name of something the user names: 1 to [`NAME_CHARS`] characters, none of them a control
+/// character.
+pub(crate) fn name(field: &str, value: &str) -> Result<(), ErrorBody> {
+    let length = value.chars().count();
+    if length == 0 || length > NAME_CHARS {
+        return Err(ErrorBody::bad_request(format!(
+            "{field} must be between 1 and {NAME_CHARS} characters"
+        )));
+    }
+    if value.chars().any(char::is_control) {
+        return Err(ErrorBody::bad_request(format!(
+            "{field} must not contain control characters"
+        )));
+    }
+    Ok(())
+}
+
+/// A limit on bytes a second, where one is given: between [`SPEED_LIMIT_LEAST`] and
+/// [`SPEED_LIMIT_MOST`].
+pub(crate) fn speed_limit(field: &str, value: Option<u64>) -> Result<(), ErrorBody> {
+    match value {
+        Some(value) if !(SPEED_LIMIT_LEAST..=SPEED_LIMIT_MOST).contains(&value) => {
+            Err(ErrorBody::bad_request(format!(
+                "{field} must be between {SPEED_LIMIT_LEAST} and {SPEED_LIMIT_MOST} bytes a second"
+            )))
+        }
         _ => Ok(()),
     }
 }
@@ -188,5 +248,36 @@ mod tests {
         assert!(many_ids("ids", &[1, MAX_SAFE_INTEGER]).is_ok());
         assert!(many_ids("ids", &[1, MAX_SAFE_INTEGER + 1]).is_err());
         assert!(many_ids("ids", &[]).is_err());
+    }
+
+    #[test]
+    fn a_name_is_counted_in_characters_and_takes_no_control_character() {
+        assert!(name("name", "Nächte").is_ok());
+        assert!(name("name", &"\u{20ac}".repeat(NAME_CHARS)).is_ok());
+        let too_long = name("name", &"a".repeat(NAME_CHARS + 1)).unwrap_err();
+        assert_eq!(too_long.message, "name must be between 1 and 64 characters");
+        assert_eq!(
+            name("name", "").unwrap_err().message,
+            "name must be between 1 and 64 characters"
+        );
+        assert_eq!(
+            name("name", "a\tb").unwrap_err().message,
+            "name must not contain control characters"
+        );
+    }
+
+    #[test]
+    fn a_speed_limit_is_between_eight_kibibytes_and_a_tebibyte_a_second() {
+        assert!(speed_limit("speed_limit", None).is_ok());
+        assert!(speed_limit("speed_limit", Some(SPEED_LIMIT_LEAST)).is_ok());
+        assert!(speed_limit("speed_limit", Some(SPEED_LIMIT_MOST)).is_ok());
+        for outside in [0, SPEED_LIMIT_LEAST - 1, SPEED_LIMIT_MOST + 1] {
+            let refused = speed_limit("speed_limit", Some(outside)).unwrap_err();
+            assert_eq!(refused.code, ErrorCode::BadRequest);
+            assert_eq!(
+                refused.message,
+                "speed_limit must be between 8192 and 1099511627776 bytes a second"
+            );
+        }
     }
 }

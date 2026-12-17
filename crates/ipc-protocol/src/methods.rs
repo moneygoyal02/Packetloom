@@ -2,9 +2,11 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::{
-    AddBatchParams, AddParams, ComputeDigestParams, ErrorBody, GetParams, HelloParams, IdsParams, ListParams,
-    ProbeParams, RefreshUrlParams, RemoveParams, ResolveParams, Role, SetModeParams, SettingsPatch,
-    ShutdownParams, TopicsParams, UpdateParams,
+    AddBatchParams, AddParams, ComputeDigestParams, CreateCategoryParams, CreateQueueParams,
+    CreateScheduleParams, DeleteQueueParams, ErrorBody, FetchChecksumParams, GetParams, HelloParams,
+    IdParams, IdsParams, ListParams, ProbeParams, RefreshUrlParams, RemoveParams, ReorderQueueParams,
+    ResolveParams, Role, SetModeParams, SettingsPatch, ShutdownParams, TopicsParams, UpdateCategoryParams,
+    UpdateParams, UpdateQueueParams, UpdateScheduleParams,
 };
 
 /// Method names as they appear on the wire.
@@ -30,6 +32,22 @@ pub mod method {
     pub const DOWNLOADS_RESOLVE: &str = "downloads.resolve";
     pub const DOWNLOADS_REFRESH_URL: &str = "downloads.refresh_url";
     pub const DOWNLOADS_COMPUTE_DIGEST: &str = "downloads.compute_digest";
+    pub const DOWNLOADS_FETCH_CHECKSUM: &str = "downloads.fetch_checksum";
+    pub const QUEUES_LIST: &str = "queues.list";
+    pub const QUEUES_CREATE: &str = "queues.create";
+    pub const QUEUES_UPDATE: &str = "queues.update";
+    pub const QUEUES_DELETE: &str = "queues.delete";
+    pub const QUEUES_REORDER: &str = "queues.reorder";
+    pub const QUEUES_START: &str = "queues.start";
+    pub const QUEUES_STOP: &str = "queues.stop";
+    pub const SCHEDULES_LIST: &str = "schedules.list";
+    pub const SCHEDULES_CREATE: &str = "schedules.create";
+    pub const SCHEDULES_UPDATE: &str = "schedules.update";
+    pub const SCHEDULES_DELETE: &str = "schedules.delete";
+    pub const CATEGORIES_LIST: &str = "categories.list";
+    pub const CATEGORIES_CREATE: &str = "categories.create";
+    pub const CATEGORIES_UPDATE: &str = "categories.update";
+    pub const CATEGORIES_DELETE: &str = "categories.delete";
     pub const EVENTS_SUBSCRIBE: &str = "events.subscribe";
     pub const EVENTS_UNSUBSCRIBE: &str = "events.unsubscribe";
 }
@@ -102,6 +120,35 @@ pub const METHODS: &[MethodSpec] = &[
         Some("ComputeDigestParams"),
         "ComputedDigest",
     ),
+    full_control(
+        method::DOWNLOADS_FETCH_CHECKSUM,
+        Some("FetchChecksumParams"),
+        "ChecksumText",
+    ),
+    // Phase 6 (docs/phase-6-plan.md, section 4.7): the queues, the schedules and the categories.
+    full_control(method::QUEUES_LIST, None, "QueuesResult"),
+    full_control(method::QUEUES_CREATE, Some("CreateQueueParams"), "Queue"),
+    full_control(method::QUEUES_UPDATE, Some("UpdateQueueParams"), "Queue"),
+    full_control(method::QUEUES_DELETE, Some("DeleteQueueParams"), "Nothing"),
+    full_control(method::QUEUES_REORDER, Some("ReorderQueueParams"), "Nothing"),
+    full_control(method::QUEUES_START, Some("IdsParams"), "IdsResult"),
+    full_control(method::QUEUES_STOP, Some("IdsParams"), "IdsResult"),
+    full_control(method::SCHEDULES_LIST, None, "SchedulesResult"),
+    full_control(method::SCHEDULES_CREATE, Some("CreateScheduleParams"), "Schedule"),
+    full_control(method::SCHEDULES_UPDATE, Some("UpdateScheduleParams"), "Schedule"),
+    full_control(method::SCHEDULES_DELETE, Some("IdParams"), "Nothing"),
+    full_control(method::CATEGORIES_LIST, None, "CategoriesResult"),
+    full_control(
+        method::CATEGORIES_CREATE,
+        Some("CreateCategoryParams"),
+        "Category",
+    ),
+    full_control(
+        method::CATEGORIES_UPDATE,
+        Some("UpdateCategoryParams"),
+        "Category",
+    ),
+    full_control(method::CATEGORIES_DELETE, Some("IdParams"), "Nothing"),
     full_control(method::EVENTS_SUBSCRIBE, Some("TopicsParams"), "TopicsResult"),
     full_control(method::EVENTS_UNSUBSCRIBE, Some("TopicsParams"), "TopicsResult"),
 ];
@@ -140,6 +187,22 @@ pub enum Command {
     DownloadsResolve(ResolveParams),
     DownloadsRefreshUrl(RefreshUrlParams),
     DownloadsComputeDigest(ComputeDigestParams),
+    DownloadsFetchChecksum(FetchChecksumParams),
+    QueuesList,
+    QueuesCreate(CreateQueueParams),
+    QueuesUpdate(UpdateQueueParams),
+    QueuesDelete(DeleteQueueParams),
+    QueuesReorder(ReorderQueueParams),
+    QueuesStart(IdsParams),
+    QueuesStop(IdsParams),
+    SchedulesList,
+    SchedulesCreate(CreateScheduleParams),
+    SchedulesUpdate(UpdateScheduleParams),
+    SchedulesDelete(IdParams),
+    CategoriesList,
+    CategoriesCreate(CreateCategoryParams),
+    CategoriesUpdate(UpdateCategoryParams),
+    CategoriesDelete(IdParams),
     EventsSubscribe(TopicsParams),
     EventsUnsubscribe(TopicsParams),
 }
@@ -176,6 +239,30 @@ impl Command {
             method::DOWNLOADS_COMPUTE_DIGEST => {
                 checked(params, ComputeDigestParams::validate).map(Self::DownloadsComputeDigest)
             }
+            method::DOWNLOADS_FETCH_CHECKSUM => typed(params).map(Self::DownloadsFetchChecksum),
+            method::QUEUES_LIST => no_parameters(params).map(|()| Self::QueuesList),
+            method::QUEUES_CREATE => checked(params, CreateQueueParams::validate).map(Self::QueuesCreate),
+            method::QUEUES_UPDATE => checked(params, UpdateQueueParams::validate).map(Self::QueuesUpdate),
+            method::QUEUES_DELETE => checked(params, DeleteQueueParams::validate).map(Self::QueuesDelete),
+            method::QUEUES_REORDER => checked(params, ReorderQueueParams::validate).map(Self::QueuesReorder),
+            method::QUEUES_START => checked(params, IdsParams::validate).map(Self::QueuesStart),
+            method::QUEUES_STOP => checked(params, IdsParams::validate).map(Self::QueuesStop),
+            method::SCHEDULES_LIST => no_parameters(params).map(|()| Self::SchedulesList),
+            method::SCHEDULES_CREATE => {
+                checked(params, CreateScheduleParams::validate).map(Self::SchedulesCreate)
+            }
+            method::SCHEDULES_UPDATE => {
+                checked(params, UpdateScheduleParams::validate).map(Self::SchedulesUpdate)
+            }
+            method::SCHEDULES_DELETE => checked(params, IdParams::validate).map(Self::SchedulesDelete),
+            method::CATEGORIES_LIST => no_parameters(params).map(|()| Self::CategoriesList),
+            method::CATEGORIES_CREATE => {
+                checked(params, CreateCategoryParams::validate).map(Self::CategoriesCreate)
+            }
+            method::CATEGORIES_UPDATE => {
+                checked(params, UpdateCategoryParams::validate).map(Self::CategoriesUpdate)
+            }
+            method::CATEGORIES_DELETE => checked(params, IdParams::validate).map(Self::CategoriesDelete),
             method::EVENTS_SUBSCRIBE => topics(params).map(Self::EventsSubscribe),
             method::EVENTS_UNSUBSCRIBE => topics(params).map(Self::EventsUnsubscribe),
             other => Err(ErrorBody::unknown_method(other)),
@@ -205,6 +292,22 @@ impl Command {
             Self::DownloadsResolve(_) => method::DOWNLOADS_RESOLVE,
             Self::DownloadsRefreshUrl(_) => method::DOWNLOADS_REFRESH_URL,
             Self::DownloadsComputeDigest(_) => method::DOWNLOADS_COMPUTE_DIGEST,
+            Self::DownloadsFetchChecksum(_) => method::DOWNLOADS_FETCH_CHECKSUM,
+            Self::QueuesList => method::QUEUES_LIST,
+            Self::QueuesCreate(_) => method::QUEUES_CREATE,
+            Self::QueuesUpdate(_) => method::QUEUES_UPDATE,
+            Self::QueuesDelete(_) => method::QUEUES_DELETE,
+            Self::QueuesReorder(_) => method::QUEUES_REORDER,
+            Self::QueuesStart(_) => method::QUEUES_START,
+            Self::QueuesStop(_) => method::QUEUES_STOP,
+            Self::SchedulesList => method::SCHEDULES_LIST,
+            Self::SchedulesCreate(_) => method::SCHEDULES_CREATE,
+            Self::SchedulesUpdate(_) => method::SCHEDULES_UPDATE,
+            Self::SchedulesDelete(_) => method::SCHEDULES_DELETE,
+            Self::CategoriesList => method::CATEGORIES_LIST,
+            Self::CategoriesCreate(_) => method::CATEGORIES_CREATE,
+            Self::CategoriesUpdate(_) => method::CATEGORIES_UPDATE,
+            Self::CategoriesDelete(_) => method::CATEGORIES_DELETE,
             Self::EventsSubscribe(_) => method::EVENTS_SUBSCRIBE,
             Self::EventsUnsubscribe(_) => method::EVENTS_UNSUBSCRIBE,
         }

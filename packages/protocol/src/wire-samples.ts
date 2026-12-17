@@ -559,7 +559,7 @@ export type NotOnTheWire = [
   // An engine without a mode says none. It does not say null.
   Refused<Takes<Info, typeof results.infoWithoutDownloads & { mode: null }>>,
   // A capability is one the protocol names.
-  Refused<Takes<Info, Omit<typeof results.info, "capabilities"> & { capabilities: ["queues"] }>>,
+  Refused<Takes<Info, Omit<typeof results.info, "capabilities"> & { capabilities: ["media"] }>>,
   // An engine whose database was in order says nothing of one that was moved aside. It does not
   // say null.
   Refused<Takes<Info, typeof results.info & { database_moved_aside: null }>>,

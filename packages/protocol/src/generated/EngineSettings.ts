@@ -45,4 +45,9 @@ history: HistoryRetention,
  * Whether a start of the engine makes a snapshot of its database, at most once a day
  * (docs/database.md, section 8). The three newest are kept, beside the database.
  */
-snapshots: boolean, };
+snapshots: boolean,
+/**
+ * The most bytes a second every download takes together (docs/roadmap.md, D99). Left
+ * out: no limit. A schedule can hold another in its place for a while (`in_force`).
+ */
+speed_limit?: number, };

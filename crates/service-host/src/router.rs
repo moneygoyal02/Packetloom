@@ -389,7 +389,26 @@ impl Router {
             | Command::DownloadsUpdate(_)
             | Command::DownloadsResolve(_)
             | Command::DownloadsRefreshUrl(_)
-            | Command::DownloadsComputeDigest(_)) => self.hand_over(of_the_service, role, respond),
+            | Command::DownloadsComputeDigest(_)
+            // Phase 6 (docs/phase-6-plan.md, section 4.7): the words of the queues, the
+            // schedules, the categories and the checksum fetched for the dialog. The service
+            // answers each, with `unsupported` until the subphase that serves it.
+            | Command::DownloadsFetchChecksum(_)
+            | Command::QueuesList
+            | Command::QueuesCreate(_)
+            | Command::QueuesUpdate(_)
+            | Command::QueuesDelete(_)
+            | Command::QueuesReorder(_)
+            | Command::QueuesStart(_)
+            | Command::QueuesStop(_)
+            | Command::SchedulesList
+            | Command::SchedulesCreate(_)
+            | Command::SchedulesUpdate(_)
+            | Command::SchedulesDelete(_)
+            | Command::CategoriesList
+            | Command::CategoriesCreate(_)
+            | Command::CategoriesUpdate(_)
+            | Command::CategoriesDelete(_)) => self.hand_over(of_the_service, role, respond),
         }
     }
 

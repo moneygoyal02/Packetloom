@@ -174,6 +174,11 @@ pub(crate) fn new_download(new: &NewRecord) -> NewDownload {
         // run: who wants either otherwise puts the download on record itself (`asked`).
         priority: ipc_protocol::Priority::Normal,
         paused: false,
+        // Into the default queue, and of no category: a download the engine puts on record
+        // by itself is sorted by nobody. Where a download is to go, and what it is, is said
+        // by whoever adds it through the service (Phase 6, subphases 6B and 6E).
+        queue: None,
+        category: None,
     }
 }
 

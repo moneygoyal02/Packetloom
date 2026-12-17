@@ -33,6 +33,27 @@ pub struct Settings {
     /// What the interface remembers of its list. Left out while it remembers nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interface: Option<InterfaceSettings>,
+    /// What a schedule holds in force beside the settings, where one does (docs/phase-6-plan.md,
+    /// section 4.3). Left out while nothing is held: the settings alone hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_force: Option<InForce>,
+}
+
+/// What a schedule holds in force while its window lasts, in the place of the settings it
+/// stands beside: `settings.get` says it, and `settings.changed` where it changes. What the
+/// user set is untouched by it, and holds again when the window ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, optional_fields))]
+#[serde(deny_unknown_fields)]
+pub struct InForce {
+    /// The schedule that holds it.
+    pub schedule: u64,
+    /// A limit on bytes a second for everything, in the place of `engine.speed_limit`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_limit: Option<u64>,
+    /// A mode, in the place of `engine.mode`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<ResourceMode>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -96,6 +117,10 @@ pub struct EngineSettings {
     /// Whether a start of the engine makes a snapshot of its database, at most once a day
     /// (docs/database.md, section 8). The three newest are kept, beside the database.
     pub snapshots: bool,
+    /// The most bytes a second every download takes together (docs/roadmap.md, D99). Left
+    /// out: no limit. A schedule can hold another in its place for a while (`in_force`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_limit: Option<u64>,
 }
 
 /// Which way the connections of the downloads go (docs/download-engine.md, section 12).
@@ -357,6 +382,10 @@ pub struct EngineSettingsPatch {
     /// start: nothing is made, and nothing is removed, while the engine runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshots: Option<bool>,
+    /// Bytes a second for everything, at least 8 KiB. It holds at once, for the next piece
+    /// every download takes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_limit: Option<u64>,
     /// What the engine is to have none of any more. Taking a value away is said here, by name:
     /// a field that is left out, or `null`, says nothing in any request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -376,6 +405,8 @@ vocabulary! {
         /// The user and the password of the proxy, in the engine's memory and in what is
         /// stored. The proxy stays the way of the connections.
         ProxyCredentials => "proxy_credentials",
+        /// The limit on bytes a second for everything: no limit (Phase 6).
+        SpeedLimit => "speed_limit",
     }
 }
 
@@ -561,6 +592,7 @@ impl EngineSettingsPatch {
         if let Some(ProxyChange::Named(named)) = &self.proxy {
             named.validate()?;
         }
+        limits::speed_limit("engine.speed_limit", self.speed_limit)?;
 
         let cleared = self.clear.as_deref().unwrap_or_default();
         // More entries than there is to take away can only be repetition.
@@ -577,6 +609,7 @@ impl EngineSettingsPatch {
                 SettingsClear::ProxyCredentials => {
                     matches!(&self.proxy, Some(ProxyChange::Named(named)) if named.credentials.is_some())
                 }
+                SettingsClear::SpeedLimit => self.speed_limit.is_some(),
             };
             if given_a_value {
                 return Err(ErrorBody::bad_request(format!(
@@ -602,6 +635,7 @@ impl EngineSettingsPatch {
             && self.max_connections_per_download.is_none()
             && self.history.is_none()
             && self.snapshots.is_none()
+            && self.speed_limit.is_none()
             && self.clear.as_ref().is_none_or(Vec::is_empty)
     }
 }

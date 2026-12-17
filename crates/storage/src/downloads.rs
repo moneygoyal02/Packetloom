@@ -16,9 +16,12 @@ use ipc_protocol::{
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, params_from_iter};
 
+use std::collections::BTreeSet;
+
 use crate::StorageError;
 use crate::events::{self, EventKind, Occasion, StateChange};
 use crate::secrets::{self, Credentials, Seal, SecretChange};
+use crate::{categories, queues};
 
 /// The limit in bytes of every column of `downloads` that takes text from outside
 /// (docs/database.md, section 3.1). The table has the same limits as constraints; a test compares
@@ -174,6 +177,11 @@ pub struct NewDownload {
     pub priority: Priority,
     /// The download is recorded as `paused` and waits to be resumed. Otherwise it is `queued`.
     pub paused: bool,
+    /// The queue the download goes into, at its end. `None`: the default queue
+    /// (docs/phase-6-plan.md, section 4.2).
+    pub queue: Option<i64>,
+    /// The category the download was given when it was added. `None`: none.
+    pub category: Option<i64>,
 }
 
 /// A part of a file that is on the disk for sure, with the gap behind it.
@@ -235,6 +243,14 @@ pub struct DownloadRow {
     /// The user let this one download reach the local network, although it was captured from a
     /// page (docs/security.md, section 4). It holds for this download and for no other.
     pub private_allowed: bool,
+    /// The queue the download is in (docs/phase-6-plan.md, section 4.2). Every download is in
+    /// one.
+    pub queue_id: i64,
+    /// Its place in the queue, counted from 0: the places of a queue are dense, and a download
+    /// that goes out takes its place with it.
+    pub queue_position: u64,
+    /// The category it was given when it was added, if any.
+    pub category_id: Option<i64>,
 }
 
 /// A download as it is recorded, with the parts of its file.
@@ -682,14 +698,26 @@ fn insert(transaction: &Transaction<'_>, id: i64, new: &NewDownload, now: i64) -
     } else {
         DownloadState::Queued
     };
+    // The queue and the category must be there: the table would refuse a number that names
+    // none, and the error says which it was.
+    let queue = match new.queue {
+        Some(queue) => queues::must_exist(transaction, queue)?.id,
+        None => queues::default_queue(transaction)?,
+    };
+    if let Some(category) = new.category {
+        categories::must_exist(transaction, category)?;
+    }
 
+    // At the end of its queue: the places of a queue are dense from 0, so the place behind the
+    // last is the count.
     transaction
         .prepare_cached(
             "INSERT INTO downloads
                (id, url, filename, name_folded, destination, status, created_at, updated_at, url_hash,
                 referrer, conflict_policy, expected_digest, digest_origin, max_connections, origin,
-                size_cap, priority)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                size_cap, priority, queue_id, queue_position, category_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                     (SELECT count(*) FROM downloads WHERE queue_id = ?17), ?18)",
         )?
         .execute(params![
             id,
@@ -708,6 +736,8 @@ fn insert(transaction: &Transaction<'_>, id: i64, new: &NewDownload, now: i64) -
             new.requested_by.as_str(),
             size_cap,
             priority_number(new.priority),
+            queue,
+            new.category,
         ])?;
     // The record and the row that says it was added are there together, or neither is.
     events::insert(transaction, Some(id), EventKind::Added, None, now)?;
@@ -906,14 +936,21 @@ pub(crate) fn remove(
     with_durability(connection, Durability::Full, |connection| {
         let transaction = connection.transaction()?;
         let mut rows = Vec::with_capacity(ids.len());
+        let mut queues_touched = BTreeSet::new();
         for id in ids {
             let before = row(&transaction, *id)?;
-            if before.is_some() {
+            if let Some(before) = &before {
                 transaction
                     .prepare_cached("DELETE FROM downloads WHERE id = ?1")?
                     .execute(params![id])?;
+                queues_touched.insert(before.queue_id);
             }
             rows.push(before);
+        }
+        // A download that goes out takes its place with it, and the others of its queue close
+        // up behind it, in one pass for each queue however many went.
+        for queue in queues_touched {
+            queues::close_the_gaps(&transaction, queue)?;
         }
         transaction.commit()?;
         Ok(rows)
@@ -947,7 +984,7 @@ pub(crate) const COLUMNS: &str = "id, url, filename, base_name, destination, tot
      attention_kind, final_url, referrer, part_path, completed_at, range_support, identity, \
      generation, max_connections, conflict_policy, expected_digest, digest_origin, actual_digest, \
      integrity, retry_count, next_retry_at, clean_stop, part_fingerprint, origin, size_cap, \
-     volume_syncs, private_allowed, priority";
+     volume_syncs, private_allowed, priority, queue_id, queue_position, category_id";
 
 /// The place of a column in a row that was read with [`COLUMNS`]. It is worked out when the
 /// crate is built: a row is read by places, which costs nothing, where reading it by names
@@ -1108,6 +1145,9 @@ fn read_row(row: &Row<'_>) -> Result<DownloadRow, StorageError> {
         size_cap: optional_unsigned("size_cap", row.get(const { place("size_cap") })?)?,
         volume_syncs: row.get::<_, i64>(const { place("volume_syncs") })? != 0,
         private_allowed: row.get::<_, i64>(const { place("private_allowed") })? != 0,
+        queue_id: row.get(const { place("queue_id") })?,
+        queue_position: unsigned("queue_position", row.get(const { place("queue_position") })?)?,
+        category_id: row.get(const { place("category_id") })?,
     })
 }
 

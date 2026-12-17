@@ -62,6 +62,7 @@ impl InForce {
             engine: Some(self.told_nothing.clone()),
             // What the interface remembers has no default: it is said where it is stored.
             interface: None,
+            in_force: None,
         }
     }
 
@@ -105,6 +106,7 @@ pub(super) fn told_nothing(config: &EngineConfig) -> EngineSettings {
         }),
         history: HistoryRetention::default(),
         snapshots: true,
+        speed_limit: None,
     }
 }
 
@@ -177,6 +179,7 @@ pub(super) async fn at_a_start(database: &Database, config: &mut EngineConfig, f
         general: GeneralSettings::default(),
         engine: Some(told_nothing.clone()),
         interface: None,
+        in_force: None,
     };
     let mut now = match database.load_settings_over(defaults).await {
         Ok(settings) => settings.engine.unwrap_or_else(|| told_nothing.clone()),
@@ -260,6 +263,7 @@ impl Service {
             general: stored.general,
             engine: Some(self.settings.now.clone()),
             interface: stored.interface,
+            in_force: None,
         })
     }
 
@@ -580,6 +584,7 @@ mod tests {
                     entries: 10_000
                 },
                 snapshots: true,
+                speed_limit: None,
             }
         );
         // What the service keeps of the history by it is what the records kept before there

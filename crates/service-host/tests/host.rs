@@ -129,11 +129,13 @@ fn settings_at_first() -> Settings {
             entries: 10_000,
         },
         snapshots: true,
+        speed_limit: None,
     };
     Settings {
         general: GeneralSettings::default(),
         engine: Some(of_the_engine),
         interface: None,
+        in_force: None,
     }
 }
 
@@ -249,6 +251,21 @@ fn parameters_of(method_name: &str) -> Value {
         method::DOWNLOADS_UPDATE => json!({ "id": 1, "priority": "high" }),
         method::DOWNLOADS_RESOLVE => json!({ "id": 1, "answer": { "kind": "try_again" } }),
         method::DOWNLOADS_REFRESH_URL => json!({ "id": 1, "url": "https://example.org/new" }),
+        // The words of Phase 6 (docs/phase-6-plan.md, section 4.7).
+        method::DOWNLOADS_FETCH_CHECKSUM => json!({ "url": "https://example.org/SHA256SUMS" }),
+        method::QUEUES_LIST | method::SCHEDULES_LIST | method::CATEGORIES_LIST => Value::Null,
+        method::QUEUES_CREATE => json!({ "name": "Nights" }),
+        method::QUEUES_UPDATE => json!({ "id": 2, "priority": "high" }),
+        method::QUEUES_DELETE => json!({ "id": 2, "move_to": 1 }),
+        method::QUEUES_REORDER => json!({ "id": 2, "move": { "download": 1, "to": 0 } }),
+        method::QUEUES_START | method::QUEUES_STOP => json!({ "ids": [2] }),
+        method::SCHEDULES_CREATE => json!({
+            "name": "Nights", "start": "23:00", "recurrence": { "kind": "daily" }, "queues": [2]
+        }),
+        method::SCHEDULES_UPDATE => json!({ "id": 3, "enabled": false }),
+        method::SCHEDULES_DELETE | method::CATEGORIES_DELETE => json!({ "id": 3 }),
+        method::CATEGORIES_CREATE => json!({ "name": "Podcasts", "extensions": ["mp3"] }),
+        method::CATEGORIES_UPDATE => json!({ "id": 4, "sort_order": 9 }),
         other => panic!("{other} is not a method this test knows parameters for"),
     }
 }
@@ -271,9 +288,9 @@ fn a_method_of_the_downloads_is_held_to_the_handshake_its_parameters_and_the_rol
         .map(|spec| spec.name)
         .filter(|name| !BEFORE_THE_DOWNLOADS.contains(name))
         .collect();
-    // Seventeen methods: fifteen of the downloads, the counts of Phase 5B among them, and
-    // two of the engine.
-    assert_eq!(of_the_downloads.len(), 17, "{of_the_downloads:?}");
+    // Thirty-three methods: fifteen of the downloads, the counts of Phase 5B among them, two
+    // of the engine, and the sixteen of Phase 6 (docs/phase-6-plan.md, section 4.7).
+    assert_eq!(of_the_downloads.len(), 33, "{of_the_downloads:?}");
 
     run(async {
         // Before the handshake the answer is the one every request gets.
@@ -313,6 +330,122 @@ fn a_method_of_the_downloads_is_held_to_the_handshake_its_parameters_and_the_rol
         assert_eq!((list.rows.len(), list.matching), (0, 0));
         let settings: Settings = result_of(call(&client, 91, method::SETTINGS_GET, Value::Null).await);
         assert_eq!(settings, settings_at_first());
+    });
+    host.shutdown();
+}
+
+/// The words of Phase 6 are in the protocol before the service serves them (docs/phase-6-plan.md,
+/// section 5, 6A): each is refused as a method this build does not serve, after its parameters
+/// and the role were judged, and the handshake lists no capability for them, so that a page built
+/// against the words finds the engine honest. The subphases that serve them take each out of
+/// this list, and put its capability into the handshake.
+#[test]
+fn the_words_of_phase_6_are_refused_as_unsupported_until_they_are_served() {
+    let folder = test_support::scratch_dir();
+    let host = start_in(folder.path());
+    let client = host.connect();
+    let not_yet = [
+        method::DOWNLOADS_FETCH_CHECKSUM,
+        method::QUEUES_LIST,
+        method::QUEUES_CREATE,
+        method::QUEUES_UPDATE,
+        method::QUEUES_DELETE,
+        method::QUEUES_REORDER,
+        method::QUEUES_START,
+        method::QUEUES_STOP,
+        method::SCHEDULES_LIST,
+        method::SCHEDULES_CREATE,
+        method::SCHEDULES_UPDATE,
+        method::SCHEDULES_DELETE,
+        method::CATEGORIES_LIST,
+        method::CATEGORIES_CREATE,
+        method::CATEGORIES_UPDATE,
+        method::CATEGORIES_DELETE,
+    ];
+
+    run(async {
+        let hello: HelloResult = result_of(hello_as(&client, "ui").await);
+        assert_eq!(hello.capabilities, capabilities());
+        for capability in [
+            Capability::Queues,
+            Capability::Scheduler,
+            Capability::Categories,
+            Capability::Limits,
+        ] {
+            assert!(!hello.capabilities.contains(&capability), "{capability:?}");
+        }
+        for (id, method_name) in (10_u64..).zip(not_yet) {
+            let response = call(&client, id, method_name, parameters_of(method_name)).await;
+            assert_eq!(error_code(&response), ErrorCode::Unsupported, "{method_name}");
+            assert_eq!(response.id, id);
+            // Judged before it is refused: a request that is wrong learns of its own mistake.
+            let response = call(&client, id, method_name, json!({ "nonsense": true })).await;
+            assert_eq!(error_code(&response), ErrorCode::BadRequest, "{method_name}");
+        }
+        // The topic of the queues can be followed, and nothing is sent under it yet.
+        let subscribed = call(
+            &client,
+            80,
+            method::EVENTS_SUBSCRIBE,
+            json!({ "topics": ["queues"] }),
+        )
+        .await;
+        assert_eq!(subscribed.result.unwrap(), json!({ "topics": ["queues"] }));
+
+        // A method that is served refuses what the words of Phase 6 bring to it, and does not
+        // leave it out quietly: a list by a queue or a category, a download added into a queue,
+        // with a category or with a limit of its own, and the same of a download that is
+        // changed. The same request without the word is served.
+        let folder_text = folder.path().join("downloads").to_string_lossy().into_owned();
+        let not_served = [
+            (method::DOWNLOADS_LIST, json!({ "length": 10, "queue": 1 })),
+            (method::DOWNLOADS_LIST, json!({ "length": 10, "category": 1 })),
+            (
+                method::DOWNLOADS_ADD,
+                json!({ "url": "http://127.0.0.1:9/a", "options": { "folder": folder_text, "queue": 1 } }),
+            ),
+            (
+                method::DOWNLOADS_ADD,
+                json!({ "url": "http://127.0.0.1:9/a", "options": { "folder": folder_text, "category": 1 } }),
+            ),
+            (
+                method::DOWNLOADS_ADD,
+                json!({ "url": "http://127.0.0.1:9/a", "options": { "folder": folder_text, "speed_limit": 65536 } }),
+            ),
+            (
+                method::DOWNLOADS_ADD_BATCH,
+                json!({ "urls": ["http://127.0.0.1:9/a"], "options": { "folder": folder_text, "queue": 1 } }),
+            ),
+            (method::DOWNLOADS_UPDATE, json!({ "id": 1, "queue": 1 })),
+            (method::DOWNLOADS_UPDATE, json!({ "id": 1, "category": 1 })),
+            (method::DOWNLOADS_UPDATE, json!({ "id": 1, "speed_limit": 65536 })),
+            (
+                method::DOWNLOADS_UPDATE,
+                json!({ "id": 1, "clear": ["speed_limit"] }),
+            ),
+            (
+                method::DOWNLOADS_UPDATE,
+                json!({ "id": 1, "clear": ["category"] }),
+            ),
+        ];
+        for (id, (method_name, params)) in (100_u64..).zip(not_served) {
+            let response = call(&client, id, method_name, params.clone()).await;
+            assert_eq!(
+                error_code(&response),
+                ErrorCode::Unsupported,
+                "{method_name} {params}"
+            );
+        }
+        let plain = call(&client, 200, method::DOWNLOADS_LIST, json!({ "length": 10 })).await;
+        assert!(plain.result.is_some(), "{plain:?}");
+        let plain = call(
+            &client,
+            201,
+            method::DOWNLOADS_UPDATE,
+            json!({ "id": 1, "clear": ["digest"] }),
+        )
+        .await;
+        assert_eq!(error_code(&plain), ErrorCode::NotFound);
     });
     host.shutdown();
 }
@@ -393,7 +526,7 @@ fn every_topic_of_the_protocol_can_be_followed_and_a_word_that_is_none_cannot() 
         assert_eq!(left.result.unwrap(), json!({ "topics": [] }));
 
         // A word that is no topic is a malformed request, alone and beside a topic there is.
-        for topics in [json!(["queues"]), json!(["settings", "queues"])] {
+        for topics in [json!(["stats"]), json!(["settings", "stats"])] {
             let response = call(
                 &client,
                 3,

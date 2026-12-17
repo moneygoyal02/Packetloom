@@ -33,4 +33,13 @@ offset?: number,
  * How many rows the window holds at the most, up to 500. A window of no rows gives the
  * count alone.
  */
-length: number, };
+length: number,
+/**
+ * The queue whose downloads the list holds, in the queue's order unless a sort is named
+ * (docs/phase-6-plan.md, section 4.8). Left out: every queue.
+ */
+queue?: number,
+/**
+ * The category whose downloads the list holds. Left out: every category.
+ */
+category?: number, };

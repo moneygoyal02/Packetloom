@@ -1216,6 +1216,9 @@ mod tests {
             size_cap: None,
             volume_syncs: true,
             private_allowed: false,
+            queue_id: 1,
+            queue_position: 0,
+            category_id: None,
         }
     }
 
@@ -1301,6 +1304,8 @@ mod tests {
             order: None,
             offset: None,
             length: 50,
+            queue: None,
+            category: None,
         });
         assert_eq!(
             plain,
@@ -1320,6 +1325,8 @@ mod tests {
             order: Some(ipc_protocol::ListOrder::Descending),
             offset: Some(100),
             length: 0,
+            queue: None,
+            category: None,
         });
         assert_eq!(
             asked,

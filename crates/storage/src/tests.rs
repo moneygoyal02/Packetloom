@@ -181,12 +181,16 @@ fn the_schema_contains_only_the_expected_tables_and_binary_columns_only_for_seal
         tables,
         [
             "attention_kinds",
+            "categories",
             "download_secrets",
             "downloads",
             "engine_secrets",
             "event_kinds",
             "events",
             "numbers_given",
+            "queues",
+            "schedule_queues",
+            "schedules",
             "segments",
             "settings"
         ]

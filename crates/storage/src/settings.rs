@@ -34,6 +34,8 @@ const KEY_MAX_ACTIVE_DOWNLOADS: &str = "engine.max_active_downloads";
 const KEY_MAX_CONNECTIONS_PER_DOWNLOAD: &str = "engine.max_connections_per_download";
 const KEY_HISTORY: &str = "engine.history";
 const KEY_SNAPSHOTS: &str = "engine.snapshots";
+// Phase 6 (docs/roadmap.md, D99): the limit on bytes a second for everything.
+const KEY_SPEED_LIMIT: &str = "engine.speed_limit";
 const KEY_INTERFACE_COLUMNS: &str = "interface.columns";
 const KEY_INTERFACE_SORT: &str = "interface.sort";
 const KEY_INTERFACE_ORDER: &str = "interface.order";
@@ -167,6 +169,9 @@ fn read_of_the_engine(key: &str, value: &str, engine: &mut EngineSettings) {
             history.validate().is_ok()
         }),
         KEY_SNAPSHOTS => read_into(key, value, &mut engine.snapshots),
+        KEY_SPEED_LIMIT => read_within(key, value, &mut engine.speed_limit, |limit| {
+            limit.is_none_or(|limit| (limits::SPEED_LIMIT_LEAST..=limits::SPEED_LIMIT_MOST).contains(&limit))
+        }),
         _ => {}
     }
 }
@@ -296,6 +301,9 @@ fn of_the_engine<'a>(
     if let Some(snapshots) = engine.snapshots {
         changes.push((KEY_SNAPSHOTS, Some(serde_json::to_string(&snapshots)?)));
     }
+    if let Some(limit) = engine.speed_limit {
+        changes.push((KEY_SPEED_LIMIT, Some(serde_json::to_string(&limit)?)));
+    }
     for what in engine.clear.as_deref().unwrap_or_default() {
         match what {
             SettingsClear::DownloadFolder => changes.push((KEY_DOWNLOAD_FOLDER, None)),
@@ -305,6 +313,7 @@ fn of_the_engine<'a>(
             }
             // Said by name, it goes whatever else the patch says of the proxy.
             SettingsClear::ProxyCredentials => sign_in = SignIn::Go,
+            SettingsClear::SpeedLimit => changes.push((KEY_SPEED_LIMIT, None)),
         }
     }
     Ok(sign_in)

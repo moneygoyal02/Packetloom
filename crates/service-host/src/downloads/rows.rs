@@ -63,6 +63,13 @@ pub(crate) fn summary(row: &DownloadRow) -> DownloadSummary {
         added_at: unsigned(row.created_at),
         completed_at: row.completed_at.map(unsigned),
         next_retry_at: row.next_retry_at.map(unsigned),
+        // The queue and the place of the download are on record since the seventh migration
+        // (Phase 6, subphase 6A); whether its queue holds it back is the service's to say
+        // when it serves the queues (6B), and until then nothing is said of it.
+        queue: Some(unsigned(row.queue_id)),
+        queue_position: Some(row.queue_position),
+        held_by_queue: None,
+        category: row.category_id.map(unsigned),
     }
 }
 
@@ -190,6 +197,9 @@ mod tests {
             size_cap: None,
             volume_syncs: true,
             private_allowed: false,
+            queue_id: 1,
+            queue_position: 0,
+            category_id: None,
         }
     }
 
@@ -210,6 +220,11 @@ mod tests {
                 "range_support": "unknown",
                 "integrity": "pending",
                 "added_at": 1_796_556_000_123_u64,
+                // In the default queue, at its first place: on record since the seventh
+                // migration. Whether the queue holds it back is not said before the queues
+                // are served (Phase 6, subphase 6B), and a category it has none.
+                "queue": 1,
+                "queue_position": 0,
             })
         );
     }

@@ -27,6 +27,18 @@ pub enum Capability {
     /// `engine.shutdown`, and the topics `downloads` and `progress`. An engine that does not
     /// list it answers them with `unsupported`.
     Downloads,
+    /// The queues: the methods `queues.*`, the queue of a download in its row and its
+    /// options, and the topic `queues` (docs/phase-6-plan.md, section 4.7). An engine that
+    /// does not list it answers the methods with `unsupported`.
+    Queues,
+    /// The schedules: the methods `schedules.*` and the events `schedule.*`.
+    Scheduler,
+    /// The categories: the methods `categories.*`, the category of a download in its row and
+    /// its options, and the events `category.*`.
+    Categories,
+    /// The limits on bytes a second: the setting `engine.speed_limit`, the limit of a queue
+    /// and that of a download (docs/roadmap.md, D99).
+    Limits,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

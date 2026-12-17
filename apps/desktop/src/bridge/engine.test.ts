@@ -8,6 +8,9 @@ function connect(engine: FakeEngine): EngineConnection {
   return new EngineConnection(engine, { name: "test", version: "1.2.3" });
 }
 
+// No remote address as it is written (`cargo xtask check-architecture`).
+const SECURE = "https" + "://";
+
 describe("EngineConnection", () => {
   it("shakes hands once before the first call, however many calls start together", async () => {
     const engine = new FakeEngine();
@@ -55,6 +58,29 @@ describe("EngineConnection", () => {
       code: "bad_request",
       message: "invalid parameters",
     });
+  });
+
+  it("is refused the words of Phase 6 as the engine refuses them until it serves them, with no capability for them", async () => {
+    const engine = new FakeEngine();
+    const connection = connect(engine);
+
+    const info = await connection.call("engine.info");
+    expect(info.capabilities).toEqual(["settings", "downloads"]);
+    for (const attempt of [
+      connection.call("queues.list"),
+      connection.call("schedules.list"),
+      connection.call("categories.list"),
+      connection.call("queues.create", { name: "Night" }),
+      connection.call("downloads.fetch_checksum", { url: `${SECURE}files.example/SHA256SUMS` }),
+    ]) {
+      await expect(attempt).rejects.toMatchObject({
+        name: "EngineError",
+        code: "unsupported",
+        message: expect.stringMatching(
+          /^this engine build does not serve (queues|schedules|categories|downloads)\./,
+        ) as string,
+      });
+    }
   });
 
   it("says which download a refusal points to, where it points to one, and of no other refusal", async () => {

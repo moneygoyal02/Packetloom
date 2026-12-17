@@ -61,4 +61,19 @@ start_paused?: boolean,
  * The address is added although a download on record already has it. Left out: such an
  * address is refused, and the refusal names that download.
  */
-again?: boolean, };
+again?: boolean,
+/**
+ * The queue the download goes into, at its end (docs/phase-6-plan.md, section 4.2). Left
+ * out: the default queue.
+ */
+queue?: number,
+/**
+ * Its category, with the folder and the policy of that category where the request names
+ * none (section 4.6). Left out: the category its name or its kind gives it, or none.
+ */
+category?: number,
+/**
+ * The most bytes a second this download takes, at least 8 KiB. Left out: what its queue
+ * and the whole allow.
+ */
+speed_limit?: number, };

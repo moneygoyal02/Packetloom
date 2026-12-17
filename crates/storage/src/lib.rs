@@ -19,6 +19,7 @@
 //! ([`Database::watch_downloads`]): the thread that writes says so after each write, in the order
 //! of the writes, which is the only order in which two changes to one download can be told apart.
 
+mod categories;
 mod cipher;
 mod connection;
 mod downloads;
@@ -27,6 +28,8 @@ mod events;
 mod health;
 mod lists;
 mod migrations;
+mod queues;
+mod schedules;
 mod secrets;
 mod settings;
 mod snapshots;
@@ -39,6 +42,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use ipc_protocol::{AttentionKind, ErrorCode, Priority, Settings, SettingsPatch};
 use tokio::sync::mpsc;
 
+pub use categories::{CATEGORY_TEXT_LIMITS, CategoryPatch, CategoryRow, NewCategory};
 pub use cipher::SecretKey;
 pub use downloads::{
     DownloadPatch, DownloadRecord, DownloadRow, Durability, NewDownload, Recovered, ReferenceDigest,
@@ -51,6 +55,8 @@ pub use lists::{
     LIST_TEXT_LIMIT, LIST_WINDOW_LIMIT, ListOrder, ListQuery, ListSort, ListWindow, StateCounts,
 };
 pub use migrations::LATEST_SCHEMA_VERSION;
+pub use queues::{NewQueue, QUEUE_NAME_LIMIT, QueueCounts, QueuePatch, QueueRow};
+pub use schedules::{Fired, NewSchedule, SCHEDULE_TEXT_LIMITS, SchedulePatch, ScheduleRow};
 use secrets::Seal;
 pub use secrets::{Credentials, EngineSecret, ForgottenSecrets, OpenedSecrets, SECRET_FIELD_LIMIT};
 pub use snapshots::{SNAPSHOT_INTERVAL, SNAPSHOTS_KEPT, Snapshot};
@@ -440,6 +446,125 @@ impl Database {
         self.reader.call(lists::counts).await
     }
 
+    // --- The queues, the categories and the schedules (docs/phase-6-plan.md, section 4.7) ----
+
+    /// Every queue: the default first, then in the order they were made.
+    pub async fn list_queues(&self) -> Result<Vec<QueueRow>, StorageError> {
+        self.reader.call(|connection| queues::list(connection)).await
+    }
+
+    /// The number of the default queue, which is always there.
+    pub async fn default_queue(&self) -> Result<i64, StorageError> {
+        self.reader
+            .call(|connection| queues::default_queue(connection))
+            .await
+    }
+
+    /// How many downloads each queue holds, by the number of the queue, counted in the index
+    /// of the queues as one moment of the record. A queue that holds none is not in the answer.
+    pub async fn queue_counts(&self) -> Result<Vec<(i64, QueueCounts)>, StorageError> {
+        self.reader.call(|connection| queues::counts(connection)).await
+    }
+
+    /// Records a queue. A name another queue has refuses it ([`StorageError::NameTaken`]).
+    pub async fn add_queue(&self, new: NewQueue) -> Result<QueueRow, StorageError> {
+        self.writer
+            .call(move |connection| queues::add(connection, &new))
+            .await
+    }
+
+    /// Writes `patch` to the record of one queue. The default queue cannot be disabled
+    /// ([`StorageError::DefaultQueue`]). `None` for a number that names no queue.
+    pub async fn update_queue(&self, id: i64, patch: QueuePatch) -> Result<Option<QueueRow>, StorageError> {
+        self.writer
+            .call(move |connection| queues::update(connection, id, &patch))
+            .await
+    }
+
+    /// Takes a queue off the record; the downloads it holds go to the end of `move_to` in the
+    /// order they had. A queue that holds downloads is refused without one
+    /// ([`StorageError::QueueHoldsDownloads`]), and the default queue in any case. `None` for a
+    /// number that names no queue.
+    pub async fn remove_queue(
+        &self,
+        id: i64,
+        move_to: Option<i64>,
+    ) -> Result<Option<QueueRow>, StorageError> {
+        self.writer
+            .call(move |connection| queues::remove(connection, id, move_to))
+            .await
+    }
+
+    /// Every category, in their order.
+    pub async fn list_categories(&self) -> Result<Vec<CategoryRow>, StorageError> {
+        self.reader.call(|connection| categories::list(connection)).await
+    }
+
+    /// Records a category. A name another category has refuses it.
+    pub async fn add_category(&self, new: NewCategory) -> Result<CategoryRow, StorageError> {
+        self.writer
+            .call(move |connection| categories::add(connection, &new))
+            .await
+    }
+
+    /// Writes `patch` to the record of one category. `None` for a number that names none.
+    pub async fn update_category(
+        &self,
+        id: i64,
+        patch: CategoryPatch,
+    ) -> Result<Option<CategoryRow>, StorageError> {
+        self.writer
+            .call(move |connection| categories::update(connection, id, &patch))
+            .await
+    }
+
+    /// Takes a category off the record. Its downloads are of no category from then on. `None`
+    /// for a number that names none.
+    pub async fn remove_category(&self, id: i64) -> Result<Option<CategoryRow>, StorageError> {
+        self.writer
+            .call(move |connection| categories::remove(connection, id))
+            .await
+    }
+
+    /// Every schedule, in the order they were made, each with its queues.
+    pub async fn list_schedules(&self) -> Result<Vec<ScheduleRow>, StorageError> {
+        self.reader.call(|connection| schedules::list(connection)).await
+    }
+
+    /// Records a schedule with its queues, each of which must be there
+    /// ([`StorageError::NoSuchQueue`]).
+    pub async fn add_schedule(&self, new: NewSchedule) -> Result<ScheduleRow, StorageError> {
+        self.writer
+            .call(move |connection| schedules::add(connection, &new))
+            .await
+    }
+
+    /// Writes `patch` to the record of one schedule. `None` for a number that names none.
+    pub async fn update_schedule(
+        &self,
+        id: i64,
+        patch: SchedulePatch,
+    ) -> Result<Option<ScheduleRow>, StorageError> {
+        self.writer
+            .call(move |connection| schedules::update(connection, id, &patch))
+            .await
+    }
+
+    /// Writes down when a schedule's start or stop fired. Returns whether the schedule was there.
+    pub async fn schedule_fired(&self, id: i64, what: Fired) -> Result<bool, StorageError> {
+        let now = unix_milliseconds();
+        self.writer
+            .call(move |connection| schedules::fired(connection, id, what, now))
+            .await
+    }
+
+    /// Takes a schedule off the record, with its queues. `None` for a number that names none.
+    pub async fn remove_schedule(&self, id: i64) -> Result<Option<ScheduleRow>, StorageError> {
+        self.writer
+            .call(move |connection| schedules::remove(connection, id))
+            .await
+    }
+
     /// What the start of an engine does with the record of the run before it
     /// (docs/database.md, section 8): downloads that were at work become `queued`, marked as not
     /// stopped cleanly, and those whose file was being finished are named.
@@ -586,6 +711,8 @@ mod download_tests;
 mod event_tests;
 #[cfg(test)]
 mod list_tests;
+#[cfg(test)]
+mod queue_tests;
 #[cfg(test)]
 mod secret_tests;
 #[cfg(test)]

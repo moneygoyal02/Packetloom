@@ -5,6 +5,7 @@
 //! can all share it. The same types are the source of the generated TypeScript declarations.
 
 mod adding;
+mod categories;
 mod commands;
 mod digest;
 mod downloads;
@@ -15,11 +16,18 @@ mod handshake;
 mod info;
 pub mod limits;
 mod methods;
+mod queues;
 mod records;
+mod schedules;
 mod settings;
 
 pub use adding::{
-    AddBatchParams, AddBatchResult, AddOptions, AddParams, BatchItem, Credentials, ProbeParams, ProbeResult,
+    AddBatchParams, AddBatchResult, AddOptions, AddParams, BatchItem, ChecksumText, Credentials,
+    FetchChecksumParams, ProbeParams, ProbeResult,
+};
+pub use categories::{
+    CategoriesResult, Category, CategoryClear, CreateCategoryParams, NAME_RULE_FIELDS, UpdateCategoryParams,
+    fields_of_a_name_rule,
 };
 pub use commands::{
     Answer, ComputeDigestParams, ComputedDigest, DownloadCounts, GetParams, IdsParams, IdsResult, ListParams,
@@ -35,16 +43,24 @@ pub use downloads::{
 pub use envelope::{EventEnvelope, RequestEnvelope, ResponseEnvelope};
 pub use error::{ErrorBody, ErrorCode};
 pub use events::{
-    AttentionRequired, DatabaseMovedAside, EVENTS, Event, EventSpec, EventsLost, ProgressData, ProgressRow,
-    Topic, TopicsParams, TopicsResult, event,
+    AttentionRequired, DatabaseMovedAside, EVENTS, Event, EventSpec, EventsLost, FiredWhat, ProgressData,
+    ProgressRow, ScheduleFired, Topic, TopicsParams, TopicsResult, event,
 };
 pub use handshake::{Capability, ClientInfo, HelloParams, HelloResult, Role, negotiate};
 pub use info::{EngineInfo, PathsInfo};
 pub use methods::{Command, METHODS, MethodSpec, method, role_allows};
+pub use queues::{
+    CreateQueueParams, DeleteQueueParams, IdParams, Nothing, Queue, QueueClear, QueueCounts, QueueMove,
+    QueuesResult, ReorderQueueParams, UpdateQueueParams,
+};
 pub use records::{DownloadDetail, DownloadSummary, FilePart, HistoryEntry, ReferenceDigest};
+pub use schedules::{
+    ClockTime, CreateScheduleParams, OnComplete, Recurrence, Schedule, ScheduleClear, SchedulesResult,
+    StartActions, UpdateScheduleParams, Weekday,
+};
 pub use settings::{
     ChangedSource, CloseButton, ColumnSetting, EngineSettings, EngineSettingsPatch, GeneralSettings,
-    GeneralSettingsPatch, HistoryRetention, InterfaceSettings, InterfaceSettingsPatch, NamedProxy,
+    GeneralSettingsPatch, HistoryRetention, InForce, InterfaceSettings, InterfaceSettingsPatch, NamedProxy,
     ProxyChange, ProxyChoice, Settings, SettingsClear, SettingsPatch, Theme,
 };
 

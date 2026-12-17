@@ -3,4 +3,4 @@
 /**
  * What `downloads.update` can take away from a download, so that it has none of its own.
  */
-export type UpdateClear = "max_connections" | "digest" | "file_name";
+export type UpdateClear = "max_connections" | "digest" | "file_name" | "category" | "speed_limit";

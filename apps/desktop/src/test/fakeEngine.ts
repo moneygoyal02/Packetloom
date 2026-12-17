@@ -72,6 +72,33 @@ function isAbsolute(folder: string): boolean {
  */
 type Answers = { [M in MethodName]?: (params: MethodMap[M]["params"]) => MethodMap[M]["result"] };
 
+/**
+ * The words of Phase 6 (docs/phase-6-plan.md, section 4.7): the queues, the schedules, the
+ * categories, and the checksum a dialog has the engine fetch. The engine knows them since
+ * subphase 6A and serves them from 6B on, each with its capability; until then it answers
+ * each with `unsupported`, and so does this fake, so that a page built against the words
+ * finds the engine honest. The subphase that serves a word takes it out of this list and
+ * answers it below.
+ */
+const NOT_SERVED_YET: readonly MethodName[] = [
+  "downloads.fetch_checksum",
+  "queues.list",
+  "queues.create",
+  "queues.update",
+  "queues.delete",
+  "queues.reorder",
+  "queues.start",
+  "queues.stop",
+  "schedules.list",
+  "schedules.create",
+  "schedules.update",
+  "schedules.delete",
+  "categories.list",
+  "categories.create",
+  "categories.update",
+  "categories.delete",
+];
+
 /** Answers to one method that are held back until a test lets them go. */
 export interface HeldAnswers {
   /** How many answers wait. */
@@ -464,6 +491,11 @@ export class FakeEngine implements Transport {
       return fail("handshake_required", "engine.hello must be the first request");
     }
 
+    if (NOT_SERVED_YET.includes(method as MethodName)) {
+      // A word of Phase 6 that this engine knows and does not serve: refused as the engine
+      // refuses it, with no capability for it listed (docs/phase-6-plan.md, section 5, 6A).
+      return fail("unsupported", `this engine build does not serve ${method}`);
+    }
     const answer = this.answers[method as MethodName] as ((params: unknown) => unknown) | undefined;
     if (answer === undefined) {
       return fail("unknown_method", `unknown method: ${method}`);

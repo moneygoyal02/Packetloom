@@ -3,28 +3,44 @@ import type { AddBatchParams } from "./generated/AddBatchParams";
 import type { AddBatchResult } from "./generated/AddBatchResult";
 import type { AddParams } from "./generated/AddParams";
 import type { AttentionRequired } from "./generated/AttentionRequired";
+import type { CategoriesResult } from "./generated/CategoriesResult";
+import type { Category } from "./generated/Category";
+import type { ChecksumText } from "./generated/ChecksumText";
 import type { ComputeDigestParams } from "./generated/ComputeDigestParams";
 import type { ComputedDigest } from "./generated/ComputedDigest";
+import type { CreateCategoryParams } from "./generated/CreateCategoryParams";
+import type { CreateQueueParams } from "./generated/CreateQueueParams";
+import type { CreateScheduleParams } from "./generated/CreateScheduleParams";
 import type { DatabaseMovedAside } from "./generated/DatabaseMovedAside";
+import type { DeleteQueueParams } from "./generated/DeleteQueueParams";
 import type { DownloadCounts } from "./generated/DownloadCounts";
 import type { DownloadDetail } from "./generated/DownloadDetail";
 import type { DownloadSummary } from "./generated/DownloadSummary";
 import type { EngineInfo } from "./generated/EngineInfo";
 import type { EventsLost } from "./generated/EventsLost";
+import type { FetchChecksumParams } from "./generated/FetchChecksumParams";
 import type { GetParams } from "./generated/GetParams";
 import type { HelloParams } from "./generated/HelloParams";
 import type { HelloResult } from "./generated/HelloResult";
+import type { IdParams } from "./generated/IdParams";
 import type { IdsParams } from "./generated/IdsParams";
 import type { IdsResult } from "./generated/IdsResult";
 import type { ListParams } from "./generated/ListParams";
 import type { ListResult } from "./generated/ListResult";
 import type { ModeChanged } from "./generated/ModeChanged";
+import type { Nothing } from "./generated/Nothing";
 import type { ProbeParams } from "./generated/ProbeParams";
 import type { ProbeResult } from "./generated/ProbeResult";
 import type { ProgressData } from "./generated/ProgressData";
+import type { Queue } from "./generated/Queue";
+import type { QueuesResult } from "./generated/QueuesResult";
 import type { RefreshUrlParams } from "./generated/RefreshUrlParams";
 import type { RemoveParams } from "./generated/RemoveParams";
+import type { ReorderQueueParams } from "./generated/ReorderQueueParams";
 import type { ResolveParams } from "./generated/ResolveParams";
+import type { Schedule } from "./generated/Schedule";
+import type { ScheduleFired } from "./generated/ScheduleFired";
+import type { SchedulesResult } from "./generated/SchedulesResult";
 import type { SetModeParams } from "./generated/SetModeParams";
 import type { Settings } from "./generated/Settings";
 import type { SettingsPatch } from "./generated/SettingsPatch";
@@ -32,7 +48,10 @@ import type { ShutdownParams } from "./generated/ShutdownParams";
 import type { ShutdownResult } from "./generated/ShutdownResult";
 import type { TopicsParams } from "./generated/TopicsParams";
 import type { TopicsResult } from "./generated/TopicsResult";
+import type { UpdateCategoryParams } from "./generated/UpdateCategoryParams";
 import type { UpdateParams } from "./generated/UpdateParams";
+import type { UpdateQueueParams } from "./generated/UpdateQueueParams";
+import type { UpdateScheduleParams } from "./generated/UpdateScheduleParams";
 import type { Topic } from "./generated/Topic";
 
 export const PROTOCOL_VERSION = 1;
@@ -151,6 +170,22 @@ export interface MethodMap {
   "downloads.resolve": { params: ResolveParams; result: DownloadSummary };
   "downloads.refresh_url": { params: RefreshUrlParams; result: DownloadSummary };
   "downloads.compute_digest": { params: ComputeDigestParams; result: ComputedDigest };
+  "downloads.fetch_checksum": { params: FetchChecksumParams; result: ChecksumText };
+  "queues.list": { params: null; result: QueuesResult };
+  "queues.create": { params: CreateQueueParams; result: Queue };
+  "queues.update": { params: UpdateQueueParams; result: Queue };
+  "queues.delete": { params: DeleteQueueParams; result: Nothing };
+  "queues.reorder": { params: ReorderQueueParams; result: Nothing };
+  "queues.start": { params: IdsParams; result: IdsResult };
+  "queues.stop": { params: IdsParams; result: IdsResult };
+  "schedules.list": { params: null; result: SchedulesResult };
+  "schedules.create": { params: CreateScheduleParams; result: Schedule };
+  "schedules.update": { params: UpdateScheduleParams; result: Schedule };
+  "schedules.delete": { params: IdParams; result: Nothing };
+  "categories.list": { params: null; result: CategoriesResult };
+  "categories.create": { params: CreateCategoryParams; result: Category };
+  "categories.update": { params: UpdateCategoryParams; result: Category };
+  "categories.delete": { params: IdParams; result: Nothing };
   "events.subscribe": { params: TopicsParams; result: TopicsResult };
   "events.unsubscribe": { params: TopicsParams; result: TopicsResult };
 }
@@ -166,6 +201,16 @@ export interface EventMap {
   "engine.mode_changed": ModeChanged;
   "engine.database_moved_aside": DatabaseMovedAside;
   "events.lost": EventsLost;
+  "queue.added": Queue;
+  "queue.updated": Queue;
+  "queue.removed": Queue;
+  "schedule.added": Schedule;
+  "schedule.updated": Schedule;
+  "schedule.removed": Schedule;
+  "schedule.fired": ScheduleFired;
+  "category.added": Category;
+  "category.updated": Category;
+  "category.removed": Category;
 }
 
 /**
@@ -182,4 +227,14 @@ export const EVENT_TOPICS: { readonly [E in keyof EventMap]: Topic | null } = {
   "engine.mode_changed": "settings",
   "engine.database_moved_aside": "downloads",
   "events.lost": null,
+  "queue.added": "queues",
+  "queue.updated": "queues",
+  "queue.removed": "queues",
+  "schedule.added": "queues",
+  "schedule.updated": "queues",
+  "schedule.removed": "queues",
+  "schedule.fired": "queues",
+  "category.added": "queues",
+  "category.updated": "queues",
+  "category.removed": "queues",
 };

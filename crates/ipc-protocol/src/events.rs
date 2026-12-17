@@ -1,8 +1,10 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::downloads::vocabulary;
 use crate::{
-    AnswerKind, AttentionKind, DownloadSummary, EventEnvelope, ModeChanged, PROTOCOL_VERSION, Settings,
+    AnswerKind, AttentionKind, Category, DownloadSummary, EventEnvelope, InForce, ModeChanged,
+    PROTOCOL_VERSION, Queue, Schedule, Settings,
 };
 
 /// Event names as they appear on the wire.
@@ -16,6 +18,16 @@ pub mod event {
     pub const ENGINE_MODE_CHANGED: &str = "engine.mode_changed";
     pub const ENGINE_DATABASE_MOVED_ASIDE: &str = "engine.database_moved_aside";
     pub const EVENTS_LOST: &str = "events.lost";
+    pub const QUEUE_ADDED: &str = "queue.added";
+    pub const QUEUE_UPDATED: &str = "queue.updated";
+    pub const QUEUE_REMOVED: &str = "queue.removed";
+    pub const SCHEDULE_ADDED: &str = "schedule.added";
+    pub const SCHEDULE_UPDATED: &str = "schedule.updated";
+    pub const SCHEDULE_REMOVED: &str = "schedule.removed";
+    pub const SCHEDULE_FIRED: &str = "schedule.fired";
+    pub const CATEGORY_ADDED: &str = "category.added";
+    pub const CATEGORY_UPDATED: &str = "category.updated";
+    pub const CATEGORY_REMOVED: &str = "category.removed";
 }
 
 /// A group of events a client can subscribe to.
@@ -30,11 +42,14 @@ pub enum Topic {
     /// The numbers of the downloads at work. Nothing of it is made while no client asks for it
     /// (docs/api.md, section 1.7).
     Progress,
+    /// A queue, a schedule or a category was added, changed or removed, or a schedule fired
+    /// (docs/phase-6-plan.md, section 4.7).
+    Queues,
 }
 
 impl Topic {
     /// Every topic, in the order of the enumeration.
-    pub const ALL: &'static [Self] = &[Self::Settings, Self::Downloads, Self::Progress];
+    pub const ALL: &'static [Self] = &[Self::Settings, Self::Downloads, Self::Progress, Self::Queues];
 
     /// The topic as it appears on the wire.
     pub const fn as_str(self) -> &'static str {
@@ -42,6 +57,7 @@ impl Topic {
             Self::Settings => "settings",
             Self::Downloads => "downloads",
             Self::Progress => "progress",
+            Self::Queues => "queues",
         }
     }
 }
@@ -146,6 +162,31 @@ pub struct EventsLost {
     pub count: u64,
 }
 
+vocabulary! {
+    /// What of a schedule fired (`schedule.fired`).
+    pub enum FiredWhat {
+        /// Its start: its queues run, and what the start holds is in force.
+        Start => "start",
+        /// Its stop: its queues are idle, and what the start held is let go of.
+        Stop => "stop",
+        /// Its window ended with nothing left for its queues to do; what the schedule does then
+        /// happens now.
+        Completed => "completed",
+    }
+}
+
+/// What `schedule.fired` carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, optional_fields))]
+pub struct ScheduleFired {
+    pub id: u64,
+    pub what: FiredWhat,
+    /// What holds in force from here on, where a schedule holds something; left out where the
+    /// settings alone hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_force: Option<InForce>,
+}
+
 /// Events the engine can emit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
@@ -163,6 +204,17 @@ pub enum Event {
     DatabaseMovedAside(DatabaseMovedAside),
     /// Events for this session were dropped.
     EventsLost(EventsLost),
+    QueueAdded(Queue),
+    QueueUpdated(Queue),
+    /// The queue is gone. What it carries is the queue as it was.
+    QueueRemoved(Queue),
+    ScheduleAdded(Schedule),
+    ScheduleUpdated(Schedule),
+    ScheduleRemoved(Schedule),
+    ScheduleFired(ScheduleFired),
+    CategoryAdded(Category),
+    CategoryUpdated(Category),
+    CategoryRemoved(Category),
 }
 
 impl Event {
@@ -177,6 +229,16 @@ impl Event {
             Self::ModeChanged(_) => event::ENGINE_MODE_CHANGED,
             Self::DatabaseMovedAside(_) => event::ENGINE_DATABASE_MOVED_ASIDE,
             Self::EventsLost(_) => event::EVENTS_LOST,
+            Self::QueueAdded(_) => event::QUEUE_ADDED,
+            Self::QueueUpdated(_) => event::QUEUE_UPDATED,
+            Self::QueueRemoved(_) => event::QUEUE_REMOVED,
+            Self::ScheduleAdded(_) => event::SCHEDULE_ADDED,
+            Self::ScheduleUpdated(_) => event::SCHEDULE_UPDATED,
+            Self::ScheduleRemoved(_) => event::SCHEDULE_REMOVED,
+            Self::ScheduleFired(_) => event::SCHEDULE_FIRED,
+            Self::CategoryAdded(_) => event::CATEGORY_ADDED,
+            Self::CategoryUpdated(_) => event::CATEGORY_UPDATED,
+            Self::CategoryRemoved(_) => event::CATEGORY_REMOVED,
         }
     }
 
@@ -193,6 +255,16 @@ impl Event {
             | Self::DatabaseMovedAside(_) => Some(Topic::Downloads),
             Self::DownloadProgress(_) => Some(Topic::Progress),
             Self::EventsLost(_) => None,
+            Self::QueueAdded(_)
+            | Self::QueueUpdated(_)
+            | Self::QueueRemoved(_)
+            | Self::ScheduleAdded(_)
+            | Self::ScheduleUpdated(_)
+            | Self::ScheduleRemoved(_)
+            | Self::ScheduleFired(_)
+            | Self::CategoryAdded(_)
+            | Self::CategoryUpdated(_)
+            | Self::CategoryRemoved(_) => Some(Topic::Queues),
         }
     }
 
@@ -207,6 +279,16 @@ impl Event {
             Self::ModeChanged(mode) => serde_json::to_value(mode),
             Self::DatabaseMovedAside(moved) => serde_json::to_value(moved),
             Self::EventsLost(lost) => serde_json::to_value(lost),
+            Self::QueueAdded(queue) | Self::QueueUpdated(queue) | Self::QueueRemoved(queue) => {
+                serde_json::to_value(queue)
+            }
+            Self::ScheduleAdded(schedule)
+            | Self::ScheduleUpdated(schedule)
+            | Self::ScheduleRemoved(schedule) => serde_json::to_value(schedule),
+            Self::ScheduleFired(fired) => serde_json::to_value(fired),
+            Self::CategoryAdded(category)
+            | Self::CategoryUpdated(category)
+            | Self::CategoryRemoved(category) => serde_json::to_value(category),
         };
         EventEnvelope {
             v: PROTOCOL_VERSION,
@@ -273,5 +355,55 @@ pub const EVENTS: &[EventSpec] = &[
         name: event::EVENTS_LOST,
         payload: "EventsLost",
         topic: None,
+    },
+    EventSpec {
+        name: event::QUEUE_ADDED,
+        payload: "Queue",
+        topic: Some(Topic::Queues),
+    },
+    EventSpec {
+        name: event::QUEUE_UPDATED,
+        payload: "Queue",
+        topic: Some(Topic::Queues),
+    },
+    EventSpec {
+        name: event::QUEUE_REMOVED,
+        payload: "Queue",
+        topic: Some(Topic::Queues),
+    },
+    EventSpec {
+        name: event::SCHEDULE_ADDED,
+        payload: "Schedule",
+        topic: Some(Topic::Queues),
+    },
+    EventSpec {
+        name: event::SCHEDULE_UPDATED,
+        payload: "Schedule",
+        topic: Some(Topic::Queues),
+    },
+    EventSpec {
+        name: event::SCHEDULE_REMOVED,
+        payload: "Schedule",
+        topic: Some(Topic::Queues),
+    },
+    EventSpec {
+        name: event::SCHEDULE_FIRED,
+        payload: "ScheduleFired",
+        topic: Some(Topic::Queues),
+    },
+    EventSpec {
+        name: event::CATEGORY_ADDED,
+        payload: "Category",
+        topic: Some(Topic::Queues),
+    },
+    EventSpec {
+        name: event::CATEGORY_UPDATED,
+        payload: "Category",
+        topic: Some(Topic::Queues),
+    },
+    EventSpec {
+        name: event::CATEGORY_REMOVED,
+        payload: "Category",
+        topic: Some(Topic::Queues),
     },
 ];

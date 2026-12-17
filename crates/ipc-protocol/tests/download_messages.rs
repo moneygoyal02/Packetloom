@@ -59,6 +59,10 @@ fn plain_row() -> DownloadSummary {
         added_at: 1_796_124_537_000,
         completed_at: None,
         next_retry_at: None,
+        queue: None,
+        queue_position: None,
+        held_by_queue: None,
+        category: None,
     }
 }
 
@@ -81,6 +85,10 @@ fn full_row() -> DownloadSummary {
         added_at: 1_796_124_537_000,
         completed_at: Some(1_796_124_999_000),
         next_retry_at: Some(1_796_124_600_000),
+        queue: None,
+        queue_position: None,
+        held_by_queue: None,
+        category: None,
     }
 }
 
@@ -433,6 +441,9 @@ fn an_address_is_added_with_as_little_as_itself_or_with_every_option() {
             }),
             start_paused: Some(true),
             again: Some(true),
+            queue: None,
+            category: None,
+            speed_limit: None,
         }),
     };
     let text = format!(
@@ -677,6 +688,8 @@ fn a_list_is_asked_for_by_states_text_order_and_window() {
             order: None,
             offset: None,
             length: 50,
+            queue: None,
+            category: None,
         }
     );
     // What is left out: every state, no text, by when the downloads were added, ascending,
@@ -923,8 +936,9 @@ fn an_update_leaves_out_what_stays_and_names_what_is_taken_away() {
     }
 
     // What a download is to have none of any more is named.
-    let cleared: UpdateParams =
-        read_and_written(r#"{"id":17,"priority":"high","clear":["max_connections","digest","file_name"]}"#);
+    let cleared: UpdateParams = read_and_written(
+        r#"{"id":17,"priority":"high","clear":["max_connections","digest","file_name","category","speed_limit"]}"#,
+    );
     assert_eq!(cleared.clear.as_deref(), Some(UpdateClear::ALL));
     for what in UpdateClear::ALL {
         assert!(cleared.clears(*what), "{what}");
@@ -970,7 +984,7 @@ fn an_update_leaves_out_what_stays_and_names_what_is_taken_away() {
     assert!(update(json!({ "clear": ["folder"] })).contains("unknown variant"));
     assert!(update(json!({ "clear": "digest" })).starts_with("invalid parameters"));
     assert_eq!(
-        update(json!({ "clear": ["digest", "digest", "digest", "digest"] })),
+        update(json!({ "clear": ["digest", "digest", "digest", "digest", "digest", "digest"] })),
         "clear names something more than once"
     );
     // A value is given or taken away, not both.
@@ -1539,7 +1553,7 @@ fn a_refusal_repeats_nothing_of_the_request_it_refuses() {
         .message,
         concat!(
             "invalid parameters: unknown field, expected one of ",
-            "`states`, `text`, `sort`, `order`, `offset`, `length`"
+            "`states`, `text`, `sort`, `order`, `offset`, `length`, `queue`, `category`"
         )
     );
     assert_eq!(

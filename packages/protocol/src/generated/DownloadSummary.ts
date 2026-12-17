@@ -66,4 +66,22 @@ completed_at?: number,
 /**
  * When the next attempt is due, for a download that waits for one.
  */
-next_retry_at?: number, };
+next_retry_at?: number,
+/**
+ * The queue the download is in (docs/phase-6-plan.md, section 4.2). Left out by an
+ * engine without queues.
+ */
+queue?: number,
+/**
+ * Its position in its queue, counted from 0. Left out likewise.
+ */
+queue_position?: number,
+/**
+ * Whether the download is `queued` and its queue is idle: it waits for the queue to
+ * run, not for a place. Left out where it is not.
+ */
+held_by_queue?: boolean,
+/**
+ * Its category, where it has one (docs/phase-6-plan.md, section 4.6).
+ */
+category?: number, };

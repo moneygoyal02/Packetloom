@@ -56,4 +56,25 @@ pub enum StorageError {
     /// being done, and nothing of a secret or of a key.
     #[error("a secret could not be sealed: {0}")]
     Sealing(&'static str),
+
+    #[error("there is no queue number {0}")]
+    NoSuchQueue(i64),
+
+    #[error("there is no category number {0}")]
+    NoSuchCategory(i64),
+
+    #[error("there is no schedule number {0}")]
+    NoSuchSchedule(i64),
+
+    /// A queue or a category was to be given a name another one has.
+    #[error("a {kind} named `{name}` is on record already")]
+    NameTaken { kind: &'static str, name: String },
+
+    /// The default queue was to be removed or disabled. It is always there, and enabled.
+    #[error("the default queue cannot be removed or disabled")]
+    DefaultQueue,
+
+    /// A queue that holds downloads was to be removed without a queue for them to go to.
+    #[error("queue {queue} holds {count} downloads, and no queue was named for them to go to")]
+    QueueHoldsDownloads { queue: i64, count: u64 },
 }

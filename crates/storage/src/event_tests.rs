@@ -40,6 +40,8 @@ fn plain(url: &str) -> NewDownload {
         max_connections: None,
         priority: Priority::Normal,
         paused: false,
+        queue: None,
+        category: None,
     }
 }
 
@@ -577,8 +579,8 @@ fn the_tables_of_the_history_and_of_the_secrets_take_what_they_should_and_no_mor
     let connection = raw(&path);
     connection
         .execute(
-            "INSERT INTO downloads (id, url, filename, destination, status, created_at, updated_at, url_hash)
-             VALUES (1, 'http://example.org/a', '', 'C:\\Downloads', 'queued', 0, 0, 0)",
+            "INSERT INTO downloads (id, url, filename, destination, status, created_at, updated_at, url_hash, queue_id)
+             VALUES (1, 'http://example.org/a', '', 'C:\\Downloads', 'queued', 0, 0, 0, 1)",
             [],
         )
         .unwrap();

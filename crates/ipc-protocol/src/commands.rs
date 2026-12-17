@@ -36,6 +36,13 @@ pub struct ListParams {
     /// How many rows the window holds at the most, up to 500. A window of no rows gives the
     /// count alone.
     pub length: u32,
+    /// The queue whose downloads the list holds, in the queue's order unless a sort is named
+    /// (docs/phase-6-plan.md, section 4.8). Left out: every queue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<u64>,
+    /// The category whose downloads the list holds. Left out: every category.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<u64>,
 }
 
 impl ListParams {
@@ -57,6 +64,12 @@ impl ListParams {
         }
         if let Some(offset) = self.offset {
             limits::whole("offset", offset)?;
+        }
+        if let Some(queue) = self.queue {
+            limits::whole("queue", queue)?;
+        }
+        if let Some(category) = self.category {
+            limits::whole("category", category)?;
         }
         // More entries than there are states can only be repetition.
         if self
@@ -271,6 +284,16 @@ pub struct UpdateParams {
     /// The folder the file goes into, while nothing of the file is on the disk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    /// The queue the download goes to, at its end (docs/phase-6-plan.md, section 4.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<u64>,
+    /// Its category from here on; its folder follows only while nothing of the file is on the
+    /// disk (section 4.6).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<u64>,
+    /// The most bytes a second the download takes, at least 8 KiB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_limit: Option<u64>,
     /// What the download is to have none of its own of any more. Taking a value away is said
     /// here, by name: a field that is left out, or `null`, says nothing in any request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -288,6 +311,9 @@ impl UpdateParams {
             digest: None,
             file_name: None,
             folder: None,
+            queue: None,
+            category: None,
+            speed_limit: None,
             clear: None,
         }
     }
@@ -306,6 +332,13 @@ impl UpdateParams {
         limits::optional_text("digest", self.digest.as_deref(), limits::DIGEST_BYTES)?;
         limits::optional_text("file_name", self.file_name.as_deref(), limits::FILE_NAME_BYTES)?;
         limits::optional_text("folder", self.folder.as_deref(), limits::FOLDER_BYTES)?;
+        if let Some(queue) = self.queue {
+            limits::whole("queue", queue)?;
+        }
+        if let Some(category) = self.category {
+            limits::whole("category", category)?;
+        }
+        limits::speed_limit("speed_limit", self.speed_limit)?;
 
         let cleared = self.clear.as_deref().unwrap_or_default();
         // More entries than there is to take away can only be repetition.
@@ -317,6 +350,8 @@ impl UpdateParams {
                 UpdateClear::MaxConnections => self.max_connections.is_some(),
                 UpdateClear::Digest => self.digest.is_some(),
                 UpdateClear::FileName => self.file_name.is_some(),
+                UpdateClear::Category => self.category.is_some(),
+                UpdateClear::SpeedLimit => self.speed_limit.is_some(),
             };
             if given_a_value {
                 return Err(ErrorBody::bad_request(format!(
@@ -340,6 +375,9 @@ impl UpdateParams {
             && self.digest.is_none()
             && self.file_name.is_none()
             && self.folder.is_none()
+            && self.queue.is_none()
+            && self.category.is_none()
+            && self.speed_limit.is_none()
             && self.clear.as_ref().is_none_or(Vec::is_empty)
     }
 }

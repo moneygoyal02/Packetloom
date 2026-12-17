@@ -102,8 +102,8 @@ mod tests {
         let insert = |word: &str| {
             connection.execute(
                 "INSERT INTO downloads
-                   (url, filename, destination, status, created_at, updated_at, url_hash, attention_kind)
-                 VALUES ('http://example.org/a', '', 'C:\\Downloads', 'needs_attention', 0, 0, 0, ?1)",
+                   (url, filename, destination, status, created_at, updated_at, url_hash, attention_kind, queue_id)
+                 VALUES ('http://example.org/a', '', 'C:\\Downloads', 'needs_attention', 0, 0, 0, ?1, 1)",
                 [word],
             )
         };

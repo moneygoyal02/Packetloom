@@ -509,6 +509,75 @@ event_type  TEXT    NOT NULL REFERENCES event_kinds(word),
   They are written and read like the rows of the engine's settings (section 3.4, step 8), in the one transaction of their request, synced. The engine does nothing with what they hold. **There is no default:** without a row nothing is said of that part, and the interface shows its own. A request that names no columns takes the row away. A row that cannot be read, or holds what no request could have set, counts as none: more columns than sixteen, a column twice, a width outside its range, a list of none.
 - **Shown by test** (`crates/storage/src/migrations.rs`, `event_tests.rs`, `events.rs`, `connection.rs`, `settings_tests.rs`, `download_tests.rs`): the migration from a database of each earlier version, with every table it had filled and with an entry of every kind where it had a history, compared row by row, with the numbers of the entries as they were; that it changes no other table, no column of `events` and no index, and what `events` refers to afterwards; the new table by its form, by its eight words and by what it refuses; each note as it is stored and read back; the rows of the interface to the character, and each way in which a row counts as none.
 
+### 3.6 What Phase 6 changes
+
+Decided on 2026-12-15 with the plan of Phase 6 (`phase-6-plan.md` §4.7; `roadmap.md`, D97 to D103) and built in subphase 6A as the seventh migration, `crates/storage/migrations/0007_queues_schedules_categories.sql`.
+
+```sql
+-- The lines the downloads wait in. One is the default; a partial index holds the table to one.
+CREATE TABLE queues (
+  id              INTEGER PRIMARY KEY,
+  name            TEXT    NOT NULL UNIQUE CHECK (octet_length(name) BETWEEN 1 AND 256),
+  priority        TEXT    NOT NULL DEFAULT 'normal' CHECK (priority IN ('low', 'normal', 'high')),
+  max_active      INTEGER NOT NULL DEFAULT 5 CHECK (max_active BETWEEN 1 AND 5),
+  speed_limit_bps INTEGER CHECK (speed_limit_bps IS NULL OR speed_limit_bps >= 8192),
+  enabled         INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+  running         INTEGER NOT NULL DEFAULT 1 CHECK (running IN (0, 1)),
+  is_default      INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1))
+) STRICT;
+CREATE UNIQUE INDEX idx_queues_default ON queues(is_default) WHERE is_default = 1;
+
+-- What a download is sorted into when it is added, with the folder and the rule for the name.
+CREATE TABLE categories (
+  id              INTEGER PRIMARY KEY,
+  name            TEXT    NOT NULL UNIQUE CHECK (octet_length(name) BETWEEN 1 AND 256),
+  folder          TEXT    CHECK (folder IS NULL OR octet_length(folder) <= 32768),
+  extensions      TEXT    NOT NULL DEFAULT '[]' CHECK (octet_length(extensions) <= 4096),   -- JSON, lowercase, no dot
+  mime_prefixes   TEXT    NOT NULL DEFAULT '[]' CHECK (octet_length(mime_prefixes) <= 4096), -- JSON
+  name_rule       TEXT    CHECK (name_rule IS NULL OR octet_length(name_rule) <= 255),      -- {name} {stem} {ext} {host} {date}
+  conflict_policy TEXT    CHECK (conflict_policy IS NULL OR conflict_policy IN ('ask', 'rename', 'overwrite', 'skip')),
+  is_builtin      INTEGER NOT NULL DEFAULT 0 CHECK (is_builtin IN (0, 1)),
+  sort_order      INTEGER NOT NULL DEFAULT 0
+) STRICT;
+
+-- In `downloads`, made anew: the queue, the place in it, and the category.
+queue_id       INTEGER NOT NULL REFERENCES queues(id),
+queue_position INTEGER NOT NULL DEFAULT 0 CHECK (queue_position >= 0),
+category_id    INTEGER REFERENCES categories(id) ON DELETE SET NULL,
+CREATE INDEX idx_downloads_queue    ON downloads(queue_id, queue_position, status);
+CREATE INDEX idx_downloads_category ON downloads(category_id, created_at DESC);
+
+-- When the queues of a schedule start and stop, and what the start holds in force.
+CREATE TABLE schedules (
+  id                  INTEGER PRIMARY KEY,
+  name                TEXT    NOT NULL CHECK (octet_length(name) BETWEEN 1 AND 256),
+  start_time          TEXT    NOT NULL CHECK (octet_length(start_time) <= 16),  -- "HH:MM", or "YYYY-MM-DDTHH:MM" once
+  stop_time           TEXT    CHECK (stop_time IS NULL OR octet_length(stop_time) <= 16),
+  recurrence          TEXT    NOT NULL CHECK (octet_length(recurrence) <= 32),  -- once, daily, weekly:1,2,3,4,5
+  enabled             INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+  start_speed_limit   INTEGER CHECK (start_speed_limit IS NULL OR start_speed_limit >= 8192),
+  start_mode          TEXT    CHECK (start_mode IS NULL OR start_mode IN ('economy', 'balanced', 'performance')),
+  on_complete         TEXT    NOT NULL DEFAULT 'none'
+                        CHECK (on_complete IN ('none', 'quit_app', 'sleep', 'shutdown')),
+  last_start_fired_at INTEGER,
+  last_stop_fired_at  INTEGER
+) STRICT;
+CREATE TABLE schedule_queues (
+  schedule_id INTEGER NOT NULL REFERENCES schedules(id) ON DELETE CASCADE,
+  queue_id    INTEGER NOT NULL REFERENCES queues(id)    ON DELETE CASCADE,
+  PRIMARY KEY (schedule_id, queue_id)
+) STRICT, WITHOUT ROWID;
+```
+
+- **Four tables are new, and `downloads` is made anew** for its three columns: SQLite adds no column to a table that both refers to another table and is NOT NULL. Dropping a table deletes its rows, and rows of `downloads` that go take with them the rows of whatever refers to them, so `segments`, `events` and `download_secrets` are made anew beside it, as the fourth migration made `segments`; every row of the four is copied with every value it had, under the number it had, and the indexes are made again as they were written. No column of the three changes.
+- **The default queue** is a row of `queues`, number 1, named "Downloads", enabled and running, with the ceiling of the mode (5) and no limit of its own. It is the queue a download goes into that names none, and there is one: the partial index refuses a second. It cannot be removed while anything refers to it, which the code refuses in any case, and it cannot be disabled (`StorageError::DefaultQueue`).
+- **Every download is in one queue, at a place in it.** The places of a queue are dense from 0. A download that is added goes to the end of its queue, at the place its count gives: in the statement that writes it, so that downloads added together stand in the order of their numbers. One that is removed takes its place with it, and the others of its queue close up behind it in one pass over the queue, in the order of `idx_downloads_queue`, writing only the rows behind the first gap (`storage::queues::close_the_gaps`). The migration puts every download on record into the default queue at the place its number gives it among all, in the statement that copies the rows: the numbers were given in the order of adding. The plan foresaw a part in code for that; `row_number()` does it in one pass, and the migration has no code step.
+- **A queue that holds downloads** goes only with a queue for them to go to (`Database::remove_queue`, `move_to`): they stand behind what is there, in the order they had, by one write of their rows, and the places of both queues stay dense. Without one it is refused (`StorageError::QueueHoldsDownloads`); an empty queue goes without a word.
+- **A category that goes** leaves its downloads without one, by the table's own doing (`ON DELETE SET NULL`); a schedule that goes takes its rows of `schedule_queues` with it, and so does a queue. The endings and the kinds a category sorts by are lists of short texts, kept as JSON in a column with a limit in bytes, as the columns of the interface's list are (section 3.5); `storage` takes them as lists and makes the JSON itself.
+- **What a schedule does when it starts is two typed columns** and no JSON (`phase-6-plan.md` §4.7): the limit it holds and the mode it holds, so that the table refuses a word no build knows. The recurrence is one word, `once` or `daily`, or `weekly:` with the days as numbers, Monday 1 to Sunday 7, in the order of the week and each once, which `storage` writes and reads back as the vocabulary of `ipc-protocol`. The words `sleep` and `shutdown` are in the `CHECK` of `on_complete` and are refused by the service until Phase 12 builds them (`roadmap.md`, D98). The times are kept as the clock shows them; which instant each is, the service decides with the machine's zone when the time comes (D102).
+- **The limits the code names are the ones of the tables** (`QUEUE_NAME_LIMIT`, `CATEGORY_TEXT_LIMITS`, `SCHEDULE_TEXT_LIMITS`), as `TEXT_LIMITS` are for `downloads`; the test of section 3.1 holds every text column of the four tables to a limit or a list of words, and the limits of the code to those of the tables.
+- **Shown by test** (`crates/storage/src/migrations.rs`, `queue_tests.rs`, `download_tests.rs`, `tests.rs`): the migration from a database of each of the six earlier versions, with every table it had filled, compared row by row, every download in the default queue at the place its number gives it, dense from 0, and of no category; that it changes no other table and writes `segments`, `events` and `download_secrets` with the columns, references and indexes they had; the columns, references and indexes of `downloads` and the form of the four new tables; what the tables refuse: a second default, a name taken or empty or too long, a number outside its range, a word outside its list, a download in no queue or in one that is not there, a queue that holds downloads, a pair of a schedule and a queue twice; and each kind of row written, changed, read back and removed through the storage layer, with the places of the downloads as they must be after each adding, removal and move.
+
 ## 4. Why the additions exist
 
 | Addition | Reason |
@@ -633,6 +702,7 @@ A window of 500 rows, in milliseconds, the middle one of five readings:
 - A migration can have a part that is code, for what SQL cannot say. It runs after the SQL, in the same transaction. The fourth has one: it writes `name_folded` for the letters SQLite's `lower()` does not know (section 3.4).
 - The fifth migration (step 6 of Phase 5A; section 3.4) adds one table and changes no other. Its tests: a database as a build of each earlier version left it, filled in every column, is migrated, and every row of every table it had is compared and found as it was; the new table starts at the highest number on record, and at nothing where no download is; it has the two columns it is to have and takes no other word and no number below nothing; and a download that is added after its number's neighbour was removed, in the same run or after the database was closed and opened again, gets a number nobody had.
 - The sixth migration (step 1 of Phase 5B; section 3.5) makes `events` anew and adds one table of words. Since it, the kinds of an entry of the history are rows of `event_kinds`, as the words of `attention_kind` are rows since the fourth: a further kind is a migration of one row, and the version still has to move, for the reason given above. Its tests: a database as a build of each of the five earlier versions left it, with every table it had filled, and that of the fifth with an entry of every kind it knew, is migrated, and every row of every table it had is compared and found as it was, the entries under the numbers they had; no other table, no column of `events` and no index is written differently afterwards; `events` refers to the downloads as before and to the kinds, and takes no kind that is no row; and the new table holds the eight words the code names, each once, and takes no longer word and no bytes.
+- The seventh migration (subphase 6A of Phase 6; section 3.6) adds `queues`, `categories`, `schedules` and `schedule_queues`, and makes `downloads` anew with the queue, the place and the category of a download, and `segments`, `events` and `download_secrets` beside it, every row as it was. It has no code step: the places of the default queue are numbered in the statement that copies the rows. Its tests: a database as a build of each of the six earlier versions left it, filled in every column, is migrated, and every row of every table it had is compared and found as it was, every download in the default queue at the place its number gives it; no other table is written differently afterwards, and the three tables made anew have the columns, references and indexes they had; `downloads` has its columns and three more, refers to the queues and the categories as it must, and has its indexes and two more; and the new tables refuse what they must.
 
 ## 8. Recovery and maintenance
 

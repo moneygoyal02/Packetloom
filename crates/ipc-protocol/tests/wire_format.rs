@@ -275,7 +275,13 @@ fn download_vocabulary_matches_the_names_in_the_design_documents() {
     );
     assert_eq!(
         names(UpdateClear::ALL, UpdateClear::as_str),
-        ["max_connections", "digest", "file_name"]
+        [
+            "max_connections",
+            "digest",
+            "file_name",
+            "category",
+            "speed_limit"
+        ]
     );
     // docs/download-engine.md, section 16, and docs/api.md, section 1.6.
     assert_eq!(
@@ -297,7 +303,8 @@ fn download_vocabulary_matches_the_names_in_the_design_documents() {
             "download_folder",
             "max_active_downloads",
             "max_connections_per_download",
-            "proxy_credentials"
+            "proxy_credentials",
+            "speed_limit"
         ]
     );
     assert_eq!(
@@ -313,6 +320,7 @@ fn the_topics_are_stable_strings() {
         (Topic::Settings, "settings"),
         (Topic::Downloads, "downloads"),
         (Topic::Progress, "progress"),
+        (Topic::Queues, "queues"),
     ];
     assert_eq!(
         expected.iter().map(|(topic, _)| *topic).collect::<Vec<_>>(),
@@ -326,7 +334,7 @@ fn the_topics_are_stable_strings() {
             topic
         );
     }
-    assert!(serde_json::from_str::<Topic>("\"queues\"").is_err());
+    assert!(serde_json::from_str::<Topic>("\"stats\"").is_err());
 }
 
 #[test]
@@ -681,6 +689,19 @@ fn valid_parameters(name: &str) -> Value {
         method::DOWNLOADS_UPDATE => json!({ "id": 17, "priority": "high" }),
         method::DOWNLOADS_RESOLVE => json!({ "id": 17, "answer": { "kind": "try_again" } }),
         method::DOWNLOADS_REFRESH_URL => json!({ "id": 17, "url": "https://example.org/new" }),
+        method::DOWNLOADS_FETCH_CHECKSUM => json!({ "url": "https://example.org/SHA256SUMS" }),
+        method::QUEUES_CREATE => json!({ "name": "Nights" }),
+        method::QUEUES_UPDATE => json!({ "id": 2, "priority": "high" }),
+        method::QUEUES_DELETE => json!({ "id": 2, "move_to": 1 }),
+        method::QUEUES_REORDER => json!({ "id": 2, "move": { "download": 17, "to": 0 } }),
+        method::QUEUES_START | method::QUEUES_STOP => json!({ "ids": [2] }),
+        method::SCHEDULES_CREATE => json!({
+            "name": "Nights", "start": "23:00", "stop": "06:00", "recurrence": { "kind": "daily" }, "queues": [2]
+        }),
+        method::SCHEDULES_UPDATE => json!({ "id": 3, "enabled": false }),
+        method::SCHEDULES_DELETE | method::CATEGORIES_DELETE => json!({ "id": 3 }),
+        method::CATEGORIES_CREATE => json!({ "name": "Podcasts", "extensions": ["mp3"] }),
+        method::CATEGORIES_UPDATE => json!({ "id": 4, "folder": "D:\\Podcasts" }),
         method::EVENTS_SUBSCRIBE | method::EVENTS_UNSUBSCRIBE => json!({ "topics": ["settings"] }),
         _ => Value::Null,
     }
@@ -708,7 +729,7 @@ fn every_method_in_the_table_decodes_and_nothing_else_does() {
 
     for unknown in [
         "downloads.open",
-        "queues.list",
+        "limits.set",
         "downloads",
         "downloads.add ",
         "Downloads.Add",
@@ -747,6 +768,22 @@ fn the_tables_name_every_method_and_every_event_once() {
             "downloads.resolve",
             "downloads.refresh_url",
             "downloads.compute_digest",
+            "downloads.fetch_checksum",
+            "queues.list",
+            "queues.create",
+            "queues.update",
+            "queues.delete",
+            "queues.reorder",
+            "queues.start",
+            "queues.stop",
+            "schedules.list",
+            "schedules.create",
+            "schedules.update",
+            "schedules.delete",
+            "categories.list",
+            "categories.create",
+            "categories.update",
+            "categories.delete",
             "events.subscribe",
             "events.unsubscribe"
         ]
@@ -772,7 +809,18 @@ fn the_tables_name_every_method_and_every_event_once() {
                 Some(Topic::Downloads)
             ),
             // Sent under no topic, to the session that lost events.
-            ("events.lost", "EventsLost", None)
+            ("events.lost", "EventsLost", None),
+            // Phase 6 (docs/phase-6-plan.md, section 4.7).
+            ("queue.added", "Queue", Some(Topic::Queues)),
+            ("queue.updated", "Queue", Some(Topic::Queues)),
+            ("queue.removed", "Queue", Some(Topic::Queues)),
+            ("schedule.added", "Schedule", Some(Topic::Queues)),
+            ("schedule.updated", "Schedule", Some(Topic::Queues)),
+            ("schedule.removed", "Schedule", Some(Topic::Queues)),
+            ("schedule.fired", "ScheduleFired", Some(Topic::Queues)),
+            ("category.added", "Category", Some(Topic::Queues)),
+            ("category.updated", "Category", Some(Topic::Queues)),
+            ("category.removed", "Category", Some(Topic::Queues))
         ]
     );
 }
