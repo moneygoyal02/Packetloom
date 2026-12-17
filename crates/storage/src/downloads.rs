@@ -670,7 +670,13 @@ fn remember_highest_number(transaction: &Transaction<'_>, highest: i64) -> Resul
 
 /// Writes the record of a new download under the number `id` inside an open transaction, with
 /// the rows of `events` that say what happened.
-fn insert(transaction: &Transaction<'_>, id: i64, new: &NewDownload, now: i64) -> Result<(), StorageError> {
+fn insert(
+    transaction: &Transaction<'_>,
+    id: i64,
+    new: &NewDownload,
+    place: Place,
+    now: i64,
+) -> Result<(), StorageError> {
     check_text("url", &new.url)?;
     check_text("destination", &new.destination)?;
     let wanted_name = new.wanted_name.as_deref().unwrap_or_default();
@@ -698,26 +704,19 @@ fn insert(transaction: &Transaction<'_>, id: i64, new: &NewDownload, now: i64) -
     } else {
         DownloadState::Queued
     };
-    // The queue and the category must be there: the table would refuse a number that names
-    // none, and the error says which it was.
-    let queue = match new.queue {
-        Some(queue) => queues::must_exist(transaction, queue)?.id,
-        None => queues::default_queue(transaction)?,
-    };
+    // The category must be there: the table would refuse a number that names none, and the
+    // error says which it was. The queue was looked at by the caller, which gave the place.
     if let Some(category) = new.category {
         categories::must_exist(transaction, category)?;
     }
 
-    // At the end of its queue: the places of a queue are dense from 0, so the place behind the
-    // last is the count.
     transaction
         .prepare_cached(
             "INSERT INTO downloads
                (id, url, filename, name_folded, destination, status, created_at, updated_at, url_hash,
                 referrer, conflict_policy, expected_digest, digest_origin, max_connections, origin,
                 size_cap, priority, queue_id, queue_position, category_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                     (SELECT count(*) FROM downloads WHERE queue_id = ?17), ?18)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
         )?
         .execute(params![
             id,
@@ -736,7 +735,8 @@ fn insert(transaction: &Transaction<'_>, id: i64, new: &NewDownload, now: i64) -
             new.requested_by.as_str(),
             size_cap,
             priority_number(new.priority),
-            queue,
+            place.queue,
+            place.position,
             new.category,
         ])?;
     // The record and the row that says it was added are there together, or neither is.
@@ -752,6 +752,58 @@ fn insert(transaction: &Transaction<'_>, id: i64, new: &NewDownload, now: i64) -
         events::insert(transaction, Some(id), EventKind::State, Some(&paused), now)?;
     }
     Ok(())
+}
+
+/// Where a new download goes: its queue, and its place at the end of it.
+#[derive(Debug, Clone, Copy)]
+struct Place {
+    queue: i64,
+    position: i64,
+}
+
+/// Gives each new download its place: at the end of its queue, behind the downloads of the
+/// same call that went into that queue before it. The places of a queue are dense from 0, so
+/// the place behind the last place the queue has is the first free one. That last place is
+/// read once for each queue a call names, by one seek in the index of the queues, which has
+/// the places of a queue in their order; the default queue is looked up once. A queue that
+/// is not there refuses the call. (Read for each download, as a count of its queue, the place
+/// was a walk over the whole queue each time: a hundred thousand added a thousand at a time
+/// took twelve times as long as they do now.)
+struct Places {
+    default_queue: Option<i64>,
+    next_in: std::collections::BTreeMap<i64, i64>,
+}
+
+impl Places {
+    const fn new() -> Self {
+        Self {
+            default_queue: None,
+            next_in: std::collections::BTreeMap::new(),
+        }
+    }
+
+    fn give(&mut self, transaction: &Transaction<'_>, wanted: Option<i64>) -> Result<Place, StorageError> {
+        let queue = match wanted {
+            Some(queue) => queues::must_exist(transaction, queue)?.id,
+            None => match self.default_queue {
+                Some(queue) => queue,
+                None => {
+                    let queue = queues::default_queue(transaction)?;
+                    self.default_queue = Some(queue);
+                    queue
+                }
+            },
+        };
+        let next = match self.next_in.get(&queue) {
+            Some(next) => *next,
+            None => queues::first_free_place(transaction, queue)?,
+        };
+        self.next_in.insert(queue, next + 1);
+        Ok(Place {
+            queue,
+            position: next,
+        })
+    }
 }
 
 /// The row of a download that this transaction has just written.
@@ -787,13 +839,15 @@ pub(crate) fn add(
         let transaction = connection.transaction()?;
         let mut id = highest_number_given(&transaction)?;
         let mut rows = Vec::with_capacity(new.len());
-        for (place, one) in new.iter().enumerate() {
+        let mut places = Places::new();
+        for (index, one) in new.iter().enumerate() {
             id = id.checked_add(1).ok_or(StorageError::OutOfRange {
                 column: "id",
                 value: u64::MAX,
             })?;
-            insert(&transaction, id, one, now)?;
-            if let Some(Some(credentials)) = credentials.get(place) {
+            let place = places.give(&transaction, one.queue)?;
+            insert(&transaction, id, one, place, now)?;
+            if let Some(Some(credentials)) = credentials.get(index) {
                 secrets::store_for_download(&transaction, sealer, id, credentials)?;
             }
             rows.push(written(&transaction, id)?);

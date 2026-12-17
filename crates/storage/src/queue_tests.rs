@@ -570,3 +570,122 @@ async fn a_schedule_is_written_with_its_queues_changed_fired_and_removed() {
     assert_eq!(database.remove_schedule(schedule.id).await.unwrap(), None);
     assert!(database.list_schedules().await.unwrap().is_empty());
 }
+
+/// What the places of the downloads cost with a hundred thousand in one queue: a hundred
+/// thousand added a thousand at a time, as the end-to-end script adds them; a thousand of
+/// them removed from all over the queue, which closes the gap behind the first of them; and
+/// one removed from the head, which moves every other place. Run by hand with `--ignored
+/// --nocapture`; the numbers are in docs/roadmap.md (D96, the forty-sixth run of the
+/// workflow) and are what subphase 6B measures again as M4.
+#[tokio::test]
+#[ignore = "a measurement, run by hand: a hundred thousand downloads"]
+async fn the_places_of_a_hundred_thousand_downloads_cost_what_the_roadmap_says() {
+    let (_folder, path) = scratch_database();
+    let database = Database::open(&path).unwrap();
+
+    // How many thousands are added: a hundred, unless the environment says otherwise, so that
+    // the cost can be read at two sizes and seen to grow with the size and not with its square.
+    let thousands: i64 = std::env::var("DLM_PLACES_THOUSANDS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(100);
+    let adding = std::time::Instant::now();
+    for thousand in 0..thousands {
+        let batch: Vec<NewDownload> = (0..1000)
+            .map(|number| {
+                download(
+                    &format!("https://files.example/part-{thousand}-{number}.bin"),
+                    None,
+                )
+            })
+            .collect();
+        database.add_downloads(batch).await.unwrap();
+    }
+    let added_in = adding.elapsed();
+    let rows = database.downloads().await.unwrap();
+    let count = usize::try_from(thousands * 1000).unwrap();
+    assert_eq!(rows.len(), count);
+    assert!(
+        rows.iter()
+            .enumerate()
+            .all(|(place, row)| row.queue_position == place as u64)
+    );
+
+    let spread: Vec<i64> = (0..1000).map(|number| number * thousands / 10 + 1).collect();
+    let removing = std::time::Instant::now();
+    database.remove_downloads(spread).await.unwrap();
+    let removed_in = removing.elapsed();
+    let rows = database.downloads().await.unwrap();
+    assert_eq!(rows.len(), count - 1000);
+    assert!(
+        rows.iter()
+            .enumerate()
+            .all(|(place, row)| row.queue_position == place as u64)
+    );
+
+    let head = rows[0].id;
+    let removing_the_head = std::time::Instant::now();
+    database.remove_downloads(vec![head]).await.unwrap();
+    let head_removed_in = removing_the_head.elapsed();
+    let rows = database.downloads().await.unwrap();
+    assert_eq!(rows.len(), count - 1001);
+    assert!(
+        rows.iter()
+            .enumerate()
+            .all(|(place, row)| row.queue_position == place as u64)
+    );
+
+    println!(
+        "{thousands} thousand added a thousand at a time: {} ms; a thousand removed from all over the queue: {} ms; one removed from the head: {} ms",
+        added_in.as_millis(),
+        removed_in.as_millis(),
+        head_removed_in.as_millis()
+    );
+}
+
+/// What the statement that adds a download costs, by itself, with and without the place that
+/// is read from the index: run by hand, for the comparison of the forty-sixth run of the
+/// workflow (docs/roadmap.md, D96).
+#[test]
+#[ignore = "a measurement, run by hand"]
+fn the_statement_that_adds_a_download_costs_what_it_costs() {
+    let (_folder, path) = scratch_database();
+    Database::open(&path).unwrap().close();
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    connection.pragma_update(None, "foreign_keys", "ON").unwrap();
+    let with_the_place = "INSERT INTO downloads
+           (id, url, filename, name_folded, destination, status, created_at, updated_at, url_hash,
+            queue_id, queue_position)
+         VALUES (?1, ?2, '', '', 'C:\\Downloads', 'paused', 1, 1, 0, 1,
+                 (SELECT coalesce(max(queue_position), -1) + 1 FROM downloads WHERE queue_id = 1))";
+    let without = "INSERT INTO downloads
+           (id, url, filename, name_folded, destination, status, created_at, updated_at, url_hash,
+            queue_id, queue_position)
+         VALUES (?1, ?2, '', '', 'C:\\Downloads', 'paused', 1, 1, 0, 1, ?1)";
+    let plan: Vec<String> = connection
+        .prepare("EXPLAIN QUERY PLAN SELECT coalesce(max(queue_position), -1) + 1 FROM downloads WHERE queue_id = 1")
+        .unwrap()
+        .query_map([], |row| row.get::<_, String>(3))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    println!("plan of the place: {plan:?}");
+    for (name, statement, first) in [
+        ("with the place", with_the_place, 1_i64),
+        ("without", without, 100_001_i64),
+    ] {
+        let started = std::time::Instant::now();
+        let transaction = connection.unchecked_transaction().unwrap();
+        {
+            let mut insert = transaction.prepare_cached(statement).unwrap();
+            for number in 0..20_000_i64 {
+                let id = first + number;
+                insert
+                    .execute(rusqlite::params![id, format!("https://files.example/{id}")])
+                    .unwrap();
+            }
+        }
+        transaction.commit().unwrap();
+        println!("{name}: twenty thousand in {} ms", started.elapsed().as_millis());
+    }
+}

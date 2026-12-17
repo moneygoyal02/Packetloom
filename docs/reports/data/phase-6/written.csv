@@ -38,3 +38,13 @@ at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2026-12-17T19:55:56,6A,6a-xtask-checks-1,1,211,194.4,330.3,94
 2026-12-17T20:01:00,6A,6a-xtask-checks-2,0,36,3.6,12,57
 2026-12-17T20:02:45,6A,6a-tests-workspace-1,0,438,2132.7,3462.9,91
+2026-12-17T21:10:57,6A,6a-places-measurement-1,0,67,446.3,494.1,9
+2026-12-17T21:12:40,6A,6a-places-measurement-2,0,22,96.1,112.7,8
+2026-12-17T21:13:52,6A,6a-places-measurement-3-release,0,167,375.9,437.4,10
+2026-12-17T21:17:49,6A,6a-places-baseline-pre6a-release,0,245,713.3,753.4,180
+2026-12-17T21:22:32,6A,6a-places-measurement-4-release-20k,0,9,44.1,47.7,5
+2026-12-17T21:23:30,6A,6a-places-measurement-5-statement,0,123,48.2,92.8,8
+2026-12-17T21:27:16,6A,6a-places-measurement-6-release-20k,0,121,92.2,132.6,8
+2026-12-17T21:29:46,6A,6a-places-measurement-7-release-100k,0,11,314.4,317,5
+2026-12-17T21:30:15,6A,6a-tests-storage-8,1,4,0,1.2,8
+2026-12-17T21:30:49,6A,6a-tests-storage-9,0,198,758.3,959.1,52

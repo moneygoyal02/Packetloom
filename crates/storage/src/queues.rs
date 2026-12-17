@@ -354,18 +354,26 @@ pub(crate) fn remove(
     Ok(Some(before))
 }
 
+/// The first free place of a queue: behind the last place it has, which is one seek in the
+/// index of the queues, where the places of a queue stand in their order. 0 for a queue that
+/// holds nothing.
+pub(crate) fn first_free_place(connection: &Connection, queue: i64) -> Result<i64, StorageError> {
+    Ok(connection
+        .prepare_cached("SELECT coalesce(max(queue_position), -1) + 1 FROM downloads WHERE queue_id = ?1")?
+        .query_row(params![queue], |row| row.get(0))?)
+}
+
 /// Moves every download of `from` to the end of `to`, in the order they had. The places of
-/// `to` are dense, so the count of `to` is the first free place, and those of `from` are dense
-/// too, so adding it keeps them so.
+/// `to` are dense, so the place behind its last is the first free place, and those of `from`
+/// are dense too, so adding it keeps them so. The first free place of `to` is found once,
+/// before the rows move.
 fn move_every_download(transaction: &Transaction<'_>, from: i64, to: i64) -> Result<(), StorageError> {
+    let first_free = first_free_place(transaction, to)?;
     transaction
         .prepare_cached(
-            "UPDATE downloads
-             SET queue_id = ?2,
-                 queue_position = queue_position + (SELECT count(*) FROM downloads WHERE queue_id = ?2)
-             WHERE queue_id = ?1",
+            "UPDATE downloads SET queue_id = ?2, queue_position = queue_position + ?3 WHERE queue_id = ?1",
         )?
-        .execute(params![from, to])?;
+        .execute(params![from, to, first_free])?;
     Ok(())
 }
 
