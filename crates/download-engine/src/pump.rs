@@ -3,6 +3,8 @@
 //!
 //! Nothing here waits for a timer while data arrives. A block that is full goes to the writer;
 //! when no block is free the socket is simply not read, which is what slows the sender down.
+//! Under a speed limit the socket is read in pieces, each reserved from the limits that apply
+//! before it is read, and the reader sleeps until the piece may pass (section 14).
 
 use std::time::{Duration, Instant};
 
@@ -12,6 +14,7 @@ use segment_manager::{PoolShare, WaitLedger, Writer};
 
 use crate::board::Board;
 use crate::coordinator::{Halt, Stop, StopSignal, write_halt};
+use crate::limiter::Limits;
 use crate::rate::RateMeter;
 use crate::types::Failure;
 
@@ -55,9 +58,22 @@ pub(crate) struct Pump<'a> {
     /// Where the time is counted that this body waits for the writer to take a block: time in
     /// which the disk sets the pace.
     pub(crate) waited_for_writer: Option<&'a WaitLedger>,
+    /// The speed limits the body is read under: the engine's, the queue's and the download's
+    /// own, as far as any is set.
+    pub(crate) limits: &'a Limits,
+    /// Where the time is counted that this body waits for the limiter: time in which the limit
+    /// sets the pace.
+    pub(crate) waited_for_limiter: Option<&'a WaitLedger>,
 }
 
 impl Pump<'_> {
+    /// Gives back a reservation that was kept and is not needed any more.
+    fn let_go_of(&self, kept: Option<crate::limiter::Reservation>) {
+        if let Some(kept) = kept {
+            self.limits.give_back(kept.bytes);
+        }
+    }
+
     /// Moves `body` into the file so that its first byte lands at `start`, and takes at most
     /// `limit` bytes of it.
     ///
@@ -78,14 +94,25 @@ impl Pump<'_> {
         // One timer for the whole body. It is set again only when it fires, never per read.
         let tick = tokio::time::sleep(flush_after);
         tokio::pin!(tick);
+        // What was reserved from the limits and not read yet: a read gives fewer bytes than
+        // were reserved as often as not, since the socket gives what has arrived, and the rest
+        // of the reservation is read next, in as many reads as it takes. Reserving anew for
+        // each read, and giving the rest back, would give this connection the moment of
+        // another one that asked meanwhile, and the two would read at once. The timer keeps
+        // it the same way.
+        let mut pending: Option<crate::limiter::Reservation> = None;
 
         loop {
             if limit.is_some_and(|limit| taken >= limit) {
+                self.let_go_of(pending.take());
                 return Ok(BodyEnd::LimitReached);
             }
             let mut block = tokio::select! {
                 biased;
-                () = self.stop.raised() => return Err(Stop::Halt(Halt::Stopped)),
+                () = self.stop.raised() => {
+                    self.let_go_of(pending.take());
+                    return Err(Stop::Halt(Halt::Stopped));
+                }
                 block = self.pool.acquire() => block,
             };
 
@@ -98,11 +125,51 @@ impl Pump<'_> {
                 let spare = block.spare_mut();
                 let wanted = usize::try_from(within_limit.min(within_cap))
                     .map_or(spare.len(), |room| room.min(spare.len()));
+                // Under a limit, a piece of what is wanted, and the moment it may pass. Without
+                // one, all of it, now: nothing is reserved and nothing waits.
+                let limits = self.limits;
+                let reserved = match pending.take() {
+                    // Kept from a read before: what the block has room for now, and the rest
+                    // after it.
+                    Some(kept) if kept.bytes > wanted => {
+                        pending = Some(crate::limiter::Reservation {
+                            bytes: kept.bytes - wanted,
+                            until: kept.until,
+                        });
+                        crate::limiter::Reservation {
+                            bytes: wanted,
+                            until: kept.until,
+                        }
+                    }
+                    Some(kept) => kept,
+                    None => limits.reserve(wanted, Instant::now()),
+                };
+                let wanted = reserved.bytes;
+                let waited_for_limiter = self.waited_for_limiter;
+                let read = async {
+                    if let Some(until) = reserved.until {
+                        let waiting = waited_for_limiter.map(WaitLedger::begin);
+                        tokio::time::sleep_until(tokio::time::Instant::from_std(until)).await;
+                        drop(waiting);
+                    }
+                    body.read(&mut spare[..wanted]).await
+                };
 
                 tokio::select! {
                     biased;
-                    () = self.stop.raised() => break Filled::Stopped,
+                    () = self.stop.raised() => {
+                        limits.give_back(wanted + pending.take().map_or(0, |kept| kept.bytes));
+                        break Filled::Stopped;
+                    }
                     () = &mut tick => {
+                        // What was reserved is kept for the next read, in front of the rest.
+                        pending = Some(match pending.take() {
+                            Some(rest) => crate::limiter::Reservation {
+                                bytes: reserved.bytes + rest.bytes,
+                                until: reserved.until,
+                            },
+                            None => reserved,
+                        });
                         tick.as_mut().reset(tokio::time::Instant::now() + flush_after);
                         let now = Instant::now();
                         // When nothing arrives, the speed shown has to fall instead of standing still.
@@ -114,9 +181,19 @@ impl Pump<'_> {
                             break Filled::Flush;
                         }
                     }
-                    read = body.read(&mut spare[..wanted]) => match read {
-                        Ok(0) => break Filled::BodyEnded,
+                    read = read => match read {
+                        Ok(0) => {
+                            limits.give_back(wanted + pending.take().map_or(0, |kept| kept.bytes));
+                            break Filled::BodyEnded;
+                        }
                         Ok(count) => {
+                            // Fewer than were reserved are read next, in front of the rest.
+                            if count < wanted {
+                                pending = Some(crate::limiter::Reservation {
+                                    bytes: wanted - count + pending.take().map_or(0, |kept| kept.bytes),
+                                    until: None,
+                                });
+                            }
                             block.advance(count);
                             let count = count as u64;
                             taken += count;
@@ -139,7 +216,10 @@ impl Pump<'_> {
                                 break Filled::Full;
                             }
                         }
-                        Err(error) => break Filled::Failed(error),
+                        Err(error) => {
+                            limits.give_back(wanted + pending.take().map_or(0, |kept| kept.bytes));
+                            break Filled::Failed(error);
+                        }
                     },
                 }
             };
@@ -158,9 +238,15 @@ impl Pump<'_> {
             }
             match filled {
                 Filled::Full | Filled::Flush => {}
-                Filled::LimitReached => return Ok(BodyEnd::LimitReached),
+                Filled::LimitReached => {
+                    self.let_go_of(pending.take());
+                    return Ok(BodyEnd::LimitReached);
+                }
                 Filled::BodyEnded => return Ok(BodyEnd::Ended),
-                Filled::Stopped => return Err(Stop::Halt(Halt::Stopped)),
+                Filled::Stopped => {
+                    self.let_go_of(pending.take());
+                    return Err(Stop::Halt(Halt::Stopped));
+                }
                 Filled::OverCap => {
                     return Err(Stop::Halt(Halt::Failed(Failure::new(
                         ErrorCode::SizeLimit,

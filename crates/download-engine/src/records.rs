@@ -115,6 +115,9 @@ pub struct NewRecord {
     pub reference: Option<Reference>,
     pub size_cap: Option<u64>,
     pub max_connections: Option<u32>,
+    /// The most bytes a second the download takes, of its own (docs/download-engine.md,
+    /// section 14).
+    pub speed_limit: Option<u64>,
 }
 
 /// Everything that is on record of a download.
@@ -152,6 +155,9 @@ pub struct Record {
     /// this is not applied.
     pub generation: u64,
     pub max_connections: Option<u32>,
+    /// The most bytes a second the download takes, of its own. Whoever keeps the records
+    /// writes it, when the user sets it; the download reads it when it is taken up.
+    pub speed_limit: Option<u64>,
     pub conflict: ConflictPolicy,
     /// The digest the finished file must have, and where it came from: what the download was
     /// given, or what its server stated with the file.
@@ -206,6 +212,7 @@ impl Record {
             identity: IdentityStrength::None,
             generation: 0,
             max_connections: new.max_connections,
+            speed_limit: new.speed_limit,
             conflict: new.conflict,
             reference: new.reference,
             digest: None,
@@ -857,6 +864,7 @@ mod tests {
             reference: None,
             size_cap: None,
             max_connections: None,
+            speed_limit: None,
         }
     }
 
@@ -878,6 +886,7 @@ mod tests {
         let mut new = asked();
         new.wanted_name = Some("report.pdf".to_owned());
         new.max_connections = Some(4);
+        new.speed_limit = Some(65_536);
 
         let first = records.add(&new).unwrap();
         let second = records.add(&asked()).unwrap();
@@ -891,6 +900,7 @@ mod tests {
         assert_eq!((record.bytes, record.parts.len(), record.generation), (0, 0, 0));
         assert_eq!(record.partial_path, None);
         assert_eq!(record.max_connections, Some(4));
+        assert_eq!(record.speed_limit, Some(65_536));
         assert!(record.clean_stop && record.volume_syncs);
         assert_eq!(records.load(DownloadId::new(3)).unwrap(), None);
         assert_eq!(records.all().len(), 2);

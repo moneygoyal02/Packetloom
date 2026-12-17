@@ -476,6 +476,7 @@ fn engine_info_has_the_documented_shape() {
             downloads_dir: None,
         },
         mode: None,
+        speed_limit: None,
         credentials_kept: None,
         database_moved_aside: None,
     };
@@ -557,6 +558,23 @@ fn engine_info_has_the_documented_shape() {
     assert_eq!(
         serde_json::from_str::<EngineInfo>(&written).unwrap(),
         with_the_folder
+    );
+
+    // An engine with a limit on bytes a second in force says it behind the mode (Phase 6,
+    // subphase 6C); one without leaves it out, as above.
+    let under_a_limit = EngineInfo {
+        speed_limit: Some(1_048_576),
+        database_moved_aside: None,
+        ..with_the_folder
+    };
+    let written = to_json(&under_a_limit);
+    assert!(
+        written.ends_with(r#","mode":"economy","speed_limit":1048576,"credentials_kept":false}"#),
+        "{written}"
+    );
+    assert_eq!(
+        serde_json::from_str::<EngineInfo>(&written).unwrap(),
+        under_a_limit
     );
 }
 

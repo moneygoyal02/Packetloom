@@ -102,6 +102,8 @@ struct Given {
     /// The queue the downloads go into; `None` for the default (docs/phase-6-plan.md,
     /// section 4.2).
     queue: Option<i64>,
+    /// The most bytes a second each of them takes, of its own (section 4.4).
+    speed_limit: Option<u64>,
 }
 
 impl Given {
@@ -165,6 +167,7 @@ impl Given {
                 .map(|credentials| Credentials::new(credentials.user, credentials.password)),
             origin: origin_of(role),
             queue: options.queue.map(number),
+            speed_limit: options.speed_limit,
         })
     }
 
@@ -209,6 +212,7 @@ impl Given {
             referrer: self.referrer.clone(),
             size_cap: self.size_cap,
             max_connections: self.max_connections,
+            speed_limit: self.speed_limit,
             // A download that is added has been allowed nothing yet.
             private_allowed: false,
         }
@@ -365,6 +369,7 @@ impl Service {
                     download.priority = given.priority;
                     download.paused = given.paused;
                     download.queue = given.queue;
+                    download.speed_limit = given.speed_limit;
                     new.push(download);
                     // What the request gives goes before what was written into the address.
                     credentials.push(given.credentials.clone().or(written_into_the_address));

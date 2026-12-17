@@ -73,6 +73,8 @@ pub(crate) fn summary(row: &DownloadRow, held: impl Fn(i64, u64) -> bool) -> Dow
         queue_position: Some(row.queue_position),
         held_by_queue: (row.status == DownloadState::Queued && held(row.queue_id, id)).then_some(true),
         category: row.category_id.map(unsigned),
+        // Its own limit on bytes a second, where it has one (subphase 6C).
+        speed_limit: row.speed_limit.map(exact),
     }
 }
 
@@ -213,6 +215,7 @@ mod tests {
             queue_id: 1,
             queue_position: 0,
             category_id: None,
+            speed_limit: None,
         }
     }
 

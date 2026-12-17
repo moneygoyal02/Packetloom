@@ -196,6 +196,9 @@ pub(super) async fn at_a_start(database: &Database, config: &mut EngineConfig, f
     config.connections_per_download_limit = now
         .max_connections_per_download
         .map(|limit| usize::try_from(limit).unwrap_or(usize::MAX));
+    // The limit on bytes a second for everything, in force from the first byte of the run
+    // (docs/phase-6-plan.md, section 4.4).
+    config.speed_limit = now.speed_limit;
     if now.proxy != told_nothing.proxy {
         match setting_of(&now.proxy, sign_in) {
             Ok(setting) => config.proxy = setting,
@@ -310,7 +313,7 @@ impl Service {
             let mode = mode_of(now.mode);
             self.engine.set_mode(mode);
             self.mode = mode;
-            self.say_mode.send_replace(Some(now.mode));
+            self.say_in_force();
             self.publish(Event::ModeChanged(ModeChanged { mode: now.mode }));
         }
         if now.max_connections_per_download != before.max_connections_per_download {
@@ -318,6 +321,12 @@ impl Service {
                 now.max_connections_per_download
                     .map(|limit| usize::try_from(limit).unwrap_or(usize::MAX)),
             );
+        }
+        if now.speed_limit != before.speed_limit {
+            // From the next piece every connection reads; whoever asks about the engine is told
+            // the limit in force (docs/phase-6-plan.md, section 4.4).
+            self.engine.set_speed_limit(now.speed_limit);
+            self.say_in_force();
         }
         let mut answers_who_waits = false;
         let mut way_is_another = false;

@@ -56,6 +56,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use download_engine::{
     Download, DownloadId, Engine, EngineConfig, Environment, Mode, Outcome, Progress, Resume, ResumeError,
+    SharedLimit,
 };
 use ipc_protocol::{
     AttentionRequired, Command, DownloadState, DownloadSummary, EngineSettingsPatch, ErrorBody, ErrorCode,
@@ -68,7 +69,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
 use crate::records::SqliteRecords;
-use crate::router::{Responder, RouterMessage};
+use crate::router::{Responder, RouterMessage, Told};
 use queues::Queues;
 pub(crate) use secrets::Secrets;
 use waiting::{Next, Rank};
@@ -90,9 +91,10 @@ pub(crate) struct Setup {
     pub(crate) secrets: Secrets,
     /// Set to `true` when the service has ended and the database is closed.
     pub(crate) ended: watch::Sender<bool>,
-    /// Where the service says which mode the engine is in: when it has read its settings,
-    /// before it serves anything, and whenever the mode is changed.
-    pub(crate) mode: watch::Sender<Option<ResourceMode>>,
+    /// Where the service says which mode the engine is in, and which limit on bytes a second
+    /// is in force: when it has read its settings, before it serves anything, and whenever
+    /// either is changed.
+    pub(crate) mode: watch::Sender<Option<Told>>,
 }
 
 /// What the router hands to the service.
@@ -111,7 +113,7 @@ pub(crate) enum ToService {
 }
 
 /// What a download at work is told.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Tell {
     Pause,
     Stop,
@@ -120,6 +122,10 @@ enum Tell {
     /// Its queue was stopped: it gives its place back and is `queued` again, with what it
     /// holds (docs/phase-6-plan.md, section 4.2).
     GiveBack,
+    /// Another limit on bytes a second of its own: `None` for none (section 4.4).
+    SpeedLimit(Option<u64>),
+    /// It moved to another queue: the limit of that queue, or none.
+    QueueLimit(Option<SharedLimit>),
 }
 
 /// A download at work has ended.
@@ -246,8 +252,9 @@ struct Service {
     mode: Mode,
     /// The settings of the engine as they are in force ([`settings`]).
     settings: settings::InForce,
-    /// Told the mode whenever it is another: whoever answers `engine.info` reads it there.
-    say_mode: watch::Sender<Option<ResourceMode>>,
+    /// Told the mode, and the limit in force, whenever either is another: whoever answers
+    /// `engine.info` reads them there.
+    say_mode: watch::Sender<Option<Told>>,
     /// The queues, each with its line of those who wait (docs/phase-6-plan.md, section 4.2).
     queues: Queues,
     active: HashMap<u64, Active>,
@@ -301,8 +308,11 @@ pub(crate) async fn run(
     let mode = mode_of(in_force.now.mode);
     let records = SqliteRecords::sharing(Arc::clone(&database)).keeping(in_force.history_kept());
     let engine = Engine::with_records(config, environment, Arc::new(records));
-    // From here on whoever asks about the engine is told the mode it is in.
-    say_mode.send_replace(Some(in_force.now.mode));
+    // From here on whoever asks about the engine is told the mode it is in, and the limit.
+    say_mode.send_replace(Some(Told {
+        mode: in_force.now.mode,
+        speed_limit: in_force.now.speed_limit,
+    }));
     let (report_end, ends) = mpsc::unbounded_channel();
     let mut service = Service {
         engine,
@@ -394,6 +404,8 @@ async fn follow(
                 Some(Tell::Stop) => download.stop(),
                 Some(Tell::Limit(limit)) => download.set_max_connections(limit),
                 Some(Tell::GiveBack) => download.give_back(),
+                Some(Tell::SpeedLimit(limit)) => download.set_speed_limit(limit),
+                Some(Tell::QueueLimit(limit)) => download.set_queue_limit(limit),
                 // The service has let go of this download without a word, which it does only
                 // when it ends, after it has told the engine to end every download in order.
                 None => listening = false,
@@ -412,9 +424,9 @@ async fn follow(
 }
 
 /// What a request of a method this build serves asks for that it does not serve yet: the
-/// category or the limit of a download, which the words of Phase 6 bring to the list, to
-/// adding and to updating (docs/phase-6-plan.md, section 4.7); the queue is served since
-/// subphase 6B. Named as the method and the field, for the refusal.
+/// category of a download, which the words of Phase 6 bring to the list, to adding and to
+/// updating (docs/phase-6-plan.md, section 4.7); the queue is served since subphase 6B and the
+/// limit since 6C. Named as the method and the field, for the refusal.
 fn names_what_is_not_served(command: &Command) -> Option<String> {
     let field = match command {
         Command::DownloadsList(params) => {
@@ -425,30 +437,17 @@ fn names_what_is_not_served(command: &Command) -> Option<String> {
             }
         }
         Command::DownloadsAdd(ipc_protocol::AddParams { options, .. })
-        | Command::DownloadsAddBatch(ipc_protocol::AddBatchParams { options, .. }) => {
-            options.as_ref().and_then(|options| {
-                if options.category.is_some() {
-                    Some("category")
-                } else if options.speed_limit.is_some() {
-                    Some("speed_limit")
-                } else {
-                    None
-                }
-            })
-        }
+        | Command::DownloadsAddBatch(ipc_protocol::AddBatchParams { options, .. }) => options
+            .as_ref()
+            .and_then(|options| options.category.is_some().then_some("category")),
         Command::DownloadsUpdate(params) => {
             if params.category.is_some() {
                 Some("category")
-            } else if params.speed_limit.is_some() {
-                Some("speed_limit")
-            } else if params.clear.as_ref().is_some_and(|clear| {
-                clear.iter().any(|word| {
-                    matches!(
-                        word,
-                        ipc_protocol::UpdateClear::Category | ipc_protocol::UpdateClear::SpeedLimit
-                    )
-                })
-            }) {
+            } else if params
+                .clear
+                .as_ref()
+                .is_some_and(|clear| clear.contains(&ipc_protocol::UpdateClear::Category))
+            {
                 Some("clear")
             } else {
                 None
@@ -463,6 +462,14 @@ impl Service {
     fn publish(&self, event: Event) {
         // A router that has gone has no session to send to.
         let _ = self.router.send(RouterMessage::Publish(event));
+    }
+
+    /// Tells whoever answers `engine.info` the mode the engine is in and the limit in force.
+    fn say_in_force(&self) {
+        self.say_mode.send_replace(Some(Told {
+            mode: self.settings.now.mode,
+            speed_limit: self.settings.now.speed_limit,
+        }));
     }
 
     fn is_to_end(&self) -> bool {
@@ -592,7 +599,14 @@ impl Service {
             ask_before_starting_over: self.settings.asks_before_starting_over()
                 || (has_a_new_address && !next.how.start_over),
         };
-        match self.engine.resume(DownloadId::new(number(next.id)), how).await {
+        // Under the limit of its queue, where the queue has one (docs/phase-6-plan.md, section
+        // 4.4).
+        let queue_limit = self.queues.limit_of(queue);
+        match self
+            .engine
+            .resume_under(DownloadId::new(number(next.id)), how, queue_limit)
+            .await
+        {
             Ok(download) => {
                 let (tell, told) = mpsc::unbounded_channel();
                 let numbers = download.watch_progress();

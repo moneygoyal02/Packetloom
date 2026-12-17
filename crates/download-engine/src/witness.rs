@@ -297,6 +297,7 @@ mod tests {
             reference: None,
             size_cap: None,
             max_connections: None,
+            speed_limit: None,
         }
     }
 

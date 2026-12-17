@@ -101,9 +101,18 @@ pub(crate) struct Service {
     /// Whether the user and the password of a download are kept for the next run, as the
     /// service knows it (`crate::downloads::Secrets`).
     pub credentials_kept: Arc<std::sync::atomic::AtomicBool>,
-    /// The mode the engine is in, as the service says it: `None` until it has read its
-    /// settings, which it does before it serves anything.
-    pub mode: tokio::sync::watch::Receiver<Option<ipc_protocol::ResourceMode>>,
+    /// The mode the engine is in and the limit on bytes a second in force, as the service
+    /// says them: `None` until it has read its settings, which it does before it serves
+    /// anything.
+    pub mode: tokio::sync::watch::Receiver<Option<Told>>,
+}
+
+/// What the download service says of the engine for `engine.info`: the mode it is in, and
+/// the limit on bytes a second in force for everything, where one is (Phase 6, subphase 6C).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Told {
+    pub(crate) mode: ipc_protocol::ResourceMode,
+    pub(crate) speed_limit: Option<u64>,
 }
 
 /// The way back to whoever sent a request: the answer goes where the request came from, with
@@ -134,8 +143,14 @@ impl Responder {
 }
 
 /// What this engine build implements. A capability is listed only once its feature works:
-/// the queues since Phase 6, subphase 6B (docs/phase-6-plan.md, section 5).
-const CAPABILITIES: &[Capability] = &[Capability::Settings, Capability::Downloads, Capability::Queues];
+/// the queues since Phase 6, subphase 6B, and the limits since 6C (docs/phase-6-plan.md,
+/// section 5).
+const CAPABILITIES: &[Capability] = &[
+    Capability::Settings,
+    Capability::Downloads,
+    Capability::Queues,
+    Capability::Limits,
+];
 
 struct Session {
     /// Set by a successful `engine.hello`.
@@ -231,7 +246,7 @@ struct Downloads {
     ended: tokio::sync::watch::Receiver<bool>,
     /// The mode the engine is in, as the service says it. The mode is a setting, and a service
     /// starts in the one its settings hold: it says which when it has read them.
-    mode: tokio::sync::watch::Receiver<Option<ipc_protocol::ResourceMode>>,
+    mode: tokio::sync::watch::Receiver<Option<Told>>,
     /// Whether the service was last told that a session wants the numbers of the downloads.
     numbers_wanted: bool,
     /// Whether the user and the password of a download are kept for the next run.
@@ -509,6 +524,7 @@ impl Router {
     async fn info(&mut self) -> Result<Value, ErrorBody> {
         let schema_version = self.database()?.schema_version().await;
         let schema_version = schema_version.map_err(|error| self.internal("engine.info", &error))?;
+        let told = self.told().await;
         let paths = &self.paths;
 
         encode(EngineInfo {
@@ -526,20 +542,22 @@ impl Router {
                     .as_ref()
                     .map(|folder| folder.to_string_lossy().into_owned()),
             },
-            mode: self.mode().await,
+            mode: told.map(|told| told.mode),
+            speed_limit: told.and_then(|told| told.speed_limit),
             credentials_kept: Some(self.credentials_kept()),
             database_moved_aside: self.database_moved_aside.clone(),
         })
     }
 
-    /// The resource mode the engine is in, as the download service says it.
+    /// The resource mode the engine is in and the limit in force, as the download service says
+    /// them.
     ///
     /// The mode is a setting, and the service says which it is in when it has read its
     /// settings, a moment after the start. A client that asks in that moment is answered when
     /// the service has said it, and is not told a mode that the engine is not in.
-    async fn mode(&mut self) -> Option<ipc_protocol::ResourceMode> {
+    async fn told(&mut self) -> Option<Told> {
         match self.downloads.mode.wait_for(Option::is_some).await {
-            Ok(mode) => *mode,
+            Ok(told) => *told,
             // The service has gone without saying it: there is no mode to tell.
             Err(_) => None,
         }
@@ -701,7 +719,7 @@ mod tests {
         /// What the download service says of the keeping of credentials.
         credentials_kept: Arc<std::sync::atomic::AtomicBool>,
         /// Where the download service says which mode the engine is in.
-        say_mode: tokio::sync::watch::Sender<Option<ipc_protocol::ResourceMode>>,
+        say_mode: tokio::sync::watch::Sender<Option<Told>>,
         _folder: TempDir,
     }
 
@@ -721,7 +739,10 @@ mod tests {
         let credentials_kept = Arc::new(std::sync::atomic::AtomicBool::new(false));
         // A service that has read its settings, and found the mode of an engine that was told
         // nothing.
-        let (say_mode, mode) = tokio::sync::watch::channel(Some(ipc_protocol::ResourceMode::default()));
+        let (say_mode, mode) = tokio::sync::watch::channel(Some(Told {
+            mode: ipc_protocol::ResourceMode::default(),
+            speed_limit: None,
+        }));
         let (to_the_inbox, inbox) = mpsc::unbounded_channel();
         let context = RouterContext {
             database,
@@ -1395,13 +1416,27 @@ mod tests {
 
             let before = info(&mut bench.router).await;
             assert_eq!(before.mode, Some(ResourceMode::Balanced));
+            assert_eq!(before.speed_limit, None);
             assert_eq!(
                 before.capabilities,
-                [Capability::Settings, Capability::Downloads, Capability::Queues]
+                [
+                    Capability::Settings,
+                    Capability::Downloads,
+                    Capability::Queues,
+                    Capability::Limits
+                ]
             );
 
-            bench.say_mode.send_replace(Some(ResourceMode::Economy));
-            assert_eq!(info(&mut bench.router).await.mode, Some(ResourceMode::Economy));
+            // The mode, and the limit in force beside it, as the service says them.
+            bench.say_mode.send_replace(Some(Told {
+                mode: ResourceMode::Economy,
+                speed_limit: Some(262_144),
+            }));
+            let after = info(&mut bench.router).await;
+            assert_eq!(
+                (after.mode, after.speed_limit),
+                (Some(ResourceMode::Economy), Some(262_144))
+            );
         }
 
         #[tokio::test]
@@ -1418,7 +1453,10 @@ mod tests {
             assert!(early.is_err(), "answered with {:?}", early.map(|info| info.mode));
 
             // The settings held a mode of their own: that is the one the client is told.
-            bench.say_mode.send_replace(Some(ResourceMode::Performance));
+            bench.say_mode.send_replace(Some(Told {
+                mode: ResourceMode::Performance,
+                speed_limit: None,
+            }));
             let told = tokio::time::timeout(std::time::Duration::from_secs(5), asked)
                 .await
                 .expect("the answer comes when the service has said its mode");

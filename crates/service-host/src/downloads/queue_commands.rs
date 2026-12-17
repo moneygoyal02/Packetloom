@@ -236,8 +236,10 @@ impl Service {
             .ok_or_else(|| no_such_queue(params.id))?;
         let to = move_to.unwrap_or(self.queues.default_queue());
         self.queues.remove_queue(id, to);
+        let limit = self.queues.limit_of(to);
         for active in self.active.values_mut().filter(|active| active.queue == id) {
             active.queue = to;
+            let _ = active.tell.send(Tell::QueueLimit(limit.clone()));
         }
         self.publish(Event::QueueRemoved(queue_said(
             &removed.queue,

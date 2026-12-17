@@ -832,6 +832,9 @@ fn finished_as_json(finished: &Finished, asked: &Asked, elapsed: Duration, exit_
         "most_connections": report.most_connections,
         "connections_opened": report.connections_opened,
         "one_connection": report.one_connection.as_ref().map(OneConnection::in_words),
+        // How long the connections waited for the speed limiter, all together, in
+        // milliseconds (Phase 6, subphase 6C): nothing without a limit.
+        "limiter_wait_ms": u64::try_from(report.limiter_wait.as_millis()).unwrap_or(u64::MAX),
         "trust": report.trust.as_ref().map(|trust| json!({
             "built_in": trust.built_in,
             "from_system": trust.from_system,
@@ -955,6 +958,7 @@ mod tests {
                 trust: None,
                 pool: None,
                 proxy_notes: Vec::new(),
+                limiter_wait: Duration::ZERO,
             },
         }
     }

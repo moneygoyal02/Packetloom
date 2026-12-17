@@ -769,6 +769,7 @@ fn wanted(url: &str, name: Option<&str>) -> NewDownload {
         expected_digest: None,
         size_cap: None,
         max_connections: None,
+        speed_limit: None,
         priority: Priority::Normal,
         paused: false,
         queue: None,

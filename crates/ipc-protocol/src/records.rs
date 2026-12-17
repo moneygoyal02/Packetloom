@@ -74,6 +74,10 @@ pub struct DownloadSummary {
     /// Its category, where it has one (docs/phase-6-plan.md, section 4.6).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<u64>,
+    /// The most bytes a second the download takes, of its own, where it has a limit of its own
+    /// (section 4.4). Left out where it has none, and by an engine without limits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_limit: Option<u64>,
 }
 
 /// A part of a file that is on the disk for sure.

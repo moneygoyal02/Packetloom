@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use download_engine::SharedLimit;
 #[cfg(test)]
 use ipc_protocol::Priority;
 use storage::QueueRow;
@@ -25,6 +26,23 @@ struct Queue {
     active: usize,
     /// When it last got a place: a number that grows with every giving, 0 for never.
     last_given: u64,
+    /// The queue's limit on bytes a second, which every download of it at work reserves from
+    /// (docs/phase-6-plan.md, section 4.4). It is the record's limit, or none, and follows
+    /// the record.
+    limit: SharedLimit,
+}
+
+impl Queue {
+    fn of(row: QueueRow) -> Self {
+        let limit = SharedLimit::new(row.speed_limit);
+        Self {
+            row,
+            line: Waiting::new(),
+            active: 0,
+            last_given: 0,
+            limit,
+        }
+    }
 }
 
 impl Queue {
@@ -77,20 +95,7 @@ impl Queues {
             .find(|row| row.is_default)
             .or_else(|| rows.first())
             .map_or(1, |row| row.id);
-        let queues = rows
-            .into_iter()
-            .map(|row| {
-                (
-                    row.id,
-                    Queue {
-                        row,
-                        line: Waiting::new(),
-                        active: 0,
-                        last_given: 0,
-                    },
-                )
-            })
-            .collect();
+        let queues = rows.into_iter().map(|row| (row.id, Queue::of(row))).collect();
         Self {
             queues,
             in_line: HashMap::new(),
@@ -152,22 +157,26 @@ impl Queues {
             .is_some_and(|held| !held.is_running() && !held.line.ids_asking_while_idle().contains(&id))
     }
 
-    /// Takes a queue's record as it is after a write: made, or changed.
+    /// Takes a queue's record as it is after a write: made, or changed. Its limit follows the
+    /// record, for every download of it at work.
     pub(crate) fn put(&mut self, row: QueueRow) {
         match self.queues.get_mut(&row.id) {
-            Some(queue) => queue.row = row,
+            Some(queue) => {
+                if queue.limit.rate() != row.speed_limit {
+                    queue.limit.set(row.speed_limit);
+                }
+                queue.row = row;
+            }
             None => {
-                self.queues.insert(
-                    row.id,
-                    Queue {
-                        row,
-                        line: Waiting::new(),
-                        active: 0,
-                        last_given: 0,
-                    },
-                );
+                self.queues.insert(row.id, Queue::of(row));
             }
         }
+    }
+
+    /// The limit of a queue, which its downloads reserve from: the one thing shared by all of
+    /// them, with or without a rate set. `None` for a queue that is not there.
+    pub(crate) fn limit_of(&self, id: i64) -> Option<SharedLimit> {
+        self.queues.get(&id).map(|queue| queue.limit.clone())
     }
 
     /// Takes a queue away: whoever waited in its line waits in `to` now, behind those who

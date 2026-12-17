@@ -96,6 +96,9 @@ pub struct DownloadRequest {
     /// The most connections this download may have, where that is fewer than the mode allows.
     /// One is a download as Phase 4A built it.
     pub max_connections: Option<usize>,
+    /// The most bytes a second this download takes, of its own (docs/download-engine.md,
+    /// section 14). The engine's limit and its queue's hold beside it; the lowest holds.
+    pub speed_limit: Option<u64>,
     /// The user let this one download reach the local network although its address was found
     /// on a page (docs/security.md, section 3). It holds for this download and for no other.
     pub private_allowed: bool,
@@ -114,6 +117,7 @@ impl DownloadRequest {
             referrer: None,
             size_cap: None,
             max_connections: None,
+            speed_limit: None,
             private_allowed: false,
         }
     }
@@ -365,6 +369,10 @@ pub struct Report {
     /// proxy to use, or to use none. Which way each connection went is in
     /// [`Report::connections`].
     pub proxy_notes: Vec<String>,
+    /// How long the connections of the download waited for the speed limiter, all together
+    /// (docs/download-engine.md, section 14). Nothing, for a download under no limit: nothing
+    /// is reserved and nothing waits then.
+    pub limiter_wait: Duration,
 }
 
 impl Report {
@@ -390,6 +398,7 @@ impl Report {
             trust: None,
             pool: None,
             proxy_notes: Vec::new(),
+            limiter_wait: Duration::ZERO,
         }
     }
 }

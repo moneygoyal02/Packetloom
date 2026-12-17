@@ -624,6 +624,7 @@ async fn the_downloads_that_wait_for_one_answer_are_found_together() {
                 expected_digest: None,
                 size_cap: None,
                 max_connections: None,
+                speed_limit: None,
                 priority,
                 paused: false,
                 queue: None,

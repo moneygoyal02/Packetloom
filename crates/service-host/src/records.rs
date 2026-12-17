@@ -170,6 +170,7 @@ pub(crate) fn new_download(new: &NewRecord) -> NewDownload {
         expected_digest: new.reference.map(reference_digest),
         size_cap: new.size_cap,
         max_connections: new.max_connections,
+        speed_limit: new.speed_limit,
         // A download the engine puts on record by itself has no priority of its own and is to
         // run: who wants either otherwise puts the download on record itself (`asked`).
         priority: ipc_protocol::Priority::Normal,
@@ -298,6 +299,7 @@ fn record_of(row: DownloadRow, parts: Vec<StoredPart>) -> Result<Record, RecordE
         identity: row.identity,
         generation: row.generation,
         max_connections: row.max_connections,
+        speed_limit: row.speed_limit,
         conflict: row.conflict_policy,
         reference,
         digest,
@@ -404,6 +406,7 @@ mod tests {
             reference: Some(Reference::of_the_user(digest(0xAB))),
             size_cap: Some(5_000_000),
             max_connections: Some(4),
+            speed_limit: Some(262_144),
         }
     }
 
@@ -562,6 +565,7 @@ mod tests {
             reference: None,
             size_cap: None,
             max_connections: None,
+            speed_limit: None,
             ..asked()
         };
         let second = {

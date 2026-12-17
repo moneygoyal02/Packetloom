@@ -793,6 +793,15 @@ impl Service {
         if let Some(limit) = limit {
             patch = patch.max_connections(limit);
         }
+        // Likewise its own limit on bytes a second (docs/phase-6-plan.md, section 4.4).
+        let speed_limit = if params.clears(UpdateClear::SpeedLimit) {
+            Some(None)
+        } else {
+            params.speed_limit.map(Some)
+        };
+        if let Some(speed_limit) = speed_limit {
+            patch = patch.speed_limit(speed_limit);
+        }
 
         let clears_the_digest = params.clears(UpdateClear::Digest);
         let clears_the_name = params.clears(UpdateClear::FileName);
@@ -885,6 +894,9 @@ impl Service {
             let limit = limit.map(|limit| usize::try_from(limit).unwrap_or(usize::MAX));
             self.tell(id, Tell::Limit(limit));
         }
+        if let Some(speed_limit) = speed_limit {
+            self.tell(id, Tell::SpeedLimit(speed_limit));
+        }
         if checks_again {
             // The file is on the disk and needs no connection: it goes before the others, and
             // is read when its turn comes.
@@ -914,6 +926,8 @@ impl Service {
             .unwrap_or(row);
         if let Some(active) = self.active.get_mut(&id) {
             active.queue = queue;
+            // Under the other queue's limit from the next piece it reads (subphase 6C).
+            let _ = active.tell.send(Tell::QueueLimit(self.queues.limit_of(queue)));
             self.queues.moved_a_place(from, queue);
         } else {
             self.queues.move_to(id, queue);
@@ -1292,6 +1306,7 @@ mod tests {
             queue_id: 1,
             queue_position: 0,
             category_id: None,
+            speed_limit: None,
         }
     }
 

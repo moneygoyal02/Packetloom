@@ -375,7 +375,12 @@ impl Session {
             .await;
         assert_eq!(
             hello.capabilities,
-            [Capability::Settings, Capability::Downloads, Capability::Queues]
+            [
+                Capability::Settings,
+                Capability::Downloads,
+                Capability::Queues,
+                Capability::Limits
+            ]
         );
         if !topics.is_empty() {
             let subscribed: TopicsResult = session
@@ -815,6 +820,7 @@ fn a_download_that_is_added_runs_to_its_end_and_its_file_is_the_servers() {
                 queue_position: Some(0),
                 held_by_queue: None,
                 category: None,
+                speed_limit: None,
             }
         );
         assert!(added.added_at >= before && added.added_at <= now_in_milliseconds());
@@ -1154,11 +1160,17 @@ fn a_change_of_mode_takes_no_place_away_and_gives_the_new_places_at_once() {
         let mut session = Session::connect(&host, &["downloads", "settings"]).await;
         let info: EngineInfo = session.ok(method::ENGINE_INFO, Value::Null).await;
         assert_eq!(info.mode, Some(ResourceMode::Balanced));
-        // The queues among the capabilities since Phase 6, subphase 6B.
+        // The queues among the capabilities since Phase 6, subphase 6B, and the limits since 6C.
         assert_eq!(
             info.capabilities,
-            [Capability::Settings, Capability::Downloads, Capability::Queues]
+            [
+                Capability::Settings,
+                Capability::Downloads,
+                Capability::Queues,
+                Capability::Limits
+            ]
         );
+        assert_eq!(info.speed_limit, None);
 
         let changed: ModeChanged = session
             .ok(method::ENGINE_SET_MODE, json!({ "mode": "performance" }))
@@ -4201,6 +4213,7 @@ fn a_download_from_a_page_reaches_the_local_network_only_when_the_user_allows_it
             expected_digest: None,
             size_cap: None,
             max_connections: None,
+            speed_limit: None,
             priority: Priority::Normal,
             paused: false,
             queue: None,
@@ -10300,6 +10313,256 @@ fn a_stopped_queue_takes_its_downloads_out_of_their_places_and_a_start_takes_the
         assert_eq!(started.accepted, [night_id]);
         session.until_state(held_id, DownloadState::Completed).await;
         assert_file_is(&lab.downloads().join("held.bin"), content);
+    });
+    host.shutdown();
+}
+
+// --- The limits (docs/phase-6-plan.md, section 4.4; subphase 6C) ----------------------------
+
+/// What `engine.info` says of the limit in force.
+async fn limit_in_force(session: &Session) -> Option<u64> {
+    let info: EngineInfo = session.ok(method::ENGINE_INFO, Value::Null).await;
+    info.speed_limit
+}
+
+#[test]
+fn a_limit_for_everything_is_set_in_the_settings_and_holds_for_every_download() {
+    // 384 KiB at 128 KiB/s: three seconds, where the server would give it in a moment.
+    let content = Content::new(9710, 384 * KIB);
+    let files = server(content);
+    let lab = Lab::new();
+    let host = lab.start();
+
+    run(async {
+        let mut session = Session::connect(&host, &["downloads", "settings"]).await;
+        assert_eq!(limit_in_force(&session).await, None);
+
+        // Set: written as a setting, told to everybody who follows the settings, and in force
+        // for the download that is added now.
+        let written: Settings = session
+            .ok(
+                method::SETTINGS_SET,
+                json!({ "engine": { "speed_limit": 128 * KIB } }),
+            )
+            .await;
+        assert_eq!(
+            written.engine.as_ref().and_then(|engine| engine.speed_limit),
+            Some(128 * KIB)
+        );
+        assert_eq!(limit_in_force(&session).await, Some(128 * KIB));
+        let heard = session
+            .until("the settings to be told", |heard| {
+                matches!(heard, Heard::Settings(_))
+            })
+            .await;
+        assert!(
+            heard.iter().any(|heard| matches!(heard, Heard::Settings(settings) if settings.engine.as_ref().and_then(|engine| engine.speed_limit) == Some(128 * KIB))),
+            "{heard:?}"
+        );
+        let started = Instant::now();
+        let first = session.add(&lab, &files.url("/first.bin"), json!({})).await;
+        assert_eq!(
+            first.speed_limit, None,
+            "the limit is the engine's, not the download's own"
+        );
+        session.until_state(first.id, DownloadState::Completed).await;
+        let took = started.elapsed();
+        assert!(took >= Duration::from_millis(2700), "{took:?}");
+        assert_file_is(&lab.downloads().join("first.bin"), content);
+
+        // Too low: refused by the words, and nothing changes.
+        let too_low = session
+            .refused(method::SETTINGS_SET, json!({ "engine": { "speed_limit": 100 } }))
+            .await;
+        assert_eq!(too_low.code, ErrorCode::BadRequest);
+        assert_eq!(limit_in_force(&session).await, Some(128 * KIB));
+
+        // Taken away: the next download comes as the server sends it.
+        let cleared: Settings = session
+            .ok(
+                method::SETTINGS_SET,
+                json!({ "engine": { "clear": ["speed_limit"] } }),
+            )
+            .await;
+        assert_eq!(
+            cleared.engine.as_ref().and_then(|engine| engine.speed_limit),
+            None
+        );
+        assert_eq!(limit_in_force(&session).await, None);
+        let started = Instant::now();
+        let second = session.add(&lab, &files.url("/second.bin"), json!({})).await;
+        session.until_state(second.id, DownloadState::Completed).await;
+        assert!(
+            started.elapsed() < Duration::from_millis(1500),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_file_is(&lab.downloads().join("second.bin"), content);
+    });
+    host.shutdown();
+
+    // The setting is read at a start: the limit is in force before anything is served.
+    let host = lab.start();
+    run(async {
+        let session = Session::connect(&host, &[]).await;
+        assert_eq!(limit_in_force(&session).await, None);
+        let _: Settings = session
+            .ok(
+                method::SETTINGS_SET,
+                json!({ "engine": { "speed_limit": 256 * KIB } }),
+            )
+            .await;
+    });
+    host.shutdown();
+    let host = lab.start();
+    run(async {
+        let session = Session::connect(&host, &[]).await;
+        assert_eq!(limit_in_force(&session).await, Some(256 * KIB));
+    });
+    host.shutdown();
+}
+
+#[test]
+fn the_limit_of_a_queue_and_the_limit_of_a_download_hold_and_change_while_it_is_at_work() {
+    let content = Content::new(9720, 384 * KIB);
+    let files = server(content);
+    let lab = Lab::new();
+    let host = lab.start();
+
+    run(async {
+        let mut session = Session::connect(&host, &["downloads", "queues"]).await;
+
+        // A queue with a limit of its own: its download takes three seconds for 384 KiB.
+        let slow: Queue = session
+            .ok(
+                method::QUEUES_CREATE,
+                json!({ "name": "Slow", "speed_limit": 128 * KIB }),
+            )
+            .await;
+        assert_eq!(slow.speed_limit, Some(128 * KIB));
+        let started = Instant::now();
+        let in_slow = session
+            .add(&lab, &files.url("/in-slow.bin"), json!({ "queue": slow.id }))
+            .await;
+        session.until_state(in_slow.id, DownloadState::Completed).await;
+        let took = started.elapsed();
+        assert!(took >= Duration::from_millis(2700), "{took:?}");
+        assert_file_is(&lab.downloads().join("in-slow.bin"), content);
+
+        // A download with a limit of its own, in the default queue: the row says it, and it
+        // holds; taken away while the download is at work, the rest comes at once.
+        let big = Content::new(9721, 2 * 1024 * KIB);
+        let big_server = server(big);
+        let started = Instant::now();
+        let own = session
+            .add(
+                &lab,
+                &big_server.url("/own.bin"),
+                json!({ "speed_limit": 128 * KIB }),
+            )
+            .await;
+        assert_eq!(own.speed_limit, Some(128 * KIB));
+        session.until_state(own.id, DownloadState::Downloading).await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let detail = session.get(own.id).await;
+        assert_eq!(detail.download.speed_limit, Some(128 * KIB));
+        // Under 128 KiB/s a second and a half brings at most about 200 KiB of the two
+        // mebibytes.
+        assert!(detail.download.downloaded_size < 512 * KIB, "{detail:?}");
+        let cleared: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_UPDATE,
+                json!({ "id": own.id, "clear": ["speed_limit"] }),
+            )
+            .await;
+        assert_eq!(cleared.speed_limit, None);
+        session.until_state(own.id, DownloadState::Completed).await;
+        assert!(
+            started.elapsed() < Duration::from_secs(6),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_file_is(&lab.downloads().join("own.bin"), big);
+
+        // Set while at work: a limit given to a download that is running holds from the next
+        // piece. The queue's limit changed holds for its downloads at work likewise.
+        let third = Content::new(9722, 2 * 1024 * KIB);
+        let third_server = server(third);
+        let in_slow_again = session
+            .add(
+                &lab,
+                &third_server.url("/in-slow-again.bin"),
+                json!({ "queue": slow.id }),
+            )
+            .await;
+        session
+            .until_state(in_slow_again.id, DownloadState::Downloading)
+            .await;
+        // The queue's limit taken away while the download is at work: it finishes at once.
+        let started = Instant::now();
+        let freed: Queue = session
+            .ok(
+                method::QUEUES_UPDATE,
+                json!({ "id": slow.id, "clear": ["speed_limit"] }),
+            )
+            .await;
+        assert_eq!(freed.speed_limit, None);
+        session
+            .until_state(in_slow_again.id, DownloadState::Completed)
+            .await;
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_file_is(&lab.downloads().join("in-slow-again.bin"), third);
+
+        let fourth = Content::new(9723, 2 * 1024 * KIB);
+        let fourth_server = server(fourth);
+        let limited_later = session
+            .add(
+                &lab,
+                &fourth_server.url("/later.bin"),
+                json!({ "start_paused": true }),
+            )
+            .await;
+        let limited: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_UPDATE,
+                json!({ "id": limited_later.id, "speed_limit": 64 * KIB }),
+            )
+            .await;
+        assert_eq!(limited.speed_limit, Some(64 * KIB));
+        let too_low = session
+            .refused(
+                method::DOWNLOADS_UPDATE,
+                json!({ "id": limited_later.id, "speed_limit": 1024 }),
+            )
+            .await;
+        assert_eq!(too_low.code, ErrorCode::BadRequest);
+        let started: IdsResult = session
+            .ok(method::DOWNLOADS_START, json!({ "ids": [limited_later.id] }))
+            .await;
+        assert_eq!(started.accepted, [limited_later.id]);
+        session
+            .until_state(limited_later.id, DownloadState::Downloading)
+            .await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        // Under 64 KiB/s, a second and a half brings about 100 KiB.
+        let states = session.states().await;
+        assert_eq!(states[&limited_later.id], DownloadState::Downloading);
+        let detail = session.get(limited_later.id).await;
+        assert!(detail.download.downloaded_size < 256 * KIB, "{detail:?}");
+        let _: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_UPDATE,
+                json!({ "id": limited_later.id, "clear": ["speed_limit"] }),
+            )
+            .await;
+        session
+            .until_state(limited_later.id, DownloadState::Completed)
+            .await;
+        assert_file_is(&lab.downloads().join("later.bin"), fourth);
     });
     host.shutdown();
 }

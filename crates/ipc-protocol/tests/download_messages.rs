@@ -63,6 +63,7 @@ fn plain_row() -> DownloadSummary {
         queue_position: None,
         held_by_queue: None,
         category: None,
+        speed_limit: None,
     }
 }
 
@@ -89,6 +90,7 @@ fn full_row() -> DownloadSummary {
         queue_position: None,
         held_by_queue: None,
         category: None,
+        speed_limit: None,
     }
 }
 
@@ -123,6 +125,29 @@ fn the_row_of_a_list_has_the_documented_shape() {
         serde_json::from_str::<DownloadSummary>(&with_more).unwrap(),
         plain_row()
     );
+}
+
+/// The words of Phase 6 in a row (docs/api.md, sections 1.12 and 1.13): its queue and its place
+/// since 6A, whether its queue holds it back since 6B, its own limit since 6C, and its category
+/// from 6E. Each is left out where it is not said.
+#[test]
+fn the_row_of_a_list_says_its_queue_its_place_its_limit_and_its_category() {
+    let of_phase_6 = DownloadSummary {
+        queue: Some(2),
+        queue_position: Some(7),
+        held_by_queue: Some(true),
+        category: Some(3),
+        speed_limit: Some(65_536),
+        ..plain_row()
+    };
+    const OF_PHASE_6: &str = concat!(
+        r#"{"id":18,"url":"http://example.org/a","folder":"D:/Downloads","state":"queued","#,
+        r#""downloaded_size":0,"priority":"normal","range_support":"unknown","integrity":"pending","#,
+        r#""added_at":1796124537000,"queue":2,"queue_position":7,"held_by_queue":true,"category":3,"#,
+        r#""speed_limit":65536}"#
+    );
+    assert_eq!(to_json(&of_phase_6), OF_PHASE_6);
+    assert_eq!(read_and_written::<DownloadSummary>(OF_PHASE_6), of_phase_6);
 }
 
 #[test]

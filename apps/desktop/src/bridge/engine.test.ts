@@ -64,9 +64,10 @@ describe("EngineConnection", () => {
     const engine = new FakeEngine();
     const connection = connect(engine);
 
-    // The queues are served since subphase 6B; the rest of the words wait for theirs.
+    // The queues are served since subphase 6B and the limits since 6C; the rest of the words
+    // wait for theirs.
     const info = await connection.call("engine.info");
-    expect(info.capabilities).toEqual(["settings", "downloads", "queues"]);
+    expect(info.capabilities).toEqual(["settings", "downloads", "queues", "limits"]);
     for (const attempt of [
       connection.call("schedules.list"),
       connection.call("categories.list"),

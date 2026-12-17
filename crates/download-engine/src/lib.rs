@@ -22,6 +22,7 @@ mod config;
 mod coordinator;
 mod files;
 mod inspect;
+mod limiter;
 mod live;
 pub mod naming;
 mod placement;
@@ -54,6 +55,7 @@ pub use ipc_protocol::{
     AttentionKind, ConflictPolicy, Digest, DigestAlgorithm, DigestOrigin, DownloadState, ErrorCode,
     IdentityStrength, IntegrityLevel, NoteKind, RangeSupport,
 };
+pub use limiter::{Limits, SharedLimit};
 use network_manager::LimitHandle;
 pub use network_manager::{
     BypassError, BypassList, Ceilings, ConnectionCount, ConnectionManager, ConnectionRecord, Credentials,
@@ -100,6 +102,9 @@ pub struct Engine {
     /// Credentials that were written into the addresses of this engine's downloads. They are
     /// kept here, in memory, for as long as the engine lives, and nowhere else.
     secrets: Secrets,
+    /// The limit on bytes a second for everything this engine transfers
+    /// (docs/download-engine.md, section 14). Every download of the engine reserves from it.
+    limit: SharedLimit,
 }
 
 impl Engine {
@@ -108,6 +113,7 @@ impl Engine {
     pub fn new(config: EngineConfig, environment: Environment) -> Self {
         let connections = ConnectionManager::new(config.ceilings_in_force());
         let pool = BufferPool::new(config.block_size.max(1), config.pool_blocks.max(1));
+        let limit = SharedLimit::new(config.speed_limit);
         Self {
             live: Arc::new(Live::new(config)),
             environment,
@@ -117,6 +123,7 @@ impl Engine {
             checkpoints: None,
             running: Arc::default(),
             secrets: Secrets::default(),
+            limit,
         }
     }
 
@@ -168,6 +175,21 @@ impl Engine {
         tracing::info!(?limit, "the ceiling on the connections of a download is another");
     }
 
+    /// Puts a limit on bytes a second for everything this engine transfers, or takes it away
+    /// (`None`), whether downloads are at work or not (docs/download-engine.md, section 14).
+    /// It holds from the next piece every connection reads; a limit of a queue or of a
+    /// download holds beside it, and the lowest holds. Every copy of the engine is the same
+    /// engine, and has the limit with it.
+    pub fn set_speed_limit(&self, limit: Option<u64>) {
+        self.reconfigure(|config| config.speed_limit = limit);
+        tracing::info!(?limit, "the engine has another limit on bytes a second");
+    }
+
+    /// The limit on bytes a second for everything, if one is set.
+    pub fn speed_limit(&self) -> Option<u64> {
+        self.limit.rate()
+    }
+
     /// Puts another setting for proxies in force (docs/download-engine.md, section 12). It is
     /// read when a download starts and when one is taken up again: a download that is at work
     /// goes on the way it went, and goes the new way the next time it is taken up.
@@ -195,6 +217,9 @@ impl Engine {
                 .resize(config.block_size.max(1), config.pool_blocks.max(1));
             if let Some(checkpoints) = &self.checkpoints {
                 checkpoints.set_interval(config.checkpoint_interval);
+            }
+            if self.limit.rate() != config.speed_limit {
+                self.limit.set(config.speed_limit);
             }
         });
     }
@@ -294,6 +319,8 @@ impl Engine {
         // All weights are equal until downloads have priorities (Phase 6).
         let connections = self.connections.register(1);
         let limit = connections.limit_handle();
+        // The engine's limit, no queue's, and the download's own.
+        let limits = Limits::new(self.limit.clone(), None, request.speed_limit);
         let coordinator = Coordinator::new(
             Arc::clone(&self.live),
             self.environment.clone(),
@@ -309,6 +336,7 @@ impl Engine {
                 place,
                 secrets: self.secrets.clone(),
                 resumption: None,
+                limits: limits.clone(),
             },
             progress_sender,
             event_sender,
@@ -320,6 +348,7 @@ impl Engine {
             stop,
             asked,
             limit,
+            limits,
             task: tokio::spawn(coordinator.run()),
             id,
         }
@@ -353,6 +382,26 @@ impl Engine {
     ///
     /// If called outside a tokio runtime.
     pub async fn resume(&self, id: DownloadId, how: Resume) -> Result<Download, ResumeError> {
+        self.resume_under(id, how, None).await
+    }
+
+    /// As [`Engine::resume`], with the download under the limit of its queue, where the queue
+    /// has one (docs/download-engine.md, section 14): its connections reserve from it beside
+    /// the engine's limit and the download's own, which its record holds.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Engine::resume`].
+    ///
+    /// # Panics
+    ///
+    /// If called outside a tokio runtime.
+    pub async fn resume_under(
+        &self,
+        id: DownloadId,
+        how: Resume,
+        queue_limit: Option<SharedLimit>,
+    ) -> Result<Download, ResumeError> {
         let Some(checkpoints) = self.checkpoints.clone() else {
             return Err(ResumeError::NoRecords);
         };
@@ -391,10 +440,12 @@ impl Engine {
             max_connections: record
                 .max_connections
                 .map(|limit| usize::try_from(limit).unwrap_or(usize::MAX)),
+            speed_limit: record.speed_limit,
             private_allowed: record.private_allowed,
         };
         let connections = self.connections.register(1);
         let limit = connections.limit_handle();
+        let limits = Limits::new(self.limit.clone(), queue_limit, record.speed_limit);
         let coordinator = Coordinator::new(
             Arc::clone(&self.live),
             self.environment.clone(),
@@ -409,6 +460,7 @@ impl Engine {
                 place,
                 secrets: self.secrets.clone(),
                 resumption: Some(Resumption { record, how }),
+                limits: limits.clone(),
             },
             progress_sender,
             event_sender,
@@ -420,6 +472,7 @@ impl Engine {
             stop,
             asked,
             limit,
+            limits,
             task: tokio::spawn(coordinator.run()),
             id: cell,
         })
@@ -528,6 +581,8 @@ pub struct Download {
     /// The limit on connections that this download has of its own. Holding it holds nothing of
     /// the download.
     limit: LimitHandle,
+    /// The speed limits the download reads under: the engine's, its queue's and its own.
+    limits: Limits,
     task: JoinHandle<Finished>,
     id: Arc<OnceLock<DownloadId>>,
 }
@@ -568,6 +623,20 @@ impl Download {
     /// it is next taken up, and whoever keeps the records writes it there.
     pub fn set_max_connections(&self, limit: Option<usize>) {
         self.limit.set(limit);
+    }
+
+    /// Gives the download another limit on bytes a second of its own, or none (`None`), while
+    /// it is at work (docs/download-engine.md, section 14). It holds from the next piece its
+    /// connections read. The record of the download is not changed by this: whoever keeps the
+    /// records writes it there.
+    pub fn set_speed_limit(&self, limit: Option<u64>) {
+        self.limits.set_own_limit(limit);
+    }
+
+    /// Puts the download under the limit of another queue, or under none, while it is at work:
+    /// it moved to that queue. Holds from the next piece its connections read.
+    pub fn set_queue_limit(&self, limit: Option<SharedLimit>) {
+        self.limits.set_queue_limit(limit);
     }
 
     /// Tells the download to stop. What was fetched so far is kept in its partial file, and

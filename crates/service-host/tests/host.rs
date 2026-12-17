@@ -140,9 +140,14 @@ fn settings_at_first() -> Settings {
 }
 
 /// What the engine lists among its capabilities: the settings, the downloads and, since
-/// Phase 6 (subphase 6B), the queues.
+/// Phase 6, the queues (subphase 6B) and the limits (6C).
 fn capabilities() -> Vec<Capability> {
-    vec![Capability::Settings, Capability::Downloads, Capability::Queues]
+    vec![
+        Capability::Settings,
+        Capability::Downloads,
+        Capability::Queues,
+        Capability::Limits,
+    ]
 }
 
 #[test]
@@ -339,7 +344,8 @@ fn a_method_of_the_downloads_is_held_to_the_handshake_its_parameters_and_the_rol
 /// section 5, 6A): each is refused as a method this build does not serve, after its parameters
 /// and the role were judged, and the handshake lists no capability for them, so that a page built
 /// against the words finds the engine honest. The subphases that serve them take each out of
-/// this list, and put its capability into the handshake: the queues since 6B.
+/// this list, and put its capability into the handshake: the queues since 6B, the limits
+/// since 6C.
 #[test]
 fn the_words_of_phase_6_are_refused_as_unsupported_until_they_are_served() {
     let folder = test_support::scratch_dir();
@@ -360,7 +366,7 @@ fn the_words_of_phase_6_are_refused_as_unsupported_until_they_are_served() {
     run(async {
         let hello: HelloResult = result_of(hello_as(&client, "ui").await);
         assert_eq!(hello.capabilities, capabilities());
-        for capability in [Capability::Scheduler, Capability::Categories, Capability::Limits] {
+        for capability in [Capability::Scheduler, Capability::Categories] {
             assert!(!hello.capabilities.contains(&capability), "{capability:?}");
         }
         for (id, method_name) in (10_u64..).zip(not_yet) {
@@ -382,9 +388,9 @@ fn the_words_of_phase_6_are_refused_as_unsupported_until_they_are_served() {
         assert_eq!(subscribed.result.unwrap(), json!({ "topics": ["queues"] }));
 
         // A method that is served refuses what the words of Phase 6 bring to it, and does not
-        // leave it out quietly: a list by a category, a download added with a category or with
-        // a limit of its own, and the same of a download that is changed. The same request
-        // without the word is served, and so is the word of the queues, since 6B.
+        // leave it out quietly: a list by a category, a download added with a category, and
+        // the same of a download that is changed. The same request without the word is
+        // served, and so are the words of the queues, since 6B, and of the limits, since 6C.
         let folder_text = folder.path().join("downloads").to_string_lossy().into_owned();
         let not_served = [
             (method::DOWNLOADS_LIST, json!({ "length": 10, "category": 1 })),
@@ -392,16 +398,7 @@ fn the_words_of_phase_6_are_refused_as_unsupported_until_they_are_served() {
                 method::DOWNLOADS_ADD,
                 json!({ "url": "http://127.0.0.1:9/a", "options": { "folder": folder_text, "category": 1 } }),
             ),
-            (
-                method::DOWNLOADS_ADD,
-                json!({ "url": "http://127.0.0.1:9/a", "options": { "folder": folder_text, "speed_limit": 65536 } }),
-            ),
             (method::DOWNLOADS_UPDATE, json!({ "id": 1, "category": 1 })),
-            (method::DOWNLOADS_UPDATE, json!({ "id": 1, "speed_limit": 65536 })),
-            (
-                method::DOWNLOADS_UPDATE,
-                json!({ "id": 1, "clear": ["speed_limit"] }),
-            ),
             (
                 method::DOWNLOADS_UPDATE,
                 json!({ "id": 1, "clear": ["category"] }),
@@ -447,6 +444,24 @@ fn the_words_of_phase_6_are_refused_as_unsupported_until_they_are_served() {
         .await;
         // A queue that is not there: the request is judged, and refused for that.
         assert_eq!(error_code(&into_a_queue), ErrorCode::NotFound);
+        // The limits are served: a download that is not there is what refuses this, and not
+        // the word.
+        let limited = call(
+            &client,
+            205,
+            method::DOWNLOADS_UPDATE,
+            json!({ "id": 1, "speed_limit": 65536 }),
+        )
+        .await;
+        assert_eq!(error_code(&limited), ErrorCode::NotFound);
+        let cleared = call(
+            &client,
+            206,
+            method::DOWNLOADS_UPDATE,
+            json!({ "id": 1, "clear": ["speed_limit"] }),
+        )
+        .await;
+        assert_eq!(error_code(&cleared), ErrorCode::NotFound);
     });
     host.shutdown();
 }

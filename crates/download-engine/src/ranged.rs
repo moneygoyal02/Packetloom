@@ -40,6 +40,7 @@ use crate::board::Board;
 use crate::clock::Clock;
 use crate::config::EngineConfig;
 use crate::coordinator::{Halt, Net, Stop, StopSignal};
+use crate::limiter::Limits;
 use crate::pump::{BodyEnd, Pump};
 use crate::rate::RateMeter;
 use crate::types::Failure;
@@ -255,6 +256,10 @@ pub(crate) struct Transfer {
     turned_away_and_gone: AtomicU32,
     /// How long the workers have waited for the writer to take a block, all together.
     waited_for_writer: WaitLedger,
+    /// The speed limits the workers read under (docs/download-engine.md, section 14).
+    limits: Limits,
+    /// How long the workers have waited for the limiter, all together.
+    waited_for_limiter: WaitLedger,
     /// The file itself is a web page. For any other file, a web page in answer to a request is
     /// the mark of an address that has expired, and never the file.
     file_is_a_page: bool,
@@ -299,6 +304,7 @@ pub(crate) struct Parts {
     pub(crate) referrer_wanted: bool,
     pub(crate) user_stop: watch::Receiver<bool>,
     pub(crate) identity: IdentityStrength,
+    pub(crate) limits: Limits,
     pub(crate) target: usize,
     /// How long a host that turns a connection away is held to what it accepted, to begin with.
     pub(crate) cool_down: Duration,
@@ -408,6 +414,8 @@ impl Transfer {
             failures: AtomicU32::new(0),
             turned_away_and_gone: AtomicU32::new(0),
             waited_for_writer: WaitLedger::new(),
+            limits: parts.limits,
+            waited_for_limiter: WaitLedger::new(),
             #[cfg(feature = "testing")]
             hooks: parts.hooks,
         }
@@ -426,6 +434,12 @@ impl Transfer {
     /// since the transfer began. A wait that is still going on counts as far as it has come.
     pub(crate) fn waited_for_writer(&self) -> Duration {
         self.waited_for_writer.total(Instant::now())
+    }
+
+    /// How long the connections have waited for the speed limiter, all together, since the
+    /// transfer began; a wait that is still going on counts as far as it has come.
+    pub(crate) fn waited_for_limiter(&self) -> Duration {
+        self.waited_for_limiter.total(Instant::now())
     }
 
     /// How long a host that turns a connection away now is held to what it accepted.
@@ -1818,6 +1832,8 @@ impl Worker {
                 flush_after: transfer.config.flush_after,
                 size_cap: transfer.size_cap,
                 waited_for_writer: Some(&transfer.waited_for_writer),
+                limits: &transfer.limits,
+                waited_for_limiter: Some(&transfer.waited_for_limiter),
             };
             pump.run(
                 &mut body,

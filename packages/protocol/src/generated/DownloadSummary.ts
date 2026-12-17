@@ -84,4 +84,9 @@ held_by_queue?: boolean,
 /**
  * Its category, where it has one (docs/phase-6-plan.md, section 4.6).
  */
-category?: number, };
+category?: number,
+/**
+ * The most bytes a second the download takes, of its own, where it has a limit of its own
+ * (section 4.4). Left out where it has none, and by an engine without limits.
+ */
+speed_limit?: number, };

@@ -15,6 +15,12 @@ pub struct EngineInfo {
     /// The resource mode the engine is in. Left out by an engine that runs no downloads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<ResourceMode>,
+    /// The limit on bytes a second for everything, as it is in force: the user's setting
+    /// (`engine.speed_limit`), or what a schedule holds in its place (docs/phase-6-plan.md,
+    /// sections 4.3 and 4.4). Left out where none is in force, and by an engine that runs no
+    /// downloads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_limit: Option<u64>,
     /// Whether this engine keeps the user and the password of a download, and those of the
     /// proxy, for its next run: sealed in its database, under a key that this system keeps for
     /// its user. `false` where it does not: they are then held in memory until the engine

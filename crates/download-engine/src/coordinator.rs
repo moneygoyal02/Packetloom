@@ -32,8 +32,8 @@ use network_manager::{
 use platform_services::{OriginMark, SparseFiles, mark_as_downloaded};
 use resource_manager::{Controller, Epoch, Reason, Sampler, Tuning};
 use segment_manager::{
-    Allocation, FileSink, PoolShare, SegmentMap, Span, WorkerId, WriteFailure, Writer, digest_of_file,
-    held_ranges, next_span,
+    Allocation, FileSink, PoolShare, SegmentMap, Span, WaitLedger, WorkerId, WriteFailure, Writer,
+    digest_of_file, held_ranges, next_span,
 };
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
@@ -43,6 +43,7 @@ use crate::board::Board;
 use crate::checkpoints::{Checkpoints, Recorder, parts_field};
 use crate::config::{EngineConfig, Environment};
 use crate::files::{Destination, claim_announced, discard, file_halt, move_into_place_announced};
+use crate::limiter::Limits;
 use crate::live::Live;
 use crate::naming::{NameSources, choose_file_name, hides_an_executable};
 use crate::placement::Placement;
@@ -479,6 +480,9 @@ pub(crate) struct Membership {
     pub(crate) secrets: Secrets,
     /// For a download that is on record and is taken up again: its record, and how.
     pub(crate) resumption: Option<Resumption>,
+    /// The speed limits the download's connections read under: the engine's, its queue's and
+    /// its own (docs/download-engine.md, section 14).
+    pub(crate) limits: Limits,
 }
 
 /// A download that is on record and is taken up again: its record as it was read, and how.
@@ -634,6 +638,11 @@ pub(crate) struct Coordinator {
     pool: PoolShare,
     slow_folders: SlowFolders,
     board: Arc<Board>,
+    /// The speed limits this download reads under.
+    limits: Limits,
+    /// How long its connections have waited for the limiter, all together, over every
+    /// transfer of this download: for the report. A ranged transfer counts its own as well.
+    waited_for_limiter: Duration,
     stop: StopSignal,
     /// The user's stop, for the connections of a ranged transfer.
     user_stop: watch::Receiver<bool>,
@@ -724,10 +733,12 @@ struct Epochs {
     controller: Controller,
     sampler: Sampler,
     /// When the last epoch ended, what the download had received by then, and how long its
-    /// connections had waited for the disk by then: for a buffer, and for the writer.
+    /// connections had waited for the disk by then: for a buffer, and for the writer; and for
+    /// the speed limiter.
     last_at: Instant,
     last_bytes: u64,
     last_wait: Duration,
+    last_limiter_wait: Duration,
 }
 
 /// One decision of the controller for a measurement: what it was given and what it said, as
@@ -810,6 +821,8 @@ impl Coordinator {
             pool: membership.buffers,
             slow_folders: membership.slow_folders,
             board,
+            limits: membership.limits,
+            waited_for_limiter: Duration::ZERO,
             stop: StopSignal::new(stop.clone()),
             user_stop: stop,
             source: Source::default(),
@@ -1995,7 +2008,9 @@ impl Coordinator {
     async fn ranged(&mut self, net: &Arc<Net>, first: First) -> Result<(), Stop> {
         let head = first.response.head().clone();
         let transfer = Arc::new(Transfer::new(self.parts(net)?, &first, &head));
-        self.fetch_in_spans(net, &transfer, Some(first)).await
+        let outcome = self.fetch_in_spans(net, &transfer, Some(first)).await;
+        self.waited_for_limiter += transfer.waited_for_limiter();
+        outcome
     }
 
     /// Goes on with a file that is taken up again: the parts its record holds are there, and
@@ -2007,7 +2022,9 @@ impl Coordinator {
         // The record says `connecting` until an answer has been accepted.
         self.awaiting_first_answer = true;
         self.board.connecting(FIRST_WORKER, Instant::now());
-        self.fetch_in_spans(net, &transfer, None).await
+        let outcome = self.fetch_in_spans(net, &transfer, None).await;
+        self.waited_for_limiter += transfer.waited_for_limiter();
+        outcome
     }
 
     /// What a ranged transfer of this download is made of.
@@ -2034,6 +2051,7 @@ impl Coordinator {
             referrer_wanted: self.referrer_wanted,
             user_stop: self.user_stop.clone(),
             identity: self.identity,
+            limits: self.limits.clone(),
             target: self.connections_wanted(),
             cool_down: self.config.tuning.first_cool_down,
             file_is_a_page: is_a_web_page(self.media_type.as_deref()),
@@ -2126,6 +2144,7 @@ impl Coordinator {
                 last_at: now,
                 last_bytes: self.board.bytes(),
                 last_wait: self.pool.waited() + transfer.waited_for_writer(),
+                last_limiter_wait: transfer.waited_for_limiter(),
             }
         });
         let mut epoch = paced.epoch.max(SHORTEST_EPOCH);
@@ -2269,6 +2288,12 @@ impl Coordinator {
         let waited_in_all = self.pool.waited() + transfer.waited_for_writer();
         let waited = waited_in_all.saturating_sub(epochs.last_wait);
         let disk_wait = (waited.as_secs_f64() / (seconds * active.max(1) as f64)).clamp(0.0, 1.0);
+        // The share of the epoch the connections spent waiting for the speed limiter, counted
+        // the same way: under a limit that is the slow side, they wait most of the time, and
+        // the controller sheds what the limit does not use (section 14).
+        let limiter_waited_in_all = transfer.waited_for_limiter();
+        let limiter_waited = limiter_waited_in_all.saturating_sub(epochs.last_limiter_wait);
+        let limiter_wait = (limiter_waited.as_secs_f64() / (seconds * active.max(1) as f64)).clamp(0.0, 1.0);
         let (remaining, unrequested) = transfer.what_is_left();
         let ceiling = net.session.slot().entitlement(&transfer.origin(), now);
         let reading = epochs.sampler.read(now);
@@ -2280,8 +2305,7 @@ impl Coordinator {
             rate,
             turned_away: since.turned_away,
             failures: since.failures,
-            // The speed limiter arrives in Phase 6. Until then nothing waits for it.
-            limiter_wait: 0.0,
+            limiter_wait,
             disk_wait,
             remaining,
             unrequested,
@@ -2297,6 +2321,7 @@ impl Coordinator {
         epochs.last_at = now;
         epochs.last_bytes = bytes;
         epochs.last_wait = waited_in_all;
+        epochs.last_limiter_wait = limiter_waited_in_all;
 
         let target = decision.target as usize;
         transfer.set_target(target);
@@ -2606,6 +2631,7 @@ impl Coordinator {
     /// Moves a body that is the whole file into the file, from its first byte on.
     async fn stream(&mut self, body: &mut Body) -> Result<BodyEnd, Stop> {
         let size_cap = Some(self.size_cap());
+        let waited_for_limiter = WaitLedger::new();
         let Some(writer) = self.file.as_ref().and_then(|file| file.writer.as_ref()) else {
             return Err(internal("a body arrived before its file was created"));
         };
@@ -2626,8 +2652,12 @@ impl Coordinator {
             size_cap,
             // A stream has one connection and no controller to tell.
             waited_for_writer: None,
+            limits: &self.limits,
+            waited_for_limiter: Some(&waited_for_limiter),
         };
-        pump.run(body, start, None, &mut handed_over).await
+        let outcome = pump.run(body, start, None, &mut handed_over).await;
+        self.waited_for_limiter += waited_for_limiter.total(Instant::now());
+        outcome
     }
 
     /// Section 18: sync, verify, move into place, mark. After each step the disk and the record
@@ -3131,6 +3161,7 @@ impl Coordinator {
                 trust: net.map(|net| net.session.trust().clone()),
                 pool,
                 proxy_notes: net.map(|net| net.proxy_notes.clone()).unwrap_or_default(),
+                limiter_wait: self.waited_for_limiter,
             },
         }
     }

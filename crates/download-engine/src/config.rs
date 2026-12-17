@@ -89,6 +89,10 @@ pub struct EngineConfig {
     /// An engine that is told nothing follows the system's own setting, where the engine can
     /// read it ([`Environment::system_proxy`]), and uses no proxy where it cannot.
     pub proxy: ProxySetting,
+    /// The most bytes a second the engine's downloads take together
+    /// (docs/download-engine.md, section 14). `None`: as fast as they come. A mode that is put
+    /// in force leaves it as it is.
+    pub speed_limit: Option<u64>,
 }
 
 impl Default for EngineConfig {
@@ -145,6 +149,7 @@ impl EngineConfig {
             },
             connections_per_download_limit: None,
             fixed_connections: None,
+            speed_limit: None,
             tuning: Tuning::for_mode(&settings),
             epoch: settings.epoch,
             spans: SpanLimits::default(),

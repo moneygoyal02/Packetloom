@@ -128,6 +128,7 @@ impl Asked {
             max_connections: request
                 .max_connections
                 .map(|limit| u32::try_from(limit.max(1)).unwrap_or(u32::MAX)),
+            speed_limit: request.speed_limit,
         })
     }
 }

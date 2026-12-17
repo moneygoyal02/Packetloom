@@ -26,6 +26,7 @@ mod digests;
 mod encoding_tls;
 mod failures;
 mod inspect;
+mod limits;
 mod modes;
 mod privacy;
 mod proxies;

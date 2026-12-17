@@ -38,6 +38,7 @@ fn plain(url: &str) -> NewDownload {
         expected_digest: None,
         size_cap: None,
         max_connections: None,
+        speed_limit: None,
         priority: Priority::Normal,
         paused: false,
         queue: None,
@@ -68,6 +69,7 @@ async fn a_new_download_is_recorded_as_queued_with_what_was_asked_for() {
         }),
         size_cap: Some(5_000_000_000),
         max_connections: Some(4),
+        speed_limit: Some(262_144),
         priority: Priority::Normal,
         paused: false,
         queue: None,
@@ -92,6 +94,27 @@ async fn a_new_download_is_recorded_as_queued_with_what_was_asked_for() {
     assert_eq!(row.digest_origin, Some(DigestOrigin::ChecksumText));
     assert_eq!(row.size_cap, Some(5_000_000_000));
     assert_eq!(row.max_connections, Some(4));
+    // Its own limit on bytes a second (Phase 6, subphase 6C): written, read back, changed and
+    // taken away by a patch.
+    assert_eq!(row.speed_limit, Some(262_144));
+    assert!(
+        database
+            .update_download(
+                id,
+                DownloadPatch::new().speed_limit(Some(65_536)),
+                Durability::Full
+            )
+            .await
+            .unwrap()
+    );
+    assert_eq!(row_of(&database, id).await.speed_limit, Some(65_536));
+    assert!(
+        database
+            .update_download(id, DownloadPatch::new().speed_limit(None), Durability::Full)
+            .await
+            .unwrap()
+    );
+    assert_eq!(row_of(&database, id).await.speed_limit, None);
 
     // Nothing is known of the file yet, and nothing of it is claimed.
     assert_eq!(row.status, DownloadState::Queued);

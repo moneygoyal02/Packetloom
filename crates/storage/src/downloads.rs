@@ -173,6 +173,9 @@ pub struct NewDownload {
     pub expected_digest: Option<ReferenceDigest>,
     pub size_cap: Option<u64>,
     pub max_connections: Option<u32>,
+    /// The most bytes a second the download takes, of its own (docs/phase-6-plan.md, section
+    /// 4.4). `None`: no limit of its own.
+    pub speed_limit: Option<u64>,
     /// Places are given by priority, and then in the order of asking.
     pub priority: Priority,
     /// The download is recorded as `paused` and waits to be resumed. Otherwise it is `queued`.
@@ -251,6 +254,9 @@ pub struct DownloadRow {
     pub queue_position: u64,
     /// The category it was given when it was added, if any.
     pub category_id: Option<i64>,
+    /// The most bytes a second the download takes, of its own; `None` for no limit of its own
+    /// (docs/phase-6-plan.md, section 4.4).
+    pub speed_limit: Option<u64>,
 }
 
 /// A download as it is recorded, with the parts of its file.
@@ -498,6 +504,18 @@ impl DownloadPatch {
         )
     }
 
+    /// The most bytes a second the download takes, where it has a limit of its own; `None`
+    /// for none (docs/phase-6-plan.md, section 4.4).
+    #[must_use]
+    pub fn speed_limit(self, limit: Option<u64>) -> Self {
+        self.set(
+            "speed_limit_bps",
+            limit.map_or(Value::Null, |limit| {
+                Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX))
+            }),
+        )
+    }
+
     /// The folder the file goes into, absolute. For a download of which nothing is on the disk:
     /// a file that exists is not moved by this.
     #[must_use]
@@ -715,8 +733,8 @@ fn insert(
             "INSERT INTO downloads
                (id, url, filename, name_folded, destination, status, created_at, updated_at, url_hash,
                 referrer, conflict_policy, expected_digest, digest_origin, max_connections, origin,
-                size_cap, priority, queue_id, queue_position, category_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+                size_cap, priority, queue_id, queue_position, category_id, speed_limit_bps)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
         )?
         .execute(params![
             id,
@@ -738,6 +756,8 @@ fn insert(
             place.queue,
             place.position,
             new.category,
+            new.speed_limit
+                .map(|limit| i64::try_from(limit).unwrap_or(i64::MAX)),
         ])?;
     // The record and the row that says it was added are there together, or neither is.
     events::insert(transaction, Some(id), EventKind::Added, None, now)?;
@@ -1038,7 +1058,7 @@ pub(crate) const COLUMNS: &str = "id, url, filename, base_name, destination, tot
      attention_kind, final_url, referrer, part_path, completed_at, range_support, identity, \
      generation, max_connections, conflict_policy, expected_digest, digest_origin, actual_digest, \
      integrity, retry_count, next_retry_at, clean_stop, part_fingerprint, origin, size_cap, \
-     volume_syncs, private_allowed, priority, queue_id, queue_position, category_id";
+     volume_syncs, private_allowed, priority, queue_id, queue_position, category_id, speed_limit_bps";
 
 /// The place of a column in a row that was read with [`COLUMNS`]. It is worked out when the
 /// crate is built: a row is read by places, which costs nothing, where reading it by names
@@ -1202,6 +1222,10 @@ fn read_row(row: &Row<'_>) -> Result<DownloadRow, StorageError> {
         queue_id: row.get(const { place("queue_id") })?,
         queue_position: unsigned("queue_position", row.get(const { place("queue_position") })?)?,
         category_id: row.get(const { place("category_id") })?,
+        // A limit of nothing on record is no limit: the column allows it, and the service
+        // never writes it.
+        speed_limit: optional_unsigned("speed_limit_bps", row.get(const { place("speed_limit_bps") })?)?
+            .filter(|limit| *limit > 0),
     })
 }
 

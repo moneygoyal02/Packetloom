@@ -29,6 +29,7 @@ fn download(url: &str, queue: Option<i64>) -> NewDownload {
         expected_digest: None,
         size_cap: None,
         max_connections: None,
+        speed_limit: None,
         priority: Priority::Normal,
         paused: true,
         queue,

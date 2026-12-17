@@ -288,6 +288,7 @@ mod tests {
             reference: None,
             size_cap: None,
             max_connections: None,
+            speed_limit: None,
         };
         let mut record = Record::of_new(DownloadId::new(1), &new);
         record.partial_path = Some(path.to_str().unwrap().to_owned());

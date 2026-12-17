@@ -113,8 +113,9 @@ describe("App", () => {
     const panel = await openTheAdvancedPage();
 
     expect(within(panel).getByText("/data/dlm.sqlite3")).toBeInTheDocument();
-    // The capabilities as the engine lists them: the queues among them since Phase 6 (6B).
-    expect(within(panel).getByText("settings, downloads, queues")).toBeInTheDocument();
+    // The capabilities as the engine lists them: the queues and the limits among them since
+    // Phase 6 (6B, 6C).
+    expect(within(panel).getByText("settings, downloads, queues, limits")).toBeInTheDocument();
     expect(within(panel).getByText("9.9.9")).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Advanced" })).toHaveAttribute("aria-selected", "true");
     // The list stays where it was, behind the dialog.

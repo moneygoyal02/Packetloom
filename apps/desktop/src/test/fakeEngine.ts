@@ -84,7 +84,7 @@ type Answers = { [M in MethodName]?: (params: MethodMap[M]["params"]) => MethodM
  * serves them subphase by subphase, each with its capability; until then it answers each with
  * `unsupported`, and so does this fake, so that a page built against the words finds the
  * engine honest. The subphase that serves a word takes it out of this list and answers it
- * below: the queues since 6B.
+ * below: the queues since 6B, the limits since 6C.
  */
 const NOT_SERVED_YET: readonly MethodName[] = [
   "downloads.fetch_checksum",
@@ -218,7 +218,7 @@ export class FakeEngine implements Transport {
   info: EngineInfo = {
     engine_version: "9.9.9",
     protocol: 1,
-    capabilities: ["settings", "downloads", "queues"],
+    capabilities: ["settings", "downloads", "queues", "limits"],
     schema_version: 1,
     paths: {
       data_dir: "/data",
@@ -843,6 +843,8 @@ export class FakeEngine implements Transport {
           file_name: options.file_name ?? this.nameIn(recorded),
           state: options.start_paused === true ? "paused" : "queued",
           priority: options.priority ?? "normal",
+          ...(options.queue === undefined ? {} : { queue: options.queue }),
+          ...(options.speed_limit === undefined ? {} : { speed_limit: options.speed_limit }),
         });
         this.optionsGiven.set(row.id, options);
         // What the request gives goes before what was written into the address.
