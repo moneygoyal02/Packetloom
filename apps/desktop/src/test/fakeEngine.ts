@@ -104,11 +104,19 @@ const NOT_SERVED_YET: readonly MethodName[] = ["downloads.fetch_checksum"];
  * policy.
  */
 export const BUILT_IN_CATEGORIES: readonly Category[] = [
-  ["Documents", "pdf doc docx odt rtf txt xls xlsx ods ppt pptx odp epub md csv", "application/pdf text/"],
+  [
+    "Documents",
+    "pdf doc docx odt rtf txt xls xlsx ods ppt pptx odp epub md csv",
+    "application/pdf text/",
+  ],
   ["Video", "mp4 mkv webm avi mov wmv flv m4v mpg mpeg ts", "video/"],
   ["Audio", "mp3 m4a aac flac wav ogg opus wma aiff", "audio/"],
   ["Images", "jpg jpeg png gif webp bmp tiff tif svg heic avif", "image/"],
-  ["Archives", "zip rar 7z tar gz bz2 xz zst iso", "application/zip application/x-7z-compressed application/gzip"],
+  [
+    "Archives",
+    "zip rar 7z tar gz bz2 xz zst iso",
+    "application/zip application/x-7z-compressed application/gzip",
+  ],
   [
     "Programs",
     "exe msi msix appx dmg pkg deb rpm apk jar",
@@ -187,7 +195,10 @@ function nextOccurrence(time: string, recurrence: Recurrence, from: number): num
     const day = new Date(from);
     day.setDate(day.getDate() + ahead);
     const weekday = WEEKDAYS[day.getDay()];
-    if (recurrence.kind === "weekly" && (weekday === undefined || !recurrence.days.includes(weekday))) {
+    if (
+      recurrence.kind === "weekly" &&
+      (weekday === undefined || !recurrence.days.includes(weekday))
+    ) {
       continue;
     }
     const moment = clockOf(time, day);
@@ -1476,7 +1487,10 @@ export class FakeEngine implements Transport {
     }
     const id = this.nextCategory;
     this.nextCategory += 1;
-    const after = Math.max(0, ...[...this.categories.values()].map((category) => category.sort_order));
+    const after = Math.max(
+      0,
+      ...[...this.categories.values()].map((category) => category.sort_order),
+    );
     const category: Category = {
       id,
       name: params.name,

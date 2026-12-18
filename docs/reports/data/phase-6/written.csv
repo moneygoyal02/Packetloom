@@ -144,3 +144,4 @@ at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2026-12-18T14:43:06,6E,6e-test-workspace-1,101,149,2647.6,3551.5,78
 2026-12-18T14:46:20,6E,6e-test-workspace-2,0,137,1294.8,1706,43
 2026-12-18T14:48:55,6E,6e-xtask-checks-1,0,216,172.9,242.7,96
+2026-12-18T15:04:07,6E,6e-interface-format-1,0,17,0,34.8,17
