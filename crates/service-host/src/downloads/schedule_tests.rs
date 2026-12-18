@@ -191,6 +191,12 @@ impl Bench {
         serde_json::from_value(answer.result.unwrap()).unwrap()
     }
 
+    async fn update_schedule(&mut self, params: UpdateScheduleParams) -> Schedule {
+        let answer = self.ask(Command::SchedulesUpdate(params)).await;
+        assert!(answer.ok, "{answer:?}");
+        serde_json::from_value(answer.result.unwrap()).unwrap()
+    }
+
     async fn schedules(&mut self) -> Vec<Schedule> {
         let answer = self.ask(Command::SchedulesList).await;
         assert!(answer.ok, "{answer:?}");
@@ -478,6 +484,13 @@ async fn a_start_after_a_run_fires_what_the_record_says_is_due_and_a_window_that
     let folder = bench.end().await;
     wall.set("2027-03-15T12:00");
     let mut bench = Bench::start_in(folder, wall.clone());
+    assert_eq!(
+        bench.timers().await.skipped_starts,
+        [(
+            i64::try_from(schedule.id).unwrap(),
+            i64::try_from(wall.moment("2027-03-14T23:00")).unwrap()
+        )]
+    );
     let listed = bench.schedules().await;
     assert!(
         about(listed[0].last_start_fired_at, wall.moment("2027-03-14T00:00")),
@@ -489,6 +502,47 @@ async fn a_start_after_a_run_fires_what_the_record_says_is_due_and_a_window_that
     );
     assert_eq!(listed[0].next_start, Some(wall.moment("2027-03-15T23:00")));
     assert!(bench.settings().await.in_force.is_none());
+    bench.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_schedule_made_or_changed_after_a_window_had_ended_never_had_it_and_skips_nothing() {
+    let wall = TestWall::at("Asia/Kolkata", "2027-06-10T16:06");
+    let mut bench = Bench::start_in(fresh_folder(), wall.clone());
+    let night = bench.create_queue("Night", false).await;
+    // Made two minutes before its start, every day: the day before's window is nobody's, and
+    // nothing is skipped; the start to wake for is today's (the fifty-fifth run of the
+    // workflow saw the day before warned of).
+    let soon = bench
+        .create_schedule(daily("Soon", "16:08", Some("16:10"), vec![night]))
+        .await;
+    assert_eq!(soon.last_start_fired_at, None);
+    assert_eq!(soon.next_start, Some(wall.moment("2027-06-10T16:08")));
+    assert!(bench.timers().await.skipped_starts.is_empty());
+    // Its times changed to a window that passed today: nobody's either.
+    let changed = bench
+        .update_schedule(UpdateScheduleParams {
+            start: Some("10:00".to_owned()),
+            stop: Some("11:00".to_owned()),
+            ..UpdateScheduleParams::of(soon.id)
+        })
+        .await;
+    assert_eq!(changed.last_start_fired_at, None);
+    assert_eq!(changed.next_start, Some(wall.moment("2027-06-11T10:00")));
+    assert!(bench.timers().await.skipped_starts.is_empty());
+    // Changed to a window that is open now: the start is due at once, as for a schedule
+    // whose start has passed today and whose window is open (docs/roadmap.md, D106, point 1).
+    let open = bench
+        .update_schedule(UpdateScheduleParams {
+            start: Some("15:00".to_owned()),
+            stop: Some("17:00".to_owned()),
+            ..UpdateScheduleParams::of(soon.id)
+        })
+        .await;
+    assert!(open.last_start_fired_at.is_some(), "{open:?}");
+    let told = bench.told_until(fired(FiredWhat::Start)).await;
+    assert_eq!(running_in(&told), [(night, true)]);
+    assert!(bench.timers().await.skipped_starts.is_empty());
     bench.end().await;
 }
 

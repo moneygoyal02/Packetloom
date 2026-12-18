@@ -42,6 +42,9 @@ pub(super) struct Schedules {
     /// The occurrences found skipped, by schedule: the start of each, so that each is logged
     /// once.
     skipped: HashMap<i64, i64>,
+    /// When each schedule was made or had its times changed in this run, by schedule: an
+    /// occurrence whose window had ended by then is not the schedule's (`crate::schedules::Fired`).
+    written: HashMap<i64, Timestamp>,
     /// Schedules whose firing the record would not take, and until when each is left alone:
     /// one slice, so that a record that refuses is not asked again and again.
     muted: HashMap<i64, Timestamp>,
@@ -55,6 +58,7 @@ impl Schedules {
         Self {
             rows: Vec::new(),
             skipped: HashMap::new(),
+            written: HashMap::new(),
             muted: HashMap::new(),
             wake_at: None,
             wall,
@@ -92,8 +96,17 @@ impl Schedules {
         }
     }
 
+    /// Takes a row as a write of the user's left it, made or changed at `now`: what came
+    /// before `now` of its times is nobody's.
+    fn take_as_written(&mut self, row: ScheduleRow, now: Timestamp) {
+        self.written.insert(row.id, now);
+        self.skipped.remove(&row.id);
+        self.take(row);
+    }
+
     fn remove(&mut self, id: i64) -> Option<ScheduleRow> {
         self.skipped.remove(&id);
+        self.written.remove(&id);
         self.muted.remove(&id);
         let index = self.rows.iter().position(|row| row.id == id)?;
         Some(self.rows.remove(index))
@@ -109,8 +122,17 @@ impl Schedules {
         let fired = Fired {
             start: row.last_start_fired_at,
             stop: row.last_stop_fired_at,
+            written: self.written.get(&row.id).map(|written| written.as_millisecond()),
         };
         Some(schedules::judge(&times, fired, zone, now))
+    }
+
+    /// The starts found skipped so far, by schedule, for the tests.
+    #[cfg(test)]
+    pub(super) fn skipped_starts(&self) -> Vec<(i64, i64)> {
+        let mut skipped: Vec<(i64, i64)> = self.skipped.iter().map(|(id, start)| (*id, *start)).collect();
+        skipped.sort_unstable();
+        skipped
     }
 }
 
@@ -295,8 +317,10 @@ impl Service {
         let id = row.id;
         let zone = self.schedules.zone();
         let now = self.schedules.now();
+        // Taken as written now, and then said: the judgement behind what is said knows that
+        // nothing of its times before now is its.
+        self.schedules.take_as_written(row.clone(), now);
         let said = self.schedule_said(&row, &zone, now);
-        self.schedules.take(row);
         self.publish(Event::ScheduleAdded(said));
         self.schedules_due().await;
         self.answer_with_the_schedule(id)
@@ -359,7 +383,8 @@ impl Service {
             .await
             .map_err(|error| self.refusal_of_a_schedule("schedules.update", error))?
             .ok_or_else(|| no_such_schedule(params.id))?;
-        self.schedules.skipped.remove(&id);
+        // Written by the user now: what passed of its times before this moment is nobody's.
+        self.schedules.take_as_written(row.clone(), self.schedules.now());
         self.took_the_record_of_a_schedule(row).await;
         self.answer_with_the_schedule(id)
     }

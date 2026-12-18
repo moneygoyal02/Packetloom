@@ -194,3 +194,6 @@ at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2026-12-18T19:29:20,6G,6g-service-tests-5-negative,101,12,214.5,168,9
 2026-12-18T19:29:50,6G,6g-xtask-tests,0,4,50.1,41.4,8
 2026-12-18T19:29:55,6G,6g-check-architecture-2,0,29,70.3,167.8,59
+2026-12-18T23:06:21,6G,6g-schedule-tests-1,101,6,17.7,44.9,5
+2026-12-18T23:06:57,6G,6g-schedule-tests-2,0,16,170.3,116.4,8
+2026-12-18T23:07:35,6G,6g-clippy-5,0,7,128.2,60.9,20

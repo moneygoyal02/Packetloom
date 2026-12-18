@@ -124,12 +124,15 @@ pub(crate) enum ToService {
 }
 
 /// The timers of the service at one moment: the sleep towards the schedules' next moment of
-/// interest, where a schedule is enabled, and whether the numbers are read on a timer.
+/// interest, where a schedule is enabled, and whether the numbers are read on a timer; and,
+/// for the tests of the schedules, the starts found skipped so far.
 #[cfg(test)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Timers {
     pub(crate) schedules: Option<Duration>,
     pub(crate) numbers: bool,
+    /// The schedule and the start, in milliseconds since 1970, of each start found skipped.
+    pub(crate) skipped_starts: Vec<(i64, i64)>,
 }
 
 /// What a download at work is told.
@@ -407,6 +410,7 @@ pub(crate) async fn run(
                     let _ = answer.send(Timers {
                         schedules: service.schedules.sleep_for(),
                         numbers: makes_numbers,
+                        skipped_starts: service.schedules.skipped_starts(),
                     });
                 }
             },

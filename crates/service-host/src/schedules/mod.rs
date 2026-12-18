@@ -9,11 +9,15 @@
 //! a firing does to the queues, the engine and the record is the download service's
 //! (`downloads/schedule_commands.rs`), which asks here what is due and when to wake.
 //!
-//! **The judgement** reads a schedule's record and nothing else: its times, whether it is
-//! enabled, and when its start and its stop last fired. The occurrence that began last is the
-//! one that counts. Its start is due while its window is open and the start has not fired for
-//! it (`last_start_fired_at` before the occurrence's start); past its window, the occurrence is
-//! skipped, once, with a line in the log. Its stop is due when its window has ended, the start
+//! **The judgement** reads a schedule's record, and beside it one thing the service knows:
+//! its times, whether it is enabled, when its start and its stop last fired, and when its
+//! times were written in this run, if they were. The occurrence that began last is the one
+//! that counts. Its start is due while its window is open and the start has not fired for it
+//! (`last_start_fired_at` before the occurrence's start); past its window, the occurrence is
+//! skipped, once, with a line in the log, unless the schedule's times were written after the
+//! window had ended, in which case the occurrence was never the schedule's and nothing is said
+//! (the fifty-fifth run of the workflow saw a schedule made two minutes before its start warn
+//! of the day before). Its stop is due when its window has ended, the start
 //! had fired for it and the stop has not. A window without a stop is open from its start until
 //! the queues have nothing left to do, which the service judges, and ends then: that end is
 //! written as the stop's firing. Because the judgement is of the record, a start of the engine
@@ -69,17 +73,31 @@ impl Wall for SystemWall {
     }
 }
 
-/// What a schedule's record says of its firings, in milliseconds since 1970.
+/// What is known of a schedule's firings, in milliseconds since 1970: what its record says,
+/// and when its times were written in this run of the engine, if they were.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct Fired {
     pub(crate) start: Option<i64>,
     pub(crate) stop: Option<i64>,
+    /// When the schedule was made, or its times were last changed, in this run of the engine;
+    /// `None` for a schedule read from the record at the start. An occurrence whose window had
+    /// ended by then is not the schedule's: nothing of it was missed, and nothing is said of
+    /// it. (The record does not hold the moment, so a schedule made and left before its first
+    /// occurrence, with the engine started again in between, may have the occurrence before
+    /// its making called skipped once at that start.)
+    pub(crate) written: Option<i64>,
 }
 
 impl Fired {
     /// Whether a firing is on record at or after `moment`.
     fn at_or_after(fired: Option<i64>, moment: Timestamp) -> bool {
         fired.is_some_and(|fired| fired >= moment.as_millisecond())
+    }
+
+    /// Whether the schedule's times were written in this run at or after `moment`, so that an
+    /// occurrence that had ended by `moment` was never the schedule's.
+    fn written_at_or_after(self, moment: Timestamp) -> bool {
+        Self::at_or_after(self.written, moment)
     }
 }
 
@@ -146,7 +164,9 @@ pub(crate) fn judge(times: &Times, fired: Fired, zone: &TimeZone, now: Timestamp
                 if now < stop {
                     judgement.due = Some(Due::Start(latest));
                     judgement.next_stop = Some(stop);
-                } else {
+                } else if !fired.written_at_or_after(stop) {
+                    // The window passed with the start unfired, and the schedule had it: one
+                    // whose times were written after the window had ended never had it.
                     judgement.skipped = Some(latest);
                 }
             } else if !window_ended {
@@ -203,6 +223,7 @@ mod tests {
         Fired {
             start: start.map(|clock| at(zone, clock).as_millisecond()),
             stop: stop.map(|clock| at(zone, clock).as_millisecond()),
+            written: None,
         }
     }
 
@@ -248,6 +269,41 @@ mod tests {
         // The next evening the start is due again: yesterday's firing was before this start.
         let again = judge(&times, done, &zone, at(&zone, "2027-06-11T23:30"));
         assert!(matches!(again.due, Some(Due::Start(_))), "{again:?}");
+    }
+
+    #[test]
+    fn a_schedule_written_after_a_window_had_ended_never_had_that_window() {
+        let zone = berlin();
+        // Made at 16:06 for 16:08 to 16:10 every day: the day before's window is nobody's,
+        // and nothing is skipped; the start to wake for is today's.
+        let times = daily("16:08", Some("16:10"));
+        let written = Fired {
+            written: Some(at(&zone, "2027-06-10T16:06").as_millisecond()),
+            ..Fired::default()
+        };
+        let fresh = judge(&times, written, &zone, at(&zone, "2027-06-10T16:06"));
+        assert_eq!((fresh.due, fresh.skipped, fresh.open), (None, None, None));
+        assert_eq!(shown(&zone, fresh.wake_at().unwrap()), "2027-06-10T16:08");
+        // Read from the record at a start, with no word of when it was written, the same
+        // moment finds the window of the day before passed unfired: that one is skipped.
+        let read = judge(&times, Fired::default(), &zone, at(&zone, "2027-06-10T16:06"));
+        assert_eq!(shown(&zone, read.skipped.unwrap().start), "2027-06-09T16:08");
+        // Written while today's window is open: the start is due, as for a schedule without a
+        // stop whose start has passed today (docs/roadmap.md, D106, point 1).
+        let open = judge(&times, written, &zone, at(&zone, "2027-06-10T16:09"));
+        assert!(matches!(open.due, Some(Due::Start(_))), "{open:?}");
+        // Written after today's window too: today's is nobody's either, and tomorrow's is the
+        // one to wake for.
+        let later = Fired {
+            written: Some(at(&zone, "2027-06-10T16:30").as_millisecond()),
+            ..Fired::default()
+        };
+        let past = judge(&times, later, &zone, at(&zone, "2027-06-10T16:30"));
+        assert_eq!((past.due, past.skipped), (None, None));
+        assert_eq!(shown(&zone, past.wake_at().unwrap()), "2027-06-11T16:08");
+        // A window that passed after the times were written is the schedule's, and skipped.
+        let missed = judge(&times, written, &zone, at(&zone, "2027-06-11T09:00"));
+        assert_eq!(shown(&zone, missed.skipped.unwrap().start), "2027-06-10T16:08");
     }
 
     #[test]
