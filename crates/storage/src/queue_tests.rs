@@ -564,11 +564,22 @@ async fn a_schedule_is_written_with_its_queues_changed_fired_and_removed() {
         None
     );
 
-    // When it fired is written down, for each of its two moments.
-    assert!(database.schedule_fired(schedule.id, Fired::Start).await.unwrap());
-    assert!(!database.schedule_fired(99, Fired::Stop).await.unwrap());
+    // When it fired is written down, for each of its two moments, as the service's clock has
+    // it.
+    assert!(
+        database
+            .schedule_fired(schedule.id, Fired::Start, 1_800_000_000_123)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !database
+            .schedule_fired(99, Fired::Stop, 1_800_000_000_123)
+            .await
+            .unwrap()
+    );
     let fired = database.list_schedules().await.unwrap().remove(0);
-    assert!(fired.last_start_fired_at.is_some());
+    assert_eq!(fired.last_start_fired_at, Some(1_800_000_000_123));
     assert_eq!(fired.last_stop_fired_at, None);
 
     // A queue that goes takes its rows of the schedule with it; a schedule that goes takes

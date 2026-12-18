@@ -692,11 +692,11 @@ Decided with the same plan: a partial file that is gone (`part_missing`) waits f
 | Checkpoint | 10–30 s | at least one download is active |
 | Progress coalescer | 250–500 ms | a download is active and a visible UI is subscribed. As built in step 5 of Phase 5A: the download service reads the numbers on this timer while a session is subscribed to `progress` and a download is at work, and the timer is not polled otherwise |
 | Retry deadline | one-shot | a download is in `waiting_retry` |
-| Scheduler | one-shot, in slices of at most 60 s | at least one schedule is enabled |
+| Scheduler | one-shot, in slices of at most 60 s | at least one schedule is enabled. As built in subphase 6D of Phase 6: the timer lives in the download service (`service-host`, the engine to every client; `phase-6-plan.md` §2.8), as one sleep towards the earliest moment of interest of any enabled schedule, made anew on every turn of the service's loop; with no schedule enabled the service has no sleep at all, which its timer inventory shows (`crates/service-host/src/downloads/schedule_tests.rs`) |
 | Limiter | none | — |
 | Idle engine | **none** | — |
 
-The scheduler sleeps in slices because monotonic clocks may not advance during system sleep; after each slice it compares against wall-clock time.
+The scheduler sleeps in slices because monotonic clocks may not advance during system sleep; after each slice it compares against wall-clock time. As built, what is due is judged from the record and the wall clock at the end of every slice, and whenever a schedule changes: a start the machine slept across is fired if its window is still open, and skipped with a line in the log if the window has closed (`api.md` §1.15).
 
 ## 18. Finalisation
 

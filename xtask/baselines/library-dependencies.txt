@@ -107,6 +107,22 @@ typenum        # part of hybrid-array: numbers as types
 const-oid      # part of digest: the registered identifier of the algorithm
 cpufeatures    # asks the processor whether it has instructions for SHA-256 and SHA-1
 
+# The clock of the schedules (service-host; docs/roadmap.md, D102; docs/phase-6-plan.md, section 2.6). A time the
+# clock on the wall shows, made into an instant in the zone the machine is in, with the rules of
+# daylight-saving time. Arithmetic over tables: none of these crates can open a connection or start
+# a program. The one call to the system is for the name of the machine's zone
+# (`GetDynamicTimeZoneInformation` of kernel32 on Windows, which the import audit lists under no
+# category because it reaches nothing beyond the clock; `/etc/localtime` read as a file on Linux and
+# macOS). Its features are named one by one in the workspace manifest: no serde, no logging, nothing
+# static, and the zones carried in the program on Windows alone, which has no database of them to read
+jiff = alloc, std, tz-fat, tz-system, tzdb-bundle-platform, tzdb-zoneinfo  # the dates, the zones and the arithmetic
+jiff-core = alloc, default, std, tz-fat  # part of jiff: the arithmetic of dates and the reading of a zone's rules
+jiff-static = default, tz-fat            # a macro of jiff that bakes a zone into a program at build time; declared for no platform (`cfg(any())`) and never compiled, listed because the resolver sees it
+jiff-tzdb                                # the IANA zone database, compiled in: tables and nothing else
+jiff-tzdb-platform                       # the choice of jiff-tzdb on Windows and WebAssembly alone, where the system has no zone database to read
+portable-atomic = require-cas            # atomics for processors without their own, which no processor this project builds for lacks; listed because the resolver sees it for every platform
+portable-atomic-util = alloc             # part of portable-atomic
+
 # File names (download-engine)
 unicode-normalization  # one way of writing each accented letter in a file name (docs/security.md, section 5, step 3). Tables and arithmetic only
 tinyvec                # small vectors for unicode-normalization

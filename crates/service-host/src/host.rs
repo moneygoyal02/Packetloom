@@ -161,6 +161,8 @@ impl ServiceHost {
                 secrets,
                 ended: say_ended,
                 mode: say_mode,
+                // The schedules read the system's clock and its zone.
+                wall: Arc::new(crate::schedules::SystemWall),
             };
             runtime.spawn(crate::downloads::run(setup, router.clone(), asked));
             let service = router::Service {

@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ipc_protocol::{
-    ClientInfo, CloseButton, GeneralSettings, HelloParams, PROTOCOL_VERSION, RequestEnvelope, Role, Settings,
-    Theme, Topic, TopicsParams, event, method,
+    ClientInfo, CloseButton, FiredWhat, GeneralSettings, HelloParams, OnComplete, PROTOCOL_VERSION,
+    RequestEnvelope, Role, ScheduleFired, Settings, Theme, Topic, TopicsParams, event, method,
 };
 use platform_services::AppPaths;
 use serde::Serialize;
@@ -230,7 +230,9 @@ fn start_engine(folders: RunFolders) -> Option<ServiceHost> {
     }
 }
 
-/// Reads the settings the shell itself acts on, and keeps following them.
+/// Reads the settings the shell itself acts on, and keeps following them; and follows the
+/// schedules, for the one thing of theirs that is the shell's to do: a window that ended with
+/// nothing left and says the program quits (`quit_app`; docs/api.md, section 1.15).
 ///
 /// The shell is a client of the engine like any other: it shakes hands, subscribes and reads. The
 /// first read happens before the window exists, so that the window opens in the right theme.
@@ -266,6 +268,13 @@ fn follow_settings<R: Runtime>(app: &AppHandle<R>) {
             ) {
                 let _pending = updates.try_send(());
             }
+            if announcement.event == event::SCHEDULE_FIRED {
+                match serde_json::from_value::<ScheduleFired>(announcement.data) {
+                    Ok(fired) => quit_if_a_schedule_says_so(&app, &fired),
+                    Err(error) => tracing::warn!(%error, "a schedule event could not be read"),
+                }
+                continue;
+            }
             let settings = match announcement.event.as_str() {
                 event::SETTINGS_CHANGED => match serde_json::from_value::<Settings>(announcement.data) {
                     Ok(settings) => Some(settings),
@@ -294,10 +303,28 @@ fn follow_settings<R: Runtime>(app: &AppHandle<R>) {
     });
 }
 
+/// A schedule's window ended with nothing left for its queues to do, and the schedule says what
+/// happens then. `quit_app` is the shell's to do: the program quits as `--quit` quits with
+/// nothing at work, and asks nobody. The question the close button asks while downloads are at
+/// work (docs/roadmap.md, D93) is for the user's hand on the window; a schedule is the user's
+/// word given in advance, and a question nobody is there to answer would hold the quit for ever.
+/// Downloads at work in other queues are ended in order by the engine's shutdown, as they are
+/// by any quit, and go on at the next start; the engine's log counts them.
+fn quit_if_a_schedule_says_so<R: Runtime>(app: &AppHandle<R>, fired: &ScheduleFired) {
+    if fired.what != FiredWhat::Completed || fired.on_complete != Some(OnComplete::QuitApp) {
+        return;
+    }
+    tracing::info!(
+        schedule = fired.id,
+        "a schedule's window ended with nothing left, and the schedule says the program quits"
+    );
+    quit(app);
+}
+
 async fn subscribe_and_read(client: &InProcessClient) -> Option<Settings> {
     handshake(client).await?;
     let topics = TopicsParams {
-        topics: vec![Topic::Settings, Topic::Downloads],
+        topics: vec![Topic::Settings, Topic::Downloads, Topic::Queues],
     };
     ask(client, 2, method::EVENTS_SUBSCRIBE, &topics).await?;
     let settings = ask(client, 3, method::SETTINGS_GET, &Value::Null).await?;

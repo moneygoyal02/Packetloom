@@ -56,7 +56,7 @@ pub use queues::{
 pub use records::{DownloadDetail, DownloadSummary, FilePart, HistoryEntry, ReferenceDigest};
 pub use schedules::{
     ClockTime, CreateScheduleParams, OnComplete, Recurrence, Schedule, ScheduleClear, SchedulesResult,
-    StartActions, UpdateScheduleParams, Weekday,
+    StartActions, UpdateScheduleParams, Weekday, check_window,
 };
 pub use settings::{
     ChangedSource, CloseButton, ColumnSetting, EngineSettings, EngineSettingsPatch, GeneralSettings,

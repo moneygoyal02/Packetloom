@@ -64,12 +64,11 @@ describe("EngineConnection", () => {
     const engine = new FakeEngine();
     const connection = connect(engine);
 
-    // The queues are served since subphase 6B and the limits since 6C; the rest of the words
-    // wait for theirs.
+    // The queues are served since subphase 6B, the limits since 6C and the schedules since
+    // 6D; the rest of the words wait for theirs.
     const info = await connection.call("engine.info");
-    expect(info.capabilities).toEqual(["settings", "downloads", "queues", "limits"]);
+    expect(info.capabilities).toEqual(["settings", "downloads", "queues", "limits", "scheduler"]);
     for (const attempt of [
-      connection.call("schedules.list"),
       connection.call("categories.list"),
       connection.call("downloads.fetch_checksum", { url: `${SECURE}files.example/SHA256SUMS` }),
     ]) {
@@ -77,10 +76,91 @@ describe("EngineConnection", () => {
         name: "EngineError",
         code: "unsupported",
         message: expect.stringMatching(
-          /^this engine build does not serve (schedules|categories|downloads)\./,
+          /^this engine build does not serve (categories|downloads)\./,
         ) as string,
       });
     }
+  });
+
+  it("is served the schedules as the engine serves them since subphase 6D: made, listed with their next moments, told of, and taken away", async () => {
+    const engine = new FakeEngine();
+    const connection = connect(engine);
+    const heard: string[] = [];
+    await connection.on("schedule.added", (schedule) => {
+      heard.push(`added ${schedule.name}`);
+    });
+    await connection.on("schedule.updated", (schedule) => {
+      heard.push(`updated ${schedule.name}`);
+    });
+    await connection.on("schedule.removed", (schedule) => {
+      heard.push(`removed ${schedule.name}`);
+    });
+    await connection.on("schedule.fired", (fired) => {
+      heard.push(`fired ${fired.what} ${fired.on_complete ?? ""}`);
+    });
+
+    const made = await connection.call("schedules.create", {
+      name: "Nights",
+      start: "23:00",
+      stop: "02:00",
+      recurrence: { kind: "daily" },
+      queues: [1],
+      on_start: { speed_limit: 1_048_576 },
+    });
+    expect(made).toMatchObject({ id: 1, name: "Nights", enabled: true, on_complete: "none" });
+    expect(made.next_start).toBeGreaterThan(Date.now() - 60_000);
+    expect(made.next_stop).toBeGreaterThan(made.next_start ?? 0);
+    const listed = await connection.call("schedules.list");
+    expect(listed.schedules.map((schedule) => schedule.name)).toEqual(["Nights"]);
+
+    // What the engine refuses, this fake refuses: a system action no build serves, a queue that
+    // is not there, a moment that has passed.
+    await expect(
+      connection.call("schedules.create", {
+        name: "Sleeps",
+        start: "23:00",
+        recurrence: { kind: "daily" },
+        queues: [1],
+        on_complete: "sleep",
+      }),
+    ).rejects.toMatchObject({ code: "unsupported" });
+    await expect(
+      connection.call("schedules.create", {
+        name: "Nobody",
+        start: "23:00",
+        recurrence: { kind: "daily" },
+        queues: [99],
+      }),
+    ).rejects.toMatchObject({ code: "not_found" });
+    await expect(
+      connection.call("schedules.create", {
+        name: "Passed",
+        start: "2001-01-01T00:00",
+        recurrence: { kind: "once" },
+        queues: [1],
+      }),
+    ).rejects.toMatchObject({ code: "bad_request" });
+
+    const changed = await connection.call("schedules.update", {
+      id: 1,
+      name: "Evenings",
+      enabled: false,
+      clear: ["stop"],
+    });
+    expect(changed).toMatchObject({ name: "Evenings", enabled: false });
+    expect(changed.stop).toBeUndefined();
+    expect(changed.next_start).toBeUndefined();
+    engine.fireSchedule({ id: 1, what: "completed", on_complete: "quit_app" });
+    await connection.call("schedules.delete", { id: 1 });
+    await expect(connection.call("schedules.delete", { id: 1 })).rejects.toMatchObject({
+      code: "not_found",
+    });
+    expect(heard).toEqual([
+      "added Nights",
+      "updated Evenings",
+      "fired completed quit_app",
+      "removed Evenings",
+    ]);
   });
 
   it("is served the queues as the engine serves them since subphase 6B: made, listed with their counts, told of, and taken away", async () => {

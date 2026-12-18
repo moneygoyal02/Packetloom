@@ -43,6 +43,13 @@
 //!
 //! A setting is changed in the first run of each four, the way the connections go, and read
 //! after every kill: it is on record as the downloads are.
+//!
+//! In the first two sets a schedule is on record as well (Phase 6, subphase 6D): daily, from
+//! midnight, with no stop, for the default queue, with nothing to hold. Made inside its window,
+//! it fires at once, and is read after every kill: it is on record as the downloads are, its
+//! start fired once and its window still open, and a service that is started with it enabled
+//! has its timer, which the kill cuts short like everything else. When the four files are
+//! complete the window has ended with nothing left, and the record says so.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -354,6 +361,50 @@ struct Set<'part> {
     /// The files as they are to be at the end: the name, the size, and whether the file is
     /// compared with a digest.
     names_and_sizes: Vec<(String, u64, bool)>,
+    /// The schedule of the set, as the service said it when it was made: in the first two
+    /// sets of the round.
+    schedule: Option<Value>,
+}
+
+/// The sets that have a schedule on record.
+const SETS_WITH_A_SCHEDULE: u64 = 2;
+
+/// What is wrong with a schedule as it is found after a kill, if anything is: it is the one
+/// that was made, enabled, with its start fired at the moment it was fired before, and its
+/// window still open.
+fn wrong_schedule_after_a_kill(made: &Value, found: &[Value]) -> Option<String> {
+    let [schedule] = found else {
+        return Some(format!(
+            "{} schedules are on record, and one was made",
+            found.len()
+        ));
+    };
+    for field in [
+        "id",
+        "name",
+        "start",
+        "recurrence",
+        "queues",
+        "on_complete",
+        "last_start_fired_at",
+    ] {
+        if schedule[field] != made[field] {
+            return Some(format!(
+                "the schedule's {field} is {} and was {}",
+                schedule[field], made[field]
+            ));
+        }
+    }
+    if schedule["enabled"] != true {
+        return Some("the schedule is not enabled".to_owned());
+    }
+    if !schedule["last_stop_fired_at"].is_null() {
+        return Some(format!(
+            "the schedule's window ended at {} while files were still to come",
+            schedule["last_stop_fired_at"]
+        ));
+    }
+    None
 }
 
 /// What is wrong with the state a download is found in after a kill, if anything is.
@@ -465,7 +516,36 @@ impl Set<'_> {
                 .as_u64()
                 .ok_or_else(|| format!("a download was added without a number: {added}"))?;
         }
+        if self.number <= SETS_WITH_A_SCHEDULE {
+            // Inside its window from the moment it is made: midnight has passed, and there is
+            // no stop. It fires at once, and holds nothing.
+            let made = service.ask(
+                "schedules.create",
+                json!({
+                    "name": "Kill loop",
+                    "start": "00:00",
+                    "recurrence": { "kind": "daily" },
+                    "queues": [1]
+                }),
+            )?;
+            if made["last_start_fired_at"].is_null() || made["enabled"] != true {
+                return Err(format!(
+                    "{}: the schedule was made inside its window and did not fire: {made}",
+                    self.place()
+                ));
+            }
+            self.schedule = Some(made);
+        }
         Ok(())
+    }
+
+    /// The schedule of the set as the service lists it.
+    fn schedules_listed(service: &mut Service) -> Result<Vec<Value>, String> {
+        let listed = service.ask("schedules.list", Value::Null)?;
+        listed["schedules"]
+            .as_array()
+            .cloned()
+            .ok_or_else(|| format!("the list of the schedules has no schedules: {listed}"))
     }
 
     /// What the service has on record at the start of a run, before it is asked anything else:
@@ -763,6 +843,13 @@ impl Set<'_> {
                     settings["engine"]
                 ));
             }
+            // And so is the schedule, with its start fired once, before the kill.
+            if let Some(made) = &self.schedule {
+                let found = Self::schedules_listed(&mut service)?;
+                if let Some(problem) = wrong_schedule_after_a_kill(made, &found) {
+                    return Err(format!("{}: {problem}", self.place()));
+                }
+            }
             let info = service.ask("engine.info", Value::Null)?;
             if !info["database_moved_aside"].is_null() {
                 return Err(format!(
@@ -922,6 +1009,21 @@ impl Set<'_> {
                 .history_agrees(file, &detail)
                 .map_err(|problem| format!("{place}, download {}: {problem}", file.id))?;
         }
+        // The four files are complete: the window of the schedule has ended with nothing left
+        // for its queue to do, and the record says so.
+        let mut schedule_ended = false;
+        if self.schedule.is_some() {
+            let found = Self::schedules_listed(&mut service)?;
+            let ended = found
+                .first()
+                .is_some_and(|schedule| !schedule["last_stop_fired_at"].is_null());
+            if found.len() != 1 || !ended {
+                return Err(format!(
+                    "{place}: the window of the schedule did not end when its queue had nothing left: {found:?}"
+                ));
+            }
+            schedule_ended = true;
+        }
         service.running.end_input();
         match service.running.wait(Duration::from_secs(60))? {
             Some(0) => {}
@@ -940,8 +1042,15 @@ impl Set<'_> {
         }
         looping.say(&format!(
             "      set {:>2}: {taken_up} times a download was taken up with what the list of its run said it held; at \
-             most {} at work and {} connections at once",
-            self.number, self.most_at_work, self.most_connections
+             most {} at work and {} connections at once{}",
+            self.number,
+            self.most_at_work,
+            self.most_connections,
+            if schedule_ended {
+                "; a schedule was on record through the kills, fired once, and its window ended with the files"
+            } else {
+                ""
+            }
         ));
         Ok(())
     }
@@ -1275,6 +1384,7 @@ fn set(looping: &mut Loop<'_>, part: &Part, number: u64, kills_wanted: usize) ->
         waits_for_an_attempt: 0,
         pauses: Vec::new(),
         names_and_sizes,
+        schedule: None,
     };
     let mut made = 0;
     loop {
@@ -1639,5 +1749,38 @@ mod tests {
             &data,
             Path::new("elsewhere").join("dlm.sqlite3").as_path()
         ));
+    }
+
+    #[test]
+    fn a_schedule_is_found_after_a_kill_as_it_was_made_and_a_window_that_ended_too_soon_is_refused() {
+        let made = json!({
+            "id": 1, "name": "Kill loop", "start": "00:00", "recurrence": { "kind": "daily" },
+            "queues": [1], "on_start": {}, "on_complete": "none", "enabled": true,
+            "next_start": 2_000_000, "last_start_fired_at": 1_000_000
+        });
+        assert_eq!(
+            wrong_schedule_after_a_kill(&made, std::slice::from_ref(&made)),
+            None
+        );
+        // The next start moves with the clock, and says nothing against the record.
+        let mut later = made.clone();
+        later["next_start"] = json!(3_000_000);
+        assert_eq!(wrong_schedule_after_a_kill(&made, &[later]), None);
+        assert!(wrong_schedule_after_a_kill(&made, &[]).is_some());
+        let mut fired_again = made.clone();
+        fired_again["last_start_fired_at"] = json!(1_500_000);
+        assert!(
+            wrong_schedule_after_a_kill(&made, &[fired_again])
+                .is_some_and(|problem| problem.contains("last_start_fired_at"))
+        );
+        let mut disabled = made.clone();
+        disabled["enabled"] = json!(false);
+        assert!(wrong_schedule_after_a_kill(&made, &[disabled]).is_some());
+        let mut ended = made.clone();
+        ended["last_stop_fired_at"] = json!(1_200_000);
+        assert!(
+            wrong_schedule_after_a_kill(&made, &[ended])
+                .is_some_and(|problem| problem.contains("window ended"))
+        );
     }
 }

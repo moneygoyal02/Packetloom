@@ -3563,6 +3563,7 @@ version = "0.1.0"
 dependencies = [
  "download-engine",
  "ipc-protocol",
+ "jiff 1.0.3",
  "platform-services",
  "proptest",
  "serde",

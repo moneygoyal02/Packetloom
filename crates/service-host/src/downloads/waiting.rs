@@ -307,7 +307,7 @@ impl Waiting {
         self.places.len()
     }
 
-    #[cfg(test)]
+    /// Whether nobody waits here, held back or not.
     pub(crate) fn is_empty(&self) -> bool {
         self.places.is_empty()
     }

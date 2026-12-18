@@ -45,6 +45,7 @@ mod commands;
 mod queue_commands;
 mod queues;
 mod rows;
+mod schedule_commands;
 mod secrets;
 mod settings;
 mod waiting;
@@ -70,7 +71,9 @@ use tokio::task::JoinSet;
 
 use crate::records::SqliteRecords;
 use crate::router::{Responder, RouterMessage, Told};
+use crate::schedules::{Holds, Wall};
 use queues::Queues;
+use schedule_commands::Schedules;
 pub(crate) use secrets::Secrets;
 use waiting::{Next, Rank};
 
@@ -95,6 +98,8 @@ pub(crate) struct Setup {
     /// is in force: when it has read its settings, before it serves anything, and whenever
     /// either is changed.
     pub(crate) mode: watch::Sender<Option<Told>>,
+    /// The clock on the wall and the zone of the machine, as the schedules read them.
+    pub(crate) wall: Arc<dyn Wall>,
 }
 
 /// What the router hands to the service.
@@ -110,6 +115,19 @@ pub(crate) enum ToService {
     /// The host ends. Every download at work is ended in order and queued again, the records
     /// are brought up to date, and the database is closed.
     End,
+    /// A test asks which timers the service has at this moment (docs/performance.md, section
+    /// 1: the timer inventory).
+    #[cfg(test)]
+    Timers(tokio::sync::oneshot::Sender<Timers>),
+}
+
+/// The timers of the service at one moment: the sleep towards the schedules' next moment of
+/// interest, where a schedule is enabled, and whether the numbers are read on a timer.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Timers {
+    pub(crate) schedules: Option<Duration>,
+    pub(crate) numbers: bool,
 }
 
 /// What a download at work is told.
@@ -248,10 +266,17 @@ struct Service {
     database: Arc<Database>,
     router: mpsc::UnboundedSender<RouterMessage>,
     faults: Faults,
-    /// The mode in force: the one the settings hold, as the engine names it.
+    /// The mode in force, as the engine names it: a schedule's where one holds one, and the
+    /// settings' otherwise (docs/phase-6-plan.md, section 4.3).
     mode: Mode,
+    /// The limit on bytes a second in force for everything, the same way.
+    limit: Option<u64>,
     /// The settings of the engine as they are in force ([`settings`]).
     settings: settings::InForce,
+    /// The schedules, with their timer ([`schedule_commands`]).
+    schedules: Schedules,
+    /// What the schedules whose windows are open hold in force.
+    holds: Holds,
     /// Told the mode, and the limit in force, whenever either is another: whoever answers
     /// `engine.info` reads them there.
     say_mode: watch::Sender<Option<Told>>,
@@ -296,6 +321,7 @@ pub(crate) async fn run(
         secrets,
         ended: say_ended,
         mode: say_mode,
+        wall,
     } = setup;
     let faults = Faults::default();
     // Asked for before anything is written: the first thing told is the first thing written.
@@ -320,7 +346,10 @@ pub(crate) async fn run(
         router,
         faults,
         mode,
+        limit: in_force.now.speed_limit,
         settings: in_force,
+        schedules: Schedules::new(wall),
+        holds: Holds::default(),
         say_mode,
         queues: Queues::from_record(Vec::new()),
         active: HashMap::new(),
@@ -349,6 +378,11 @@ pub(crate) async fn run(
             numbers.reset();
         }
         made_numbers = makes_numbers;
+        let mode = service.mode;
+        // The timer of the schedules: one sleep towards the next moment of interest, in
+        // slices, while a schedule is enabled; none otherwise (docs/download-engine.md,
+        // section 17).
+        let slice = service.schedules.sleep_for();
         tokio::select! {
             // What was written comes first: a download that has ended is on record as ended
             // before its end is reported, and is told of in that order.
@@ -357,16 +391,19 @@ pub(crate) async fn run(
             Some(end) = service.ends.recv() => service.ended(end).await,
             message = inbox.recv() => match message {
                 Some(ToService::Command { command, role, respond }) => {
-                    let mode = service.mode;
                     service.command(*command, role, respond).await;
-                    if service.mode != mode {
-                        numbers = numbers_timer(service.mode);
-                    }
                 }
                 Some(ToService::NumbersWanted(wanted)) => service.want_numbers(wanted),
                 // The host ends; or the router has gone, and with it everybody who could ask
                 // for anything.
                 Some(ToService::End) | None => service.ending = Some(Ending::Now),
+                #[cfg(test)]
+                Some(ToService::Timers(answer)) => {
+                    let _ = answer.send(Timers {
+                        schedules: service.schedules.sleep_for(),
+                        numbers: makes_numbers,
+                    });
+                }
             },
             // A final sample keeps one tick alive after the last slot is freed.
             _ = numbers.tick(), if makes_numbers => {
@@ -374,6 +411,20 @@ pub(crate) async fn run(
                 // A late tick must not be followed by a catch-up burst.
                 numbers.reset();
             },
+            // A slice of the schedules' timer ended: the clock on the wall says what is due.
+            () = tokio::time::sleep(slice.unwrap_or_default()), if slice.is_some() => {
+                service.schedules_due().await;
+            }
+        }
+        // A window without a stop ends when its queues have nothing left to do, which
+        // whatever just happened may have brought about.
+        if service.watches_a_window() {
+            let now = service.schedules.now();
+            service.watch_the_windows(now).await;
+        }
+        // A schedule can change the mode as a command can.
+        if service.mode != mode {
+            numbers = numbers_timer(service.mode);
         }
     }
     service.end(inbox).await;
@@ -467,8 +518,8 @@ impl Service {
     /// Tells whoever answers `engine.info` the mode the engine is in and the limit in force.
     fn say_in_force(&self) {
         self.say_mode.send_replace(Some(Told {
-            mode: self.settings.now.mode,
-            speed_limit: self.settings.now.speed_limit,
+            mode: resource_mode(self.mode),
+            speed_limit: self.limit,
         }));
     }
 
@@ -531,7 +582,15 @@ impl Service {
                 "downloads of the run before are taken up"
             );
         }
+        if let Err(error) = self.read_the_schedules().await {
+            self.broken = Some(error);
+            return;
+        }
         self.give_places().await;
+        // What the record says is due is due: a start inside its window fires now, a stop
+        // whose window ended while the engine was not running fires now, and a hold of an
+        // open window is in force again (docs/phase-6-plan.md, section 4.3).
+        self.schedules_due().await;
     }
 
     /// Has a snapshot of the database made, where the settings say that a start makes one:
@@ -976,14 +1035,24 @@ impl Service {
                 let answer = self.queues_run(params.ids, false).await;
                 respond.answer(answer);
             }
+            // The schedules (docs/phase-6-plan.md, section 4.3; subphase 6D).
+            Command::SchedulesList => respond.answer(self.schedules_list()),
+            Command::SchedulesCreate(params) => {
+                let answer = self.schedules_create(params).await;
+                respond.answer(answer);
+            }
+            Command::SchedulesUpdate(params) => {
+                let answer = self.schedules_update(params).await;
+                respond.answer(answer);
+            }
+            Command::SchedulesDelete(params) => {
+                let answer = self.schedules_delete(params).await;
+                respond.answer(answer);
+            }
             // The words of Phase 6 (docs/phase-6-plan.md, section 4.7), not served yet: each
             // is refused as `unsupported`, and the handshake lists no capability for it, so
             // that a page built against the words finds the engine honest (subphase 6A).
             not_yet @ (Command::DownloadsFetchChecksum(_)
-            | Command::SchedulesList
-            | Command::SchedulesCreate(_)
-            | Command::SchedulesUpdate(_)
-            | Command::SchedulesDelete(_)
             | Command::CategoriesList
             | Command::CategoriesCreate(_)
             | Command::CategoriesUpdate(_)
@@ -1150,5 +1219,7 @@ fn line_of_a_start(
         .collect()
 }
 
+#[cfg(test)]
+mod schedule_tests;
 #[cfg(test)]
 mod tests;

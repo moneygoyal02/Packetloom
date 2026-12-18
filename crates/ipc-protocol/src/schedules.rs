@@ -154,6 +154,7 @@ impl CreateScheduleParams {
         check_time("start", &self.start, &self.recurrence)?;
         if let Some(stop) = &self.stop {
             check_time("stop", stop, &self.recurrence)?;
+            check_window(&self.start, stop)?;
         }
         check_queues(&self.queues)?;
         if let Some(actions) = &self.on_start {
@@ -241,6 +242,9 @@ impl UpdateScheduleParams {
         }
         if let Some(stop) = &self.stop {
             check_time_of_any("stop", stop, self.recurrence.as_ref())?;
+        }
+        if let (Some(start), Some(stop)) = (&self.start, &self.stop) {
+            check_window(start, stop)?;
         }
         if let Some(queues) = &self.queues {
             check_queues(queues)?;
@@ -398,6 +402,33 @@ fn check_time_of_any(field: &str, text: &str, recurrence: Option<&Recurrence>) -
     }
 }
 
+/// A window that is a window: the stop is not the start, and a window with days ends after it
+/// begins. A stop before the start of a schedule that fires again spans midnight, and is
+/// a window too. The engine checks a request that names one of the two against the other on
+/// record, with the same rule ([`check_window`] is `pub` for it).
+///
+/// # Errors
+///
+/// `bad_request` where the two are one moment, or the stop of a schedule that fires once
+/// comes before its start.
+pub fn check_window(start: &str, stop: &str) -> Result<(), ErrorBody> {
+    let (Some(begins), Some(ends)) = (ClockTime::parse(start), ClockTime::parse(stop)) else {
+        // Each has been held to its form before this.
+        return Ok(());
+    };
+    if begins == ends {
+        return Err(ErrorBody::bad_request("stop must be another time than start"));
+    }
+    if let (Some(first), Some(last)) = (begins.day, ends.day)
+        && (last, ends.hour, ends.minute) < (first, begins.hour, begins.minute)
+    {
+        return Err(ErrorBody::bad_request(
+            "stop must come after start for a schedule that fires once",
+        ));
+    }
+    Ok(())
+}
+
 fn check_queues(queues: &[u64]) -> Result<(), ErrorBody> {
     if queues.is_empty() || queues.len() > limits::SCHEDULE_QUEUES_MOST {
         return Err(ErrorBody::bad_request(format!(
@@ -493,6 +524,31 @@ mod tests {
             ..daily("2027-03-28T02:30", Some("2027-03-28T06:00"))
         };
         assert!(once_with_a_day.validate().is_ok());
+        // A window is a window: the stop is another time, and for a schedule that fires once
+        // it comes after the start. A stop before the start of a daily schedule spans
+        // midnight.
+        assert_eq!(
+            refused(daily("23:00", Some("23:00")).validate().unwrap_err()),
+            "stop must be another time than start"
+        );
+        assert!(daily("23:00", Some("02:00")).validate().is_ok());
+        let ends_first = CreateScheduleParams {
+            recurrence: Recurrence::Once,
+            ..daily("2027-03-28T02:30", Some("2027-03-27T06:00"))
+        };
+        assert_eq!(
+            refused(ends_first.validate().unwrap_err()),
+            "stop must come after start for a schedule that fires once"
+        );
+        let both_in_an_update = UpdateScheduleParams {
+            start: Some("08:00".to_owned()),
+            stop: Some("08:00".to_owned()),
+            ..UpdateScheduleParams::of(4)
+        };
+        assert_eq!(
+            refused(both_in_an_update.validate().unwrap_err()),
+            "stop must be another time than start"
+        );
         assert_eq!(
             refused(daily("2:30", None).validate().unwrap_err()),
             "start must be a time of the clock, HH:MM, or a day with one, YYYY-MM-DDTHH:MM"

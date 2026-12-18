@@ -3,7 +3,7 @@ use serde_json::Value;
 
 use crate::downloads::vocabulary;
 use crate::{
-    AnswerKind, AttentionKind, Category, DownloadSummary, EventEnvelope, InForce, ModeChanged,
+    AnswerKind, AttentionKind, Category, DownloadSummary, EventEnvelope, InForce, ModeChanged, OnComplete,
     PROTOCOL_VERSION, Queue, Schedule, Settings,
 };
 
@@ -185,6 +185,11 @@ pub struct ScheduleFired {
     /// settings alone hold.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub in_force: Option<InForce>,
+    /// What the schedule does now that its window has ended with nothing left: said with
+    /// `completed`, and left out of the other two. `quit_app` is the shell's to do: it quits
+    /// as `--quit` quits with nothing at work, and asks nobody (docs/api.md, section 1.15).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_complete: Option<OnComplete>,
 }
 
 /// Events the engine can emit.

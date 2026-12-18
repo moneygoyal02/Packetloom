@@ -143,13 +143,14 @@ impl Responder {
 }
 
 /// What this engine build implements. A capability is listed only once its feature works:
-/// the queues since Phase 6, subphase 6B, and the limits since 6C (docs/phase-6-plan.md,
-/// section 5).
+/// the queues since Phase 6, subphase 6B, the limits since 6C and the scheduler since 6D
+/// (docs/phase-6-plan.md, section 5).
 const CAPABILITIES: &[Capability] = &[
     Capability::Settings,
     Capability::Downloads,
     Capability::Queues,
     Capability::Limits,
+    Capability::Scheduler,
 ];
 
 struct Session {
@@ -1153,6 +1154,8 @@ mod tests {
                     ToService::Command { command, role, .. } => format!("{} as {role:?}", command.method()),
                     ToService::NumbersWanted(wanted) => format!("numbers wanted: {wanted}"),
                     ToService::End => "end".to_owned(),
+                    // A test of the service asks it; the router never does.
+                    ToService::Timers(_) => "timers".to_owned(),
                 })
                 .collect()
         }
@@ -1423,7 +1426,8 @@ mod tests {
                     Capability::Settings,
                     Capability::Downloads,
                     Capability::Queues,
-                    Capability::Limits
+                    Capability::Limits,
+                    Capability::Scheduler
                 ]
             );
 

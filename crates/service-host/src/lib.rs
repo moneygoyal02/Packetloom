@@ -25,6 +25,7 @@ pub mod lines;
 pub mod logging;
 pub mod records;
 mod router;
+mod schedules;
 
 pub use client::{EngineClient, InProcessClient};
 pub use host::{HostConfig, HostError, ServiceHost};

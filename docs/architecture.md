@@ -223,7 +223,7 @@ Specified in `download-engine.md`. In one paragraph: every download starts on on
 - On completion: nothing, quit the app, sleep, or shut down. Sleep and shutdown are opt-in per schedule and show a 60-second cancellable countdown.
 - Times are local wall-clock times, converted to instants with the system time zone at evaluation, which keeps daily schedules correct across daylight-saving changes. A time that does not exist on a given day fires at the next valid minute; a repeated time fires once.
 - **Missed runs.** If the engine starts or the machine wakes inside a schedule's window, the start action runs immediately. If the window has passed, the run is skipped and logged.
-- The timer lives in the engine and is described in `download-engine.md` §17. No frontend timer is involved.
+- The timer lives in the engine and is described in `download-engine.md` §17. No frontend timer is involved. As built in subphase 6D of Phase 6, the engine here is the download service of `service-host`, the one part that reads the clock and the calendar (`crates/service-host/src/schedules/`, with `jiff`, D102); the judgement of what is due, the holds in force beside the settings and the events are in `api.md` §1.15. The sixty-second countdown of the two system actions waits for Phase 12 with them (D98). `quit_app` is done by the desktop shell on the engine's word, without a question (D106): the question of D93 is for the user's hand on the window.
 
 ### 6.3 Bandwidth
 

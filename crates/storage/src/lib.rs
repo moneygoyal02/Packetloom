@@ -611,11 +611,11 @@ impl Database {
             .await
     }
 
-    /// Writes down when a schedule's start or stop fired. Returns whether the schedule was there.
-    pub async fn schedule_fired(&self, id: i64, what: Fired) -> Result<bool, StorageError> {
-        let now = unix_milliseconds();
+    /// Writes down when a schedule's start or stop fired: `at` in milliseconds since 1970, as
+    /// the service's clock has it. Returns whether the schedule was there.
+    pub async fn schedule_fired(&self, id: i64, what: Fired, at: i64) -> Result<bool, StorageError> {
         self.writer
-            .call(move |connection| schedules::fired(connection, id, what, now))
+            .call(move |connection| schedules::fired(connection, id, what, at))
             .await
     }
 

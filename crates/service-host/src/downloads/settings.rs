@@ -44,7 +44,7 @@ use storage::{Database, DownloadPatch, Durability, EngineSecret, EventRetention,
 
 use super::adding::absolute_folder;
 use super::waiting::Rank;
-use super::{Faults, Service, encode, mode_of, unsigned};
+use super::{Faults, Service, encode, mode_of, resource_mode, unsigned};
 
 /// The settings of the engine as the service holds them.
 pub(super) struct InForce {
@@ -266,8 +266,47 @@ impl Service {
             general: stored.general,
             engine: Some(self.settings.now.clone()),
             interface: stored.interface,
-            in_force: None,
+            // What a schedule holds in the place of a setting, where one does (docs/phase-6-plan.md,
+            // section 4.3).
+            in_force: self.holds.in_force(),
         })
+    }
+
+    /// The limit on bytes a second in force for everything: a schedule's where one holds one,
+    /// and the settings' otherwise.
+    pub(super) fn limit_in_force(&self) -> Option<u64> {
+        self.holds.speed_limit().or(self.settings.now.speed_limit)
+    }
+
+    /// The mode in force, the same way.
+    pub(super) fn mode_in_force(&self) -> ResourceMode {
+        self.holds.mode().unwrap_or(self.settings.now.mode)
+    }
+
+    /// Puts the mode and the limit in force, where either is another than the engine has: the
+    /// engine takes it, whoever answers `engine.info` is told, and the subscribers hear of a
+    /// mode that changed. Called when the settings were written and when the holds changed.
+    pub(super) fn put_in_force(&mut self) {
+        let mode = mode_of(self.mode_in_force());
+        let limit = self.limit_in_force();
+        let mut changed = false;
+        if mode != self.mode {
+            self.engine.set_mode(mode);
+            self.mode = mode;
+            changed = true;
+            self.publish(Event::ModeChanged(ModeChanged {
+                mode: resource_mode(mode),
+            }));
+        }
+        if limit != self.limit {
+            // From the next piece every connection reads (docs/phase-6-plan.md, section 4.4).
+            self.engine.set_speed_limit(limit);
+            self.limit = limit;
+            changed = true;
+        }
+        if changed {
+            self.say_in_force();
+        }
     }
 
     /// `settings.set`: what is to change of the settings, of the window and of the engine.
@@ -308,26 +347,17 @@ impl Service {
             ));
         };
         let before = std::mem::replace(&mut self.settings.now, now.clone());
-
-        if now.mode != before.mode {
-            let mode = mode_of(now.mode);
-            self.engine.set_mode(mode);
-            self.mode = mode;
-            self.say_in_force();
-            self.publish(Event::ModeChanged(ModeChanged { mode: now.mode }));
-        }
+        // The mode and the limit: written as the user's, and in force unless a schedule holds
+        // another in their place, until its window ends (docs/phase-6-plan.md, section 4.10).
+        self.put_in_force();
         if now.max_connections_per_download != before.max_connections_per_download {
             self.engine.limit_connections_per_download(
                 now.max_connections_per_download
                     .map(|limit| usize::try_from(limit).unwrap_or(usize::MAX)),
             );
         }
-        if now.speed_limit != before.speed_limit {
-            // From the next piece every connection reads; whoever asks about the engine is told
-            // the limit in force (docs/phase-6-plan.md, section 4.4).
-            self.engine.set_speed_limit(now.speed_limit);
-            self.say_in_force();
-        }
+        let mut written = written;
+        written.in_force = self.holds.in_force();
         let mut answers_who_waits = false;
         let mut way_is_another = false;
         if let Some(way) = way {

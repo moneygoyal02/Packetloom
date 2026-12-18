@@ -6,6 +6,7 @@ import {
   type AddOptions,
   type BatchItem,
   type CreateQueueParams,
+  type CreateScheduleParams,
   type Credentials,
   type DeleteQueueParams,
   type DownloadCounts,
@@ -28,11 +29,16 @@ import {
   type ProxyChoice,
   type Queue,
   type QueueCounts,
+  type Recurrence,
   type ReorderQueueParams,
+  type Schedule,
+  type ScheduleFired,
   type Settings,
   type SettingsPatch,
   type Topic,
   type UpdateQueueParams,
+  type UpdateScheduleParams,
+  type Weekday,
 } from "@dlm/protocol";
 
 import type { Transport } from "../bridge/transport";
@@ -84,14 +90,10 @@ type Answers = { [M in MethodName]?: (params: MethodMap[M]["params"]) => MethodM
  * serves them subphase by subphase, each with its capability; until then it answers each with
  * `unsupported`, and so does this fake, so that a page built against the words finds the
  * engine honest. The subphase that serves a word takes it out of this list and answers it
- * below: the queues since 6B, the limits since 6C.
+ * below: the queues since 6B, the limits since 6C, the schedules since 6D.
  */
 const NOT_SERVED_YET: readonly MethodName[] = [
   "downloads.fetch_checksum",
-  "schedules.list",
-  "schedules.create",
-  "schedules.update",
-  "schedules.delete",
   "categories.list",
   "categories.create",
   "categories.update",
@@ -115,6 +117,73 @@ const SCHEME = "https";
 /** Why one download of a request for many was left alone, as the engine says it. */
 function refusalOf(code: ErrorCode, message: string): IdsResult["refused"][number]["error"] {
   return { code, message, retryable: false };
+}
+
+const WEEKDAYS: readonly Weekday[] = [
+  "sunday",
+  "monday",
+  "tuesday",
+  "wednesday",
+  "thursday",
+  "friday",
+  "saturday",
+];
+
+/**
+ * The moment a time of a schedule names, by the clock of the machine the test runs on: a
+ * `YYYY-MM-DDTHH:MM` as it stands, and an `HH:MM` on `day` (today where none is given). The
+ * fake takes the clock as the test's platform has it, and knows nothing of the days the clock
+ * changes: the engine's own evaluation is tested in the engine.
+ */
+function clockOf(time: string, day = new Date()): number {
+  if (time.length === 16) {
+    return new Date(time).getTime();
+  }
+  const [hours, minutes] = time.split(":").map(Number);
+  const moment = new Date(day);
+  moment.setHours(hours ?? 0, minutes ?? 0, 0, 0);
+  return moment.getTime();
+}
+
+/** The next moment at or after `from` a recurrence has an occurrence of `time`, or none. */
+function nextOccurrence(time: string, recurrence: Recurrence, from: number): number | undefined {
+  if (recurrence.kind === "once") {
+    const moment = clockOf(time);
+    return moment >= from ? moment : undefined;
+  }
+  for (let ahead = 0; ahead <= 8; ahead += 1) {
+    const day = new Date(from);
+    day.setDate(day.getDate() + ahead);
+    const weekday = WEEKDAYS[day.getDay()];
+    if (recurrence.kind === "weekly" && (weekday === undefined || !recurrence.days.includes(weekday))) {
+      continue;
+    }
+    const moment = clockOf(time, day);
+    if (moment >= from) {
+      return moment;
+    }
+  }
+  return undefined;
+}
+
+/** A schedule with the next moments of its start and its stop, as `schedules.list` says it. */
+function withNextMoments(schedule: Schedule): Schedule {
+  const rest: Schedule = { ...schedule };
+  delete rest.next_start;
+  delete rest.next_stop;
+  if (!schedule.enabled) {
+    return rest;
+  }
+  const nextStart = nextOccurrence(schedule.start, schedule.recurrence, Date.now());
+  const nextStop =
+    schedule.stop === undefined || nextStart === undefined
+      ? undefined
+      : nextOccurrence(schedule.stop, schedule.recurrence, nextStart + 60_000);
+  return {
+    ...rest,
+    ...(nextStart === undefined ? {} : { next_start: nextStart }),
+    ...(nextStop === undefined ? {} : { next_stop: nextStop }),
+  };
 }
 
 /** Every state of the vocabulary, for a test that wants a download in each. */
@@ -218,7 +287,7 @@ export class FakeEngine implements Transport {
   info: EngineInfo = {
     engine_version: "9.9.9",
     protocol: 1,
-    capabilities: ["settings", "downloads", "queues", "limits"],
+    capabilities: ["settings", "downloads", "queues", "limits", "scheduler"],
     schema_version: 1,
     paths: {
       data_dir: "/data",
@@ -287,6 +356,13 @@ export class FakeEngine implements Transport {
     ],
   ]);
   private nextQueue = 2;
+  /**
+   * The schedules on record, by number (Phase 6, subphase 6D). The fake keeps them and says
+   * when each fires next, by the clock of the machine the test runs on; it fires nothing of
+   * its own, having no timer: a test that wants a firing says it with `fireSchedule`.
+   */
+  private readonly schedules = new Map<number, Schedule>();
+  private nextSchedule = 1;
   /** The first free place of each queue, by the number of the queue: behind its last row. */
   private readonly places = new Map<number, number>();
   private readonly held = new Map<MethodName, (() => void)[]>();
@@ -349,7 +425,25 @@ export class FakeEngine implements Transport {
     "queues.reorder": (params) => this.reorderQueue(params),
     "queues.start": ({ ids }) => this.runQueues(ids, true),
     "queues.stop": ({ ids }) => this.runQueues(ids, false),
+    "schedules.list": () => ({ schedules: [...this.schedules.values()].map(withNextMoments) }),
+    "schedules.create": (params) => this.createSchedule(params),
+    "schedules.update": (params) => this.updateSchedule(params),
+    "schedules.delete": ({ id }) => {
+      const schedule = this.schedule(id);
+      this.schedules.delete(id);
+      this.send("schedule.removed", withNextMoments(schedule));
+      return {};
+    },
   };
+
+  /**
+   * Says that a schedule fired, as the engine says it when its timer comes to a moment of the
+   * schedule: its start, its stop, or the end of a window with nothing left, with what holds in
+   * force from then on and, for the end of a window, what the schedule does then.
+   */
+  fireSchedule(fired: ScheduleFired): void {
+    this.send("schedule.fired", fired);
+  }
 
   /** Makes the next request for `method` fail with the given error. */
   failNext(method: string, code: ErrorCode, message: string): void {
@@ -1216,6 +1310,93 @@ export class FakeEngine implements Transport {
       result.accepted.push(id);
     }
     return result;
+  }
+
+  // --- The schedules (docs/phase-6-plan.md, sections 4.3 and 4.7) ----------------------------
+
+  /** A schedule that must be there. */
+  private schedule(id: number): Schedule {
+    const schedule = this.schedules.get(id);
+    if (schedule === undefined) {
+      throw new Refusal("not_found", `there is no schedule ${String(id)}`);
+    }
+    return schedule;
+  }
+
+  /** What the engine holds a schedule to beside the form of its words. */
+  private checkSchedule(schedule: Omit<Schedule, "id" | "enabled">): void {
+    if (schedule.name.length === 0 || schedule.name.length > 64) {
+      throw new Refusal("bad_request", "name must be between 1 and 64 characters");
+    }
+    if (schedule.on_complete === "sleep" || schedule.on_complete === "shutdown") {
+      throw new Refusal(
+        "unsupported",
+        `this engine build does not serve on_complete ${schedule.on_complete}: it serves none and quit_app`,
+      );
+    }
+    if (schedule.stop !== undefined && schedule.stop === schedule.start) {
+      throw new Refusal("bad_request", "stop must be another time than start");
+    }
+    if (schedule.recurrence.kind === "once" && clockOf(schedule.start) <= Date.now()) {
+      throw new Refusal(
+        "bad_request",
+        "start has passed: a schedule that fires once names a moment to come",
+      );
+    }
+    for (const queue of schedule.queues) {
+      if (!this.queues.has(queue)) {
+        throw new Refusal("not_found", `there is no queue ${String(queue)}`);
+      }
+    }
+  }
+
+  private createSchedule(params: CreateScheduleParams): Schedule {
+    const schedule: Schedule = {
+      id: this.nextSchedule,
+      name: params.name,
+      start: params.start,
+      ...(params.stop === undefined ? {} : { stop: params.stop }),
+      recurrence: params.recurrence,
+      queues: params.queues,
+      on_start: params.on_start ?? {},
+      on_complete: params.on_complete ?? "none",
+      enabled: params.enabled ?? true,
+    };
+    this.checkSchedule(schedule);
+    this.nextSchedule += 1;
+    this.schedules.set(schedule.id, schedule);
+    const said = withNextMoments(schedule);
+    this.send("schedule.added", said);
+    return said;
+  }
+
+  private updateSchedule(params: UpdateScheduleParams): Schedule {
+    const before = this.schedule(params.id);
+    const clears = params.clear ?? [];
+    const { stop: stopBefore, ...rest } = before;
+    const stop = clears.includes("stop") ? undefined : (params.stop ?? stopBefore);
+    const onStart = params.on_start ?? before.on_start;
+    const after: Schedule = {
+      ...rest,
+      name: params.name ?? before.name,
+      start: params.start ?? before.start,
+      ...(stop === undefined ? {} : { stop }),
+      recurrence: params.recurrence ?? before.recurrence,
+      queues: params.queues ?? before.queues,
+      on_start: {
+        ...(clears.includes("speed_limit") || onStart.speed_limit === undefined
+          ? {}
+          : { speed_limit: onStart.speed_limit }),
+        ...(clears.includes("mode") || onStart.mode === undefined ? {} : { mode: onStart.mode }),
+      },
+      on_complete: params.on_complete ?? before.on_complete,
+      enabled: params.enabled ?? before.enabled,
+    };
+    this.checkSchedule(after);
+    this.schedules.set(params.id, after);
+    const said = withNextMoments(after);
+    this.send("schedule.updated", said);
+    return said;
   }
 
   /**

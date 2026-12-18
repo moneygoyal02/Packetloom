@@ -140,13 +140,14 @@ fn settings_at_first() -> Settings {
 }
 
 /// What the engine lists among its capabilities: the settings, the downloads and, since
-/// Phase 6, the queues (subphase 6B) and the limits (6C).
+/// Phase 6, the queues (subphase 6B), the limits (6C) and the scheduler (6D).
 fn capabilities() -> Vec<Capability> {
     vec![
         Capability::Settings,
         Capability::Downloads,
         Capability::Queues,
         Capability::Limits,
+        Capability::Scheduler,
     ]
 }
 
@@ -345,7 +346,7 @@ fn a_method_of_the_downloads_is_held_to_the_handshake_its_parameters_and_the_rol
 /// and the role were judged, and the handshake lists no capability for them, so that a page built
 /// against the words finds the engine honest. The subphases that serve them take each out of
 /// this list, and put its capability into the handshake: the queues since 6B, the limits
-/// since 6C.
+/// since 6C, the schedules since 6D.
 #[test]
 fn the_words_of_phase_6_are_refused_as_unsupported_until_they_are_served() {
     let folder = test_support::scratch_dir();
@@ -353,10 +354,6 @@ fn the_words_of_phase_6_are_refused_as_unsupported_until_they_are_served() {
     let client = host.connect();
     let not_yet = [
         method::DOWNLOADS_FETCH_CHECKSUM,
-        method::SCHEDULES_LIST,
-        method::SCHEDULES_CREATE,
-        method::SCHEDULES_UPDATE,
-        method::SCHEDULES_DELETE,
         method::CATEGORIES_LIST,
         method::CATEGORIES_CREATE,
         method::CATEGORIES_UPDATE,
@@ -366,9 +363,7 @@ fn the_words_of_phase_6_are_refused_as_unsupported_until_they_are_served() {
     run(async {
         let hello: HelloResult = result_of(hello_as(&client, "ui").await);
         assert_eq!(hello.capabilities, capabilities());
-        for capability in [Capability::Scheduler, Capability::Categories] {
-            assert!(!hello.capabilities.contains(&capability), "{capability:?}");
-        }
+        assert!(!hello.capabilities.contains(&Capability::Categories));
         for (id, method_name) in (10_u64..).zip(not_yet) {
             let response = call(&client, id, method_name, parameters_of(method_name)).await;
             assert_eq!(error_code(&response), ErrorCode::Unsupported, "{method_name}");
@@ -377,7 +372,7 @@ fn the_words_of_phase_6_are_refused_as_unsupported_until_they_are_served() {
             let response = call(&client, id, method_name, json!({ "nonsense": true })).await;
             assert_eq!(error_code(&response), ErrorCode::BadRequest, "{method_name}");
         }
-        // The topic of the queues can be followed, and nothing is sent under it yet.
+        // The topic of the queues can be followed.
         let subscribed = call(
             &client,
             80,

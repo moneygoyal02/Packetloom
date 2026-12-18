@@ -22,11 +22,12 @@ use ipc_protocol::{
     AddBatchResult, AnswerKind, AttentionKind, AttentionRequired, BatchItem, Capability, ChangedSource,
     CloseButton, ColumnSetting, ComputedDigest, ConflictPolicy, DatabaseMovedAside, Digest, DigestAlgorithm,
     DigestOrigin, DownloadCounts, DownloadDetail, DownloadState, DownloadSummary, EngineInfo, EngineSettings,
-    EngineSettingsPatch, ErrorBody, ErrorCode, EventEnvelope, EventsLost, FilePart, GeneralSettings,
-    HelloResult, HistoryEntry, HistoryKind, HistoryRetention, IdsResult, IntegrityLevel, InterfaceSettings,
-    ListColumn, ListOrder, ListResult, ListSort, ModeChanged, NoteKind, Priority, ProbeResult, ProgressData,
-    ProxyChoice, Queue, QueueCounts, QueuesResult, RangeSupport, RequestEnvelope, ResourceMode,
-    ResponseEnvelope, Settings, SettingsPatch, ShutdownMode, ShutdownResult, Theme, TopicsResult, method,
+    EngineSettingsPatch, ErrorBody, ErrorCode, EventEnvelope, EventsLost, FilePart, FiredWhat,
+    GeneralSettings, HelloResult, HistoryEntry, HistoryKind, HistoryRetention, IdsResult, InForce,
+    IntegrityLevel, InterfaceSettings, ListColumn, ListOrder, ListResult, ListSort, ModeChanged, NoteKind,
+    OnComplete, Priority, ProbeResult, ProgressData, ProxyChoice, Queue, QueueCounts, QueuesResult,
+    RangeSupport, RequestEnvelope, ResourceMode, ResponseEnvelope, Schedule, ScheduleFired, SchedulesResult,
+    Settings, SettingsPatch, ShutdownMode, ShutdownResult, Theme, TopicsResult, method,
 };
 use platform_services::keys::{KeptKey, KeyFile};
 use platform_services::{AppIdentity, AppPaths, LockError, paths};
@@ -42,6 +43,7 @@ use test_support::{
 use tokio::sync::mpsc;
 
 const KIB: u64 = 1024;
+const MIB: u64 = 1024 * KIB;
 /// The length of one request of a download in these tests: a file is asked for in pieces of
 /// this size, so that a slow one is asked for many times.
 const SPAN: u64 = 64 * KIB;
@@ -207,6 +209,11 @@ enum Heard {
     QueueAdded(Queue),
     QueueUpdated(Queue),
     QueueRemoved(Queue),
+    /// A schedule was made, changed or removed, or fired (subphase 6D).
+    ScheduleAdded(Schedule),
+    ScheduleUpdated(Schedule),
+    ScheduleRemoved(Schedule),
+    ScheduleFired(ScheduleFired),
 }
 
 impl Heard {
@@ -227,6 +234,10 @@ impl Heard {
             "queue.added" => Self::QueueAdded(serde_json::from_value(data).unwrap()),
             "queue.updated" => Self::QueueUpdated(serde_json::from_value(data).unwrap()),
             "queue.removed" => Self::QueueRemoved(serde_json::from_value(data).unwrap()),
+            "schedule.added" => Self::ScheduleAdded(serde_json::from_value(data).unwrap()),
+            "schedule.updated" => Self::ScheduleUpdated(serde_json::from_value(data).unwrap()),
+            "schedule.removed" => Self::ScheduleRemoved(serde_json::from_value(data).unwrap()),
+            "schedule.fired" => Self::ScheduleFired(serde_json::from_value(data).unwrap()),
             other => panic!("an event this test does not know: {other}"),
         }
     }
@@ -243,7 +254,11 @@ impl Heard {
             | Self::Lost(_)
             | Self::QueueAdded(_)
             | Self::QueueUpdated(_)
-            | Self::QueueRemoved(_) => None,
+            | Self::QueueRemoved(_)
+            | Self::ScheduleAdded(_)
+            | Self::ScheduleUpdated(_)
+            | Self::ScheduleRemoved(_)
+            | Self::ScheduleFired(_) => None,
         }
     }
 
@@ -316,7 +331,11 @@ fn places_given(heard: &[Heard]) -> (usize, Vec<u64>) {
             | Heard::Lost(_)
             | Heard::QueueAdded(_)
             | Heard::QueueUpdated(_)
-            | Heard::QueueRemoved(_) => {}
+            | Heard::QueueRemoved(_)
+            | Heard::ScheduleAdded(_)
+            | Heard::ScheduleUpdated(_)
+            | Heard::ScheduleRemoved(_)
+            | Heard::ScheduleFired(_) => {}
         }
         most = most.max(at_work.len());
     }
@@ -379,7 +398,8 @@ impl Session {
                 Capability::Settings,
                 Capability::Downloads,
                 Capability::Queues,
-                Capability::Limits
+                Capability::Limits,
+                Capability::Scheduler
             ]
         );
         if !topics.is_empty() {
@@ -1160,14 +1180,16 @@ fn a_change_of_mode_takes_no_place_away_and_gives_the_new_places_at_once() {
         let mut session = Session::connect(&host, &["downloads", "settings"]).await;
         let info: EngineInfo = session.ok(method::ENGINE_INFO, Value::Null).await;
         assert_eq!(info.mode, Some(ResourceMode::Balanced));
-        // The queues among the capabilities since Phase 6, subphase 6B, and the limits since 6C.
+        // The queues among the capabilities since Phase 6, subphase 6B, the limits since 6C and
+        // the scheduler since 6D.
         assert_eq!(
             info.capabilities,
             [
                 Capability::Settings,
                 Capability::Downloads,
                 Capability::Queues,
-                Capability::Limits
+                Capability::Limits,
+                Capability::Scheduler
             ]
         );
         assert_eq!(info.speed_limit, None);
@@ -10563,6 +10585,171 @@ fn the_limit_of_a_queue_and_the_limit_of_a_download_hold_and_change_while_it_is_
             .until_state(limited_later.id, DownloadState::Completed)
             .await;
         assert_file_is(&lab.downloads().join("later.bin"), fourth);
+    });
+    host.shutdown();
+}
+
+/// The schedules through the front door, by the clock of the machine (Phase 6, subphase 6D):
+/// a start whose minute is this one is inside its window and fires at once; the hold is in
+/// force beside the settings, and again after a restart inside the window; a window without
+/// a stop ends when its queue has nothing left, and says what follows. What the clock and the
+/// calendar do on the days the clock changes is tested in the service on a clock of the tests'
+/// own, in the zones of Decision F.
+#[test]
+fn a_schedule_is_served_through_the_front_door_and_fires_by_the_clock_of_the_machine() {
+    let content = Content::new(9712, 512 * KIB);
+    let slow = slow_server(content);
+    let lab = Lab::new();
+    let host = lab.start();
+
+    let (schedule, first, second) = run(async {
+        let mut session = Session::connect(&host, &["queues", "downloads", "settings"]).await;
+        let listed: SchedulesResult = session.ok(method::SCHEDULES_LIST, json!({})).await;
+        assert!(listed.schedules.is_empty());
+        assert_eq!(settings_of(&session).await.in_force, None);
+        let first = session.add(&lab, &slow.url("/first.bin"), json!({})).await;
+        let second = session.add(&lab, &slow.url("/second.bin"), json!({})).await;
+        session
+            .until_all(&[first.id, second.id], DownloadState::Downloading)
+            .await;
+
+        // This minute, by the clock of the machine, in the zone the machine is in.
+        let this_minute = jiff::ZonedDateTime::now().strftime("%H:%M").to_string();
+        let schedule: Schedule = session
+            .ok(
+                method::SCHEDULES_CREATE,
+                json!({
+                    "name": "Until done",
+                    "start": this_minute,
+                    "recurrence": { "kind": "daily" },
+                    "queues": [1],
+                    "on_start": { "speed_limit": 4 * MIB },
+                    "on_complete": "quit_app"
+                }),
+            )
+            .await;
+        assert_eq!(schedule.start, this_minute);
+        assert_eq!(schedule.stop, None);
+        assert!(schedule.last_start_fired_at.is_some(), "{schedule:?}");
+        assert_eq!(schedule.last_stop_fired_at, None);
+        assert!(schedule.next_start.is_some());
+        let in_force = Some(InForce {
+            schedule: schedule.id,
+            speed_limit: Some(4 * MIB),
+            mode: None,
+        });
+        let heard = session
+            .until(
+                "the start to fire",
+                |heard| matches!(heard, Heard::ScheduleFired(fired) if fired.what == FiredWhat::Start),
+            )
+            .await;
+        assert!(
+            heard
+                .iter()
+                .any(|heard| matches!(heard, Heard::ScheduleAdded(added) if added.id == schedule.id)),
+            "{heard:?}"
+        );
+        assert!(
+            heard
+                .iter()
+                .any(|heard| matches!(heard, Heard::Settings(settings) if settings.in_force == in_force)),
+            "{heard:?}"
+        );
+        let Some(Heard::ScheduleFired(fired)) = heard.last() else {
+            panic!("{heard:?}");
+        };
+        assert_eq!(fired.in_force, in_force);
+        assert_eq!(fired.on_complete, None);
+        // In force beside the settings, which say what the user set: no limit.
+        assert_eq!(limit_in_force(&session).await, Some(4 * MIB));
+        let settings = settings_of(&session).await;
+        assert_eq!(settings.in_force, in_force);
+        assert_eq!(settings.engine.unwrap().speed_limit, None);
+        (schedule, first, second)
+    });
+    host.shutdown();
+
+    // Started again inside the window: the hold is in force again, from the record, and the
+    // downloads go on. When they are done the window has ended: the hold goes, and the
+    // schedule says what it does then, which is the shell's to do.
+    let host = lab.start();
+    run(async {
+        let mut session = Session::connect(&host, &["queues", "downloads", "settings"]).await;
+        let in_force = Some(InForce {
+            schedule: schedule.id,
+            speed_limit: Some(4 * MIB),
+            mode: None,
+        });
+        assert_eq!(settings_of(&session).await.in_force, in_force);
+        assert_eq!(limit_in_force(&session).await, Some(4 * MIB));
+        let listed: SchedulesResult = session.ok(method::SCHEDULES_LIST, json!({})).await;
+        assert_eq!(listed.schedules.len(), 1);
+        assert_eq!(
+            listed.schedules[0].last_start_fired_at,
+            schedule.last_start_fired_at
+        );
+        let heard = session
+            .until(
+                "the window to end",
+                |heard| matches!(heard, Heard::ScheduleFired(fired) if fired.what == FiredWhat::Completed),
+            )
+            .await;
+        for id in [first.id, second.id] {
+            assert!(
+                heard.iter().any(|heard| heard.says(id, DownloadState::Completed)),
+                "{heard:?}"
+            );
+        }
+        let Some(Heard::ScheduleFired(fired)) = heard.last() else {
+            panic!("{heard:?}");
+        };
+        assert_eq!(
+            *fired,
+            ScheduleFired {
+                id: schedule.id,
+                what: FiredWhat::Completed,
+                in_force: None,
+                on_complete: Some(OnComplete::QuitApp),
+            }
+        );
+        assert_eq!(limit_in_force(&session).await, None);
+        assert_eq!(settings_of(&session).await.in_force, None);
+        let listed: SchedulesResult = session.ok(method::SCHEDULES_LIST, json!({})).await;
+        assert!(listed.schedules[0].last_stop_fired_at.is_some());
+        assert_file_is(&lab.downloads().join("first.bin"), content);
+        assert_file_is(&lab.downloads().join("second.bin"), content);
+
+        // Changed, and gone, with a word to everybody who follows the queues.
+        let changed: Schedule = session
+            .ok(
+                method::SCHEDULES_UPDATE,
+                json!({ "id": schedule.id, "name": "Was until done", "enabled": false }),
+            )
+            .await;
+        assert_eq!(
+            (changed.name.as_str(), changed.enabled, changed.next_start),
+            ("Was until done", false, None)
+        );
+        session
+            .until(
+                "the change to be told",
+                |heard| matches!(heard, Heard::ScheduleUpdated(updated) if updated.name == "Was until done"),
+            )
+            .await;
+        let _: ipc_protocol::Nothing = session
+            .ok(method::SCHEDULES_DELETE, json!({ "id": schedule.id }))
+            .await;
+        session
+            .until(
+                "the removal to be told",
+                |heard| matches!(heard, Heard::ScheduleRemoved(removed) if removed.id == schedule.id),
+            )
+            .await;
+        let gone = session
+            .refused(method::SCHEDULES_DELETE, json!({ "id": schedule.id }))
+            .await;
+        assert_eq!(gone.code, ErrorCode::NotFound);
     });
     host.shutdown();
 }

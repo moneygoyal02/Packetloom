@@ -326,6 +326,15 @@ impl Queues {
             .unwrap_or_default()
     }
 
+    /// Whether `queue` has nothing left to do: nobody waits in its line, held back or not, and
+    /// none of its downloads has a place (docs/phase-6-plan.md, section 4.3: the end of a
+    /// schedule's window that names no stop). A queue that is not there has nothing to do.
+    pub(crate) fn has_nothing_left(&self, queue: i64) -> bool {
+        self.queues
+            .get(&queue)
+            .is_none_or(|line| line.active == 0 && line.line.is_empty())
+    }
+
     /// Whether nobody asks for a place in any line: the lines of the running queues are
     /// empty, and in those of the idle queues nobody stands whom the user started by hand.
     pub(crate) fn nobody_asks(&self) -> bool {

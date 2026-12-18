@@ -26,6 +26,8 @@ publish.workspace = true
 [dependencies]
 download-engine = { workspace = true }
 ipc-protocol = { workspace = true }
+# The clock of the schedules (src/schedules; docs/roadmap.md, D102). Named by this crate alone.
+jiff = { workspace = true }
 platform-services = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

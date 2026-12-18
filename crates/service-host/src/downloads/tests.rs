@@ -19,7 +19,8 @@ use tokio::sync::{mpsc, watch};
 use super::waiting::Rank;
 use super::{Secrets, Setup, ToService, line_of_a_start, run};
 use crate::keeping::NoStore;
-use crate::router::{Responder, RouterMessage};
+use crate::router::{Responder, RouterMessage, Told};
+use crate::schedules::Wall;
 
 const KIB: u64 = 1024;
 /// No test waits longer than this for something that has to happen.
@@ -84,24 +85,34 @@ fn after_a_start_what_was_being_finished_goes_first_and_what_was_at_work_before_
 }
 
 /// A download service with a test in the place of the router.
-struct Bench {
-    folder: TempDir,
-    to_service: mpsc::UnboundedSender<ToService>,
-    from_service: mpsc::UnboundedReceiver<RouterMessage>,
+pub(super) struct Bench {
+    pub(super) folder: TempDir,
+    pub(super) to_service: mpsc::UnboundedSender<ToService>,
+    pub(super) from_service: mpsc::UnboundedReceiver<RouterMessage>,
     ended: watch::Receiver<bool>,
+    /// What the service says of the mode and the limit in force, for whoever answers
+    /// `engine.info`.
+    pub(super) told: watch::Receiver<Option<Told>>,
     requests: u64,
 }
 
 impl Bench {
     /// Starts a service on a data folder of its own. Its engine goes directly to the servers of
     /// the test, whatever the proxy setting of this machine is.
-    fn start() -> Self {
+    pub(super) fn start() -> Self {
         let folder = scratch_dir();
         std::fs::create_dir(folder.path().join("downloads")).unwrap();
+        Self::start_in(folder, Arc::new(crate::schedules::SystemWall))
+    }
+
+    /// Starts a service on `folder`, which holds the records of a run before or none, with
+    /// the clock and the zone of `wall`.
+    pub(super) fn start_in(folder: TempDir, wall: Arc<dyn Wall>) -> Self {
         let database = Database::open(&folder.path().join("records.sqlite3")).unwrap();
         let (router, from_service) = mpsc::unbounded_channel();
         let (to_service, inbox) = mpsc::unbounded_channel();
         let (say_ended, ended) = watch::channel(false);
+        let (say_mode, told) = watch::channel(None);
         let config = EngineConfig {
             proxy: ProxySetting::Direct,
             // The engine has fresh numbers whenever the service reads them.
@@ -115,8 +126,8 @@ impl Bench {
             secrets: Secrets::begin(Arc::new(NoStore), &database),
             database: Arc::new(database),
             ended: say_ended,
-            // Nobody asks this service about its mode.
-            mode: watch::channel(None).0,
+            mode: say_mode,
+            wall,
         };
         tokio::spawn(run(setup, router, inbox));
         Self {
@@ -124,15 +135,26 @@ impl Bench {
             to_service,
             from_service,
             ended,
+            told,
             requests: 0,
         }
     }
 
-    fn downloads(&self) -> std::path::PathBuf {
+    pub(super) fn downloads(&self) -> std::path::PathBuf {
         self.folder.path().join("downloads")
     }
 
-    async fn ask(&mut self, command: Command) -> ResponseEnvelope {
+    /// The timers the service has at this moment.
+    pub(super) async fn timers(&mut self) -> super::Timers {
+        let (answer, asked) = tokio::sync::oneshot::channel();
+        assert!(self.to_service.send(ToService::Timers(answer)).is_ok());
+        tokio::time::timeout(PATIENCE, asked)
+            .await
+            .expect("the service says its timers")
+            .expect("the service answers")
+    }
+
+    pub(super) async fn ask(&mut self, command: Command) -> ResponseEnvelope {
         self.requests += 1;
         let (respond, answer) = Responder::for_a_test(self.requests);
         let asked = ToService::Command {
@@ -148,7 +170,7 @@ impl Bench {
     }
 
     /// Adds a download of `url` into the folder of the bench, and returns its row.
-    async fn add(&mut self, url: String) -> DownloadSummary {
+    pub(super) async fn add(&mut self, url: String) -> DownloadSummary {
         let options = AddOptions {
             folder: Some(self.downloads().to_str().unwrap().to_owned()),
             ..AddOptions::default()
@@ -165,7 +187,7 @@ impl Bench {
 
     /// What the service tells the subscribers, up to and including the first thing of which
     /// `enough` says that it is the last.
-    async fn told_until(&mut self, mut enough: impl FnMut(&Event) -> bool) -> Vec<Event> {
+    pub(super) async fn told_until(&mut self, mut enough: impl FnMut(&Event) -> bool) -> Vec<Event> {
         let mut told = Vec::new();
         loop {
             let message = tokio::time::timeout(PATIENCE, self.from_service.recv())
@@ -186,12 +208,19 @@ impl Bench {
     }
 
     /// Ends the service as the host ends it, and waits until the database is closed.
-    async fn end(mut self) {
-        assert!(self.to_service.send(ToService::End).is_ok());
-        tokio::time::timeout(PATIENCE, self.ended.wait_for(|ended| *ended))
+    pub(super) async fn end(self) -> TempDir {
+        let Self {
+            folder,
+            to_service,
+            mut ended,
+            ..
+        } = self;
+        assert!(to_service.send(ToService::End).is_ok());
+        tokio::time::timeout(PATIENCE, ended.wait_for(|ended| *ended))
             .await
             .expect("the service ends in time")
             .expect("the service says that it has ended");
+        folder
     }
 }
 

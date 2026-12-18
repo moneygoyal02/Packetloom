@@ -250,6 +250,9 @@ impl Service {
             self.say_queues_updated(&[to]).await;
             self.give_places().await;
         }
+        // The schedules that named the queue name it no more (docs/phase-6-plan.md, section
+        // 4.10).
+        self.schedules_lost_a_queue(id).await;
         encode(Nothing {})
     }
 
@@ -301,47 +304,55 @@ impl Service {
         let mut result = IdsResult::default();
         let mut changed = Vec::new();
         for id in each_once(ids) {
-            let queue = number(id);
-            let Some(row) = self.queues.row(queue) else {
-                result.refused.push(RefusedId {
-                    id,
-                    error: no_such_queue(id),
-                });
-                continue;
-            };
-            if row.running != start {
-                let patch = QueuePatch {
-                    running: Some(start),
-                    ..QueuePatch::default()
-                };
-                match self.database.update_queue(queue, patch).await {
-                    Ok(Some(row)) => {
-                        self.take_the_record_of_a_queue(row).await;
-                        changed.push(queue);
-                    }
-                    Ok(None) => {
-                        result.refused.push(RefusedId {
-                            id,
-                            error: no_such_queue(id),
-                        });
-                        continue;
-                    }
-                    Err(error) => {
-                        let operation = if start { "queues.start" } else { "queues.stop" };
-                        result.refused.push(RefusedId {
-                            id,
-                            error: self.refusal_of_a_queue(operation, error),
-                        });
-                        continue;
-                    }
+            match self.set_running(number(id), start).await {
+                Ok(true) => changed.push(number(id)),
+                Ok(false) => {}
+                Err(error) => {
+                    result.refused.push(RefusedId { id, error });
+                    continue;
                 }
             }
             result.accepted.push(id);
         }
+        self.queues_changed_their_word(&changed).await;
+        encode(result)
+    }
+
+    /// Gives one queue its word, running or idle, as a start or a stop does. Returns whether
+    /// that is another word than it had: a queue that is where the word leads already is left
+    /// as it is.
+    ///
+    /// # Errors
+    ///
+    /// For a queue that is not there, and for what the record refuses.
+    pub(super) async fn set_running(&mut self, queue: i64, running: bool) -> Result<bool, ErrorBody> {
+        let Some(row) = self.queues.row(queue) else {
+            return Err(no_such_queue(unsigned(queue)));
+        };
+        if row.running == running {
+            return Ok(false);
+        }
+        let patch = QueuePatch {
+            running: Some(running),
+            ..QueuePatch::default()
+        };
+        let operation = if running { "queues.start" } else { "queues.stop" };
+        match self.database.update_queue(queue, patch).await {
+            Ok(Some(row)) => {
+                self.take_the_record_of_a_queue(row).await;
+                Ok(true)
+            }
+            Ok(None) => Err(no_such_queue(unsigned(queue))),
+            Err(error) => Err(self.refusal_of_a_queue(operation, error)),
+        }
+    }
+
+    /// After the word of each of `changed` was changed: the subscribers hear of the queues,
+    /// and the free places are given.
+    pub(super) async fn queues_changed_their_word(&mut self, changed: &[i64]) {
         if !changed.is_empty() {
-            self.say_queues_updated(&changed).await;
+            self.say_queues_updated(changed).await;
             self.give_places().await;
         }
-        encode(result)
     }
 }
