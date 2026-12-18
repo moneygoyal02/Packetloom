@@ -2460,11 +2460,20 @@ try {
     $null = Wait-Until -TimeoutMilliseconds 10000 -IntervalMilliseconds 100 -Condition {
         $null -eq (Find-PageElement -Window $window -Name "Address" -Kind "Edit")
     }
-    $filmDone = Wait-StatusBarText -Window $window -Pattern '^0 at work, 0 waiting$' -TimeoutMilliseconds 60000
+    # The list still shows the queue Night, and the film goes into the default queue: the
+    # group of every download is chosen, in which the newest stands first. The row is waited
+    # for to say that the file is complete; the status bar alone is not, since it can still
+    # say "0 at work" from before the download was taken up, and say it again once the
+    # download is done, both within a moment.
+    Invoke-PageButtonLike -Window $window -Pattern '^All \d+$'
+    $filmRow = Wait-ListRow -Window $window -Position 0 -Pattern '^holiday\.mp4 16\.0 MiB 100 % Completed$' -TimeoutMilliseconds 60000
+    $filmDone = Wait-StatusBarText -Window $window -Pattern '^0 at work, 0 waiting$' -TimeoutMilliseconds 10000
     $filmFile = Join-Path $sixFilms "holiday.mp4"
     $filmHash = if (Test-Path -LiteralPath $filmFile) { Get-Sha256 -Path $filmFile } else { "no file" }
+    $filmElsewhere = Test-Path -LiteralPath (Join-Path $sixDownloads "holiday.mp4")
     Add-Check $checks "a category is given a folder on the Categories page, the dialog proposes the category and its folder for a file whose name is of it, and the file lands in that folder" (
-        [bool]$videoSaved -and [bool]$proposedVideo -and $null -ne $folderOffered -and [bool]$filmDone -and $filmHash -eq "$($sixServer.Info.sha256)") "proposed: $proposedVideo; folder offered: $folderOffered; $filmHash"
+        [bool]$videoSaved -and [bool]$proposedVideo -and $null -ne $folderOffered -and [bool]$filmRow -and [bool]$filmDone -and
+        $filmHash -eq "$($sixServer.Info.sha256)" -and -not $filmElsewhere) "proposed: $proposedVideo; folder offered: $folderOffered; row: $filmRow; $filmHash; in the folder for downloads instead: $filmElsewhere"
 
     # --- Quit, start again, and look at every queue, schedule and category ---------------------
     $null = Request-ProgramQuit
