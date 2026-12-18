@@ -2447,6 +2447,11 @@ try {
     Invoke-PageButton -Window $window -Name "Add"
     $null = Wait-PageElement -Window $window -Name "Address" -Kind "Edit"
     Set-PageFieldText -Window $window -Name "Address" -Text "$sixFrom/files/holiday.mp4"
+    # The server is asked about the file when the address field is left, as in the third run,
+    # and not while the address is put into it: the category and its folder are proposed from
+    # what the server's answer says (D108, point 5; D111). The keys go to the field of the
+    # folder, which is not touched by that.
+    Set-PageFieldFocus -Window $window -Name "Folder"
     $proposedVideo = Wait-PageText -Window $window -Pattern '^Proposed by the name or the kind of the file: Video\.$'
     $folderOffered = Wait-Until -TimeoutMilliseconds 5000 -IntervalMilliseconds 100 -Condition {
         if ((Get-PageFieldText -Window $window -Name "Folder") -eq $sixFilms) { $sixFilms }
