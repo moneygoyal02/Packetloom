@@ -45,6 +45,13 @@ pub(crate) const SLICE: Duration = Duration::from_secs(60);
 pub(crate) trait Wall: Send + Sync {
     fn now(&self) -> Timestamp;
     fn zone(&self) -> TimeZone;
+
+    /// The day the clock shows, as `YYYY-MM-DD`: the `{date}` of a rule for the name of a file
+    /// (docs/phase-6-plan.md, section 4.6).
+    fn today(&self) -> String {
+        let day = self.zone().to_datetime(self.now()).date();
+        format!("{:04}-{:02}-{:02}", day.year(), day.month(), day.day())
+    }
 }
 
 /// The system's clock and its zone. The zone is read from the system, and read again at most

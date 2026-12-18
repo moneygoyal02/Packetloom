@@ -286,6 +286,7 @@ CREATE TABLE categories (
 - **The status bar:** the limit in force, where one is, as "Limit 2.0 MiB/s" with the schedule's name where a schedule holds it; a button beside it that turns the user's limit on and off (the last value is remembered in `interface.*`, section 4.9) and opens the Connections page to change it.
 - **The tray:** "Speed limit" with a tick, and a submenu "Queues" with each queue's name, its words (running or idle, its counts) and "Start" or "Stop" for it, at most ten queues in the menu and "Settings…" for the rest; the counts the tray shows add what waits in idle queues to "queued". The tray reads through its own session, as today (D93, point 11).
 - **What the page shows when the engine lacks a capability:** the page, the group, the column and the command say that the engine does not serve it; nothing is simulated.
+- **Notes for 6F from the subphases before it** (the owner's decisions of D104 and D106): the page re-reads the slice of the list it shows on `queue.updated`, so that rows beyond the first thousand do not stay stale; the form of a schedule says "starts now" before the user saves a schedule whose start has passed today and whose window is open (a daily or weekly schedule without a stop, or one inside its window); and the form's copy says that a schedule without a stop ends its window when its queues have nothing left to do, which is when `completed` fires and `quit_app` quits the program.
 
 ### 4.9 What the interface remembers, and the settings of the engine
 

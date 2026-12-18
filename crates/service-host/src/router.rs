@@ -143,14 +143,15 @@ impl Responder {
 }
 
 /// What this engine build implements. A capability is listed only once its feature works:
-/// the queues since Phase 6, subphase 6B, the limits since 6C and the scheduler since 6D
-/// (docs/phase-6-plan.md, section 5).
+/// the queues since Phase 6, subphase 6B, the limits since 6C, the scheduler since 6D and the
+/// categories since 6E (docs/phase-6-plan.md, section 5).
 const CAPABILITIES: &[Capability] = &[
     Capability::Settings,
     Capability::Downloads,
     Capability::Queues,
     Capability::Limits,
     Capability::Scheduler,
+    Capability::Categories,
 ];
 
 struct Session {
@@ -1427,7 +1428,8 @@ mod tests {
                     Capability::Downloads,
                     Capability::Queues,
                     Capability::Limits,
-                    Capability::Scheduler
+                    Capability::Scheduler,
+                    Capability::Categories
                 ]
             );
 

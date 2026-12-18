@@ -408,11 +408,13 @@ fn what_a_preflight_asks_and_learns_has_the_documented_shape() {
         range_support: RangeSupport::Yes,
         final_url: "https://mirror.example.org/file.iso".into(),
         redirects: 1,
+        // Into the Archives, by its ending (Phase 6, subphase 6E).
+        category: Some(5),
     };
     let stated_text = concat!(
         r#"{"file_name":"file.iso","hides_an_executable":false,"total_size":104857600,"#,
         r#""content_type":"application/x-iso9660-image","claims_ranges":true,"range_support":"yes","#,
-        r#""final_url":"https://mirror.example.org/file.iso","redirects":1}"#
+        r#""final_url":"https://mirror.example.org/file.iso","redirects":1,"category":5}"#
     );
     assert_eq!(to_json(&stated), stated_text);
     assert_eq!(read_and_written::<ProbeResult>(stated_text), stated);
@@ -427,6 +429,7 @@ fn what_a_preflight_asks_and_learns_has_the_documented_shape() {
         range_support: RangeSupport::Unknown,
         final_url: "http://example.org/download".into(),
         redirects: 0,
+        category: None,
     };
     assert_eq!(
         to_json(&silent),
@@ -1410,6 +1413,7 @@ fn what_the_engine_has_nothing_to_say_for_is_left_out_and_never_null() {
         range_support: RangeSupport::Unknown,
         final_url: "http://example.org/a".into(),
         redirects: 0,
+        category: None,
     };
     let said = [
         to_json(&plain_row()),

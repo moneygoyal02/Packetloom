@@ -40,4 +40,11 @@ final_url: string,
 /**
  * How many redirects led there.
  */
-redirects: number, };
+redirects: number,
+/**
+ * The category the download would be sorted into, by the ending of the name it would
+ * get, else by the kind the server states; left out where neither names one (Phase 6,
+ * subphase 6E; docs/phase-6-plan.md, section 4.6). The dialog shows it, with the folder
+ * of the category, and the user may choose another.
+ */
+category?: number, };

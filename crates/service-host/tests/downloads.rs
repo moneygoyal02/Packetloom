@@ -19,15 +19,15 @@ use std::time::{Duration, Instant};
 
 use download_engine::{Hasher, ProxySetting, SpanLimits};
 use ipc_protocol::{
-    AddBatchResult, AnswerKind, AttentionKind, AttentionRequired, BatchItem, Capability, ChangedSource,
-    CloseButton, ColumnSetting, ComputedDigest, ConflictPolicy, DatabaseMovedAside, Digest, DigestAlgorithm,
-    DigestOrigin, DownloadCounts, DownloadDetail, DownloadState, DownloadSummary, EngineInfo, EngineSettings,
-    EngineSettingsPatch, ErrorBody, ErrorCode, EventEnvelope, EventsLost, FilePart, FiredWhat,
-    GeneralSettings, HelloResult, HistoryEntry, HistoryKind, HistoryRetention, IdsResult, InForce,
-    IntegrityLevel, InterfaceSettings, ListColumn, ListOrder, ListResult, ListSort, ModeChanged, NoteKind,
-    OnComplete, Priority, ProbeResult, ProgressData, ProxyChoice, Queue, QueueCounts, QueuesResult,
-    RangeSupport, RequestEnvelope, ResourceMode, ResponseEnvelope, Schedule, ScheduleFired, SchedulesResult,
-    Settings, SettingsPatch, ShutdownMode, ShutdownResult, Theme, TopicsResult, method,
+    AddBatchResult, AnswerKind, AttentionKind, AttentionRequired, BatchItem, Capability, CategoriesResult,
+    Category, ChangedSource, CloseButton, ColumnSetting, ComputedDigest, ConflictPolicy, DatabaseMovedAside,
+    Digest, DigestAlgorithm, DigestOrigin, DownloadCounts, DownloadDetail, DownloadState, DownloadSummary,
+    EngineInfo, EngineSettings, EngineSettingsPatch, ErrorBody, ErrorCode, EventEnvelope, EventsLost,
+    FilePart, FiredWhat, GeneralSettings, HelloResult, HistoryEntry, HistoryKind, HistoryRetention,
+    IdsResult, InForce, IntegrityLevel, InterfaceSettings, ListColumn, ListOrder, ListResult, ListSort,
+    ModeChanged, NoteKind, OnComplete, Priority, ProbeResult, ProgressData, ProxyChoice, Queue, QueueCounts,
+    QueuesResult, RangeSupport, RequestEnvelope, ResourceMode, ResponseEnvelope, Schedule, ScheduleFired,
+    SchedulesResult, Settings, SettingsPatch, ShutdownMode, ShutdownResult, Theme, TopicsResult, method,
 };
 use platform_services::keys::{KeptKey, KeyFile};
 use platform_services::{AppIdentity, AppPaths, LockError, paths};
@@ -214,6 +214,10 @@ enum Heard {
     ScheduleUpdated(Schedule),
     ScheduleRemoved(Schedule),
     ScheduleFired(ScheduleFired),
+    /// A category was made, changed or removed (subphase 6E).
+    CategoryAdded(Category),
+    CategoryUpdated(Category),
+    CategoryRemoved(Category),
 }
 
 impl Heard {
@@ -238,6 +242,9 @@ impl Heard {
             "schedule.updated" => Self::ScheduleUpdated(serde_json::from_value(data).unwrap()),
             "schedule.removed" => Self::ScheduleRemoved(serde_json::from_value(data).unwrap()),
             "schedule.fired" => Self::ScheduleFired(serde_json::from_value(data).unwrap()),
+            "category.added" => Self::CategoryAdded(serde_json::from_value(data).unwrap()),
+            "category.updated" => Self::CategoryUpdated(serde_json::from_value(data).unwrap()),
+            "category.removed" => Self::CategoryRemoved(serde_json::from_value(data).unwrap()),
             other => panic!("an event this test does not know: {other}"),
         }
     }
@@ -258,7 +265,10 @@ impl Heard {
             | Self::ScheduleAdded(_)
             | Self::ScheduleUpdated(_)
             | Self::ScheduleRemoved(_)
-            | Self::ScheduleFired(_) => None,
+            | Self::ScheduleFired(_)
+            | Self::CategoryAdded(_)
+            | Self::CategoryUpdated(_)
+            | Self::CategoryRemoved(_) => None,
         }
     }
 
@@ -335,7 +345,10 @@ fn places_given(heard: &[Heard]) -> (usize, Vec<u64>) {
             | Heard::ScheduleAdded(_)
             | Heard::ScheduleUpdated(_)
             | Heard::ScheduleRemoved(_)
-            | Heard::ScheduleFired(_) => {}
+            | Heard::ScheduleFired(_)
+            | Heard::CategoryAdded(_)
+            | Heard::CategoryUpdated(_)
+            | Heard::CategoryRemoved(_) => {}
         }
         most = most.max(at_work.len());
     }
@@ -399,7 +412,8 @@ impl Session {
                 Capability::Downloads,
                 Capability::Queues,
                 Capability::Limits,
-                Capability::Scheduler
+                Capability::Scheduler,
+                Capability::Categories
             ]
         );
         if !topics.is_empty() {
@@ -839,7 +853,8 @@ fn a_download_that_is_added_runs_to_its_end_and_its_file_is_the_servers() {
                 queue: Some(1),
                 queue_position: Some(0),
                 held_by_queue: None,
-                category: None,
+                // Among the Documents, by its ending (Phase 6, subphase 6E).
+                category: Some(1),
                 speed_limit: None,
             }
         );
@@ -1180,8 +1195,8 @@ fn a_change_of_mode_takes_no_place_away_and_gives_the_new_places_at_once() {
         let mut session = Session::connect(&host, &["downloads", "settings"]).await;
         let info: EngineInfo = session.ok(method::ENGINE_INFO, Value::Null).await;
         assert_eq!(info.mode, Some(ResourceMode::Balanced));
-        // The queues among the capabilities since Phase 6, subphase 6B, the limits since 6C and
-        // the scheduler since 6D.
+        // The queues among the capabilities since Phase 6, subphase 6B, the limits since 6C,
+        // the scheduler since 6D and the categories since 6E.
         assert_eq!(
             info.capabilities,
             [
@@ -1189,7 +1204,8 @@ fn a_change_of_mode_takes_no_place_away_and_gives_the_new_places_at_once() {
                 Capability::Downloads,
                 Capability::Queues,
                 Capability::Limits,
-                Capability::Scheduler
+                Capability::Scheduler,
+                Capability::Categories
             ]
         );
         assert_eq!(info.speed_limit, None);
@@ -10750,6 +10766,255 @@ fn a_schedule_is_served_through_the_front_door_and_fires_by_the_clock_of_the_mac
             .refused(method::SCHEDULES_DELETE, json!({ "id": schedule.id }))
             .await;
         assert_eq!(gone.code, ErrorCode::NotFound);
+    });
+    host.shutdown();
+}
+
+/// The categories through the front door (Phase 6, subphase 6E): the six that come with the
+/// program, and one of the user's with a folder, a rule for the name and a policy; a download
+/// sorted by the ending of its address, by the name the request gives it, by the category the
+/// request names, and by nothing; what the category gives a download where the request says
+/// nothing; a change of category with and without bytes on the disk; the category of a probe;
+/// a list by category; a category removed; and what is refused.
+#[test]
+fn a_download_is_sorted_into_its_category_when_it_is_added_and_takes_what_the_category_gives() {
+    let content = Content::new(9811, 8 * KIB);
+    let files = server(content);
+    let lab = Lab::new();
+    let host = lab.start();
+    let elsewhere = lab.other_folder();
+
+    run(async {
+        let mut session = Session::connect(&host, &["queues", "downloads"]).await;
+        // The six that come with the program, in their order, none with a folder.
+        let listed: CategoriesResult = session.ok(method::CATEGORIES_LIST, json!({})).await;
+        let names: Vec<&str> = listed
+            .categories
+            .iter()
+            .map(|category| category.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            ["Documents", "Video", "Audio", "Images", "Archives", "Programs"]
+        );
+        assert!(
+            listed
+                .categories
+                .iter()
+                .all(|category| category.is_builtin && category.folder.is_none())
+        );
+        let video = listed.categories[1].clone();
+        let images = listed.categories[3].clone();
+        assert!(video.extensions.iter().any(|ending| ending == "mp4"));
+        assert_eq!(video.mime_prefixes, ["video/"]);
+        // One that came with the program stays.
+        let kept = session
+            .refused(method::CATEGORIES_DELETE, json!({ "id": video.id }))
+            .await;
+        assert_eq!(kept.code, ErrorCode::Conflict);
+        // An ending belongs to one category.
+        let taken = session
+            .refused(
+                method::CATEGORIES_CREATE,
+                json!({ "name": "Films", "extensions": ["mp4"] }),
+            )
+            .await;
+        assert_eq!(taken.code, ErrorCode::Conflict);
+        assert!(taken.message.contains("Video"), "{taken:?}");
+        // A category of the user's, with a folder, a rule and a policy; everybody who follows
+        // the queues hears of it.
+        let bins: Category = session
+            .ok(
+                method::CATEGORIES_CREATE,
+                json!({
+                    "name": "Binaries",
+                    "folder": elsewhere.to_str().unwrap(),
+                    "extensions": ["bin"],
+                    "name_rule": "{date}-{host}-{stem}.{ext}",
+                    "conflict_policy": "rename"
+                }),
+            )
+            .await;
+        assert_eq!((bins.id, bins.is_builtin, bins.sort_order), (7, false, 7));
+        assert_eq!(bins.folder.as_deref(), elsewhere.to_str());
+        session
+            .until(
+                "the category to be told",
+                |heard| matches!(heard, Heard::CategoryAdded(added) if added.id == bins.id),
+            )
+            .await;
+
+        // Downloads that name no folder go where their category says, else where the settings
+        // say.
+        let _: Settings = session
+            .ok(
+                method::SETTINGS_SET,
+                json!({ "engine": { "download_folder": lab.folder() } }),
+            )
+            .await;
+        let film: DownloadSummary = session
+            .ok(method::DOWNLOADS_ADD, json!({ "url": files.url("/film.mp4") }))
+            .await;
+        assert_eq!(
+            (film.category, film.folder.as_str()),
+            (Some(video.id), lab.folder().as_str())
+        );
+        let binary: DownloadSummary = session
+            .ok(method::DOWNLOADS_ADD, json!({ "url": files.url("/tool.bin") }))
+            .await;
+        assert_eq!(binary.category, Some(bins.id));
+        assert_eq!(binary.folder.as_str(), elsewhere.to_str().unwrap());
+        // The name the rule makes: the day, the host, the stem and the ending.
+        let today = jiff::ZonedDateTime::now().strftime("%Y-%m-%d").to_string();
+        let by_rule = format!("{today}-127.0.0.1-tool.bin");
+        assert_eq!(binary.file_name.as_deref(), Some(by_rule.as_str()));
+        // By the name the request gives it, before the address; a name the request gives is
+        // kept as it is, whatever the rule says.
+        let named: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_ADD,
+                json!({ "url": files.url("/data"), "options": { "file_name": "picture.PNG" } }),
+            )
+            .await;
+        assert_eq!(named.category, Some(images.id));
+        assert_eq!(named.file_name.as_deref(), Some("picture.PNG"));
+        // By the category the request names, whatever the ending says.
+        let chosen: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_ADD,
+                json!({ "url": files.url("/clip.mp4"), "options": { "category": bins.id, "start_paused": true } }),
+            )
+            .await;
+        assert_eq!(chosen.category, Some(bins.id));
+        assert_eq!(chosen.folder.as_str(), elsewhere.to_str().unwrap());
+        assert_eq!(
+            chosen.file_name.as_deref(),
+            Some(format!("{today}-127.0.0.1-clip.mp4").as_str())
+        );
+        // By nothing: no ending the categories name, and no category.
+        let plain: DownloadSummary = session
+            .ok(method::DOWNLOADS_ADD, json!({ "url": files.url("/README") }))
+            .await;
+        assert_eq!(plain.category, None);
+        assert_eq!(plain.folder.as_str(), lab.folder().as_str());
+        // A category that is not there refuses the request.
+        let no_such = session
+            .refused(
+                method::DOWNLOADS_ADD,
+                json!({ "url": files.url("/other.bin"), "options": { "category": 99 } }),
+            )
+            .await;
+        assert_eq!(no_such.code, ErrorCode::NotFound);
+
+        session
+            .until_all(
+                &[film.id, binary.id, named.id, plain.id],
+                DownloadState::Completed,
+            )
+            .await;
+        assert_file_is(&lab.downloads().join("film.mp4"), content);
+        assert_file_is(&elsewhere.join(&by_rule), content);
+        assert_file_is(&lab.downloads().join("picture.PNG"), content);
+        assert_file_is(&lab.downloads().join("README"), content);
+
+        // The probe says the category the file would be sorted into: by the ending of the
+        // name it would get, else by the kind the server states.
+        let probed: ProbeResult = session
+            .ok(method::DOWNLOADS_PROBE, json!({ "url": files.url("/song.flac") }))
+            .await;
+        assert_eq!(probed.category, Some(listed.categories[2].id));
+        // A list by category holds the downloads of that category and no other.
+        let of_bins: ListResult = session
+            .ok(
+                method::DOWNLOADS_LIST,
+                json!({ "length": 10, "category": bins.id }),
+            )
+            .await;
+        let ids: Vec<u64> = of_bins.rows.iter().map(|row| row.id).collect();
+        assert_eq!(ids, [binary.id, chosen.id]);
+
+        // A change of category: the folder of the new category follows while nothing of the
+        // file is on the disk, and stays where bytes are; a category taken away leaves the
+        // folder as it is.
+        let moved: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_UPDATE,
+                json!({ "id": chosen.id, "category": video.id }),
+            )
+            .await;
+        assert_eq!(moved.category, Some(video.id));
+        // Video has no folder: the folder stays.
+        assert_eq!(moved.folder, chosen.folder);
+        let back: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_UPDATE,
+                json!({ "id": plain.id, "category": bins.id }),
+            )
+            .await;
+        // Complete, with its file on the disk: the category changes, the folder does not.
+        assert_eq!(back.category, Some(bins.id));
+        assert_eq!(back.folder.as_str(), lab.folder().as_str());
+        let fresh: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_ADD,
+                json!({ "url": files.url("/later.txt"), "options": { "start_paused": true } }),
+            )
+            .await;
+        assert_eq!(fresh.category, Some(listed.categories[0].id));
+        let into_bins: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_UPDATE,
+                json!({ "id": fresh.id, "category": bins.id }),
+            )
+            .await;
+        // Nothing on the disk: the folder follows.
+        assert_eq!(into_bins.category, Some(bins.id));
+        assert_eq!(into_bins.folder.as_str(), elsewhere.to_str().unwrap());
+        let of_none: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_UPDATE,
+                json!({ "id": fresh.id, "clear": ["category"] }),
+            )
+            .await;
+        assert_eq!(of_none.category, None);
+        assert_eq!(of_none.folder.as_str(), elsewhere.to_str().unwrap());
+
+        // The category changed and removed: its downloads are of none from then on, their
+        // folders and files as they are.
+        let renamed: Category = session
+            .ok(
+                method::CATEGORIES_UPDATE,
+                json!({ "id": bins.id, "name": "Tools", "clear": ["name_rule"] }),
+            )
+            .await;
+        assert_eq!((renamed.name.as_str(), renamed.name_rule), ("Tools", None));
+        let _: ipc_protocol::Nothing = session
+            .ok(method::CATEGORIES_DELETE, json!({ "id": bins.id }))
+            .await;
+        session
+            .until(
+                "the removal to be told",
+                |heard| matches!(heard, Heard::CategoryRemoved(removed) if removed.id == bins.id),
+            )
+            .await;
+        let after = session.list().await;
+        let of_binary = after.iter().find(|row| row.id == binary.id).unwrap();
+        assert_eq!(of_binary.category, None);
+        assert_eq!(of_binary.folder.as_str(), elsewhere.to_str().unwrap());
+        assert_file_is(&elsewhere.join(&by_rule), content);
+        assert!(after.iter().all(|row| row.category != Some(bins.id)));
+        let listed: CategoriesResult = session.ok(method::CATEGORIES_LIST, json!({})).await;
+        assert_eq!(listed.categories.len(), 6);
+    });
+    host.shutdown();
+
+    // After a restart the six are still six, and nothing is put on record twice.
+    let host = lab.start();
+    run(async {
+        let session = Session::connect(&host, &[]).await;
+        let listed: CategoriesResult = session.ok(method::CATEGORIES_LIST, json!({})).await;
+        assert_eq!(listed.categories.len(), 6);
+        assert!(listed.categories.iter().all(|category| category.is_builtin));
     });
     host.shutdown();
 }

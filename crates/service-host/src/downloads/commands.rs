@@ -802,6 +802,38 @@ impl Service {
         if let Some(speed_limit) = speed_limit {
             patch = patch.speed_limit(speed_limit);
         }
+        // Its category from here on, or none (docs/phase-6-plan.md, section 4.6). The folder
+        // of the new category follows only while nothing of the file is on the disk, and
+        // where the request names no folder of its own: nothing on the disk is moved by a
+        // category, and a download that holds bytes keeps its folder.
+        let category = if params.clears(UpdateClear::Category) {
+            Some(None)
+        } else {
+            match params.category.map(number) {
+                Some(category) if self.categories.row(category).is_none() => {
+                    return Err(ErrorBody::new(
+                        ErrorCode::NotFound,
+                        format!("there is no category {}", unsigned(category)),
+                    ));
+                }
+                Some(category) => Some(Some(category)),
+                None => None,
+            }
+        };
+        if let Some(category) = category {
+            patch = patch.category(category);
+            let folder_of_the_category = category
+                .and_then(|category| self.categories.row(category))
+                .and_then(|category| category.folder.clone());
+            let nothing_on_the_disk = row.part_path.is_none() && row.downloaded_size == 0;
+            let follows = params.folder.is_none()
+                && !at_work
+                && row.status != DownloadState::Completed
+                && nothing_on_the_disk;
+            if let (Some(folder), true) = (folder_of_the_category, follows) {
+                patch = patch.destination(&folder);
+            }
+        }
 
         let clears_the_digest = params.clears(UpdateClear::Digest);
         let clears_the_name = params.clears(UpdateClear::FileName);

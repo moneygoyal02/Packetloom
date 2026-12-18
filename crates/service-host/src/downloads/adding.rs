@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 
 use download_engine::naming::sanitise;
 use download_engine::{
-    Checked, Credentials, Digest, DownloadId, DownloadRequest, Failure, Reference, RequestOrigin,
+    AddressParts, Checked, Credentials, Digest, DownloadId, DownloadRequest, Failure, Reference,
+    RequestOrigin, address_parts,
 };
 use ipc_protocol::{
     AddBatchParams, AddBatchResult, AddOptions, AddParams, BatchItem, ConflictPolicy, ErrorBody, ErrorCode,
@@ -21,6 +22,7 @@ use ipc_protocol::{
 };
 use serde_json::Value;
 
+use super::categories::Sorted;
 use super::checksums::Listed;
 use super::secrets::to_be_stored;
 use super::waiting::Rank;
@@ -78,9 +80,14 @@ pub(super) fn digest_of(field: &str, text: &str) -> Result<Digest, ErrorBody> {
 }
 
 /// What every download of one request is given: its options as the engine and the record take
-/// them, and who asked.
+/// them, and who asked. What the request leaves to the category of each download, the folder,
+/// the name and the policy, is decided for each ([`Sorted`]).
 struct Given {
-    folder: PathBuf,
+    /// The folder the request names, absolute.
+    folder: Option<PathBuf>,
+    /// Where a download goes that names no folder, and whose category names none, if the
+    /// settings name one.
+    folder_of_the_settings: Option<PathBuf>,
     file_name: Option<String>,
     /// The name as the request wrote it, before it was made a name a file can have: one of
     /// the names a line of a checksum file may know the file by.
@@ -90,7 +97,9 @@ struct Given {
     /// The text of a checksum file the request brought, read. Each download of the request
     /// finds its own line in it (`checksums.rs`).
     listed: Option<Listed>,
-    conflict: ConflictPolicy,
+    /// The policy the request names for a file of the same name; `None` for the category's,
+    /// and for `ask` where the category names none.
+    conflict: Option<ConflictPolicy>,
     referrer: Option<String>,
     size_cap: Option<u64>,
     max_connections: Option<usize>,
@@ -104,6 +113,9 @@ struct Given {
     queue: Option<i64>,
     /// The most bytes a second each of them takes, of its own (section 4.4).
     speed_limit: Option<u64>,
+    /// The category the request names for them; `None` for the one each is sorted into by
+    /// its name (section 4.6).
+    category: Option<i64>,
 }
 
 impl Given {
@@ -112,31 +124,25 @@ impl Given {
     ///
     /// # Errors
     ///
-    /// `path_invalid` for a download that has no folder to go into, because neither the
-    /// request nor the settings name one, for a folder that is not absolute, and for a name
-    /// that names no file. `bad_request` for a digest that is none, and for the text of a
-    /// checksum file in which no digest can be read.
+    /// `path_invalid` for a folder that is not absolute, and for a name that names no file.
+    /// `bad_request` for a digest that is none, and for the text of a checksum file in which
+    /// no digest can be read. Whether a download has a folder to go into is judged for each,
+    /// with its category ([`Given::request`]).
     fn read(
         role: Role,
         options: Option<AddOptions>,
         folder_of_the_settings: Option<&str>,
     ) -> Result<Self, ErrorBody> {
         let options = options.unwrap_or_default();
-        let folder = match (options.folder.as_deref(), folder_of_the_settings) {
-            (Some(folder), _) => absolute_folder("options.folder", folder)?,
-            // Checked when it was set: absolute, and as a record names it.
-            (None, Some(folder)) => PathBuf::from(folder),
-            // Nothing is guessed: no folder of the system is taken for the user's choice.
-            (None, None) => {
-                return Err(ErrorBody::new(
-                    ErrorCode::PathInvalid,
-                    "the download has no folder to go into: options.folder names none, and neither do \
-                     the settings (engine.download_folder)",
-                ));
-            }
-        };
+        let folder = options
+            .folder
+            .as_deref()
+            .map(|folder| absolute_folder("options.folder", folder))
+            .transpose()?;
         Ok(Self {
             folder,
+            // Checked when it was set: absolute, and as a record names it.
+            folder_of_the_settings: folder_of_the_settings.map(PathBuf::from),
             file_name: options
                 .file_name
                 .as_deref()
@@ -153,7 +159,7 @@ impl Given {
                 .map(|text| Listed::read(CHECKSUM_TEXT, text))
                 .transpose()?,
             name_as_written: options.file_name.clone(),
-            conflict: options.conflict_policy.unwrap_or(ConflictPolicy::Ask),
+            conflict: options.conflict_policy,
             paused: options.starts_paused(),
             again: options.adds_again(),
             referrer: options.referrer,
@@ -168,7 +174,15 @@ impl Given {
             origin: origin_of(role),
             queue: options.queue.map(number),
             speed_limit: options.speed_limit,
+            category: options.category.map(number),
         })
+    }
+
+    /// Whether a download of this request can have a folder to go into at all: the request
+    /// names one, or the settings do, or a category might. Where none of the three can,
+    /// nothing is guessed: no folder of the system is taken for the user's choice.
+    fn can_have_a_folder(&self, a_category_might: bool) -> bool {
+        self.folder.is_some() || self.folder_of_the_settings.is_some() || a_category_might
     }
 
     /// Finds the line for one download in the text of a checksum file, if the request
@@ -200,14 +214,33 @@ impl Given {
         Ok(checked.compared_with(Reference::of_a_checksum_text(digest)))
     }
 
-    /// What the engine is asked for one address.
-    fn request(&self, url: String) -> DownloadRequest {
-        DownloadRequest {
+    /// What the engine is asked for one address, with what its category gives it where the
+    /// request names nothing: the folder, in the order of the request's own, the category's
+    /// and the settings'; the name the category's rule makes; the category's policy.
+    ///
+    /// # Errors
+    ///
+    /// `path_invalid` for a download that has no folder to go into: none of the three names
+    /// one.
+    fn request(&self, url: String, sorted: &Sorted) -> Result<DownloadRequest, ErrorBody> {
+        let destination = match (&self.folder, &sorted.folder, &self.folder_of_the_settings) {
+            (Some(own), _, _) => own.clone(),
+            (None, Some(of_the_category), _) => PathBuf::from(of_the_category),
+            (None, None, Some(of_the_settings)) => of_the_settings.clone(),
+            (None, None, None) => {
+                return Err(ErrorBody::new(
+                    ErrorCode::PathInvalid,
+                    "the download has no folder to go into: options.folder names none, its category names \
+                     none, and neither do the settings (engine.download_folder)",
+                ));
+            }
+        };
+        Ok(DownloadRequest {
             url,
-            destination: self.folder.clone(),
-            file_name: self.file_name.clone(),
+            destination,
+            file_name: self.file_name.clone().or_else(|| sorted.file_name.clone()),
             reference: self.digest.map(Reference::of_the_user),
-            conflict: self.conflict,
+            conflict: self.conflict.or(sorted.conflict).unwrap_or(ConflictPolicy::Ask),
             origin: self.origin,
             referrer: self.referrer.clone(),
             size_cap: self.size_cap,
@@ -215,7 +248,7 @@ impl Given {
             speed_limit: self.speed_limit,
             // A download that is added has been allowed nothing yet.
             private_allowed: false,
-        }
+        })
     }
 }
 
@@ -229,18 +262,28 @@ impl Service {
     /// server, so it is answered beside this task. Nothing is put on record.
     pub(super) fn probe(&mut self, role: Role, params: ProbeParams, respond: Responder) {
         let engine = self.engine.clone();
+        // The categories as they are now, for the one the file would be sorted into: by the
+        // ending of the name it would get, else by the kind the server states (docs/phase-6-plan.md,
+        // section 4.6).
+        let categories = self.categories.clone();
         self.beside(async move {
             let answer = match engine.inspect(&params.url, origin_of(role)).await {
-                Ok(found) => encode(ProbeResult {
-                    file_name: found.file_name,
-                    hides_an_executable: found.hides_an_executable,
-                    total_size: found.total,
-                    content_type: found.media_type,
-                    claims_ranges: found.claims_ranges,
-                    range_support: found.range_support,
-                    final_url: found.final_url,
-                    redirects: u32::try_from(found.redirects).unwrap_or(u32::MAX),
-                }),
+                Ok(found) => {
+                    let category = categories
+                        .decide(None, Some(&found.file_name), None, found.media_type.as_deref())
+                        .map(|category| unsigned(category.id));
+                    encode(ProbeResult {
+                        file_name: found.file_name,
+                        hides_an_executable: found.hides_an_executable,
+                        total_size: found.total,
+                        content_type: found.media_type,
+                        claims_ranges: found.claims_ranges,
+                        range_support: found.range_support,
+                        final_url: found.final_url,
+                        redirects: u32::try_from(found.redirects).unwrap_or(u32::MAX),
+                        category,
+                    })
+                }
                 Err(failure) => Err(refusal(&failure)),
             };
             // Let go of before the answer is given: whoever has the answer finds nothing of
@@ -255,6 +298,8 @@ impl Service {
     pub(super) async fn add(&mut self, role: Role, params: AddParams) -> Result<Value, ErrorBody> {
         let given = Given::read(role, params.options, self.folder_of_the_settings())?;
         self.must_have_the_queue(&given)?;
+        self.must_have_the_category(&given)?;
+        self.must_have_a_folder(&given)?;
         match self.add_all(vec![params.url], &given, false).await?.pop() {
             Some(BatchItem::Added { download }) => encode(download),
             Some(BatchItem::Refused { error }) => Err(error),
@@ -271,6 +316,8 @@ impl Service {
         let check_only = params.checks_only();
         let given = Given::read(role, params.options, self.folder_of_the_settings())?;
         self.must_have_the_queue(&given)?;
+        self.must_have_the_category(&given)?;
+        self.must_have_a_folder(&given)?;
         let items = self.add_all(params.urls, &given, check_only).await?;
         encode(AddBatchResult { items })
     }
@@ -287,27 +334,93 @@ impl Service {
         }
     }
 
+    /// A request that names a category names one that is there: otherwise the whole request
+    /// is refused, and nothing is put on record.
+    fn must_have_the_category(&self, given: &Given) -> Result<(), ErrorBody> {
+        match given.category {
+            Some(category) if self.categories.row(category).is_none() => Err(ErrorBody::new(
+                ErrorCode::NotFound,
+                format!("there is no category {}", unsigned(category)),
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// A request whose downloads could have no folder to go into at all is refused as a
+    /// whole: the request names none, the settings name none, and no category could give
+    /// one. Where a category might, each download is judged with its own.
+    fn must_have_a_folder(&self, given: &Given) -> Result<(), ErrorBody> {
+        let a_category_might = match given.category {
+            Some(category) => self
+                .categories
+                .row(category)
+                .is_some_and(|row| row.folder.is_some()),
+            None => self.categories.any_has_a_folder(),
+        };
+        if given.can_have_a_folder(a_category_might) {
+            return Ok(());
+        }
+        Err(ErrorBody::new(
+            ErrorCode::PathInvalid,
+            "the download has no folder to go into: options.folder names none, and neither do the \
+             settings (engine.download_folder)",
+        ))
+    }
+
     /// Checks addresses and, unless they are only to be checked, puts on record those that are
     /// taken: all of them in one transaction. Returns what became of each, in the order given.
     ///
     /// An address is refused if the engine does not take it, or the folder; if a download on
     /// record has it already, unless the request says "again"; and if it is in the request a
-    /// second time, which no word of the request asks for.
+    /// second time, which no word of the request asks for. Each is sorted into its category
+    /// first (docs/phase-6-plan.md, section 4.6), which gives it a folder, a name and a policy
+    /// where the request names none.
     async fn add_all(
         &mut self,
         urls: Vec<String>,
         given: &Given,
         check_only: bool,
     ) -> Result<Vec<BatchItem>, ErrorBody> {
-        let requests = urls.into_iter().map(|url| given.request(url)).collect();
-        let checked = self.engine.check(requests).await;
+        let sorted: Vec<Sorted> = urls
+            .iter()
+            .map(|url| {
+                let parts: Option<AddressParts> = address_parts(url);
+                self.sort(given.category, given.file_name.as_deref(), parts.as_ref(), None)
+            })
+            .collect();
+        let requests: Vec<Result<DownloadRequest, ErrorBody>> = urls
+            .into_iter()
+            .zip(&sorted)
+            .map(|(url, sorted)| given.request(url, sorted))
+            .collect();
+        // The engine checks those that have a folder to go into; the others are refused as
+        // they stand, in their places.
+        let checked = self
+            .engine
+            .check(
+                requests
+                    .iter()
+                    .filter_map(|request| request.clone().ok())
+                    .collect(),
+            )
+            .await;
+        let mut checked = checked.into_iter();
         // A text that holds one digest, or digests without names, is for the file of a
         // request that asks for one file. In a request for several, each finds its line.
-        let only_file = checked.len() == 1;
-        let mut taken: Vec<Result<Checked, ErrorBody>> = checked
+        let only_file = requests.len() == 1;
+        let mut taken: Vec<Result<Checked, ErrorBody>> = requests
             .into_iter()
-            .map(|checked| {
-                let checked = checked.map_err(|failure| refusal(&failure))?;
+            .map(|request| {
+                request?;
+                let checked = checked
+                    .next()
+                    .ok_or_else(|| {
+                        self.faults.internal(
+                            "downloads.add",
+                            &"the engine checked fewer addresses than it was given",
+                        )
+                    })?
+                    .map_err(|failure| refusal(&failure))?;
                 given.with_its_line(checked, only_file)
             })
             .collect();
@@ -362,7 +475,8 @@ impl Service {
         let mut credentials = Vec::new();
         let places: Vec<Result<usize, ErrorBody>> = taken
             .into_iter()
-            .map(|answer| {
+            .zip(&sorted)
+            .map(|(answer, sorted)| {
                 answer.map(|checked| {
                     let (record, written_into_the_address) = checked.into_parts();
                     let mut download = new_download(&record);
@@ -370,6 +484,7 @@ impl Service {
                     download.paused = given.paused;
                     download.queue = given.queue;
                     download.speed_limit = given.speed_limit;
+                    download.category = sorted.category;
                     new.push(download);
                     // What the request gives goes before what was written into the address.
                     credentials.push(given.credentials.clone().or(written_into_the_address));
@@ -459,10 +574,16 @@ mod tests {
     #[test]
     fn options_that_are_left_out_have_their_values() {
         let given = Given::read(Role::Cli, Some(options()), None).unwrap();
-        assert_eq!(given.folder, PathBuf::from(a_folder()));
+        assert_eq!(given.folder, Some(PathBuf::from(a_folder())));
         assert_eq!(given.file_name, None);
         assert_eq!((given.digest, &given.listed), (None, &None));
-        assert_eq!(given.conflict, ConflictPolicy::Ask);
+        // What the request leaves to the category, and to `ask` where the category says
+        // nothing (docs/phase-6-plan.md, section 4.6).
+        assert_eq!((given.conflict, given.category), (None, None));
+        let request = given
+            .request("https://files.example/a".to_owned(), &Sorted::default())
+            .unwrap();
+        assert_eq!(request.conflict, ConflictPolicy::Ask);
         assert_eq!(given.priority, Priority::Normal);
         assert_eq!((given.paused, given.again), (false, false));
         assert_eq!((given.size_cap, given.max_connections), (None, None));
@@ -494,7 +615,9 @@ mod tests {
             None,
         )
         .unwrap();
-        let request = given.request("https://files.example/get?id=7".to_owned());
+        let request = given
+            .request("https://files.example/get?id=7".to_owned(), &Sorted::default())
+            .unwrap();
 
         assert_eq!(request.url, "https://files.example/get?id=7");
         assert_eq!(request.destination, PathBuf::from(a_folder()));
@@ -542,21 +665,57 @@ mod tests {
     }
 
     #[test]
-    fn a_download_goes_into_its_own_folder_or_into_the_one_of_the_settings_and_nowhere_else() {
+    fn a_download_goes_into_its_own_folder_or_its_categorys_or_the_settings_and_nowhere_else() {
         let of_the_settings = std::env::current_dir()
             .unwrap()
             .join("of-the-settings")
             .to_str()
             .unwrap()
             .to_owned();
-        // No folder of its own: the one the settings name.
+        let of_the_category = std::env::current_dir()
+            .unwrap()
+            .join("of-the-category")
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let url = || "https://files.example/a.bin".to_owned();
+        let sorted_into_a_folder = Sorted {
+            category: Some(7),
+            folder: Some(of_the_category.clone()),
+            file_name: Some("by rule.bin".to_owned()),
+            conflict: Some(ConflictPolicy::Rename),
+        };
+        // No folder of its own: the category's, and the one the settings name where the
+        // category names none; with them the name the category's rule makes, and the
+        // category's policy.
         for without in [None, Some(AddOptions::default())] {
             let given = Given::read(Role::Ui, without, Some(&of_the_settings)).unwrap();
-            assert_eq!(given.folder, PathBuf::from(&of_the_settings));
+            assert_eq!(given.folder, None);
+            let plain = given.request(url(), &Sorted::default()).unwrap();
+            assert_eq!(plain.destination, PathBuf::from(&of_the_settings));
+            assert_eq!((plain.file_name, plain.conflict), (None, ConflictPolicy::Ask));
+            let of_a_category = given.request(url(), &sorted_into_a_folder).unwrap();
+            assert_eq!(of_a_category.destination, PathBuf::from(&of_the_category));
+            assert_eq!(of_a_category.file_name.as_deref(), Some("by rule.bin"));
+            assert_eq!(of_a_category.conflict, ConflictPolicy::Rename);
         }
-        // A folder of its own goes before the one of the settings.
-        let given = Given::read(Role::Ui, Some(options()), Some(&of_the_settings)).unwrap();
-        assert_eq!(given.folder, PathBuf::from(a_folder()));
+        // A folder of its own goes before the category's and the settings'; so do its name
+        // and its policy.
+        let given = Given::read(
+            Role::Ui,
+            Some(AddOptions {
+                file_name: Some("own.bin".to_owned()),
+                conflict_policy: Some(ConflictPolicy::Skip),
+                ..options()
+            }),
+            Some(&of_the_settings),
+        )
+        .unwrap();
+        assert_eq!(given.folder, Some(PathBuf::from(a_folder())));
+        let own = given.request(url(), &sorted_into_a_folder).unwrap();
+        assert_eq!(own.destination, PathBuf::from(a_folder()));
+        assert_eq!(own.file_name.as_deref(), Some("own.bin"));
+        assert_eq!(own.conflict, ConflictPolicy::Skip);
         // And one that is not absolute is refused, whatever the settings name.
         let relative = AddOptions {
             folder: Some("downloads".to_owned()),
@@ -567,9 +726,12 @@ mod tests {
         };
         assert_eq!(error.message, "options.folder must be an absolute path");
 
-        // Neither names one: nothing is guessed, and the refusal names both places.
+        // None of the three names one: nothing is guessed, and the refusal names the places.
         for without in [None, Some(AddOptions::default())] {
-            let Err(error) = Given::read(Role::Ui, without, None) else {
+            let given = Given::read(Role::Ui, without, None).unwrap();
+            assert!(!given.can_have_a_folder(false));
+            assert!(given.can_have_a_folder(true));
+            let Err(error) = given.request(url(), &Sorted::default()) else {
                 panic!("a download without a folder was taken");
             };
             assert_eq!(error.code, ErrorCode::PathInvalid);
@@ -610,7 +772,9 @@ mod tests {
         assert!(given.listed.is_some());
         // What the engine is asked says nothing of a digest yet: the line for each download
         // is found when its address has been read.
-        let request = given.request("https://files.example/file.bin".to_owned());
+        let request = given
+            .request("https://files.example/file.bin".to_owned(), &Sorted::default())
+            .unwrap();
         assert_eq!((given.digest, request.reference), (None, None));
     }
 

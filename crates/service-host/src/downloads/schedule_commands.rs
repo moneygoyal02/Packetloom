@@ -65,6 +65,11 @@ impl Schedules {
         self.wall.now()
     }
 
+    /// The day as the clock on the wall shows it, `YYYY-MM-DD`.
+    pub(super) fn today(&self) -> String {
+        self.wall.today()
+    }
+
     fn zone(&self) -> TimeZone {
         self.wall.zone()
     }

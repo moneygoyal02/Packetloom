@@ -523,6 +523,14 @@ impl DownloadPatch {
         self.set("destination", text(folder))
     }
 
+    /// The category of the download from here on, or that it has none (docs/phase-6-plan.md,
+    /// section 4.6). The folder follows only where whoever writes this writes it with
+    /// [`DownloadPatch::destination`]: nothing on the disk is moved by a category.
+    #[must_use]
+    pub fn category(self, category: Option<i64>) -> Self {
+        self.set("category_id", category.map_or(Value::Null, Value::Integer))
+    }
+
     /// The name the user wants the file to have, or that the user wants none: the server's
     /// proposal, or the address, then decides. For a download that has no file yet; the name of
     /// a file that exists is written with [`DownloadPatch::file_name`]. The second form of the

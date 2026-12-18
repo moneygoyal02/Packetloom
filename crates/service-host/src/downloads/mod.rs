@@ -39,6 +39,7 @@
 //!   docs/phase-5a-plan.md, section 4.3). Nothing else makes or removes one.
 
 mod adding;
+mod categories;
 mod checksums;
 mod chooser;
 mod commands;
@@ -72,6 +73,7 @@ use tokio::task::JoinSet;
 use crate::records::SqliteRecords;
 use crate::router::{Responder, RouterMessage, Told};
 use crate::schedules::{Holds, Wall};
+use categories::Categories;
 use queues::Queues;
 use schedule_commands::Schedules;
 pub(crate) use secrets::Secrets;
@@ -277,6 +279,8 @@ struct Service {
     schedules: Schedules,
     /// What the schedules whose windows are open hold in force.
     holds: Holds,
+    /// The categories, with the six that come with the program ([`categories`]).
+    categories: Categories,
     /// Told the mode, and the limit in force, whenever either is another: whoever answers
     /// `engine.info` reads them there.
     say_mode: watch::Sender<Option<Told>>,
@@ -350,6 +354,7 @@ pub(crate) async fn run(
         settings: in_force,
         schedules: Schedules::new(wall),
         holds: Holds::default(),
+        categories: Categories::default(),
         say_mode,
         queues: Queues::from_record(Vec::new()),
         active: HashMap::new(),
@@ -474,41 +479,6 @@ async fn follow(
     let _ = report_end.send(Ended { id, outcome });
 }
 
-/// What a request of a method this build serves asks for that it does not serve yet: the
-/// category of a download, which the words of Phase 6 bring to the list, to adding and to
-/// updating (docs/phase-6-plan.md, section 4.7); the queue is served since subphase 6B and the
-/// limit since 6C. Named as the method and the field, for the refusal.
-fn names_what_is_not_served(command: &Command) -> Option<String> {
-    let field = match command {
-        Command::DownloadsList(params) => {
-            if params.category.is_some() {
-                Some("category")
-            } else {
-                None
-            }
-        }
-        Command::DownloadsAdd(ipc_protocol::AddParams { options, .. })
-        | Command::DownloadsAddBatch(ipc_protocol::AddBatchParams { options, .. }) => options
-            .as_ref()
-            .and_then(|options| options.category.is_some().then_some("category")),
-        Command::DownloadsUpdate(params) => {
-            if params.category.is_some() {
-                Some("category")
-            } else if params
-                .clear
-                .as_ref()
-                .is_some_and(|clear| clear.contains(&ipc_protocol::UpdateClear::Category))
-            {
-                Some("clear")
-            } else {
-                None
-            }
-        }
-        _ => None,
-    };
-    field.map(|field| format!("{} with {field}", command.method()))
-}
-
 impl Service {
     fn publish(&self, event: Event) {
         // A router that has gone has no session to send to.
@@ -583,6 +553,10 @@ impl Service {
             );
         }
         if let Err(error) = self.read_the_schedules().await {
+            self.broken = Some(error);
+            return;
+        }
+        if let Err(error) = self.read_the_categories().await {
             self.broken = Some(error);
             return;
         }
@@ -933,13 +907,6 @@ impl Service {
             respond.answer(Err(broken.clone()));
             return;
         }
-        // A request that names a queue, a category or a limit of a download asks for what the
-        // words of Phase 6 bring and this build does not serve yet (subphase 6A): refused as
-        // `unsupported`, as the methods of those words are, and not quietly left out.
-        if let Some(not_served) = names_what_is_not_served(&command) {
-            respond.answer(Err(ErrorBody::unsupported(&not_served)));
-            return;
-        }
         match command {
             // These wait for a server or read many rows: they are answered beside this task.
             Command::DownloadsProbe(params) => self.probe(role, params, respond),
@@ -1049,14 +1016,24 @@ impl Service {
                 let answer = self.schedules_delete(params).await;
                 respond.answer(answer);
             }
-            // The words of Phase 6 (docs/phase-6-plan.md, section 4.7), not served yet: each
-            // is refused as `unsupported`, and the handshake lists no capability for it, so
-            // that a page built against the words finds the engine honest (subphase 6A).
-            not_yet @ (Command::DownloadsFetchChecksum(_)
-            | Command::CategoriesList
-            | Command::CategoriesCreate(_)
-            | Command::CategoriesUpdate(_)
-            | Command::CategoriesDelete(_)) => {
+            // The categories (docs/phase-6-plan.md, section 4.6; subphase 6E).
+            Command::CategoriesList => respond.answer(self.categories_list()),
+            Command::CategoriesCreate(params) => {
+                let answer = self.categories_create(params).await;
+                respond.answer(answer);
+            }
+            Command::CategoriesUpdate(params) => {
+                let answer = self.categories_update(params).await;
+                respond.answer(answer);
+            }
+            Command::CategoriesDelete(params) => {
+                let answer = self.categories_delete(params).await;
+                respond.answer(answer);
+            }
+            // The one word of Phase 6 (docs/phase-6-plan.md, section 4.7) not served yet: the
+            // checksum file fetched for the dialog, which 6F brings. It is refused as
+            // `unsupported`, so that a page built against the words finds the engine honest.
+            not_yet @ Command::DownloadsFetchChecksum(_) => {
                 respond.answer(Err(ErrorBody::unsupported(not_yet.method())));
             }
             // The router answers these itself: nothing of them is this task's to do.

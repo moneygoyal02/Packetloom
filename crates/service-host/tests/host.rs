@@ -140,7 +140,8 @@ fn settings_at_first() -> Settings {
 }
 
 /// What the engine lists among its capabilities: the settings, the downloads and, since
-/// Phase 6, the queues (subphase 6B), the limits (6C) and the scheduler (6D).
+/// Phase 6, the queues (subphase 6B), the limits (6C), the scheduler (6D) and the categories
+/// (6E).
 fn capabilities() -> Vec<Capability> {
     vec![
         Capability::Settings,
@@ -148,6 +149,7 @@ fn capabilities() -> Vec<Capability> {
         Capability::Queues,
         Capability::Limits,
         Capability::Scheduler,
+        Capability::Categories,
     ]
 }
 
@@ -346,24 +348,20 @@ fn a_method_of_the_downloads_is_held_to_the_handshake_its_parameters_and_the_rol
 /// and the role were judged, and the handshake lists no capability for them, so that a page built
 /// against the words finds the engine honest. The subphases that serve them take each out of
 /// this list, and put its capability into the handshake: the queues since 6B, the limits
-/// since 6C, the schedules since 6D.
+/// since 6C, the schedules since 6D, the categories since 6E; the checksum file fetched for
+/// the dialog comes with 6F.
 #[test]
 fn the_words_of_phase_6_are_refused_as_unsupported_until_they_are_served() {
     let folder = test_support::scratch_dir();
     let host = start_in(folder.path());
     let client = host.connect();
-    let not_yet = [
-        method::DOWNLOADS_FETCH_CHECKSUM,
-        method::CATEGORIES_LIST,
-        method::CATEGORIES_CREATE,
-        method::CATEGORIES_UPDATE,
-        method::CATEGORIES_DELETE,
-    ];
+    let not_yet = [method::DOWNLOADS_FETCH_CHECKSUM];
 
     run(async {
         let hello: HelloResult = result_of(hello_as(&client, "ui").await);
         assert_eq!(hello.capabilities, capabilities());
-        assert!(!hello.capabilities.contains(&Capability::Categories));
+        // Every capability of the vocabulary is listed now.
+        assert_eq!(hello.capabilities.len(), 6);
         for (id, method_name) in (10_u64..).zip(not_yet) {
             let response = call(&client, id, method_name, parameters_of(method_name)).await;
             assert_eq!(error_code(&response), ErrorCode::Unsupported, "{method_name}");
@@ -382,31 +380,27 @@ fn the_words_of_phase_6_are_refused_as_unsupported_until_they_are_served() {
         .await;
         assert_eq!(subscribed.result.unwrap(), json!({ "topics": ["queues"] }));
 
-        // A method that is served refuses what the words of Phase 6 bring to it, and does not
-        // leave it out quietly: a list by a category, a download added with a category, and
-        // the same of a download that is changed. The same request without the word is
-        // served, and so are the words of the queues, since 6B, and of the limits, since 6C.
+        // Every word of Phase 6 that a served method takes is served: a list by a category,
+        // a download that is changed to one, or to none (subphase 6E; the words of the queues
+        // since 6B, of the limits since 6C). A category that is not there is a refusal of its
+        // own, and not of the word.
         let folder_text = folder.path().join("downloads").to_string_lossy().into_owned();
-        let not_served = [
-            (method::DOWNLOADS_LIST, json!({ "length": 10, "category": 1 })),
-            (
-                method::DOWNLOADS_ADD,
-                json!({ "url": "http://127.0.0.1:9/a", "options": { "folder": folder_text, "category": 1 } }),
-            ),
-            (method::DOWNLOADS_UPDATE, json!({ "id": 1, "category": 1 })),
-            (
-                method::DOWNLOADS_UPDATE,
-                json!({ "id": 1, "clear": ["category"] }),
-            ),
-        ];
-        for (id, (method_name, params)) in (100_u64..).zip(not_served) {
-            let response = call(&client, id, method_name, params.clone()).await;
-            assert_eq!(
-                error_code(&response),
-                ErrorCode::Unsupported,
-                "{method_name} {params}"
-            );
-        }
+        let by_category = call(
+            &client,
+            100,
+            method::DOWNLOADS_LIST,
+            json!({ "length": 10, "category": 1 }),
+        )
+        .await;
+        assert!(by_category.result.is_some(), "{by_category:?}");
+        let no_such = call(
+            &client,
+            101,
+            method::DOWNLOADS_UPDATE,
+            json!({ "id": 1, "category": 99 }),
+        )
+        .await;
+        assert_eq!(error_code(&no_such), ErrorCode::NotFound);
         let plain = call(&client, 200, method::DOWNLOADS_LIST, json!({ "length": 10 })).await;
         assert!(plain.result.is_some(), "{plain:?}");
         let plain = call(

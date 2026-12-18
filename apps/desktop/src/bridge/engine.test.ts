@@ -64,22 +64,109 @@ describe("EngineConnection", () => {
     const engine = new FakeEngine();
     const connection = connect(engine);
 
-    // The queues are served since subphase 6B, the limits since 6C and the schedules since
-    // 6D; the rest of the words wait for theirs.
+    // The queues are served since subphase 6B, the limits since 6C, the schedules since 6D
+    // and the categories since 6E; the checksum file fetched for the dialog waits for 6F.
     const info = await connection.call("engine.info");
-    expect(info.capabilities).toEqual(["settings", "downloads", "queues", "limits", "scheduler"]);
-    for (const attempt of [
-      connection.call("categories.list"),
+    expect(info.capabilities).toEqual([
+      "settings",
+      "downloads",
+      "queues",
+      "limits",
+      "scheduler",
+      "categories",
+    ]);
+    await expect(
       connection.call("downloads.fetch_checksum", { url: `${SECURE}files.example/SHA256SUMS` }),
-    ]) {
-      await expect(attempt).rejects.toMatchObject({
-        name: "EngineError",
-        code: "unsupported",
-        message: expect.stringMatching(
-          /^this engine build does not serve (categories|downloads)\./,
-        ) as string,
-      });
-    }
+    ).rejects.toMatchObject({
+      name: "EngineError",
+      code: "unsupported",
+      message: expect.stringMatching(/^this engine build does not serve downloads\./) as string,
+    });
+  });
+
+  it("is served the categories as the engine serves them since subphase 6E: the six that come with the program, the user's own, and a download sorted into one when it is added", async () => {
+    const engine = new FakeEngine();
+    const connection = connect(engine);
+    const heard: string[] = [];
+    await connection.on("category.added", (category) => {
+      heard.push(`added ${category.name}`);
+    });
+    await connection.on("category.updated", (category) => {
+      heard.push(`updated ${category.name}`);
+    });
+    await connection.on("category.removed", (category) => {
+      heard.push(`removed ${category.name}`);
+    });
+
+    const listed = await connection.call("categories.list");
+    expect(listed.categories.map((category) => category.name)).toEqual([
+      "Documents",
+      "Video",
+      "Audio",
+      "Images",
+      "Archives",
+      "Programs",
+    ]);
+    expect(listed.categories.every((category) => category.is_builtin)).toBe(true);
+    // One that came with the program stays; an ending belongs to one category.
+    await expect(connection.call("categories.delete", { id: 2 })).rejects.toMatchObject({
+      code: "conflict",
+    });
+    await expect(
+      connection.call("categories.create", { name: "Films", extensions: ["mp4"] }),
+    ).rejects.toMatchObject({ code: "conflict" });
+
+    const bins = await connection.call("categories.create", {
+      name: "Binaries",
+      folder: "D:/Binaries",
+      extensions: ["bin"],
+      name_rule: "{date}-{name}",
+    });
+    expect(bins).toMatchObject({ id: 7, is_builtin: false, sort_order: 7, folder: "D:/Binaries" });
+    // Sorted into its category when it is added, which gives it a folder where the request
+    // names none; the probe says the category the file would be sorted into.
+    const film = await connection.call("downloads.add", {
+      url: `${SECURE}files.example/film.mp4`,
+      options: { folder: "D:/Downloads" },
+    });
+    expect(film.category).toBe(2);
+    const binary = await connection.call("downloads.add", {
+      url: `${SECURE}files.example/tool.bin`,
+    });
+    expect(binary).toMatchObject({ category: 7, folder: "D:/Binaries" });
+    const chosen = await connection.call("downloads.add", {
+      url: `${SECURE}files.example/clip.mp4`,
+      options: { folder: "D:/Downloads", category: 7 },
+    });
+    expect(chosen.category).toBe(7);
+    const plain = await connection.call("downloads.add", {
+      url: `${SECURE}files.example/README`,
+      options: { folder: "D:/Downloads" },
+    });
+    expect(plain.category).toBeUndefined();
+    await expect(
+      connection.call("downloads.add", {
+        url: `${SECURE}files.example/other.bin`,
+        options: { category: 99 },
+      }),
+    ).rejects.toMatchObject({ code: "not_found" });
+    const probed = await connection.call("downloads.probe", {
+      url: `${SECURE}files.example/song.flac`,
+    });
+    expect(probed.category).toBe(3);
+    const ofBins = await connection.call("downloads.list", { length: 10, category: 7 });
+    expect(ofBins.rows.map((row) => row.id)).toEqual([binary.id, chosen.id]);
+
+    const renamed = await connection.call("categories.update", {
+      id: 7,
+      name: "Tools",
+      clear: ["name_rule"],
+    });
+    expect(renamed.name_rule).toBeUndefined();
+    await connection.call("categories.delete", { id: 7 });
+    const after = await connection.call("downloads.list", { length: 10 });
+    expect(after.rows.every((row) => row.category !== 7)).toBe(true);
+    expect(heard).toEqual(["added Binaries", "updated Tools", "removed Tools"]);
   });
 
   it("is served the schedules as the engine serves them since subphase 6D: made, listed with their next moments, told of, and taken away", async () => {

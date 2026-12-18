@@ -213,6 +213,8 @@ describe("what the dialogs ask of the engine", () => {
         range_support: "unknown",
         final_url: address("a.zip"),
         redirects: 0,
+        // Into the Archives, by its ending (Phase 6, subphase 6E).
+        category: 5,
       },
     });
     expect(await probe(connection, address("gone.zip"))).toEqual({

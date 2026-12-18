@@ -288,6 +288,28 @@ pub fn name_from_address(url: &str) -> String {
     })
 }
 
+/// What an address says of its file before anything is asked of its server: the host, and the
+/// name the path ends with, with its percent-encoding undone and before anything is made of it
+/// that a file can be called. For whoever sorts a download by its name, or makes a name for it
+/// by a rule, before the download is put on record (docs/phase-6-plan.md, section 4.6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddressParts {
+    /// The host as written in the address: a name, or an address in its normal form.
+    pub host: String,
+    /// The last segment of the path, as text. `None` where the path ends in a slash.
+    pub name: Option<String>,
+}
+
+/// Reads [`AddressParts`] from an address as a request gives it. `None` for an address that
+/// cannot be read: the check that follows refuses it, with the reason.
+pub fn address_parts(url: &str) -> Option<AddressParts> {
+    let parsed = parse_url(url).ok()?;
+    Some(AddressParts {
+        host: parsed.url.host(),
+        name: parsed.url.last_path_segment().map(|name| text_of(&name)),
+    })
+}
+
 /// Checks many requests, each by itself. Blocks.
 pub(crate) fn check_all(requests: &[DownloadRequest]) -> Vec<Result<Checked, Failure>> {
     let mut folders = HashMap::new();

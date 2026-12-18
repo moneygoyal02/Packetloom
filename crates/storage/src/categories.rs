@@ -276,11 +276,15 @@ pub(crate) fn update(
 
 /// Takes a category off the record. Its downloads are of no category from then on, by the
 /// table's own doing. Returns the row as it was; `None` for a number that names no category.
+/// One that came with the program is refused ([`StorageError::BuiltinCategory`]).
 pub(crate) fn remove(connection: &mut Connection, id: i64) -> Result<Option<CategoryRow>, StorageError> {
     let transaction = connection.transaction()?;
     let Some(before) = row(&transaction, id)? else {
         return Ok(None);
     };
+    if before.is_builtin {
+        return Err(StorageError::BuiltinCategory(id));
+    }
     transaction
         .prepare_cached("DELETE FROM categories WHERE id = ?1")?
         .execute(params![id])?;

@@ -5,6 +5,8 @@ import {
   type AddBatchResult,
   type AddOptions,
   type BatchItem,
+  type Category,
+  type CreateCategoryParams,
   type CreateQueueParams,
   type CreateScheduleParams,
   type Credentials,
@@ -36,6 +38,7 @@ import {
   type Settings,
   type SettingsPatch,
   type Topic,
+  type UpdateCategoryParams,
   type UpdateQueueParams,
   type UpdateScheduleParams,
   type Weekday,
@@ -90,15 +93,44 @@ type Answers = { [M in MethodName]?: (params: MethodMap[M]["params"]) => MethodM
  * serves them subphase by subphase, each with its capability; until then it answers each with
  * `unsupported`, and so does this fake, so that a page built against the words finds the
  * engine honest. The subphase that serves a word takes it out of this list and answers it
- * below: the queues since 6B, the limits since 6C, the schedules since 6D.
+ * below: the queues since 6B, the limits since 6C, the schedules since 6D, the categories
+ * since 6E; the checksum file fetched for the dialog comes with 6F.
  */
-const NOT_SERVED_YET: readonly MethodName[] = [
-  "downloads.fetch_checksum",
-  "categories.list",
-  "categories.create",
-  "categories.update",
-  "categories.delete",
-];
+const NOT_SERVED_YET: readonly MethodName[] = ["downloads.fetch_checksum"];
+
+/**
+ * The six categories that come with the program, as the engine puts them on record at a start
+ * (Phase 6, subphase 6E; docs/phase-6-plan.md, section 4.6): none with a folder, a rule or a
+ * policy.
+ */
+export const BUILT_IN_CATEGORIES: readonly Category[] = [
+  ["Documents", "pdf doc docx odt rtf txt xls xlsx ods ppt pptx odp epub md csv", "application/pdf text/"],
+  ["Video", "mp4 mkv webm avi mov wmv flv m4v mpg mpeg ts", "video/"],
+  ["Audio", "mp3 m4a aac flac wav ogg opus wma aiff", "audio/"],
+  ["Images", "jpg jpeg png gif webp bmp tiff tif svg heic avif", "image/"],
+  ["Archives", "zip rar 7z tar gz bz2 xz zst iso", "application/zip application/x-7z-compressed application/gzip"],
+  [
+    "Programs",
+    "exe msi msix appx dmg pkg deb rpm apk jar",
+    "application/x-msdownload application/vnd.microsoft.portable-executable",
+  ],
+].map(([name, extensions, kinds], index) => ({
+  id: index + 1,
+  name: name ?? "",
+  extensions: (extensions ?? "").split(" "),
+  mime_prefixes: (kinds ?? "").split(" "),
+  is_builtin: true,
+  sort_order: index + 1,
+}));
+
+/** The ending of the name of a file, in lowercase and without the dot, or none. */
+function endingOf(name: string): string | undefined {
+  const dot = name.lastIndexOf(".");
+  if (dot <= 0 || dot === name.length - 1) {
+    return undefined;
+  }
+  return name.slice(dot + 1).toLowerCase();
+}
 
 /** Answers to one method that are held back until a test lets them go. */
 export interface HeldAnswers {
@@ -287,7 +319,7 @@ export class FakeEngine implements Transport {
   info: EngineInfo = {
     engine_version: "9.9.9",
     protocol: 1,
-    capabilities: ["settings", "downloads", "queues", "limits", "scheduler"],
+    capabilities: ["settings", "downloads", "queues", "limits", "scheduler", "categories"],
     schema_version: 1,
     paths: {
       data_dir: "/data",
@@ -363,6 +395,16 @@ export class FakeEngine implements Transport {
    */
   private readonly schedules = new Map<number, Schedule>();
   private nextSchedule = 1;
+  /**
+   * The categories on record, by number (Phase 6, subphase 6E): the six that come with the
+   * program from the start, and the user's own. A download is sorted into one when it is added,
+   * by the ending of the name it will have; its category's folder is its folder where its request
+   * names none.
+   */
+  private readonly categories = new Map<number, Category>(
+    BUILT_IN_CATEGORIES.map((category) => [category.id, { ...category }]),
+  );
+  private nextCategory = BUILT_IN_CATEGORIES.length + 1;
   /** The first free place of each queue, by the number of the queue: behind its last row. */
   private readonly places = new Map<number, number>();
   private readonly held = new Map<MethodName, (() => void)[]>();
@@ -434,6 +476,10 @@ export class FakeEngine implements Transport {
       this.send("schedule.removed", withNextMoments(schedule));
       return {};
     },
+    "categories.list": () => ({ categories: this.categoriesSaid() }),
+    "categories.create": (params) => this.createCategory(params),
+    "categories.update": (params) => this.updateCategory(params),
+    "categories.delete": ({ id }) => this.deleteCategory(id),
   };
 
   /**
@@ -849,7 +895,7 @@ export class FakeEngine implements Transport {
       throw said;
     }
     const withoutQuery = recorded.split("?")[0] ?? recorded;
-    return {
+    const probed: ProbeResult = {
       file_name: this.nameIn(recorded),
       hides_an_executable: false,
       claims_ranges: false,
@@ -858,19 +904,23 @@ export class FakeEngine implements Transport {
       redirects: 0,
       ...said,
     };
+    // The category the file would be sorted into: by the ending of the name it would get, else
+    // by the kind the server states.
+    const category = this.categoryFor(undefined, probed.file_name, probed.content_type);
+    return category === undefined ? probed : { ...probed, category: category.id };
   }
 
-  /** The folder a download goes into: the one its request names, or the one of the settings. */
-  private folderOf(options: AddOptions): string {
-    const folder = options.folder ?? this.settings.engine?.download_folder;
+  /**
+   * The folder a download goes into: the one its request names, else its category's, else the
+   * one of the settings.
+   */
+  private folderOf(options: AddOptions, category: Category | undefined): string {
+    const folder = options.folder ?? category?.folder ?? this.settings.engine?.download_folder;
     if (folder === undefined) {
       throw new Refusal(
         "path_invalid",
-        "the download has no folder to go into: options.folder names none, and neither do the settings (engine.download_folder)",
+        "the download has no folder to go into: options.folder names none, its category names none, and neither do the settings (engine.download_folder)",
       );
-    }
-    if (!isAbsolute(folder)) {
-      throw new Refusal("path_invalid", "options.folder must be an absolute path");
     }
     return folder;
   }
@@ -906,11 +956,40 @@ export class FakeEngine implements Transport {
         "options.digest and options.checksum_text cannot both be given",
       );
     }
-    const folder = this.folderOf(options);
+    if (options.category !== undefined && !this.categories.has(options.category)) {
+      throw new Refusal("not_found", `there is no category ${String(options.category)}`);
+    }
+    if (options.folder !== undefined && !isAbsolute(options.folder)) {
+      throw new Refusal("path_invalid", "options.folder must be an absolute path");
+    }
+    // A request whose downloads could have no folder to go into at all is refused as a whole:
+    // the request names none, the settings name none, and no category could give one.
+    const aCategoryMight =
+      options.category === undefined
+        ? [...this.categories.values()].some((category) => category.folder !== undefined)
+        : this.categories.get(options.category)?.folder !== undefined;
+    if (
+      options.folder === undefined &&
+      this.settings.engine?.download_folder === undefined &&
+      !aCategoryMight
+    ) {
+      throw new Refusal(
+        "path_invalid",
+        "the download has no folder to go into: options.folder names none, and neither do the settings (engine.download_folder)",
+      );
+    }
     const seen = new Set<string>();
     return urls.map((url): BatchItem => {
       try {
         const { recorded, credentials } = this.read(url);
+        // Sorted into its category first, which gives it a folder where the request names
+        // none (Phase 6, subphase 6E).
+        const category = this.categoryFor(
+          options.category,
+          options.file_name ?? this.nameIn(recorded),
+          undefined,
+        );
+        const folder = this.folderOf(options, category);
         if (this.foldersNotThere.has(folder)) {
           throw new Refusal("path_invalid", "the destination folder does not exist");
         }
@@ -939,6 +1018,7 @@ export class FakeEngine implements Transport {
           priority: options.priority ?? "normal",
           ...(options.queue === undefined ? {} : { queue: options.queue }),
           ...(options.speed_limit === undefined ? {} : { speed_limit: options.speed_limit }),
+          ...(category === undefined ? {} : { category: category.id }),
         });
         this.optionsGiven.set(row.id, options);
         // What the request gives goes before what was written into the address.
@@ -1312,6 +1392,158 @@ export class FakeEngine implements Transport {
     return result;
   }
 
+  // --- The categories (docs/phase-6-plan.md, sections 4.6 and 4.7) ---------------------------
+
+  /** Every category, in their order. */
+  private categoriesSaid(): Category[] {
+    return [...this.categories.values()].sort(
+      (left, right) => left.sort_order - right.sort_order || left.id - right.id,
+    );
+  }
+
+  /** A category that must be there. */
+  private category(id: number): Category {
+    const category = this.categories.get(id);
+    if (category === undefined) {
+      throw new Refusal("not_found", `there is no category ${String(id)}`);
+    }
+    return category;
+  }
+
+  /**
+   * The category a download is sorted into: the one named, else the one the ending of its name
+   * belongs to, else the one the kind the server stated belongs to, else none.
+   */
+  private categoryFor(
+    named: number | undefined,
+    fileName: string,
+    contentType: string | undefined,
+  ): Category | undefined {
+    if (named !== undefined) {
+      return this.categories.get(named);
+    }
+    const ending = endingOf(fileName);
+    const byEnding =
+      ending === undefined
+        ? undefined
+        : this.categoriesSaid().find((category) => category.extensions.includes(ending));
+    if (byEnding !== undefined) {
+      return byEnding;
+    }
+    const kind = contentType?.split(";")[0]?.trim().toLowerCase();
+    if (kind === undefined || kind === "") {
+      return undefined;
+    }
+    return this.categoriesSaid().find((category) =>
+      category.mime_prefixes.some((prefix) =>
+        prefix.endsWith("/") ? kind.startsWith(prefix) : kind === prefix,
+      ),
+    );
+  }
+
+  /** An ending belongs to one category: one another has refuses the request. */
+  private endingsMustBeFree(extensions: readonly string[], except?: number): void {
+    for (const ending of extensions) {
+      const owner = this.categoriesSaid().find(
+        (category) => category.id !== except && category.extensions.includes(ending),
+      );
+      if (owner !== undefined) {
+        throw new Refusal(
+          "conflict",
+          `the ending ${JSON.stringify(ending)} belongs to the category ${JSON.stringify(owner.name)} already`,
+        );
+      }
+    }
+  }
+
+  private checkCategoryName(name: string, except?: number): void {
+    if (name.length === 0 || name.length > 64) {
+      throw new Refusal("bad_request", "name must be between 1 and 64 characters");
+    }
+    for (const category of this.categories.values()) {
+      if (category.name === name && category.id !== except) {
+        throw new Refusal("conflict", `a category is called ${JSON.stringify(name)} already`);
+      }
+    }
+  }
+
+  private createCategory(params: CreateCategoryParams): Category {
+    this.checkCategoryName(params.name);
+    const extensions = params.extensions ?? [];
+    this.endingsMustBeFree(extensions);
+    if (params.folder !== undefined && !isAbsolute(params.folder)) {
+      throw new Refusal("path_invalid", "folder must be an absolute path");
+    }
+    const id = this.nextCategory;
+    this.nextCategory += 1;
+    const after = Math.max(0, ...[...this.categories.values()].map((category) => category.sort_order));
+    const category: Category = {
+      id,
+      name: params.name,
+      ...(params.folder === undefined ? {} : { folder: params.folder }),
+      extensions,
+      mime_prefixes: params.mime_prefixes ?? [],
+      ...(params.name_rule === undefined ? {} : { name_rule: params.name_rule }),
+      ...(params.conflict_policy === undefined ? {} : { conflict_policy: params.conflict_policy }),
+      is_builtin: false,
+      sort_order: params.sort_order ?? after + 1,
+    };
+    this.categories.set(id, category);
+    this.send("category.added", category);
+    return category;
+  }
+
+  private updateCategory(params: UpdateCategoryParams): Category {
+    const before = this.category(params.id);
+    if (params.name !== undefined) {
+      this.checkCategoryName(params.name, params.id);
+    }
+    if (params.extensions !== undefined) {
+      this.endingsMustBeFree(params.extensions, params.id);
+    }
+    if (params.folder !== undefined && !isAbsolute(params.folder)) {
+      throw new Refusal("path_invalid", "folder must be an absolute path");
+    }
+    const clears = params.clear ?? [];
+    const folder = clears.includes("folder") ? undefined : (params.folder ?? before.folder);
+    const rule = clears.includes("name_rule") ? undefined : (params.name_rule ?? before.name_rule);
+    const policy = clears.includes("conflict_policy")
+      ? undefined
+      : (params.conflict_policy ?? before.conflict_policy);
+    const after: Category = {
+      id: before.id,
+      name: params.name ?? before.name,
+      ...(folder === undefined ? {} : { folder }),
+      extensions: params.extensions ?? before.extensions,
+      mime_prefixes: params.mime_prefixes ?? before.mime_prefixes,
+      ...(rule === undefined ? {} : { name_rule: rule }),
+      ...(policy === undefined ? {} : { conflict_policy: policy }),
+      is_builtin: before.is_builtin,
+      sort_order: params.sort_order ?? before.sort_order,
+    };
+    this.categories.set(params.id, after);
+    this.send("category.updated", after);
+    return after;
+  }
+
+  /** `categories.delete`: the category goes, and its downloads are of none from then on. */
+  private deleteCategory(id: number): Record<string, never> {
+    const category = this.category(id);
+    if (category.is_builtin) {
+      throw new Refusal("conflict", "a category that came with the program cannot be removed");
+    }
+    this.categories.delete(id);
+    for (const row of this.rows.values()) {
+      if (row.category === id) {
+        const ofNone = { ...row };
+        delete ofNone.category;
+        this.rows.set(row.id, ofNone);
+      }
+    }
+    this.send("category.removed", category);
+    return {};
+  }
+
   // --- The schedules (docs/phase-6-plan.md, sections 4.3 and 4.7) ----------------------------
 
   /** A schedule that must be there. */
@@ -1458,6 +1690,7 @@ export class FakeEngine implements Transport {
     const looked = text.toLowerCase();
     const matching = [...this.rows.values()]
       .filter((row) => params.queue === undefined || (row.queue ?? 1) === params.queue)
+      .filter((row) => params.category === undefined || row.category === params.category)
       .filter((row) => params.states === undefined || params.states.includes(row.state))
       .filter(
         (row) =>

@@ -74,6 +74,11 @@ pub enum StorageError {
     #[error("the default queue cannot be removed or disabled")]
     DefaultQueue,
 
+    /// A category that came with the program was to be removed. Such a category stays
+    /// (docs/phase-6-plan.md, section 4.6).
+    #[error("category {0} came with the program and cannot be removed")]
+    BuiltinCategory(i64),
+
     /// A queue that holds downloads was to be removed without a queue for them to go to.
     #[error("queue {queue} holds {count} downloads, and no queue was named for them to go to")]
     QueueHoldsDownloads { queue: i64, count: u64 },

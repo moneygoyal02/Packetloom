@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use ipc_protocol::{ConflictPolicy, OnComplete, Priority, Recurrence, ResourceMode, Weekday};
 
 use crate::{
-    CategoryPatch, Database, Fired, Moved, NewCategory, NewDownload, NewQueue, NewSchedule, QueueCounts,
-    QueuePatch, QueueRow, ROWS_READ_BACK, RequestedBy, SchedulePatch, StorageError,
+    CategoryPatch, Database, DownloadPatch, Durability, Fired, Moved, NewCategory, NewDownload, NewQueue,
+    NewSchedule, QueueCounts, QueuePatch, QueueRow, ROWS_READ_BACK, RequestedBy, SchedulePatch, StorageError,
 };
 
 fn scratch_database() -> (test_support::TempDir, PathBuf) {
@@ -472,12 +472,38 @@ async fn a_category_is_written_changed_and_removed_and_its_downloads_are_then_of
         [music.id, video.id]
     );
 
+    // A download is given a category, and has none again, by a patch; a category that came
+    // with the program stays (subphase 6E).
+    let changed = database
+        .update_downloads(
+            vec![(1, DownloadPatch::new().category(Some(music.id)))],
+            Durability::Full,
+        )
+        .await
+        .unwrap();
+    assert_eq!(changed[0].as_ref().unwrap().category_id, Some(music.id));
+    let cleared = database
+        .update_downloads(vec![(1, DownloadPatch::new().category(None))], Durability::Full)
+        .await
+        .unwrap();
+    assert_eq!(cleared[0].as_ref().unwrap().category_id, None);
+    let kept = database.remove_category(video.id).await;
+    assert!(matches!(kept, Err(StorageError::BuiltinCategory(1))), "{kept:?}");
+
     // A category that goes leaves its downloads without one.
+    let changed = database
+        .update_downloads(
+            vec![(1, DownloadPatch::new().category(Some(music.id)))],
+            Durability::Full,
+        )
+        .await
+        .unwrap();
+    assert_eq!(changed[0].as_ref().unwrap().category_id, Some(music.id));
     assert_eq!(
-        database.remove_category(video.id).await.unwrap().unwrap().name,
-        "Video"
+        database.remove_category(music.id).await.unwrap().unwrap().name,
+        "Music"
     );
-    assert_eq!(database.remove_category(video.id).await.unwrap(), None);
+    assert_eq!(database.remove_category(music.id).await.unwrap(), None);
     assert_eq!(database.download(1).await.unwrap().unwrap().row.category_id, None);
 }
 

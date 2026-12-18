@@ -106,6 +106,12 @@ pub struct ProbeResult {
     pub final_url: String,
     /// How many redirects led there.
     pub redirects: u32,
+    /// The category the download would be sorted into, by the ending of the name it would
+    /// get, else by the kind the server states; left out where neither names one (Phase 6,
+    /// subphase 6E; docs/phase-6-plan.md, section 4.6). The dialog shows it, with the folder
+    /// of the category, and the user may choose another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<u64>,
 }
 
 /// The parameters of `downloads.fetch_checksum` (docs/roadmap.md, D85): the address of a
