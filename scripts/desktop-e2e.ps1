@@ -505,7 +505,9 @@ $rememberBox = "Use this folder for the downloads that follow"
 # rate is measured over.
 $sixSize = 16777216
 $sixLimitKib = 512
-$sixLimitText = '512.0 KiB/s'
+# As the page writes a rate: whole units from a hundred of the unit on, one digit behind the
+# point below that (`formatBytes` in apps/desktop/src/state/format.ts): "512 KiB/s", "2.0 MiB/s".
+$sixLimitText = '512 KiB/s'
 $sixMeasureSeconds = 20
 
 # Named before anything can fail, for what is said about a run that stopped early.
@@ -1222,7 +1224,9 @@ try {
     $logFile = Join-Path $folders "logs\dlm.log"
     $logLines = @()
     if (Test-Path -LiteralPath $logFile) {
-        $logLines = @(Get-Content -LiteralPath $logFile)
+        # The program writes its log as UTF-8 without a mark, which Windows PowerShell does not
+        # take for granted.
+        $logLines = @(Get-Content -LiteralPath $logFile -Encoding UTF8)
     }
     $keptTo = @($logLines | Where-Object { $_ -like "*this run was given a folder*" })
     Add-Check $checks "the program's log is in the folder of this run, and says that the run was given one" (
@@ -1245,7 +1249,7 @@ try {
     }
     Add-Check $checks "the program wrote its delivery report when it ended" ([bool]$written)
     if ($written) {
-        $report = Get-Content -LiteralPath $deliveryReport -Raw | ConvertFrom-Json
+        $report = Get-Content -LiteralPath $deliveryReport -Raw -Encoding UTF8 | ConvertFrom-Json
         Add-Check $checks "the report says that the page subscribed at launch, reload and both reopens" (
             [long]$report.subscriptions -eq 4) "times it asked: $($report.subscriptions)"
         $changed = Get-Delivered -Report $report -Name "settings.changed"
@@ -1394,7 +1398,7 @@ try {
     $handedSaid = 'the program wrote no delivery report'
     $handedOverWhole = $false
     if ($restartWritten) {
-        $handed = Get-Content -LiteralPath $restartReport -Raw | ConvertFrom-Json
+        $handed = Get-Content -LiteralPath $restartReport -Raw -Encoding UTF8 | ConvertFrom-Json
         $changes = Get-Delivered -Report $handed -Name 'download.updated'
         $numbersAfter = Get-Delivered -Report $handed -Name 'download.progress'
         $lostWord = Get-Delivered -Report $handed -Name 'events.lost'
@@ -2362,7 +2366,10 @@ try {
     # And the one now last to the default queue, which asks which queue in a question of its own.
     Select-ListRow -Window $window -Position 2
     Open-PageMenu -Window $window -Button "More" -Menu "More commands"
-    Invoke-PageMenuItem -Window $window -Name "Move to queue…"
+    # The line ends in an ellipsis, one character, written as its number: Windows PowerShell
+    # reads this file in the code page of the system, and a character beyond ASCII would not
+    # be the one the page shows (`cargo xtask check-architecture` holds the scripts to ASCII).
+    Invoke-PageMenuItem -Window $window -Name "Move to queue$([char]0x2026)"
     $null = Wait-PageElement -Window $window -Name "Move night-2.bin to which queue?" -TimeoutMilliseconds 5000
     Select-PageOption -Window $window -Name "Downloads"
     Invoke-PageButton -Window $window -Name "Move 1 download"

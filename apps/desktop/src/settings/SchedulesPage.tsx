@@ -202,6 +202,26 @@ function startActionsOf(form: Form, limit: LimitInputState): StartActions {
   };
 }
 
+/**
+ * What is said of when a schedule fires: its next start, or that it does not fire again; its
+ * next stop and its last start, where there are such. One text, so that a screen reader and
+ * a test read one sentence, and not its pieces (`scripts/common.ps1`, `Get-GroupTexts`).
+ */
+function momentsOf(schedule: Schedule): string {
+  const parts = [
+    schedule.next_start === undefined
+      ? words.nextNone
+      : words.nextStart(formatMoment(schedule.next_start)),
+  ];
+  if (schedule.next_stop !== undefined) {
+    parts.push(words.nextStop(formatMoment(schedule.next_stop)));
+  }
+  if (schedule.last_start_fired_at !== undefined) {
+    parts.push(words.lastStart(formatMoment(schedule.last_start_fired_at)));
+  }
+  return parts.join(" ");
+}
+
 function ScheduleForm({
   schedule,
   queues,
@@ -270,19 +290,7 @@ function ScheduleForm({
       <legend id={headingId} className="px-1 font-semibold">
         {heading}
       </legend>
-      {schedule !== null && (
-        <p className="text-content-muted">
-          {schedule.next_start === undefined
-            ? words.nextNone
-            : words.nextStart(formatMoment(schedule.next_start))}
-          {schedule.next_stop === undefined
-            ? ""
-            : ` ${words.nextStop(formatMoment(schedule.next_stop))}`}
-          {schedule.last_start_fired_at === undefined
-            ? ""
-            : ` ${words.lastStart(formatMoment(schedule.last_start_fired_at))}`}
-        </p>
-      )}
+      {schedule !== null && <p className="text-content-muted">{momentsOf(schedule)}</p>}
       <div className="grid grid-cols-2 gap-3">
         <div className="flex flex-col gap-1">
           <label htmlFor={of("name")}>{shared.name}</label>

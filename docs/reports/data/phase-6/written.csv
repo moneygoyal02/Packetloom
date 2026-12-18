@@ -188,3 +188,9 @@ at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2026-12-18T18:32:19,6G,6g-audit-engine-1,0,116,77,364.4,11
 2026-12-18T18:35:41,6G,6g-clippy-2,0,4,32,29.9,11
 2026-12-18T18:37:57,6G,6g-clippy-3,0,4,127.2,22.1,17
+2026-12-18T19:27:07,6G,6g-clippy-4,0,37,146.7,86.7,19
+2026-12-18T19:27:55,6G,6g-service-tests-3,0,20,175.8,181.4,11
+2026-12-18T19:28:24,6G,6g-service-tests-4,0,28,253.4,357.1,9
+2026-12-18T19:29:20,6G,6g-service-tests-5-negative,101,12,214.5,168,9
+2026-12-18T19:29:50,6G,6g-xtask-tests,0,4,50.1,41.4,8
+2026-12-18T19:29:55,6G,6g-check-architecture-2,0,29,70.3,167.8,59

@@ -53,13 +53,19 @@ export function QueuesPage({ connection, queues, served }: QueuesPageProps) {
   );
 }
 
-/** What is said of how many downloads a queue holds. */
-function countsOf(queue: Queue): string {
-  return words.counts(
+/**
+ * What is said of a queue: its word, running or idle, how many downloads it holds, and of
+ * the default queue what it is. One text, so that a screen reader and a test read one
+ * sentence, and not its pieces (`scripts/common.ps1`, `Get-GroupTexts`).
+ */
+function saidOf(queue: Queue): string {
+  const counts = words.counts(
     formatCount(queue.counts.waiting),
     formatCount(queue.counts.active),
     formatCount(queue.counts.all),
   );
+  const said = `${queue.running ? shared.running : shared.idle}. ${counts}.`;
+  return queue.is_default ? `${said} ${words.defaultQueue}` : said;
 }
 
 function QueueForm({
@@ -127,10 +133,7 @@ function QueueForm({
       <legend id={headingId} className="px-1 font-semibold">
         {queue.name}
       </legend>
-      <p className="text-content-muted">
-        {queue.running ? shared.running : shared.idle}. {countsOf(queue)}.
-        {queue.is_default ? ` ${words.defaultQueue}` : ""}
-      </p>
+      <p className="text-content-muted">{saidOf(queue)}</p>
       <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
@@ -154,9 +157,7 @@ function QueueForm({
           {words.enabled}
         </label>
       </div>
-      <p className="text-xs text-content-muted">
-        {words.stopNote} {words.enabledNote}
-      </p>
+      <p className="text-xs text-content-muted">{`${words.stopNote} ${words.enabledNote}`}</p>
       {(running.problem !== null || switching.problem !== null) && (
         <p role="alert" className="text-danger">
           {strings.settings.refused(running.problem ?? switching.problem ?? "")}

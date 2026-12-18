@@ -103,6 +103,10 @@ describe("the page of the queues", () => {
       expect(downloads.getByText(/2 waiting, 1 at work, 3 in all/)).toBeInTheDocument();
     });
     expect(downloads.getByText(/cannot be disabled or removed/)).toBeInTheDocument();
+    // One sentence in one text, for a screen reader and for a test that reads the texts of
+    // the group one by one (the end-to-end script).
+    const said = downloads.getByText(/^Running\. 2 waiting, 1 at work, 3 in all\. The queue/);
+    expect(said.childNodes).toHaveLength(1);
     expect(downloads.getByRole("checkbox", { name: "Enabled" })).toBeDisabled();
     expect(downloads.queryByRole("button", { name: "Remove" })).not.toBeInTheDocument();
 
@@ -233,7 +237,10 @@ describe("the page of the schedules", () => {
         enabled: true,
       },
     ]);
-    expect(nights.getByText(/^Next start: \d{4}-\d{2}-\d{2} 23:00/)).toBeInTheDocument();
+    const moments = nights.getByText(/^Next start: \d{4}-\d{2}-\d{2} 23:00/);
+    expect(moments).toBeInTheDocument();
+    expect(moments.textContent).toMatch(/^Next start: \S+ \S+ Next stop: \S+ \S+$/);
+    expect(moments.childNodes).toHaveLength(1);
     expect(nights.getByRole("textbox", { name: "Stop" })).toHaveValue("06:30");
     expect(nights.getByRole("checkbox", { name: "Saturday" })).toBeChecked();
     expect(nights.getByText(/Sleep and shutdown are not offered/)).toBeInTheDocument();

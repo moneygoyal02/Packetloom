@@ -10410,7 +10410,7 @@ fn a_stopped_queue_takes_its_downloads_out_of_their_places_and_a_start_takes_the
     let lab = Lab::new();
 
     let host = lab.start();
-    let (night_id, held_id, by_hand_id, in_default_id) = run(async {
+    let (night_id, held_id, by_hand_id, in_default_id, by_hand_too_id) = run(async {
         let mut session = Session::connect(&host, &["downloads", "queues"]).await;
         let night: Queue = session
             .ok(method::QUEUES_CREATE, json!({ "name": "Night", "max_active": 1 }))
@@ -10507,9 +10507,29 @@ fn a_stopped_queue_takes_its_downloads_out_of_their_places_and_a_start_takes_the
             "{:?}",
             requests_for(&server, "/at-work.bin")
         );
-        // The queue is stopped once more, for the next run of the engine: the other download
-        // of the queue, which was taken up when the first had ended, is `queued` again and
-        // held. The download of the default queue runs to its end meanwhile, or has.
+        // One more, put on record paused and started by hand while the queue runs: it waits
+        // for the queue's one place, not for the queue, before the rest of the line.
+        session.until_state(held.id, DownloadState::Downloading).await;
+        let by_hand_too = session
+            .add(
+                &lab,
+                &server.url("/by-hand-too.bin"),
+                json!({ "queue": night.id, "start_paused": true }),
+            )
+            .await;
+        let started: IdsResult = session
+            .ok(method::DOWNLOADS_START, json!({ "ids": [by_hand_too.id] }))
+            .await;
+        assert_eq!(started.accepted, [by_hand_too.id]);
+        let waits = last_row(&session.until_state(by_hand_too.id, DownloadState::Queued).await);
+        assert_eq!((waits.held_by_queue, waits.queue), (None, Some(night.id)));
+
+        // The queue is stopped once more, for the next run of the engine: the download that
+        // was taken up when the first had ended is `queued` again and held; and the one the
+        // user started by hand is held back by the stop as well, instead of taking the place
+        // the stop freed: the user's word for the queue goes before the user's earlier word
+        // for a download of it (docs/roadmap.md, D110). The download of the default queue
+        // runs to its end meanwhile, or has.
         let stopped: IdsResult = session
             .ok(method::QUEUES_STOP, json!({ "ids": [night.id] }))
             .await;
@@ -10519,36 +10539,58 @@ fn a_stopped_queue_takes_its_downloads_out_of_their_places_and_a_start_takes_the
             session.until_state(in_default.id, DownloadState::Completed).await;
         }
         assert_file_is(&lab.downloads().join("in-default.bin"), content);
-        (night.id, held.id, by_hand.id, in_default.id)
+        assert!(session.hear_for(Duration::from_millis(500)).await.is_empty());
+        let said: Vec<(u64, DownloadState, Option<bool>)> = rows_of_queue(&session, night.id)
+            .await
+            .iter()
+            .map(|row| (row.id, row.state, row.held_by_queue))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                (at_work.id, DownloadState::Completed, None),
+                (held.id, DownloadState::Queued, Some(true)),
+                (by_hand.id, DownloadState::Completed, None),
+                (by_hand_too.id, DownloadState::Queued, Some(true)),
+            ]
+        );
+        assert!(requests_for(&server, "/by-hand-too.bin").is_empty());
+        (night.id, held.id, by_hand.id, in_default.id, by_hand_too.id)
     });
     host.shutdown();
 
-    // The next run finds the queues as they were: the idle one holds its download, which
-    // runs when the queue is started.
+    // The next run finds the queues as they were: the idle one holds its downloads, which
+    // run when the queue is started.
     let host = lab.start();
     run(async {
         let mut session = Session::connect(&host, &["downloads", "queues"]).await;
         let listed: QueuesResult = session.ok(method::QUEUES_LIST, json!({})).await;
         let night = listed.queues.iter().find(|queue| queue.id == night_id).unwrap();
         assert!(!night.running);
-        assert_eq!((night.counts.waiting, night.counts.all), (1, 3));
+        assert_eq!((night.counts.waiting, night.counts.all), (2, 4));
         let states = session.states().await;
         assert_eq!(states[&held_id], DownloadState::Queued);
+        assert_eq!(states[&by_hand_too_id], DownloadState::Queued);
         assert_eq!(states[&by_hand_id], DownloadState::Completed);
         assert_eq!(states[&in_default_id], DownloadState::Completed);
-        let held = rows_of_queue(&session, night_id)
+        let held_now: Vec<Option<bool>> = rows_of_queue(&session, night_id)
             .await
             .into_iter()
-            .find(|row| row.id == held_id)
-            .unwrap();
-        assert_eq!(held.held_by_queue, Some(true));
+            .filter(|row| row.id == held_id || row.id == by_hand_too_id)
+            .map(|row| row.held_by_queue)
+            .collect();
+        assert_eq!(held_now, [Some(true), Some(true)]);
         assert!(session.hear_for(Duration::from_millis(500)).await.is_empty());
         let started: IdsResult = session
             .ok(method::QUEUES_START, json!({ "ids": [night_id] }))
             .await;
         assert_eq!(started.accepted, [night_id]);
         session.until_state(held_id, DownloadState::Completed).await;
+        session
+            .until_state(by_hand_too_id, DownloadState::Completed)
+            .await;
         assert_file_is(&lab.downloads().join("held.bin"), content);
+        assert_file_is(&lab.downloads().join("by-hand-too.bin"), content);
     });
     host.shutdown();
 }

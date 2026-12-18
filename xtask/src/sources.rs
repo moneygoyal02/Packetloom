@@ -753,6 +753,44 @@ pub fn scratch_folders(workspace: &Workspace) -> Check {
 }
 
 // ---------------------------------------------------------------------------------------------
+// The scripts hold no character beyond ASCII
+// ---------------------------------------------------------------------------------------------
+
+/// Windows PowerShell 5.1, which the workflow runs the scripts with, reads a script file that has
+/// no byte-order mark in the code page of the system, and not as UTF-8: a character beyond ASCII
+/// in a script comes out as two or three others on the runner, and a name the script looks for
+/// with one in it is found nowhere (the fifty-second run of the workflow). Such a character is
+/// written as its number, `[char]0x2026`, and the files stay as every file of the repository
+/// is: UTF-8 without a mark.
+pub fn ascii_scripts(workspace: &Workspace) -> Check {
+    let mut check = Check::new("the PowerShell scripts hold no character beyond ASCII");
+    let mut files = 0;
+    for path in workspace.files_ending_with(&[".ps1", ".psm1", ".psd1"]) {
+        let Some(source) = workspace.read(path) else {
+            continue;
+        };
+        files += 1;
+        for (line, character) in characters_beyond_ascii(&source) {
+            check.problem(format!(
+                "{path}:{line}: the character U+{:04X} is written out here; write it as `[char]0x{:X}` instead, since Windows PowerShell reads the file in the code page of the system",
+                u32::from(character),
+                u32::from(character)
+            ));
+        }
+    }
+    check.note(format!("{files} scripts looked through"));
+    check
+}
+
+/// Every character beyond ASCII in `text`, with the line it stands on, counted from one.
+fn characters_beyond_ascii(text: &str) -> Vec<(usize, char)> {
+    text.char_indices()
+        .filter(|(_, character)| !character.is_ascii())
+        .map(|(position, character)| (line_of(text, position), character))
+        .collect()
+}
+
+// ---------------------------------------------------------------------------------------------
 // No file names the account of the machine it was written on
 // ---------------------------------------------------------------------------------------------
 
@@ -1361,6 +1399,13 @@ fn starts_with_any(path: &str, prefixes: &[&str]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_character_beyond_ascii_in_a_script_is_found_with_its_line() {
+        let script = "$a = 'plain'\n$b = \"Move to queue\u{2026}\"\n$c = [char]0x2026\n# caf\u{e9}\n";
+        assert_eq!(characters_beyond_ascii(script), [(2, '\u{2026}'), (4, '\u{e9}')]);
+        assert!(characters_beyond_ascii("nothing beyond ASCII\n").is_empty());
+    }
 
     #[test]
     fn the_folder_of_a_user_is_found_however_it_is_written_and_is_written_as_a_placeholder() {

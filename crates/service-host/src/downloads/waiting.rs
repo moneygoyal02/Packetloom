@@ -70,9 +70,22 @@ pub(crate) struct Next {
 #[derive(Debug, Clone, Copy)]
 struct Place {
     rank: Rank,
+    /// The rank of its own: of its priority, or `Finishing`. The one it stands in, unless the
+    /// user started it by hand, and the one it stands in again when its queue is stopped.
+    own: Rank,
     /// When it asked, as a number that grows with every asking.
     asked: u64,
     by_user: bool,
+    how: How,
+}
+
+/// What a download stands in a line with: for one that moves to the line of another queue,
+/// which takes it in as it stood.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Standing {
+    pub(crate) rank: Rank,
+    own: Rank,
+    pub(crate) by_user: bool,
     how: How,
 }
 
@@ -99,22 +112,30 @@ impl Waiting {
     /// Puts a download at the end of the line of its rank. One that waits already keeps the
     /// place it has; it is noted if the user has asked for it now.
     pub(crate) fn push(&mut self, id: u64, rank: Rank, by_user: bool) {
-        self.put(id, rank, by_user, How::default());
+        self.put(id, rank, rank, by_user, How::default());
     }
 
     /// Puts a download in the line that the user has answered: it is to run, as the answer
     /// says. One that waits already keeps the place it has, and the answer is added to what was
     /// said of it before.
     pub(crate) fn push_answered(&mut self, id: u64, rank: Rank, how: How) {
-        self.put(id, rank, true, how);
+        self.put(id, rank, rank, true, how);
+    }
+
+    /// Takes in a download as it stood in the line of another queue, at the end of its rank
+    /// (`drain_one`, `drain`). One that waits here already keeps the place it has.
+    pub(crate) fn push_as_it_stood(&mut self, id: u64, standing: Standing) {
+        self.put(id, standing.rank, standing.own, standing.by_user, standing.how);
     }
 
     /// Puts a download in the line that the user started by hand: among those the user
     /// started, behind the ones started before it, and before the rest of the queue whatever
     /// its priority; it asks at once when its turn comes, and its queue being idle does not
     /// hold it (docs/phase-6-plan.md, section 4.2). One that waits already moves there, with
-    /// what was said of it, unless it stands there already.
-    pub(crate) fn push_by_hand(&mut self, id: u64) {
+    /// what was said of it, unless it stands there already. `own` is the rank of its
+    /// priority, which it stands in again when its queue is stopped (`stopped`); one that
+    /// waits already keeps the one it has.
+    pub(crate) fn push_by_hand(&mut self, id: u64, own: Rank) {
         if let Some(place) = self.places.get_mut(&id) {
             place.by_user = true;
             if place.rank != Rank::ByUser {
@@ -126,7 +147,24 @@ impl Waiting {
             }
             return;
         }
-        self.put(id, Rank::ByUser, true, How::default());
+        self.put(id, Rank::ByUser, own, true, How::default());
+    }
+
+    /// The queue was stopped, or disabled: the user's word for the queue goes before the
+    /// user's earlier word for a download of it. Every download the user started by hand
+    /// stands among those of its own rank again, where its asking puts it, without the
+    /// user's word, and is held back with the rest until the queue runs, or the user starts
+    /// it by hand once more.
+    pub(crate) fn stopped(&mut self) {
+        let started_by_hand: Vec<u64> = self.ids_asking_while_idle();
+        for id in started_by_hand {
+            if let Some(place) = self.places.get_mut(&id) {
+                self.line.remove(&(place.rank, place.asked, id));
+                place.rank = place.own;
+                place.by_user = false;
+                self.line.insert((place.rank, place.asked, id));
+            }
+        }
     }
 
     /// Puts a download at the head of the line of its rank, in front of every download of
@@ -149,6 +187,7 @@ impl Waiting {
             id,
             Place {
                 rank,
+                own: rank,
                 asked,
                 by_user,
                 how,
@@ -156,7 +195,7 @@ impl Waiting {
         );
     }
 
-    fn put(&mut self, id: u64, rank: Rank, by_user: bool, how: How) {
+    fn put(&mut self, id: u64, rank: Rank, own: Rank, by_user: bool, how: How) {
         if let Some(place) = self.places.get_mut(&id) {
             place.by_user |= by_user;
             place.how = place.how.and(how);
@@ -169,6 +208,7 @@ impl Waiting {
             id,
             Place {
                 rank,
+                own,
                 asked,
                 by_user,
                 how,
@@ -196,14 +236,18 @@ impl Waiting {
     /// its asking puts it: a download does not lose its turn by being given another priority,
     /// and does not jump those who asked before it. One whose file is only to be finished
     /// keeps its turn before all others, whatever priority it is given, and so does one the
-    /// user asked for, among those.
+    /// user asked for, among those; the rank of its own is the new one from here on, for
+    /// when its queue is stopped.
     pub(crate) fn rank(&mut self, id: u64, rank: Rank) {
-        if let Some(place) = self.places.get_mut(&id)
-            && !matches!(place.rank, Rank::Finishing | Rank::ByUser)
-        {
-            self.line.remove(&(place.rank, place.asked, id));
-            place.rank = rank;
-            self.line.insert((rank, place.asked, id));
+        if let Some(place) = self.places.get_mut(&id) {
+            if place.own != Rank::Finishing {
+                place.own = rank;
+            }
+            if !matches!(place.rank, Rank::Finishing | Rank::ByUser) {
+                self.line.remove(&(place.rank, place.asked, id));
+                place.rank = rank;
+                self.line.insert((rank, place.asked, id));
+            }
         }
     }
 
@@ -278,28 +322,34 @@ impl Waiting {
         self.line.iter().map(|(_, _, id)| *id).collect()
     }
 
-    /// Takes one download out of the line, with its rank and what was said of it: for a
-    /// download that moves to the line of another queue. `None` where it does not wait here.
-    pub(crate) fn drain_one(&mut self, id: u64) -> Option<(Rank, bool, How)> {
+    /// Takes one download out of the line, as it stood there: for a download that moves to
+    /// the line of another queue (`push_as_it_stood`). `None` where it does not wait here.
+    pub(crate) fn drain_one(&mut self, id: u64) -> Option<Standing> {
         let place = self.places.remove(&id)?;
         self.line.remove(&(place.rank, place.asked, id));
-        Some((place.rank, place.by_user, place.how))
+        Some(Self::standing_of(&place))
     }
 
-    /// Takes every download out of the line, in the order of their turns, with what was said
-    /// of each: for a queue that goes, whose downloads go to another.
-    pub(crate) fn drain(&mut self) -> Vec<(u64, Rank, bool, How)> {
-        let drained: Vec<(u64, Rank, bool, How)> = self
+    /// Takes every download out of the line, in the order of their turns, each as it stood:
+    /// for a queue that goes, whose downloads go to another (`push_as_it_stood`).
+    pub(crate) fn drain(&mut self) -> Vec<(u64, Standing)> {
+        let drained: Vec<(u64, Standing)> = self
             .line
             .iter()
-            .map(|(rank, _, id)| {
-                let place = self.places[id];
-                (*id, *rank, place.by_user, place.how)
-            })
+            .map(|(_, _, id)| (*id, Self::standing_of(&self.places[id])))
             .collect();
         self.line.clear();
         self.places.clear();
         drained
+    }
+
+    const fn standing_of(place: &Place) -> Standing {
+        Standing {
+            rank: place.rank,
+            own: place.own,
+            by_user: place.by_user,
+            how: place.how,
+        }
     }
 
     #[cfg(test)]
@@ -377,11 +427,11 @@ mod tests {
         waiting.push(2, Rank::Normal, false);
         // Started by hand: before the one of high priority, and before the one started by
         // hand after it. A file that is only to be finished still goes first.
-        waiting.push_by_hand(3);
-        waiting.push_by_hand(4);
+        waiting.push_by_hand(3, Rank::Normal);
+        waiting.push_by_hand(4, Rank::Normal);
         waiting.push(5, Rank::Finishing, false);
         // Started by hand while it waits: it moves among those started by hand, behind them.
-        waiting.push_by_hand(2);
+        waiting.push_by_hand(2, Rank::Normal);
         // Asked for again, by the user or not, without a start by hand: nothing moves.
         waiting.push(1, Rank::Low, true);
         waiting.push(4, Rank::Low, false);
@@ -398,8 +448,8 @@ mod tests {
         let mut waiting = Waiting::default();
         waiting.push(1, Rank::Finishing, false);
         waiting.push(2, Rank::High, false);
-        waiting.push_by_hand(3);
-        waiting.push_by_hand(4);
+        waiting.push_by_hand(3, Rank::Normal);
+        waiting.push_by_hand(4, Rank::Normal);
         // Answered by the user, which is not a start by hand: it waits for the queue.
         waiting.push_answered(5, Rank::Normal, How::default());
         assert_eq!(waiting.eligible(false), 2);
@@ -417,6 +467,46 @@ mod tests {
         assert_eq!(waiting.len(), 3);
         // Running: the rest, in their order.
         assert_eq!(turns(&mut waiting), [1, 2, 5]);
+    }
+
+    #[test]
+    fn a_stop_of_the_queue_holds_back_those_the_user_started_by_hand_until_they_are_started_again() {
+        let mut waiting = Waiting::default();
+        waiting.push(1, Rank::Normal, false);
+        waiting.push(2, Rank::Low, false);
+        waiting.push_by_hand(3, Rank::Low);
+        // Started by hand while it waited: the rank of its own is the one it had, whatever
+        // the start says.
+        waiting.push_by_hand(1, Rank::High);
+        // Given another priority meanwhile: that is the rank of its own from then on.
+        waiting.push_by_hand(4, Rank::Normal);
+        waiting.rank(4, Rank::High);
+        // A file that is only to be finished, started by hand: its own rank stays that.
+        waiting.push(5, Rank::Finishing, false);
+        waiting.push_by_hand(5, Rank::Normal);
+        assert_eq!(waiting.ids(), [3, 1, 4, 5, 2]);
+        assert_eq!(waiting.ids_asking_while_idle(), [3, 1, 4, 5]);
+
+        // The queue is stopped: nobody asks while it is idle, and each stands among those of
+        // its own rank, where its asking puts it, without the user's word.
+        waiting.stopped();
+        assert!(waiting.ids_asking_while_idle().is_empty());
+        assert_eq!(waiting.eligible(false), 0);
+        assert_eq!(waiting.pop(false), None);
+        assert_eq!(waiting.ids(), [5, 4, 1, 2, 3]);
+        assert_eq!(waiting.eligible(true), 5);
+        // Stopped again, with nobody started by hand: nothing moves.
+        waiting.stopped();
+        assert_eq!(waiting.ids(), [5, 4, 1, 2, 3]);
+        // The user starts one by hand once more: it asks again, and it alone.
+        waiting.push_by_hand(2, Rank::Low);
+        assert_eq!(waiting.ids_asking_while_idle(), [2]);
+        assert_eq!(waiting.pop(false), Some(next(2, true)));
+        assert_eq!(waiting.pop(false), None);
+        // Running: the rest, in their order, none of them with the user's word.
+        assert_eq!(waiting.pop(true), Some(next(5, false)));
+        assert_eq!(waiting.pop(true), Some(next(4, false)));
+        assert_eq!(turns(&mut waiting), [1, 3]);
     }
 
     #[test]
@@ -479,7 +569,7 @@ mod tests {
         }
         waiting.push(5, Rank::High, false);
         waiting.push(6, Rank::Finishing, false);
-        waiting.push_by_hand(7);
+        waiting.push_by_hand(7, Rank::Normal);
         // The third is raised. It goes before the fifth, which was high all along and asked
         // after it. The first is lowered.
         waiting.rank(3, Rank::High);
@@ -514,7 +604,7 @@ mod tests {
         waiting.push(1, Rank::Normal, false);
         waiting.push(2, Rank::Normal, false);
         waiting.push(3, Rank::High, false);
-        waiting.push_by_hand(4);
+        waiting.push_by_hand(4, Rank::Normal);
         // A queue that was stopped puts its downloads back at the head of their ranks, in the
         // order it puts them: 5 before 6, and 6 before the 1 that asked; 7 before the 3 of
         // its own rank. One that waited already moves to the head.
@@ -524,7 +614,7 @@ mod tests {
         waiting.push_at_the_head(2, Rank::Normal);
         assert_eq!(waiting.ids(), [4, 7, 3, 5, 6, 2, 1]);
         // The user starts one of them by hand: it goes among those started by hand.
-        waiting.push_by_hand(6);
+        waiting.push_by_hand(6, Rank::Normal);
         assert_eq!(waiting.ids(), [4, 6, 7, 3, 5, 2, 1]);
         // The order on record changed: those named stand in the order named among their
         // ranks; one that is not named keeps its number, before them.
@@ -535,7 +625,7 @@ mod tests {
         assert_eq!(
             drained
                 .iter()
-                .map(|(id, rank, by_user, _)| (*id, *rank, *by_user))
+                .map(|(id, standing)| (*id, standing.rank, standing.by_user))
                 .collect::<Vec<_>>(),
             [
                 (6, Rank::ByUser, true),
@@ -548,18 +638,31 @@ mod tests {
             ]
         );
         assert!(waiting.is_empty());
+        // Taken in by another line as each stood: the ranks and the user's words hold, and
+        // a stop there holds back those the user started by hand, among their own ranks.
+        let mut other = Waiting::default();
+        other.push(8, Rank::High, false);
+        for (id, standing) in drained {
+            other.push_as_it_stood(id, standing);
+        }
+        assert_eq!(other.ids(), [6, 4, 8, 3, 7, 5, 2, 1]);
+        assert_eq!(other.ids_asking_while_idle(), [6, 4]);
+        other.stopped();
+        assert_eq!(other.ids(), [8, 3, 7, 6, 4, 5, 2, 1]);
+        assert!(other.ids_asking_while_idle().is_empty());
     }
 
     /// One thing that happens to the line.
     #[derive(Debug, Clone)]
     enum Step {
         Push(u64, u8, bool),
-        PushByHand(u64),
+        PushByHand(u64, u8),
         PushAtTheHead(u64, u8),
         Remove(u64),
         Rank(u64, u8),
         Pop(bool),
         Follow(Vec<u64>),
+        Stopped,
     }
 
     fn rank_of(number: u8) -> Rank {
@@ -569,18 +672,19 @@ mod tests {
     fn steps() -> impl Strategy<Value = Vec<Step>> {
         let step = prop_oneof![
             5 => (0_u64..12, any::<u8>(), any::<bool>()).prop_map(|(id, rank, by_user)| Step::Push(id, rank, by_user)),
-            2 => (0_u64..12).prop_map(Step::PushByHand),
+            2 => (0_u64..12, any::<u8>()).prop_map(|(id, own)| Step::PushByHand(id, own)),
             1 => (0_u64..12, any::<u8>()).prop_map(|(id, rank)| Step::PushAtTheHead(id, rank)),
             1 => (0_u64..12).prop_map(Step::Remove),
             2 => (0_u64..12, any::<u8>()).prop_map(|(id, rank)| Step::Rank(id, rank)),
             3 => any::<bool>().prop_map(Step::Pop),
             1 => proptest::collection::vec(0_u64..12, 0..12).prop_map(Step::Follow),
+            1 => Just(Step::Stopped),
         ];
         proptest::collection::vec(step, 1..80)
     }
 
-    /// The line as a plain list: (id, rank, asked, by the user).
-    type Plain = Vec<(u64, Rank, i64, bool)>;
+    /// The line as a plain list: (id, rank, asked, by the user, the rank of its own).
+    type Plain = Vec<(u64, Rank, i64, bool, Rank)>;
 
     proptest! {
         /// Whatever happens to the line, the next turn is that of the download of the first
@@ -602,12 +706,13 @@ mod tests {
                             Some(place) => place.3 |= by_user,
                             None => {
                                 askings += 1;
-                                plain.push((id, rank, askings, by_user));
+                                plain.push((id, rank, askings, by_user, rank));
                             }
                         }
                     }
-                    Step::PushByHand(id) => {
-                        waiting.push_by_hand(id);
+                    Step::PushByHand(id, own) => {
+                        let own = rank_of(own);
+                        waiting.push_by_hand(id, own);
                         match plain.iter_mut().find(|(known, ..)| *known == id) {
                             Some(place) => {
                                 place.3 = true;
@@ -619,7 +724,7 @@ mod tests {
                             }
                             None => {
                                 askings += 1;
-                                plain.push((id, Rank::ByUser, askings, true));
+                                plain.push((id, Rank::ByUser, askings, true, own));
                             }
                         }
                     }
@@ -629,7 +734,14 @@ mod tests {
                         head += 1;
                         let by_user = plain.iter().find(|(known, ..)| *known == id).is_some_and(|place| place.3);
                         plain.retain(|(known, ..)| *known != id);
-                        plain.push((id, rank, head, by_user));
+                        plain.push((id, rank, head, by_user, rank));
+                    }
+                    Step::Stopped => {
+                        waiting.stopped();
+                        for place in plain.iter_mut().filter(|place| place.1 == Rank::ByUser) {
+                            place.1 = place.4;
+                            place.3 = false;
+                        }
                     }
                     Step::Follow(ids) => {
                         waiting.follow(&ids);
@@ -647,25 +759,28 @@ mod tests {
                     }
                     Step::Rank(id, rank) => {
                         waiting.rank(id, rank_of(rank));
-                        if let Some(place) = plain.iter_mut().find(|(known, ..)| *known == id)
-                            && !matches!(place.1, Rank::Finishing | Rank::ByUser)
-                        {
-                            place.1 = rank_of(rank);
+                        if let Some(place) = plain.iter_mut().find(|(known, ..)| *known == id) {
+                            if place.4 != Rank::Finishing {
+                                place.4 = rank_of(rank);
+                            }
+                            if !matches!(place.1, Rank::Finishing | Rank::ByUser) {
+                                place.1 = rank_of(rank);
+                            }
                         }
                     }
                     Step::Pop(running) => {
-                        let may_ask = |place: &&(u64, Rank, i64, bool)| running || place.1 == Rank::ByUser;
-                        let first = plain.iter().filter(may_ask).copied().min_by_key(|(_, rank, asked, _)| (*rank, *asked));
+                        let may_ask = |place: &&(u64, Rank, i64, bool, Rank)| running || place.1 == Rank::ByUser;
+                        let first = plain.iter().filter(may_ask).copied().min_by_key(|(_, rank, asked, ..)| (*rank, *asked));
                         prop_assert_eq!(waiting.next_is_finishing(running), first.is_some_and(|(_, rank, ..)| rank == Rank::Finishing));
                         // Those who ask while the queue is idle, in the order of their turns.
                         let mut asking: Vec<(Rank, i64, u64)> = plain
                             .iter()
                             .filter(|place| place.1 == Rank::ByUser)
-                            .map(|(id, rank, asked, _)| (*rank, *asked, *id))
+                            .map(|(id, rank, asked, ..)| (*rank, *asked, *id))
                             .collect();
                         asking.sort_unstable();
                         prop_assert_eq!(waiting.ids_asking_while_idle(), asking.iter().map(|(_, _, id)| *id).collect::<Vec<_>>());
-                        let expected = first.map(|(id, _, _, by_user)| next(id, by_user));
+                        let expected = first.map(|(id, _, _, by_user, _)| next(id, by_user));
                         prop_assert_eq!(waiting.pop(running), expected);
                         prop_assert_eq!(waiting.eligible(running), plain.iter().filter(may_ask).count().saturating_sub(usize::from(first.is_some())));
                         if let Some((id, ..)) = first {
@@ -676,7 +791,7 @@ mod tests {
                 prop_assert_eq!(waiting.len(), plain.len());
                 prop_assert_eq!(waiting.is_empty(), plain.is_empty());
                 let mut in_order = plain.clone();
-                in_order.sort_by_key(|(_, rank, asked, _)| (*rank, *asked));
+                in_order.sort_by_key(|(_, rank, asked, ..)| (*rank, *asked));
                 prop_assert_eq!(waiting.ids(), in_order.iter().map(|(id, ..)| *id).collect::<Vec<_>>());
             }
         }

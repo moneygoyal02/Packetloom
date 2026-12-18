@@ -187,14 +187,10 @@ impl Queues {
             return;
         };
         let to = self.queue_or_default(to);
-        for (download, rank, by_user, how) in gone.line.drain() {
+        for (download, standing) in gone.line.drain() {
             self.in_line.insert(download, to);
             if let Some(target) = self.queues.get_mut(&to) {
-                if by_user {
-                    target.line.push_answered(download, rank, how);
-                } else {
-                    target.line.push(download, rank, false);
-                }
+                target.line.push_as_it_stood(download, standing);
             }
         }
         if let Some(target) = self.queues.get_mut(&to) {
@@ -223,14 +219,23 @@ impl Queues {
         }
     }
 
-    /// Puts a download in the line of its queue as one the user started by hand
-    /// (`super::waiting::Waiting::push_by_hand`).
-    pub(crate) fn push_by_hand(&mut self, queue: i64, id: u64) {
+    /// Puts a download in the line of its queue as one the user started by hand, `own` being
+    /// the rank of its priority (`super::waiting::Waiting::push_by_hand`).
+    pub(crate) fn push_by_hand(&mut self, queue: i64, id: u64, own: Rank) {
         let queue = self.queue_or_default(queue);
         self.leave_another_line(id, queue);
         if let Some(line) = self.queues.get_mut(&queue) {
-            line.line.push_by_hand(id);
+            line.line.push_by_hand(id, own);
             self.in_line.insert(id, queue);
+        }
+    }
+
+    /// A queue was stopped, or disabled: those the user started by hand in its line are held
+    /// back with the rest, each among those of its own rank, until the queue runs or the user
+    /// starts it by hand once more (`super::waiting::Waiting::stopped`).
+    pub(crate) fn stopped(&mut self, queue: i64) {
+        if let Some(line) = self.queues.get_mut(&queue) {
+            line.line.stopped();
         }
     }
 
@@ -295,13 +300,8 @@ impl Queues {
         else {
             return;
         };
-        let (rank, by_user, how) = taken;
         if let Some(line) = self.queues.get_mut(&queue) {
-            if by_user {
-                line.line.push_answered(id, rank, how);
-            } else {
-                line.line.push(id, rank, false);
-            }
+            line.line.push_as_it_stood(id, taken);
             self.in_line.insert(id, queue);
         } else {
             self.in_line.remove(&id);
@@ -509,7 +509,7 @@ mod tests {
         ]);
         queues.push(1, 10, Rank::Normal, false);
         queues.push(2, 20, Rank::High, false);
-        queues.push_by_hand(2, 21);
+        queues.push_by_hand(2, 21, Rank::High);
         assert!(queues.holds(2, 20));
         assert!(!queues.holds(2, 21));
         assert!(!queues.holds(1, 10));
@@ -525,6 +525,25 @@ mod tests {
         assert!(!queues.nobody_asks());
         assert_eq!(give_every_place(&mut queues, 5, &mut at_work), [(2, 20)]);
         assert!(!queues.contains(20));
+
+        // Two more started by hand in the running queue, and the queue is stopped: the stop
+        // holds them back with the rest, and the next free place goes to nobody of it.
+        queues.push(2, 22, Rank::High, false);
+        queues.push_by_hand(2, 23, Rank::High);
+        queues.push_by_hand(2, 24, Rank::Low);
+        assert_eq!(queues.waiting_in(2), [23, 24, 22]);
+        queues.put(row(2, Priority::High, 5, false));
+        queues.stopped(2);
+        assert!(queues.holds(2, 23) && queues.holds(2, 24) && queues.holds(2, 22));
+        assert_eq!(queues.waiting_in(2), [22, 23, 24]);
+        assert!(queues.nobody_asks());
+        assert_eq!(queues.next(5, at_work), None);
+        // Started by hand once more, one of them goes although the queue is idle.
+        queues.push_by_hand(2, 24, Rank::Low);
+        assert!(!queues.holds(2, 24));
+        assert_eq!(give_every_place(&mut queues, 5, &mut at_work), [(2, 24)]);
+        assert!(queues.nobody_asks());
+        assert_eq!(queues.waiting_in(2), [22, 23]);
     }
 
     #[test]

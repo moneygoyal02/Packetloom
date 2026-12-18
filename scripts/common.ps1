@@ -2180,7 +2180,9 @@ function Get-ProgramLogSince {
     $from = $Since.ToUniversalTime()
     $styles = [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal
     $kept = New-Object System.Collections.Generic.List[string]
-    foreach ($line in @(Get-Content -LiteralPath $file -Tail 400)) {
+    # The program writes its log as UTF-8 without a mark, which Windows PowerShell does not
+    # take for granted.
+    foreach ($line in @(Get-Content -LiteralPath $file -Tail 400 -Encoding UTF8)) {
         # Every line begins with the moment it was written, in universal time.
         $moment = [DateTime]::MinValue
         $first = ("$line" -split "\s+", 2)[0]

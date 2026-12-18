@@ -141,8 +141,9 @@ fn step(verb: Verb, id: u64, standing: Standing, attention: Option<AttentionKind
 /// What follows the write of a command, for one download.
 enum Then {
     Tell(Tell),
-    /// It waits for a place in the line of this queue, as one the user started by hand.
-    InLine(i64),
+    /// It waits for a place in the line of this queue, as one the user started by hand, with
+    /// the rank of its priority.
+    InLine(i64, Rank),
     OutOfTheLine,
 }
 
@@ -398,7 +399,7 @@ impl Service {
                             .attention(None);
                         writes.push((row.id, queued));
                     }
-                    then.push((id, Then::InLine(row.queue_id)));
+                    then.push((id, Then::InLine(row.queue_id, Rank::from(row.priority))));
                 }
                 Step::Rest(state) => {
                     writes.push((row.id, DownloadPatch::new().status(state)));
@@ -421,8 +422,9 @@ impl Service {
             match then {
                 Then::Tell(word) => self.tell(id, word),
                 // The user started it by hand: it goes before the rest of its queue, and
-                // runs whether its queue is running or idle (docs/phase-6-plan.md, section 4.2).
-                Then::InLine(queue) => self.queues.push_by_hand(queue, id),
+                // runs whether its queue is running or idle (docs/phase-6-plan.md, section 4.2),
+                // until the queue is stopped.
+                Then::InLine(queue, own) => self.queues.push_by_hand(queue, id, own),
                 Then::OutOfTheLine => {
                     self.queues.remove(id);
                 }

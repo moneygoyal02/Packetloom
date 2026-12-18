@@ -196,13 +196,16 @@ impl Service {
 
     /// Takes the record of a queue as a write left it. A queue that ran and does not any
     /// more takes its downloads at work out of their places: they are `queued` again, first
-    /// in its line (docs/phase-6-plan.md, section 4.2).
+    /// in its line (docs/phase-6-plan.md, section 4.2); and it holds back those the user had
+    /// started by hand, with the rest of its line: the user's word for the queue goes before
+    /// the user's earlier word for a download of it (docs/roadmap.md, D110).
     async fn take_the_record_of_a_queue(&mut self, row: QueueRow) {
         let id = row.id;
         let ran = self.queues.is_running(id);
         self.queues.put(row);
         if ran && !self.queues.is_running(id) {
             self.give_back_the_places_of(id);
+            self.queues.stopped(id);
         }
     }
 

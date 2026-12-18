@@ -92,6 +92,7 @@ fn check_architecture(repository: &Path) -> Result<(), String> {
     report.add(sources::scratch_folders(&workspace));
     report.add(sources::placeholders(&workspace));
     report.add(sources::user_folders(&workspace));
+    report.add(sources::ascii_scripts(&workspace));
     report.add(selftest::restrictions(&workspace)?);
     report.finish("architecture check")
 }
