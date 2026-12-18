@@ -1030,12 +1030,9 @@ impl Service {
                 let answer = self.categories_delete(params).await;
                 respond.answer(answer);
             }
-            // The one word of Phase 6 (docs/phase-6-plan.md, section 4.7) not served yet: the
-            // checksum file fetched for the dialog, which 6F brings. It is refused as
-            // `unsupported`, so that a page built against the words finds the engine honest.
-            not_yet @ Command::DownloadsFetchChecksum(_) => {
-                respond.answer(Err(ErrorBody::unsupported(not_yet.method())));
-            }
+            // The checksum file fetched for the dialog (docs/roadmap.md, D85; subphase 6G): it
+            // waits for a server, so it is answered beside this task.
+            Command::DownloadsFetchChecksum(params) => self.fetch_checksum(role, params, respond),
             // The router answers these itself: nothing of them is this task's to do.
             other @ (Command::EngineHello(_)
             | Command::EngineInfo

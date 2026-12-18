@@ -17,8 +17,8 @@ use download_engine::{
     RequestOrigin, address_parts,
 };
 use ipc_protocol::{
-    AddBatchParams, AddBatchResult, AddOptions, AddParams, BatchItem, ConflictPolicy, ErrorBody, ErrorCode,
-    Priority, ProbeParams, ProbeResult, Role,
+    AddBatchParams, AddBatchResult, AddOptions, AddParams, BatchItem, ChecksumText, ConflictPolicy,
+    ErrorBody, ErrorCode, FetchChecksumParams, Priority, ProbeParams, ProbeResult, Role, limits,
 };
 use serde_json::Value;
 
@@ -288,6 +288,27 @@ impl Service {
             };
             // Let go of before the answer is given: whoever has the answer finds nothing of
             // this request left in the engine.
+            drop(engine);
+            respond.answer(answer);
+        });
+    }
+
+    /// `downloads.fetch_checksum` (docs/roadmap.md, D85; `phase-6-plan.md` §4.7, built in
+    /// subphase 6G): the text of a checksum file, fetched by the engine as one request by the
+    /// rules of a download's first request, through the way in force, and no longer than the
+    /// text of a checksum file may be (`limits::CHECKSUM_TEXT_BYTES`). It is the dialog's and
+    /// not a download: nothing is put on record, and the text is kept nowhere. It waits for a
+    /// server, so it is answered beside this task.
+    pub(super) fn fetch_checksum(&mut self, role: Role, params: FetchChecksumParams, respond: Responder) {
+        let engine = self.engine.clone();
+        self.beside(async move {
+            let answer = match engine
+                .fetch_text(&params.url, origin_of(role), limits::CHECKSUM_TEXT_BYTES)
+                .await
+            {
+                Ok(fetched) => encode(ChecksumText { text: fetched.text }),
+                Err(failure) => Err(refusal(&failure)),
+            };
             drop(engine);
             respond.answer(answer);
         });

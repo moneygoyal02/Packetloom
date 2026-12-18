@@ -1,8 +1,13 @@
-//! The advisory preflight for the Add dialog (docs/download-engine.md, section 4.2).
+//! The advisory preflight for the Add dialog (docs/download-engine.md, section 4.2), and the
+//! checksum file the dialog has fetched for it (docs/roadmap.md, D85; Phase 6, subphase 6G).
 //!
 //! Before a download is confirmed, the dialog shows its name, size and type. That comes from a
 //! `HEAD` request. Servers that refuse `HEAD`, or that answer it without a size, are asked for one
 //! byte with `GET` instead, which also shows whether they honour ranges.
+//!
+//! A checksum file is one `GET` by the same rules, read to its end where the end lies within the
+//! size the text of a checksum file may have, and refused otherwise: a text that the dialog shows
+//! and that a download added afterwards is compared against (`checksum_text`).
 //!
 //! Nothing is written anywhere, and nothing is retried: this is information for the user, and a
 //! download that follows learns everything again from its own first request.
@@ -152,6 +157,123 @@ pub(crate) async fn inspect(
         connections: session.connections(),
         proxy_notes,
     })
+}
+
+/// The text of a checksum file, as the server at its address gave it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FetchedText {
+    /// The text, whole: no longer than the fetch allowed.
+    pub text: String,
+    /// The address the redirects ended at, without its query string.
+    pub final_url: String,
+    /// How many redirects led there.
+    pub redirects: usize,
+    /// Requests sent, redirects included.
+    pub requests: u32,
+    /// Every destination the fetch reached out to.
+    pub connections: ConnectionRecord,
+    /// What there is to say about how the way of the request was arrived at (see
+    /// `Inspection::proxy_notes`).
+    pub proxy_notes: Vec<String>,
+}
+
+/// How much of a body is read at a time while a text is fetched.
+const TEXT_PIECE: usize = 8 * 1024;
+
+/// Fetches the text at `url`, as the text of a checksum file: one `GET` by the rules of a
+/// download's first request, through the way in force, read to its end where that lies within
+/// `most` bytes. The body is held in memory and nowhere else.
+///
+/// # Errors
+///
+/// `url_invalid` for an address the engine does not accept; `proxy_setting` as for a preflight;
+/// `size_limit` where the server states a length beyond `most`, or sends more than `most` bytes;
+/// `http_error` where what arrived is no text: not UTF-8, or with a NUL byte in it; otherwise
+/// the failure of the request, or what the server's status means.
+pub(crate) async fn fetch_text(
+    config: &EngineConfig,
+    environment: &Environment,
+    connections: &ConnectionManager,
+    url: &str,
+    origin: RequestOrigin,
+    most: usize,
+) -> Result<FetchedText, Failure> {
+    let parsed = parse_url(url).map_err(|error| url_refusal(&error))?;
+    let (session, proxy_notes) =
+        match new_session(config, environment, origin, false, connections.register(1)).await {
+            Ok((session, way_notes)) => (session, way_notes.said),
+            Err(Halt::Failed(failure) | Halt::Attention(_, failure)) => return Err(failure),
+            Err(Halt::Completed(_) | Halt::Skipped { .. } | Halt::Stopped) => {
+                return Err(Failure::new(
+                    ErrorCode::Internal,
+                    "making the session of a fetch ended like a download",
+                ));
+            }
+        };
+
+    let fetched = fetch(
+        &session,
+        Request::get(parsed.url).with_credentials(parsed.credentials),
+    )
+    .await?;
+    let head = fetched.response.head().clone();
+    let redirects = fetched.redirected_from.len();
+    if !(200..=299).contains(&head.status) {
+        return Err(status_error(head.status, false).into());
+    }
+    // A length the server states beyond the limit is refused before a byte of the body is read.
+    if let Some(length) = head.content_length
+        && head.coding == ContentCoding::Identity
+        && length > u64::try_from(most).unwrap_or(u64::MAX)
+    {
+        return Err(too_long(length));
+    }
+    let mut body = fetched.response.into_decoded_body()?;
+    let mut bytes: Vec<u8> = Vec::new();
+    let mut piece = vec![0_u8; TEXT_PIECE];
+    loop {
+        let read = body.read(&mut piece).await?;
+        if read == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&piece[..read]);
+        // A body that goes on beyond the limit is not read to its end: the connection is let
+        // go of with the body.
+        if bytes.len() > most {
+            return Err(too_long(u64::try_from(bytes.len()).unwrap_or(u64::MAX)));
+        }
+    }
+    drop(body);
+    let text = String::from_utf8(bytes).map_err(|_| {
+        Failure::new(
+            ErrorCode::HttpError,
+            "the answer is no text: it is not UTF-8, and a checksum file is",
+        )
+    })?;
+    if text.contains(' ') {
+        return Err(Failure::new(
+            ErrorCode::HttpError,
+            "the answer is no text: it holds a NUL byte, and a checksum file does not",
+        ));
+    }
+    Ok(FetchedText {
+        text,
+        final_url: head.url.redacted(),
+        redirects,
+        requests: session.requests(),
+        connections: session.connections(),
+        proxy_notes,
+    })
+}
+
+/// The refusal of a checksum file that is longer than the text of one may be. The limit is the
+/// caller's, so the message says what was seen and leaves the number of the limit to the
+/// protocol's table.
+fn too_long(seen: u64) -> Failure {
+    Failure::new(
+        ErrorCode::SizeLimit,
+        format!("the checksum file is longer than the text of one may be: {seen} bytes were seen"),
+    )
 }
 
 /// What one of the two requests found out.

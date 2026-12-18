@@ -189,30 +189,48 @@ describe("the queue and the category in the dialog for one address", () => {
     expect(optionsGiven(engine)).toMatchObject({ speed_limit: 2 * 1024 * 1024 });
   });
 
-  it("fetches a checksum file through the engine into the field for its text, and says so where the engine does not serve that", async () => {
+  it("fetches a checksum file through the engine into the field for its text, and says what the engine answers where it has none", async () => {
     const { engine, user } = await renderOne();
+    const list = `${"ab".repeat(32)}  ubuntu.iso\n`;
+    engine.serverHasChecksumFile(addressOf("SHA256SUMS"), list);
     await user.click(screen.getByText("More options"));
     const button = screen.getByRole("button", { name: "Fetch a checksum file" });
+    const addressOfTheFile = screen.getByRole("textbox", { name: "Address of the checksum file" });
+    const textOfTheFile = screen.getByRole("textbox", { name: "Or the text of a checksum file" });
 
     await user.click(button);
     expect(screen.getByText("Give the address of the checksum file first.")).toBeInTheDocument();
 
-    await user.type(
-      screen.getByRole("textbox", { name: "Address of the checksum file" }),
-      addressOf("SHA256SUMS"),
-    );
+    // The text the server has, into the field, with its length said.
+    await user.type(addressOfTheFile, addressOf("SHA256SUMS"));
     await user.click(button);
+    expect(await screen.findByText("Fetched 77 B of text.")).toBeInTheDocument();
+    expect(textOfTheFile).toHaveValue(list);
+    expect(engine.requests.filter((one) => one.method === "downloads.fetch_checksum")).toEqual([
+      { method: "downloads.fetch_checksum", params: { url: addressOf("SHA256SUMS") } },
+    ]);
 
-    // This engine does not serve the word yet: the dialog says so in the engine's words.
+    // A file the server does not have: the dialog says so in the engine's words, and the
+    // text it had stays.
+    fill(addressOfTheFile, addressOf("MD5SUMS"));
+    await user.click(button);
+    expect(
+      await screen.findByText(
+        "The checksum file could not be fetched. the file does not exist (404)",
+      ),
+    ).toBeInTheDocument();
+    expect(textOfTheFile).toHaveValue(list);
+
+    // An engine of an earlier build, which does not serve the word: the same, in its words.
+    engine.notServed.add("downloads.fetch_checksum");
+    fill(addressOfTheFile, addressOf("SHA256SUMS"));
+    await user.click(button);
     expect(
       await screen.findByText(
         "The checksum file could not be fetched. this engine build does not serve downloads.fetch_checksum",
       ),
     ).toBeInTheDocument();
-    expect(engine.requests.filter((one) => one.method === "downloads.fetch_checksum")).toEqual([
-      { method: "downloads.fetch_checksum", params: { url: addressOf("SHA256SUMS") } },
-    ]);
-    expect(screen.getByRole("textbox", { name: "Or the text of a checksum file" })).toHaveValue("");
+    expect(textOfTheFile).toHaveValue(list);
   });
 });
 

@@ -6,6 +6,7 @@ import {
   type AddOptions,
   type BatchItem,
   type Category,
+  type ChecksumText,
   type CreateCategoryParams,
   type CreateQueueParams,
   type CreateScheduleParams,
@@ -89,15 +90,16 @@ function isAbsolute(folder: string): boolean {
 type Answers = { [M in MethodName]?: (params: MethodMap[M]["params"]) => MethodMap[M]["result"] };
 
 /**
- * The words of Phase 6 (docs/phase-6-plan.md, section 4.7): the schedules, the categories, and
- * the checksum a dialog has the engine fetch. The engine knows them since subphase 6A and
- * serves them subphase by subphase, each with its capability; until then it answers each with
- * `unsupported`, and so does this fake, so that a page built against the words finds the
- * engine honest. The subphase that serves a word takes it out of this list and answers it
- * below: the queues since 6B, the limits since 6C, the schedules since 6D, the categories
- * since 6E; the checksum file fetched for the dialog comes with 6F.
+ * The words of Phase 6 (docs/phase-6-plan.md, section 4.7): the queues, the limits, the
+ * schedules, the categories, and the checksum file a dialog has the engine fetch. The engine
+ * knew them since subphase 6A and served them subphase by subphase, each with its capability;
+ * until then it answered each with `unsupported`, and so did this fake, so that a page built
+ * against the words found the engine honest. The subphase that served a word took it out of
+ * this list and answered it below: the queues since 6B, the limits since 6C, the schedules
+ * since 6D, the categories since 6E, and the checksum file since 6G, with which the list is
+ * empty. It stays, with `notServed`, for a test of a page on an engine of an earlier build.
  */
-const NOT_SERVED_YET: readonly MethodName[] = ["downloads.fetch_checksum"];
+const NOT_SERVED_YET: readonly MethodName[] = [];
 
 /** A limit on bytes a second, as the engine holds it to its range. */
 function checkLimit(field: string, value: number): void {
@@ -379,8 +381,8 @@ export class FakeEngine implements Transport {
   readonly foldersNotThere = new Set<string>();
   /**
    * The methods this engine knows and does not serve, refused as `unsupported` with no
-   * capability listed for them: those of Phase 6 that no subphase has served yet, and whatever
-   * a test adds, for a page on an engine of an earlier phase.
+   * capability listed for them: none since subphase 6G, and whatever a test adds, for a page
+   * on an engine of an earlier build.
    */
   readonly notServed = new Set<MethodName>(NOT_SERVED_YET);
   /** What each download was given beside its address, by its number: the options of its request. */
@@ -389,6 +391,12 @@ export class FakeEngine implements Transport {
   readonly credentialsGiven = new Map<number, Credentials>();
   /** What the servers say of their files, by address, or the refusal a question ends in. */
   private readonly servers = new Map<string, Partial<ProbeResult> | Refusal>();
+  /**
+   * The checksum files the servers have, by address: the text each answers when the engine
+   * fetches it for the dialog (Phase 6, subphase 6G). An address that is not here is a file
+   * that does not exist, as the engine says of a 404.
+   */
+  private readonly checksumFiles = new Map<string, string>();
 
   private handshakeDone = false;
   private planned: PlannedFailure | null = null;
@@ -458,6 +466,7 @@ export class FakeEngine implements Transport {
     "settings.get": () => this.settings,
     "settings.set": (patch) => this.changeSettings(patch),
     "downloads.probe": ({ url }) => this.probe(url),
+    "downloads.fetch_checksum": ({ url }) => this.fetchChecksumFile(url),
     "downloads.add": ({ url, options }) => {
       const [item] = this.addAll([url], options ?? {}, false);
       if (item?.outcome === "added") {
@@ -556,6 +565,11 @@ export class FakeEngine implements Transport {
   /** The question about an address ends in a refusal: a server that is not there, or asks who is asking. */
   serverRefuses(url: string, code: ErrorCode, message: string): void {
     this.servers.set(url, new Refusal(code, message));
+  }
+
+  /** The server of an address has a checksum file there, with this text. */
+  serverHasChecksumFile(url: string, text: string): void {
+    this.checksumFiles.set(url, text);
   }
 
   // --- The downloads on record, and what a test does to them -------------------------------
@@ -952,6 +966,26 @@ export class FakeEngine implements Transport {
       .filter((part) => part !== "")
       .at(-1);
     return last === undefined ? "download" : decodeURIComponent(last);
+  }
+
+  /**
+   * `downloads.fetch_checksum`: the text of the checksum file at an address, as a test put it
+   * there (Phase 6, subphase 6G). The address is judged as every address is; a server that
+   * refuses the question refuses this one too; and where no file is, the engine's words for a
+   * 404. The engine holds the text to 64 KiB and refuses what is no text; this fake answers
+   * what a test put on the server, and a test that wants a refusal has the server refuse.
+   */
+  private fetchChecksumFile(url: string): ChecksumText {
+    this.read(url);
+    const said = this.servers.get(url);
+    if (said instanceof Refusal) {
+      throw said;
+    }
+    const text = this.checksumFiles.get(url);
+    if (text === undefined) {
+      throw new Refusal("http_404", "the file does not exist (404)");
+    }
+    return { text };
   }
 
   /** `downloads.probe`: what the server says, as a test has it say, or what an address says by itself. */

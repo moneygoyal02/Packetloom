@@ -343,33 +343,47 @@ fn a_method_of_the_downloads_is_held_to_the_handshake_its_parameters_and_the_rol
     host.shutdown();
 }
 
-/// The words of Phase 6 are in the protocol before the service serves them (docs/phase-6-plan.md,
-/// section 5, 6A): each is refused as a method this build does not serve, after its parameters
-/// and the role were judged, and the handshake lists no capability for them, so that a page built
-/// against the words finds the engine honest. The subphases that serve them take each out of
-/// this list, and put its capability into the handshake: the queues since 6B, the limits
-/// since 6C, the schedules since 6D, the categories since 6E; the checksum file fetched for
-/// the dialog comes with 6F.
+/// The words of Phase 6 were in the protocol before the service served them (docs/phase-6-plan.md,
+/// section 5, 6A): each was refused as a method this build does not serve, after its parameters
+/// and the role were judged, and the handshake listed no capability for them, so that a page built
+/// against the words found the engine honest. The subphases that serve them took each out of
+/// the list of what is not served, and put its capability into the handshake: the queues since 6B,
+/// the limits since 6C, the schedules since 6D, the categories since 6E; the checksum file fetched
+/// for the dialog is served since 6G, and the list is empty. What stays is that every word is
+/// judged for its parameters first, and that a word no capability stands for, the checksum file,
+/// is served under `downloads`. (Until 6G this test was named for the refusal, `…_are_refused_as_
+/// unsupported_until_they_are_served`.)
 #[test]
-fn the_words_of_phase_6_are_refused_as_unsupported_until_they_are_served() {
+fn the_words_of_phase_6_are_all_served_and_judged_for_their_parameters_first() {
     let folder = test_support::scratch_dir();
     let host = start_in(folder.path());
     let client = host.connect();
-    let not_yet = [method::DOWNLOADS_FETCH_CHECKSUM];
 
     run(async {
         let hello: HelloResult = result_of(hello_as(&client, "ui").await);
         assert_eq!(hello.capabilities, capabilities());
         // Every capability of the vocabulary is listed now.
         assert_eq!(hello.capabilities.len(), 6);
-        for (id, method_name) in (10_u64..).zip(not_yet) {
-            let response = call(&client, id, method_name, parameters_of(method_name)).await;
-            assert_eq!(error_code(&response), ErrorCode::Unsupported, "{method_name}");
-            assert_eq!(response.id, id);
-            // Judged before it is refused: a request that is wrong learns of its own mistake.
-            let response = call(&client, id, method_name, json!({ "nonsense": true })).await;
-            assert_eq!(error_code(&response), ErrorCode::BadRequest, "{method_name}");
-        }
+        // The checksum file is served (subphase 6G): a request that is wrong learns of its own
+        // mistake, and an address the rules refuse is refused before anything is connected to.
+        // No address of a server is given here: the one that is served is the test's own
+        // (`tests/downloads.rs`).
+        let wrong = call(
+            &client,
+            10,
+            method::DOWNLOADS_FETCH_CHECKSUM,
+            json!({ "nonsense": true }),
+        )
+        .await;
+        assert_eq!(error_code(&wrong), ErrorCode::BadRequest);
+        let refused = call(
+            &client,
+            11,
+            method::DOWNLOADS_FETCH_CHECKSUM,
+            json!({ "url": "ftp://files.example/SHA256SUMS" }),
+        )
+        .await;
+        assert_eq!(error_code(&refused), ErrorCode::UrlInvalid);
         // The topic of the queues can be followed.
         let subscribed = call(
             &client,

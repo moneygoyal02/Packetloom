@@ -133,6 +133,8 @@ No separate round trip is spent on discovery, which also protects single-use lin
 
 When the user types or pastes a URL, the dialog shows name, size, type and resumability before confirmation. That preflight uses `HEAD`; if the server rejects it (405, 403, 501) or returns no size, it falls back to `GET` with `Range: bytes=0-0`. Preflight is advisory and is skipped for browser-captured links, because an extra request can consume a single-use token.
 
+**The checksum file the dialog fetches** (Phase 6, subphase 6G; `roadmap.md`, D85; `api.md` §1.17) is one `GET` by the same rules, in `inspect.rs` beside the preflight (`Engine::fetch_text`): the session of a first request, through the way in force, redirects followed, and the body read to its end where that lies within the length the caller allows, 64 KiB for the service. A length the server states beyond it is refused before the body is read; a body that goes on beyond it is refused where it does, and the connection is let go of with the rest. The text is held in memory, judged to be text (UTF-8, without a NUL byte) and handed back; nothing is retried, put on record or written.
+
 ### 4.3 Metadata
 
 - **File name**, in order: user input; `Content-Disposition` `filename*` (RFC 8187); `Content-Disposition` `filename` (RFC 6266, with tolerant handling of common malformed forms); last path segment of the final URL; `download` plus an extension inferred from `Content-Type`. The result always passes through the sanitiser in `security.md`.

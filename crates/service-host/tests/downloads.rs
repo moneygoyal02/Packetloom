@@ -20,14 +20,15 @@ use std::time::{Duration, Instant};
 use download_engine::{Hasher, ProxySetting, SpanLimits};
 use ipc_protocol::{
     AddBatchResult, AnswerKind, AttentionKind, AttentionRequired, BatchItem, Capability, CategoriesResult,
-    Category, ChangedSource, CloseButton, ColumnSetting, ComputedDigest, ConflictPolicy, DatabaseMovedAside,
-    Digest, DigestAlgorithm, DigestOrigin, DownloadCounts, DownloadDetail, DownloadState, DownloadSummary,
-    EngineInfo, EngineSettings, EngineSettingsPatch, ErrorBody, ErrorCode, EventEnvelope, EventsLost,
-    FilePart, FiredWhat, GeneralSettings, HelloResult, HistoryEntry, HistoryKind, HistoryRetention,
-    IdsResult, InForce, IntegrityLevel, InterfaceSettings, ListColumn, ListOrder, ListResult, ListSort,
-    ModeChanged, NoteKind, OnComplete, Priority, ProbeResult, ProgressData, ProxyChoice, Queue, QueueCounts,
-    QueuesResult, RangeSupport, RequestEnvelope, ResourceMode, ResponseEnvelope, Schedule, ScheduleFired,
-    SchedulesResult, Settings, SettingsPatch, ShutdownMode, ShutdownResult, Theme, TopicsResult, method,
+    Category, ChangedSource, ChecksumText, CloseButton, ColumnSetting, ComputedDigest, ConflictPolicy,
+    DatabaseMovedAside, Digest, DigestAlgorithm, DigestOrigin, DownloadCounts, DownloadDetail, DownloadState,
+    DownloadSummary, EngineInfo, EngineSettings, EngineSettingsPatch, ErrorBody, ErrorCode, EventEnvelope,
+    EventsLost, FilePart, FiredWhat, GeneralSettings, HelloResult, HistoryEntry, HistoryKind,
+    HistoryRetention, IdsResult, InForce, IntegrityLevel, InterfaceSettings, ListColumn, ListOrder,
+    ListResult, ListSort, ModeChanged, NoteKind, OnComplete, Priority, ProbeResult, ProgressData,
+    ProxyChoice, Queue, QueueCounts, QueuesResult, RangeSupport, RequestEnvelope, ResourceMode,
+    ResponseEnvelope, Schedule, ScheduleFired, SchedulesResult, Settings, SettingsPatch, ShutdownMode,
+    ShutdownResult, Theme, TopicsResult, method,
 };
 use platform_services::keys::{KeptKey, KeyFile};
 use platform_services::{AppIdentity, AppPaths, LockError, paths};
@@ -2940,6 +2941,180 @@ fn a_preflight_says_what_the_server_says_and_puts_nothing_on_record() {
         assert_eq!(session.hear_for(Duration::from_millis(100)).await, []);
     });
     host.shutdown();
+}
+
+/// `downloads.fetch_checksum` (docs/roadmap.md, D85; Phase 6, subphase 6G): the text of a
+/// checksum file, fetched for the dialog as one `GET` by the rules of a download's first request,
+/// read to its end where that lies within the length the text of a checksum file may have
+/// (`limits::CHECKSUM_TEXT_BYTES`), and refused cleanly otherwise: a length the server states
+/// beyond it, a body that goes on beyond it without a stated length, an answer that is no text
+/// (not UTF-8, or with a NUL byte in it), and what the server refuses. Nothing is put on record,
+/// nothing is written, and the text is kept nowhere; what is fetched is what a download added
+/// with it is compared against.
+#[test]
+fn a_checksum_file_is_fetched_for_the_dialog_whole_or_refused_and_nothing_is_put_on_record() {
+    use DigestAlgorithm::Sha256;
+
+    // A word that only the fetched text holds, in a comment: it must be nowhere afterwards.
+    const COMMENT: &str = "canary-fetched-6g1d";
+    let log = Log::of_this_program();
+    let iso = Content::new(9125, 150 * KIB);
+    let file = FileResource::new(iso);
+    let list = format!("# {COMMENT}\n{}  ubuntu.iso\n", digest_in(iso, Sha256).hex());
+    // The longest text there may be, to the byte: sixteen characters, 4,096 times.
+    let longest = "0123456789abcdef".repeat(4096);
+    assert_eq!(longest.len(), 64 * 1024);
+    let (served_list, served_longest) = (list.clone(), longest.clone());
+    let server = TestServer::start(move |request| match request.path() {
+        "/latest/SHA256SUMS" => Reply::redirect(302, "/release/SHA256SUMS?mirror=2"),
+        "/release/SHA256SUMS" => Reply::bytes(200, served_list.clone().into_bytes())
+            .with_header("Content-Type", "text/plain; charset=utf-8"),
+        "/release/ubuntu.iso" => file.respond(request),
+        "/longest" => Reply::bytes(200, served_longest.clone().into_bytes()),
+        // One byte more than the longest, with its length stated.
+        "/stated-too-long" => Reply::bytes(200, format!("{served_longest}x").into_bytes()),
+        // Well beyond the longest, in chunks: no length is stated before the body.
+        "/chunked-too-long" => Reply::bytes(200, "0123456789abcdef".repeat(5000).into_bytes()).chunked(),
+        "/binary" => Reply::bytes(200, vec![0xff, 0xfe, 0x00, 0x01, b'P', b'K'])
+            .with_header("Content-Type", "application/octet-stream"),
+        "/with-a-nul" => Reply::bytes(200, b"abc\0def\n".to_vec()),
+        _ => Reply::web_page(404, "There is no such file."),
+    });
+    let lab = Lab::new();
+    let host = lab.start();
+
+    let said = run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        let fetch_checksum = |url: String| json!({ "url": url });
+
+        // The text, whole and as the server has it, from where the redirects led.
+        let fetched: ChecksumText = session
+            .ok(
+                method::DOWNLOADS_FETCH_CHECKSUM,
+                fetch_checksum(server.url("/latest/SHA256SUMS")),
+            )
+            .await;
+        assert_eq!(fetched.text, list);
+        // To the byte of the longest text there may be.
+        let whole: ChecksumText = session
+            .ok(
+                method::DOWNLOADS_FETCH_CHECKSUM,
+                fetch_checksum(server.url("/longest")),
+            )
+            .await;
+        assert_eq!(whole.text, longest);
+
+        // A length the server states beyond the longest is refused before the body is read;
+        // a body that goes on beyond it is refused where it does.
+        let error = session
+            .refused(
+                method::DOWNLOADS_FETCH_CHECKSUM,
+                fetch_checksum(server.url("/stated-too-long")),
+            )
+            .await;
+        assert_eq!(
+            error,
+            ErrorBody::new(
+                ErrorCode::SizeLimit,
+                "the checksum file is longer than the text of one may be: 65537 bytes were seen"
+            )
+        );
+        let error = session
+            .refused(
+                method::DOWNLOADS_FETCH_CHECKSUM,
+                fetch_checksum(server.url("/chunked-too-long")),
+            )
+            .await;
+        assert_eq!(error.code, ErrorCode::SizeLimit);
+        assert!(
+            error
+                .message
+                .starts_with("the checksum file is longer than the text of one may be: "),
+            "{}",
+            error.message
+        );
+        // What is no text is refused as what arrived, not as a text that reads wrong.
+        let error = session
+            .refused(
+                method::DOWNLOADS_FETCH_CHECKSUM,
+                fetch_checksum(server.url("/binary")),
+            )
+            .await;
+        assert_eq!(
+            error,
+            ErrorBody::new(
+                ErrorCode::HttpError,
+                "the answer is no text: it is not UTF-8, and a checksum file is"
+            )
+        );
+        let error = session
+            .refused(
+                method::DOWNLOADS_FETCH_CHECKSUM,
+                fetch_checksum(server.url("/with-a-nul")),
+            )
+            .await;
+        assert_eq!(
+            error,
+            ErrorBody::new(
+                ErrorCode::HttpError,
+                "the answer is no text: it holds a NUL byte, and a checksum file does not"
+            )
+        );
+        // What the server refuses, and what is no address: said in the code a download would
+        // stop with.
+        let error = session
+            .refused(
+                method::DOWNLOADS_FETCH_CHECKSUM,
+                fetch_checksum(server.url("/release/MD5SUMS")),
+            )
+            .await;
+        assert_eq!(error.code, ErrorCode::Http404);
+        let error = session
+            .refused(
+                method::DOWNLOADS_FETCH_CHECKSUM,
+                fetch_checksum("ftp://someone:hunter2@files.example/SHA256SUMS".to_owned()),
+            )
+            .await;
+        assert_eq!(error.code, ErrorCode::UrlInvalid);
+        assert_eq!(error.message, "only http and https addresses are accepted");
+
+        // Every fetch was one `GET` for the whole file, the redirect followed; nothing was put
+        // on record, nothing is in the folder, and nobody was told anything.
+        let fetches = server.requests();
+        assert_eq!(fetches.len(), 8, "{fetches:?}");
+        assert!(fetches.iter().all(|request| request.method == "GET"));
+        assert!(fetches.iter().all(|request| request.header("range").is_none()));
+        assert_eq!(requests_for(&server, "/release/SHA256SUMS").len(), 1);
+        assert_eq!(session.list().await, []);
+        assert_eq!(lab.files(), Vec::<String>::new());
+        assert_eq!(session.hear_for(Duration::from_millis(100)).await, []);
+
+        // What was fetched is what a download added with it is compared against.
+        let added = session
+            .add(
+                &lab,
+                &server.url("/release/ubuntu.iso"),
+                json!({ "checksum_text": fetched.text }),
+            )
+            .await;
+        let done = last_row(&session.until_state(added.id, DownloadState::Completed).await);
+        assert_eq!(done.integrity, IntegrityLevel::HashVerified);
+        assert_file_is(&lab.downloads().join("ubuntu.iso"), iso);
+        assert_eq!(lab.files(), ["ubuntu.iso"]);
+        server.assert_downloads_only();
+        session.given()
+    });
+    host.shutdown();
+
+    // The text went nowhere but to whoever asked for it: its comment is in no file of the
+    // application and in no line of the log, while the digest it stated is on record.
+    assert!(said.contains(COMMENT));
+    assert!(lab.anything_on_the_disk_holds(&digest_in(iso, Sha256).hex()));
+    assert!(
+        !lab.anything_on_the_disk_holds(COMMENT),
+        "{COMMENT} is on the disk"
+    );
+    assert!(log.lines_with(COMMENT).is_empty(), "{COMMENT} is in the log");
 }
 
 /// Puts the engine of the lab back into the mode of an engine that is told nothing, between
@@ -6993,6 +7168,19 @@ fn a_proxy_that_the_settings_name_is_the_way_of_the_downloads_from_then_on() {
         // No record names a proxy: the way is the engine's, and not a download's.
         let detail = serde_json::to_string(&session.get(id).await).unwrap();
         assert!(!detail.contains(&proxy.port().to_string()), "{detail}");
+        // The checksum file the dialog has fetched goes the same way (subphase 6G): its one
+        // request passes through the proxy to the source. What this server has there is a
+        // file far longer than the text of a checksum file, refused as that once the request
+        // has gone the way of a download's.
+        let error = session
+            .refused(
+                method::DOWNLOADS_FETCH_CHECKSUM,
+                json!({ "url": server.url("/SHA256SUMS") }),
+            )
+            .await;
+        assert_eq!(error.code, ErrorCode::SizeLimit);
+        assert_eq!(proxy.passages().len(), passages.len() + 1);
+        assert_eq!(server.requests().len(), passages.len() + asked_directly + 1);
 
         // The hosts of its list are reached without it.
         let with_a_list = set(

@@ -50,7 +50,7 @@ pub use config::{EngineConfig, Environment, SystemProxyReader};
 pub use files::{
     NotRead, NotRemoved, Removal, digest_of_completed_file, remove_completed_file, remove_partial_file,
 };
-pub use inspect::Inspection;
+pub use inspect::{FetchedText, Inspection};
 pub use ipc_protocol::{
     AttentionKind, ConflictPolicy, Digest, DigestAlgorithm, DigestOrigin, DownloadState, ErrorCode,
     IdentityStrength, IntegrityLevel, NoteKind, RangeSupport,
@@ -562,6 +562,25 @@ impl Engine {
     pub async fn inspect(&self, url: &str, origin: RequestOrigin) -> Result<Inspection, Failure> {
         let config = self.live.config();
         inspect::inspect(&config, &self.environment, &self.connections, url, origin).await
+    }
+
+    /// Fetches the text of a checksum file (docs/roadmap.md, D85): one request by the rules of a
+    /// download's first request, through the way in force, read to its end where that lies
+    /// within `most` bytes. Nothing is put on record and nothing is written to the disk.
+    ///
+    /// # Errors
+    ///
+    /// `url_invalid` for an address the engine does not accept; `proxy_setting` as for a
+    /// preflight; `size_limit` for a text longer than `most`; `http_error` for an answer that is
+    /// no text; otherwise the failure of the request, or what the server's status means.
+    pub async fn fetch_text(
+        &self,
+        url: &str,
+        origin: RequestOrigin,
+        most: usize,
+    ) -> Result<FetchedText, Failure> {
+        let config = self.live.config();
+        inspect::fetch_text(&config, &self.environment, &self.connections, url, origin, most).await
     }
 }
 

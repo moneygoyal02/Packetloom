@@ -409,8 +409,9 @@ impl Router {
             | Command::DownloadsRefreshUrl(_)
             | Command::DownloadsComputeDigest(_)
             // Phase 6 (docs/phase-6-plan.md, section 4.7): the words of the queues, the
-            // schedules, the categories and the checksum fetched for the dialog. The service
-            // answers each, with `unsupported` until the subphase that serves it.
+            // schedules, the categories and the checksum file fetched for the dialog. The
+            // service answers each, and has served every one since subphase 6G (until the
+            // subphase that served a word, it answered the word with `unsupported`).
             | Command::DownloadsFetchChecksum(_)
             | Command::QueuesList
             | Command::QueuesCreate(_)

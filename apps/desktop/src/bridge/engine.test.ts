@@ -60,12 +60,13 @@ describe("EngineConnection", () => {
     });
   });
 
-  it("is refused the words of Phase 6 as the engine refuses them until it serves them, with no capability for them", async () => {
+  it("is served every word of Phase 6, the checksum file fetched for the dialog among them, and is refused a word as an earlier build refuses it", async () => {
     const engine = new FakeEngine();
     const connection = connect(engine);
 
-    // The queues are served since subphase 6B, the limits since 6C, the schedules since 6D
-    // and the categories since 6E; the checksum file fetched for the dialog waits for 6F.
+    // The queues are served since subphase 6B, the limits since 6C, the schedules since 6D,
+    // the categories since 6E and the checksum file fetched for the dialog since 6G, under
+    // the capability `downloads`.
     const info = await connection.call("engine.info");
     expect(info.capabilities).toEqual([
       "settings",
@@ -75,8 +76,20 @@ describe("EngineConnection", () => {
       "scheduler",
       "categories",
     ]);
+    const address = `${SECURE}files.example/SHA256SUMS`;
+    engine.serverHasChecksumFile(address, "0123  ubuntu.iso\n");
+    await expect(connection.call("downloads.fetch_checksum", { url: address })).resolves.toEqual({
+      text: "0123  ubuntu.iso\n",
+    });
     await expect(
-      connection.call("downloads.fetch_checksum", { url: `${SECURE}files.example/SHA256SUMS` }),
+      connection.call("downloads.fetch_checksum", { url: `${SECURE}files.example/MD5SUMS` }),
+    ).rejects.toMatchObject({ name: "EngineError", code: "http_404" });
+
+    // An engine of an earlier build refuses a word it does not serve, after the handshake,
+    // with no capability for it: a page built against the words finds the engine honest.
+    engine.notServed.add("downloads.fetch_checksum");
+    await expect(
+      connection.call("downloads.fetch_checksum", { url: address }),
     ).rejects.toMatchObject({
       name: "EngineError",
       code: "unsupported",
