@@ -19,6 +19,15 @@ export const strings = {
     waits_for_you: "Waits for you",
     failed: "Failed",
     completed: "Completed",
+    // The groups of the queues (Phase 6, subphase 6F), and the filter by category beside them.
+    queues: "Queues",
+    idle: "idle",
+    idleQueue: "This queue is idle: its downloads wait until it is started.",
+    hideQueues: "Hide the queues",
+    showQueues: "Show the queues",
+    queuesNotRead: (reason: string) => `The queues could not be read. ${reason}`,
+    category: "Category",
+    everyCategory: "Every category",
   },
   list: {
     // What the table is called, by the group it shows.
@@ -31,6 +40,9 @@ export const strings = {
       failed: "Failed downloads",
       completed: "Completed downloads",
     },
+    ofQueue: (name: string) => `Downloads of the queue ${name}`,
+    // While a queue is shown the list is in the queue's order, and the heads sort nothing.
+    inQueueOrder: "In the order of the queue",
     columns: {
       name: "Name",
       size: "Size",
@@ -42,7 +54,10 @@ export const strings = {
       completed: "Completed",
       connections: "Connections",
       address: "Address",
+      queue: "Queue",
     },
+    // What the cell of the queue says of a download whose queue holds it back.
+    heldByQueue: (queue: string) => `${queue} (idle)`,
     states: {
       queued: "Waiting",
       connecting: "Connecting",
@@ -250,10 +265,34 @@ export const strings = {
       remove: "Remove",
       copy: "Copy address",
       clear_completed: "Clear completed",
+      // The commands of the queues (Phase 6, subphase 6F; docs/phase-6-plan.md, section 4.8).
+      move_to_queue: "Move to queue…",
+      move_up: "Move up",
+      move_down: "Move down",
+      move_to_top: "Move to the top",
+      move_to_end: "Move to the end",
     },
     menu: "Commands for the selected downloads",
     more: "More",
     moreMenu: "More commands",
+    queuesMenu: "The queue to move the selected downloads to",
+    // Why a command of the queues is not offered.
+    noQueues: "This engine serves no queues.",
+    oneQueueOnly: "There is no other queue to move to.",
+    notWithinAQueue: (label: string) =>
+      `${label} is for the list of one queue: choose a queue beside the list first.`,
+    onlyOneMoves: (label: string) => `${label} moves one download at a time.`,
+    alreadyThere: (label: string) => `${label} does nothing: the download is there already.`,
+    moveNotForEverything: "The downloads that are moved are selected one by one.",
+    // What a move did, for whoever listens and does not look.
+    moved: (name: string, where: string) => `${name} ${where}`,
+    movedUp: "moved up",
+    movedDown: "moved down",
+    movedToTop: "moved to the top",
+    movedToEnd: "moved to the end",
+    movedToPlace: (place: number) => `moved to place ${String(place)}`,
+    movedToQueue: (downloads: string, queue: string) => `Moved ${downloads} to the queue ${queue}.`,
+    notMoved: (reason: string) => `The download could not be moved. ${reason}`,
     // Why a command is not offered. A button that is not offered says so to whoever asks it.
     busy: "The last command is still being carried out.",
     nothingSelected: "No download is selected, and the keys are on none.",
@@ -353,6 +392,13 @@ export const strings = {
     clearBody:
       "The records of the completed downloads are taken off the list. Their files stay where they are.",
     clearConfirm: (downloads: string) => `Clear ${downloads}`,
+    // Moving to another queue (Phase 6, subphase 6F).
+    moveTitle: (downloads: string) => `Move ${downloads} to which queue?`,
+    moveTitleOne: (name: string) => `Move ${name} to which queue?`,
+    moveBody:
+      "Each goes to the end of the queue that is chosen. A download at work goes on; one that waits for a place waits in the new queue.",
+    moveQueues: "Queue",
+    moveConfirm: (downloads: string) => `Move ${downloads}`,
   },
   add: {
     title: "Add a download",
@@ -492,6 +538,33 @@ export const strings = {
       "They go to the engine with this request. This window keeps neither, and is told to remember neither.",
     startPaused: "Put it on record paused",
     startPausedMany: "Put them on record paused",
+    // Phase 6, subphase 6F: the limit of the download's own, and the checksum file fetched.
+    speedLimit: "Speed limit of this download",
+    speedLimitMany: "Speed limit of each download",
+    speedLimitNote: "Left empty: what its queue and the limit for everything allow.",
+    speedLimitWrong: "The speed limit is a number above zero, or nothing.",
+    fetchChecksum: "Fetch a checksum file",
+    fetchChecksumAddress: "Address of the checksum file",
+    fetchChecksumNote:
+      "The engine fetches the text and shows it here; nothing is added by it. The text is at most 64 KiB.",
+    fetching: "Fetching…",
+    fetched: (bytes: string) => `Fetched ${bytes} of text.`,
+    notFetched: (reason: string) => `The checksum file could not be fetched. ${reason}`,
+    fetchAddressMissing: "Give the address of the checksum file first.",
+  },
+  // The queue and the category a download is given (Phase 6, subphase 6F).
+  sorting: {
+    heading: "Queue and category",
+    queue: "Queue",
+    defaultQueue: (name: string) => `${name} (the default queue)`,
+    category: "Category",
+    asTheEngineDecides: "As the name or the kind of the file decides",
+    proposed: (name: string) => `Proposed by the name or the kind of the file: ${name}.`,
+    noneProposed: "No category matches the name or the kind of the file.",
+    folderOfCategory: (name: string) =>
+      `This is the folder of the category ${name}. Type or choose another to put the file elsewhere.`,
+    queuesNotServed: "This engine serves no queues: every download goes into the one line.",
+    categoriesNotServed: "This engine serves no categories.",
   },
   said: {
     // What is said of a download somebody follows when it changes its state.
@@ -504,6 +577,18 @@ export const strings = {
     downloads: (atWork: number, waiting: number) => `${atWork} at work, ${waiting} waiting`,
     notCounted: (reason: string) => `Downloads not counted. ${reason}`,
     mode: (name: string) => `${name} mode`,
+    // The limit in force (Phase 6, subphase 6F), and the button beside it.
+    limit: (rate: string) => `Limit ${rate}`,
+    limitHeldBy: (rate: string, schedule: string) =>
+      `Limit ${rate}, held by the schedule ${schedule}`,
+    limitOff: "Limit off",
+    limitOn: (rate: string) => `Limit on (${rate})`,
+    turnLimitOff: "Turn the speed limit off",
+    turnLimitOn: (rate: string) => `Turn the speed limit on again (${rate})`,
+    setALimit: "Set a speed limit…",
+    limitHeld:
+      "A schedule holds the limit while its window lasts. The limit of the settings holds again when the window ends.",
+    limitNotChanged: (reason: string) => `The limit could not be changed. ${reason}`,
     connecting: "Engine: connecting",
     connected: (version: string, protocol: number) =>
       `Engine: connected, version ${version}, protocol ${protocol}`,
@@ -516,6 +601,9 @@ export const strings = {
       general: "General",
       downloads: "Downloads",
       connections: "Connections",
+      queues: "Queues",
+      schedules: "Schedules",
+      categories: "Categories",
       resources: "Resources",
       storage: "Storage",
       advanced: "Advanced",
@@ -627,6 +715,147 @@ export const strings = {
     snapshots: "Make a copy of the database once a day, when the engine starts",
     snapshotsNote:
       "The three newest copies are kept beside the database. A change holds from the next start.",
+    // The limit for everything (Phase 6, subphase 6F; docs/phase-6-plan.md, section 4.4).
+    limit: {
+      heading: "Speed limit for everything",
+      none: "No limit: every download takes what its queue and its connections allow.",
+      ofYourOwn: (rate: string) => `At most ${rate} for all downloads together, by your setting.`,
+      field: "At most",
+      unit: "Unit of the limit",
+      save: "Save the speed limit",
+      clear: "No limit",
+      empty: "Type a number first, at least 8 KiB/s.",
+      note: "A queue and a download can have a limit of their own below this one. A schedule can hold another limit in its place while its window lasts; the status bar says which is in force.",
+      notServed: "This engine serves no speed limits.",
+    },
+    // Shared by the pages of the queues, the schedules and the categories.
+    records: {
+      reading: "Reading…",
+      notRead: (reason: string) => `Could not be read. ${reason}`,
+      add: "Add",
+      remove: "Remove",
+      removing: "Removing…",
+      removed: "Removed.",
+      notRemoved: (reason: string) => `Not removed. ${reason}`,
+      name: "Name",
+      nameMissing: "Type a name first.",
+      cancel: "Cancel",
+      idle: "Idle",
+      running: "Running",
+    },
+    queues: {
+      notServed: "This engine serves no queues.",
+      intro:
+        "A download goes into a queue when it is added, and waits there for a place. Queues share the places the mode allows by priority, in turns among equals, and each running queue gets at least one place.",
+      none: "No queue is on record.",
+      defaultQueue:
+        "The queue a download goes into that names none. It cannot be disabled or removed.",
+      counts: (waiting: string, active: string, all: string) =>
+        `${waiting} waiting, ${active} at work, ${all} in all`,
+      priority: "Priority",
+      priorities: { low: "Low", normal: "Normal", high: "High" },
+      ceiling: "Downloads at work at once, at most",
+      ceilingNote: (most: string) =>
+        `From 1 to ${most}. The mode's ceiling and your own on all downloads hold above it.`,
+      limit: "Speed limit of the queue",
+      limitNote: "For the queue's downloads together. Leave empty for none.",
+      enabled: "Enabled",
+      enabledNote:
+        "A queue that is not enabled hands nothing to the engine and keeps its downloads.",
+      start: "Start",
+      stop: "Stop",
+      stopNote:
+        "Stopping takes the queue's downloads at work out of their places; they wait until it is started.",
+      save: (name: string) => `Save the queue ${name}`,
+      removeTitle: (name: string) => `Remove the queue ${name}?`,
+      removeHolds: (count: string) =>
+        `The queue holds ${count}. Choose the queue they go to, at its end.`,
+      removeEmpty: "The queue holds no download.",
+      moveTo: "Move its downloads to",
+      addHeading: "Add a queue",
+      addNote:
+        "A new queue is enabled and running, with the normal priority and the ceiling of the mode, until it is changed here.",
+    },
+    schedules: {
+      notServed: "This engine serves no schedules.",
+      intro:
+        "A schedule starts its queues at its start and stops them at its stop, and holds a speed limit or a mode while its window lasts. It fires only while this program runs.",
+      none: "No schedule is on record.",
+      start: "Start",
+      startNote:
+        "The time of day as HH:MM; for a schedule that fires once, the day and the time as YYYY-MM-DD HH:MM.",
+      stop: "Stop",
+      stopNote:
+        "Leave empty for a window without a stop: it ends when the schedule's queues have nothing left to do. That is when the end of the window fires and, where it is chosen, the program quits.",
+      startsNow:
+        "Starts now: the start has passed today and the window is open, so the schedule fires as soon as it is saved.",
+      recurrence: "Fires",
+      recurrences: { once: "Once", daily: "Every day", weekly: "On these days" },
+      days: {
+        monday: "Monday",
+        tuesday: "Tuesday",
+        wednesday: "Wednesday",
+        thursday: "Thursday",
+        friday: "Friday",
+        saturday: "Saturday",
+        sunday: "Sunday",
+      },
+      queues: "Queues it starts and stops",
+      queuesNone: "Choose at least one queue.",
+      limit: "Speed limit while the window lasts",
+      limitNote: "In the place of the limit of the settings. Leave empty to hold none.",
+      mode: "Mode while the window lasts",
+      modeAsSet: "As the settings have it",
+      onComplete: "When the window ends with nothing left",
+      onCompleteOptions: { none: "Nothing", quit_app: "Quit the program" },
+      notOffered: "Sleep and shutdown are not offered until the installer brings them.",
+      enabled: "Enabled",
+      nextStart: (moment: string) => `Next start: ${moment}`,
+      nextStop: (moment: string) => `Next stop: ${moment}`,
+      nextNone: "Does not fire again: it is disabled, or it has fired for good.",
+      lastStart: (moment: string) => `Last start: ${moment}`,
+      save: (name: string) => `Save the schedule ${name}`,
+      removeTitle: (name: string) => `Remove the schedule ${name}?`,
+      removeBody: "What it holds in force at this moment is let go of.",
+      addHeading: "Add a schedule",
+      startMissing: "Type a start first.",
+      startWrong:
+        "The start is not a time: write it as HH:MM, or as YYYY-MM-DD HH:MM for a schedule that fires once.",
+      stopWrong: "The stop is not a time: write it as the start is written.",
+      daysMissing: "Choose at least one day.",
+    },
+    categories: {
+      notServed: "This engine serves no categories.",
+      intro:
+        "A download is sorted into a category when it is added, by the ending of its name, else by the kind the server states. The category gives it a folder, a rule for its name and what to do when a file of that name is there, where the download names none of its own. Nothing is moved or renamed after the first byte is on the disk.",
+      none: "No category is on record.",
+      builtIn: "Came with the program. It can be changed and not removed.",
+      folder: "Folder",
+      folderNote: "Leave empty for the folder of the settings.",
+      choose: "Choose…",
+      chooseTitle: (name: string) => `Choose the folder for ${name}`,
+      extensions: "Endings of file names",
+      extensionsNote:
+        "Separated by spaces, without the dot: pdf epub. An ending belongs to one category.",
+      kinds: "Kinds the server may state",
+      kindsNote:
+        "Separated by spaces: video/ application/pdf. A kind that ends with a slash matches its whole family.",
+      rule: "Rule for the name",
+      ruleNote:
+        "Leave empty to keep the name. Fields in braces: {name} the name it would have, {stem} and {ext} its two parts, {host} the host of the address, {date} the day it was added.",
+      policy: "When a file of that name is there",
+      policyOptions: {
+        inherit: "What the download would do anyway",
+        ask: "Stop and ask",
+        rename: "Give the new file another name",
+        overwrite: "Replace the file",
+        skip: "Skip the download",
+      },
+      save: (name: string) => `Save the category ${name}`,
+      removeTitle: (name: string) => `Remove the category ${name}?`,
+      removeBody: "Its downloads keep their folders and have no category any more.",
+      addHeading: "Add a category",
+    },
   },
   diagnostics: {
     heading: "Diagnostics",

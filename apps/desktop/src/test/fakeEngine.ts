@@ -39,6 +39,7 @@ import {
   type SettingsPatch,
   type Topic,
   type UpdateCategoryParams,
+  type UpdateParams,
   type UpdateQueueParams,
   type UpdateScheduleParams,
   type Weekday,
@@ -97,6 +98,16 @@ type Answers = { [M in MethodName]?: (params: MethodMap[M]["params"]) => MethodM
  * since 6E; the checksum file fetched for the dialog comes with 6F.
  */
 const NOT_SERVED_YET: readonly MethodName[] = ["downloads.fetch_checksum"];
+
+/** A limit on bytes a second, as the engine holds it to its range. */
+function checkLimit(field: string, value: number): void {
+  if (!Number.isInteger(value) || value < 8192 || value > 1099511627776) {
+    throw new Refusal(
+      "bad_request",
+      `${field} must be between 8192 and 1099511627776 bytes a second`,
+    );
+  }
+}
 
 /**
  * The six categories that come with the program, as the engine puts them on record at a start
@@ -366,6 +377,12 @@ export class FakeEngine implements Transport {
   readonly notTaken = new Map<string, { code: ErrorCode; message: string }>();
   /** Folders that are not there. A download that names one is refused, and so is the setting. */
   readonly foldersNotThere = new Set<string>();
+  /**
+   * The methods this engine knows and does not serve, refused as `unsupported` with no
+   * capability listed for them: those of Phase 6 that no subphase has served yet, and whatever
+   * a test adds, for a page on an engine of an earlier phase.
+   */
+  readonly notServed = new Set<MethodName>(NOT_SERVED_YET);
   /** What each download was given beside its address, by its number: the options of its request. */
   readonly optionsGiven = new Map<number, AddOptions>();
   /** The user and the password a download was given, by its number. No answer carries them. */
@@ -471,6 +488,7 @@ export class FakeEngine implements Transport {
     "downloads.resume": ({ ids }) => this.command("resume", ids),
     "downloads.stop": ({ ids }) => this.command("stop", ids),
     "downloads.remove": ({ ids, delete_file: deleteFile }) => this.removeMany(ids, deleteFile),
+    "downloads.update": (params) => this.update(params),
     "queues.list": () => ({ queues: this.queuesSaid() }),
     "queues.create": (params) => this.createQueue(params),
     "queues.update": (params) => this.updateQueue(params),
@@ -669,7 +687,7 @@ export class FakeEngine implements Transport {
       return fail("handshake_required", "engine.hello must be the first request");
     }
 
-    if (NOT_SERVED_YET.includes(method as MethodName)) {
+    if (this.notServed.has(method as MethodName)) {
       // A word of Phase 6 that this engine knows and does not serve: refused as the engine
       // refuses it, with no capability for it listed (docs/phase-6-plan.md, section 5, 6A).
       return fail("unsupported", `this engine build does not serve ${method}`);
@@ -800,6 +818,10 @@ export class FakeEngine implements Transport {
       if (asked.proxy !== undefined) {
         engine.proxy = this.proxyOf(asked.proxy, engine.proxy);
       }
+      if (asked.speed_limit !== undefined) {
+        checkLimit("engine.speed_limit", asked.speed_limit);
+        engine.speed_limit = asked.speed_limit;
+      }
       for (const what of asked.clear ?? []) {
         if (what === "proxy_credentials") {
           this.proxyCredentials = null;
@@ -810,11 +832,45 @@ export class FakeEngine implements Transport {
           delete engine.download_folder;
         } else if (what === "max_active_downloads") {
           delete engine.max_active_downloads;
+        } else if (what === "speed_limit") {
+          delete engine.speed_limit;
         } else {
           delete engine.max_connections_per_download;
         }
       }
       next.engine = engine;
+    }
+    // What the interface remembers (docs/phase-5b-plan.md, section 4.9; Phase 6, subphase 6F
+    // for the last limit and the groups): each part replaced as a whole, a list of no columns
+    // remembering none.
+    const ofTheInterface = patch.interface;
+    if (ofTheInterface !== undefined) {
+      const remembered = { ...this.settings.interface };
+      if (ofTheInterface.columns !== undefined) {
+        if (ofTheInterface.columns.length === 0) {
+          delete remembered.columns;
+        } else {
+          remembered.columns = ofTheInterface.columns;
+        }
+      }
+      if (ofTheInterface.sort !== undefined) {
+        remembered.sort = ofTheInterface.sort;
+      }
+      if (ofTheInterface.order !== undefined) {
+        remembered.order = ofTheInterface.order;
+      }
+      if (ofTheInterface.limit_last !== undefined) {
+        checkLimit("interface.limit_last", ofTheInterface.limit_last);
+        remembered.limit_last = ofTheInterface.limit_last;
+      }
+      if (ofTheInterface.groups !== undefined) {
+        remembered.groups = ofTheInterface.groups;
+      }
+      if (Object.keys(remembered).length > 0) {
+        next.interface = remembered;
+      } else {
+        delete next.interface;
+      }
     }
     this.settings = next;
     return this.settings;
@@ -1168,6 +1224,62 @@ export class FakeEngine implements Transport {
     const said = this.withHeld(row);
     this.rows.set(id, said);
     return said;
+  }
+
+  /**
+   * `downloads.update`, as far as the page asks for it (Phase 6, subphase 6F): the queue, at
+   * whose end the download goes, the category, the priority and the limit of the download's
+   * own. The queue it leaves closes its ranks, and both queues say that they changed.
+   */
+  private update(params: UpdateParams): DownloadSummary {
+    const row = this.rows.get(params.id);
+    if (row === undefined) {
+      throw new Refusal("not_found", `there is no download ${String(params.id)}`);
+    }
+    const patch: Partial<DownloadSummary> = {};
+    if (params.priority !== undefined) {
+      patch.priority = params.priority;
+    }
+    if (params.speed_limit !== undefined) {
+      checkLimit("speed_limit", params.speed_limit);
+      patch.speed_limit = params.speed_limit;
+    }
+    if (params.category !== undefined) {
+      this.category(params.category);
+      patch.category = params.category;
+    }
+    const from = row.queue ?? 1;
+    const to = params.queue;
+    if (to !== undefined && to !== from) {
+      this.queue(to);
+      const place = this.places.get(to) ?? 0;
+      patch.queue = to;
+      patch.queue_position = place;
+      this.places.set(to, place + 1);
+    }
+    let after = { ...row, ...patch };
+    for (const what of params.clear ?? []) {
+      if (what === "category") {
+        delete after.category;
+      } else if (what === "speed_limit") {
+        delete after.speed_limit;
+      }
+    }
+    after = this.withHeld(after);
+    this.rows.set(after.id, after);
+    this.send("download.updated", after);
+    if (to !== undefined && to !== from) {
+      // The queue that was left closes its ranks.
+      this.rowsOfQueue(from).forEach((one, index) => {
+        if (one.queue_position !== index) {
+          this.change(one.id, { queue_position: index });
+        }
+      });
+      this.places.set(from, this.rowsOfQueue(from).length);
+      this.sayQueueChanged(from);
+      this.sayQueueChanged(to);
+    }
+    return after;
   }
 
   // --- The queues (docs/phase-6-plan.md, sections 4.2 and 4.7) --------------------------------

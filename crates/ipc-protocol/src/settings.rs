@@ -227,12 +227,25 @@ pub struct InterfaceSettings {
     /// The direction of the list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<ListOrder>,
+    /// The last limit on bytes a second the user turned on, so that the button of the status
+    /// bar and the tray can turn it on again (Phase 6, subphase 6F; docs/phase-6-plan.md,
+    /// sections 4.8 and 4.9). Between 8 KiB and a tebibyte, as `engine.speed_limit` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_last: Option<u64>,
+    /// Whether the groups of the queues are shown beside those of the states. Left out: they
+    /// are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub groups: Option<bool>,
 }
 
 impl InterfaceSettings {
     /// Whether nothing is remembered.
     pub const fn is_empty(&self) -> bool {
-        self.columns.is_none() && self.sort.is_none() && self.order.is_none()
+        self.columns.is_none()
+            && self.sort.is_none()
+            && self.order.is_none()
+            && self.limit_last.is_none()
+            && self.groups.is_none()
     }
 }
 
@@ -313,6 +326,12 @@ pub struct InterfaceSettingsPatch {
     pub sort: Option<ListSort>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<ListOrder>,
+    /// The last limit the user turned on, bytes a second: between 8 KiB and a tebibyte.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_last: Option<u64>,
+    /// Whether the groups of the queues are shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub groups: Option<bool>,
 }
 
 impl InterfaceSettingsPatch {
@@ -320,16 +339,22 @@ impl InterfaceSettingsPatch {
     ///
     /// # Errors
     ///
-    /// What [`ColumnSetting::validate_all`] refuses.
+    /// What [`ColumnSetting::validate_all`] refuses, and a last limit outside the range of a
+    /// limit.
     pub fn validate(&self) -> Result<(), ErrorBody> {
         self.columns
             .as_deref()
-            .map_or(Ok(()), ColumnSetting::validate_all)
+            .map_or(Ok(()), ColumnSetting::validate_all)?;
+        limits::speed_limit("interface.limit_last", self.limit_last)
     }
 
     /// True when applying the patch would change nothing.
     pub const fn is_empty(&self) -> bool {
-        self.columns.is_none() && self.sort.is_none() && self.order.is_none()
+        self.columns.is_none()
+            && self.sort.is_none()
+            && self.order.is_none()
+            && self.limit_last.is_none()
+            && self.groups.is_none()
     }
 }
 

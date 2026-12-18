@@ -20,6 +20,14 @@ export interface ListQuery {
   readonly text: string;
   readonly sort: ListSort;
   readonly order: ListOrder;
+  /**
+   * The queue whose downloads are shown, in the queue's order, the first of the queue first
+   * (Phase 6, subphase 6F; docs/phase-6-plan.md, section 4.8): the sort stands aside while
+   * one is shown. `null`: every queue, in the order of the sort.
+   */
+  readonly queue: number | null;
+  /** The category whose downloads are shown. `null`: every category, and the downloads of none. */
+  readonly category: number | null;
 }
 
 /** The list as the page shows it when it was told nothing else: everything, the newest first. */
@@ -28,7 +36,31 @@ export const DEFAULT_QUERY: ListQuery = {
   text: "",
   sort: "added",
   order: "descending",
+  queue: null,
+  category: null,
 };
+
+/** Whether two lists are the same list: the same downloads in the same order. */
+export function sameQuery(left: ListQuery, right: ListQuery): boolean {
+  return (
+    left.group === right.group &&
+    left.text === right.text &&
+    left.sort === right.sort &&
+    left.order === right.order &&
+    left.queue === right.queue &&
+    left.category === right.category
+  );
+}
+
+/** Whether two lists hold the same downloads, whatever their order. */
+export function sameDownloads(left: ListQuery, right: ListQuery): boolean {
+  return (
+    left.group === right.group &&
+    left.text === right.text &&
+    left.queue === right.queue &&
+    left.category === right.category
+  );
+}
 
 /** The most rows the page holds of a list: one window of the engine. */
 export const WINDOW_ROWS = LIMITS.listWindow;
@@ -128,12 +160,7 @@ export class ListStore {
   setQuery(change: Partial<ListQuery>): void {
     const before = this.window.getState().query;
     const query: ListQuery = { ...before, ...change };
-    if (
-      query.group === before.group &&
-      query.text === before.text &&
-      query.sort === before.sort &&
-      query.order === before.order
-    ) {
+    if (sameQuery(query, before)) {
       return;
     }
     this.generation += 1;
@@ -243,6 +270,14 @@ export class ListStore {
     if (query.text !== "" && (named || before.url !== after.url)) {
       return true;
     }
+    if (query.category !== null && before.category !== after.category) {
+      return true;
+    }
+    if (query.queue !== null) {
+      // The list of a queue is in the queue's order: a download that moved in it, or out of
+      // it, stands elsewhere.
+      return before.queue !== after.queue || before.queue_position !== after.queue_position;
+    }
     switch (query.sort) {
       case "added":
         return before.added_at !== after.added_at;
@@ -298,8 +333,10 @@ export class ListStore {
     return {
       ...(states === null ? {} : { states: [...states] }),
       ...(query.text === "" ? {} : { text: query.text }),
-      sort: query.sort,
-      order: query.order,
+      // The list of a queue is in the queue's order, which the engine gives a list that names
+      // the queue and no sort.
+      ...(query.queue === null ? { sort: query.sort, order: query.order } : { queue: query.queue }),
+      ...(query.category === null ? {} : { category: query.category }),
       offset,
       length: WINDOW_ROWS,
     };

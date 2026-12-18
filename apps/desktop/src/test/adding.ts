@@ -1,6 +1,8 @@
 import type { EngineInfo, Settings } from "@dlm/protocol";
 import { fireEvent } from "@testing-library/react";
 
+import type { EngineConnection } from "../bridge/engine";
+import { CATEGORIES, QUEUES, RecordStore } from "../state/recordStore";
 import { FakeEngine } from "./fakeEngine";
 
 // The tests name no remote address as it is written (`cargo xtask check-architecture`): an
@@ -56,4 +58,35 @@ export function engineWithAProposal(folder = SYSTEM_FOLDER): FakeEngine {
 /** What an engine says of itself where the system names a folder for downloads. */
 export function infoWithTheSystemsFolder(info: EngineInfo, folder = SYSTEM_FOLDER): EngineInfo {
   return { ...info, paths: { ...info.paths, downloads_dir: folder } };
+}
+
+/**
+ * The queues and the categories a dialog is given, as the page holds them (Phase 6, subphase
+ * 6F): read once from the engine, and followed. Resolves once both have been read.
+ */
+export async function recordsOf(connection: EngineConnection) {
+  const queues = new RecordStore(connection, () => true, QUEUES);
+  const categories = new RecordStore(connection, () => true, CATEGORIES);
+  await Promise.all([queues.follow(), categories.follow()]);
+  queues.readAgain();
+  categories.readAgain();
+  await settledRecords(queues);
+  await settledRecords(categories);
+  return { queues, categories };
+}
+
+/** The queues and the categories a dialog is given where a test wants none read: empty stores. */
+export function noRecords(connection: EngineConnection) {
+  return {
+    queues: new RecordStore(connection, () => true, QUEUES),
+    categories: new RecordStore(connection, () => true, CATEGORIES),
+  };
+}
+
+async function settledRecords(store: { isBusy(): boolean }): Promise<void> {
+  while (store.isBusy()) {
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
+  }
 }

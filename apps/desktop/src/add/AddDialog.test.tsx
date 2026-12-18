@@ -10,6 +10,7 @@ import {
   engineWithAProposal,
   fill,
   FOLDER,
+  noRecords,
   otherAddressOf,
   SYSTEM_FOLDER,
 } from "../test/adding";
@@ -48,6 +49,7 @@ function renderDialog(
     rememberFolder: async (folder) => {
       await connection.call("settings.set", { engine: { download_folder: folder } });
     },
+    records: noRecords(connection),
     onAdded,
     onShow,
     onClose,

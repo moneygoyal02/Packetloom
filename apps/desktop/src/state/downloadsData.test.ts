@@ -25,6 +25,18 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+/** The topics the page follows while it can be seen: the downloads, their numbers, and the queues' records. */
+const FOLLOWED = ["downloads", "progress", "queues"];
+
+/** What is read once the engine is followed, in the order of the names. */
+const FIRST_READINGS = [
+  "categories.list",
+  "downloads.counts",
+  "downloads.list",
+  "queues.list",
+  "schedules.list",
+];
+
 describe("the page's data about the downloads", () => {
   it("follows the downloads and their numbers first, and reads the list and the counts then", async () => {
     const { engine, data } = setup();
@@ -35,9 +47,15 @@ describe("the page's data about the downloads", () => {
 
     const methods = engine.requests.map((request) => request.method);
     expect(methods.slice(0, 2)).toEqual(["engine.hello", "events.subscribe"]);
-    expect(methods.slice(2).sort()).toEqual(["downloads.counts", "downloads.list"]);
-    expect(engine.following()).toEqual(["downloads", "progress"]);
+    // The queues, the schedules and the categories are read beside the list and the counts
+    // (Phase 6, subphase 6F), one request each.
+    expect(methods.slice(2).sort()).toEqual(FIRST_READINGS);
+    expect(engine.following()).toEqual(FOLLOWED);
     expect(data.list.window.getState()).toMatchObject({ phase: "ready", matching: 3 });
+    expect(data.queues.state.getState()).toMatchObject({ phase: "ready" });
+    expect(data.queues.state.getState().rows.map((queue) => queue.name)).toEqual(["Downloads"]);
+    expect(data.categories.state.getState().rows).toHaveLength(6);
+    expect(data.schedules.state.getState()).toMatchObject({ phase: "ready", rows: [] });
     expect(data.counts.state.getState().counts).toMatchObject({ all: 3, completed: 3 });
   });
 
@@ -56,7 +74,11 @@ describe("the page's data about the downloads", () => {
     await data.start();
     // The first readings are a while ago when the downloads begin to pass.
     await vi.advanceTimersByTimeAsync(STALE_READ_INTERVAL_MS);
-    const before = { list: asked("downloads.list"), counts: asked("downloads.counts") };
+    const before = {
+      list: asked("downloads.list"),
+      counts: asked("downloads.counts"),
+      queues: asked("queues.list"),
+    };
     const requests = engine.requests.length;
 
     // A thousand events in a second: five hundred small downloads are added, and each completes.
@@ -69,10 +91,12 @@ describe("the page's data about the downloads", () => {
     expect(engine.sent).toHaveLength(1000);
     await vi.advanceTimersByTimeAsync(1000);
 
-    // What arrived in a second is read at once, and then once for each half second.
+    // What arrived in a second is read at once, and then once for each half second: the list,
+    // the counts, and the queues with their counts (Phase 6, subphase 6F).
     expect(asked("downloads.list") - before.list).toBe(3);
     expect(asked("downloads.counts") - before.counts).toBe(3);
-    expect(engine.requests.length - requests).toBe(6);
+    expect(asked("queues.list") - before.queues).toBe(3);
+    expect(engine.requests.length - requests).toBe(9);
     // And what is held in the end is what the engine holds.
     expect(data.list.window.getState().matching).toBe(500);
     expect(data.counts.state.getState().counts).toMatchObject({ all: 500, completed: 500 });
@@ -125,7 +149,7 @@ describe("the page's data about the downloads", () => {
     // The engine was told to stop, in one request, and makes nothing more for this page.
     expect(engine.requests.at(-1)).toEqual({
       method: "events.unsubscribe",
-      params: { topics: ["downloads", "progress"] },
+      params: { topics: FOLLOWED },
     });
     expect(engine.following()).toEqual([]);
     // The numbers of a moment ago are forgotten: they are not those of the moment it is seen again.
@@ -169,8 +193,8 @@ describe("the page's data about the downloads", () => {
 
     const since = engine.requests.slice(requests).map((request) => request.method);
     expect(since[0]).toBe("events.subscribe");
-    expect(since.slice(1).sort()).toEqual(["downloads.counts", "downloads.list"]);
-    expect(engine.following()).toEqual(["downloads", "progress"]);
+    expect(since.slice(1).sort()).toEqual(FIRST_READINGS);
+    expect(engine.following()).toEqual(FOLLOWED);
     expect(data.list.window.getState().matching).toBe(5);
     expect(data.counts.state.getState().counts?.all).toBe(5);
 
@@ -401,7 +425,7 @@ describe("the page's data about the downloads", () => {
     visibility.set(false);
     visibility.set(true);
     await settle();
-    expect(engine.following()).toEqual(["downloads", "progress"]);
+    expect(engine.following()).toEqual(FOLLOWED);
     expect(data.list.window.getState().phase).toBe("ready");
   });
 
@@ -438,7 +462,7 @@ describe("the page's data about the downloads", () => {
     await data.tryAgain();
     await settle();
 
-    expect(engine.following()).toEqual(["downloads", "progress"]);
+    expect(engine.following()).toEqual(FOLLOWED);
     expect(data.list.window.getState()).toMatchObject({
       phase: "ready",
       matching: 2,
@@ -516,7 +540,7 @@ describe("the page's data about the downloads", () => {
 
     await data.start();
     await settle();
-    expect(engine.following()).toEqual(["downloads", "progress"]);
+    expect(engine.following()).toEqual(FOLLOWED);
     expect(data.list.window.getState()).toMatchObject({ phase: "ready", matching: 2 });
   });
 });
@@ -682,7 +706,27 @@ describe("what is selected, in the page's data", () => {
     // The sort is the user's, and stays through all of it.
     data.list.setQuery({ sort: "name", order: "ascending", group: "completed" });
     data.makeRoomFor([queued]);
-    expect(query()).toEqual({ group: "all", text: "", sort: "name", order: "ascending" });
+    expect(query()).toEqual({
+      group: "all",
+      text: "",
+      sort: "name",
+      order: "ascending",
+      queue: null,
+      category: null,
+    });
+
+    // The list of one queue, or of one category, gives way likewise where what was added is
+    // not of it (Phase 6, subphase 6F).
+    const night = engine.change(queued.id, { queue: 2, category: 3 });
+    data.list.setQuery({ queue: 1 });
+    data.makeRoomFor([night]);
+    expect(query()).toMatchObject({ group: "all", queue: null, category: null });
+    data.list.setQuery({ queue: 2 });
+    data.makeRoomFor([night]);
+    expect(query()).toMatchObject({ queue: 2 });
+    data.list.setQuery({ category: 5 });
+    data.makeRoomFor([night]);
+    expect(query()).toMatchObject({ queue: null, category: null });
   });
 
   it("forgets what waited to be said when the page can no longer be seen", async () => {

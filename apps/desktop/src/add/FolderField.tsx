@@ -9,6 +9,11 @@ export interface FolderFieldProps {
   onChange(folder: string): void;
   /** The folder the dialog opened with, and where it had it from. */
   shown: FolderShown;
+  /**
+   * The name of the category whose folder the field shows, where it shows one (Phase 6,
+   * subphase 6F). `null`: the field shows no category's folder.
+   */
+  ofCategory?: string | null | undefined;
   /** Whether the folder is to be the one of the settings from now on. */
   remember: boolean;
   onRemember(remember: boolean): void;
@@ -37,6 +42,7 @@ export function FolderField({
   value,
   onChange,
   shown,
+  ofCategory = null,
   remember,
   onRemember,
   problem,
@@ -50,11 +56,13 @@ export function FolderField({
   const folder = value.trim();
   const isTheSetting = shown.source === "setting" && folder === shown.folder;
   const note =
-    shown.source === "proposal" && folder === shown.folder
-      ? strings.folder.proposal
-      : folder === ""
-        ? strings.folder.none
-        : null;
+    ofCategory !== null
+      ? strings.sorting.folderOfCategory(ofCategory)
+      : shown.source === "proposal" && folder === shown.folder
+        ? strings.folder.proposal
+        : folder === ""
+          ? strings.folder.none
+          : null;
 
   const choose = () => {
     if (choosing) {

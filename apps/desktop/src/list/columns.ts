@@ -33,6 +33,8 @@ export const COLUMNS: readonly ColumnSetting[] = [
   { id: "completed", width: 140, shown: false },
   { id: "connections", width: 100, shown: false },
   { id: "address", width: 360, shown: false },
+  // Phase 6, subphase 6F (docs/phase-6-plan.md, section 4.8): the queue of the download.
+  { id: "queue", width: 120, shown: false },
 ];
 
 const KNOWN: ReadonlySet<string> = new Set(COLUMNS.map((column) => column.id));

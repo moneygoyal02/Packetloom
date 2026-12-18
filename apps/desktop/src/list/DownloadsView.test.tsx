@@ -218,7 +218,7 @@ describe("the view of the list", () => {
     await untilRead(data.downloads);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(rows()).toHaveLength(2);
-    expect(engine.following()).toEqual(["downloads", "progress"]);
+    expect(engine.following()).toEqual(["downloads", "progress", "queues"]);
   });
 
   it("keeps the rows it has when a later reading fails, and says that they may be out of date", async () => {

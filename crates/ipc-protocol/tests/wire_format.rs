@@ -260,7 +260,9 @@ fn download_vocabulary_matches_the_names_in_the_design_documents() {
             "added",
             "completed",
             "connections",
-            "address"
+            "address",
+            // Phase 6, subphase 6F: the queue of the download.
+            "queue"
         ]
     );
     // The words of the requests of Phase 5A (docs/phase-5a-plan.md, sections 4.2 and 4.4).

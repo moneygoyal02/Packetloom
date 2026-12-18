@@ -5,4 +5,4 @@
  * of the interface name when they remember which columns are shown, in which order and
  * how wide (`settings.rs`). The engine keeps the names and does nothing with them.
  */
-export type ListColumn = "name" | "size" | "progress" | "speed" | "time_left" | "state" | "added" | "completed" | "connections" | "address";
+export type ListColumn = "name" | "size" | "progress" | "speed" | "time_left" | "state" | "added" | "completed" | "connections" | "address" | "queue";

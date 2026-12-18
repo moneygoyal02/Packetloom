@@ -1,4 +1,10 @@
-import { LIMITS, type DownloadState, type IdsResult, type RefusedId } from "@dlm/protocol";
+import {
+  LIMITS,
+  type DownloadState,
+  type IdsResult,
+  type ListParams,
+  type RefusedId,
+} from "@dlm/protocol";
 import { createStore, type StoreApi } from "zustand/vanilla";
 
 import type { EngineConnection } from "../bridge/engine";
@@ -21,8 +27,20 @@ export interface Outcome {
   readonly failure: string | null;
 }
 
-/** The downloads of the list a command for everything is for: a group of them, and a text. */
-export type Everything = Pick<ListQuery, "group" | "text">;
+/**
+ * The downloads of the list a command for everything is for: a group of them, a text, and the
+ * queue and the category that are shown, where one is.
+ */
+export type Everything = Pick<ListQuery, "group" | "text" | "queue" | "category">;
+
+/** What a list is asked for beside its states, so that it holds the downloads of `of`. */
+function withinOf(of: Pick<Everything, "text" | "queue" | "category">): Partial<ListParams> {
+  return {
+    ...(of.text === "" ? {} : { text: of.text }),
+    ...(of.queue === null ? {} : { queue: of.queue }),
+    ...(of.category === null ? {} : { category: of.category }),
+  };
+}
 
 /** What the page knows of the command it is carrying out, and of the last one it carried out. */
 export interface Commands {
@@ -113,7 +131,7 @@ export class CommandRunner {
    * which the command does something. Asked before the command, so that it can be said first.
    */
   async count(command: Command, of: Everything): Promise<number> {
-    return this.matching(statesFor(command, of.group), of.text);
+    return this.matching(statesFor(command, of.group), of);
   }
 
   /** How many downloads of a part of the list are complete: those whose files a removal can delete. */
@@ -121,7 +139,7 @@ export class CommandRunner {
     const states = statesFor("remove", of.group);
     const completed: DownloadState[] =
       states === null || states.includes("completed") ? ["completed"] : [];
-    return this.matching(completed, of.text);
+    return this.matching(completed, of);
   }
 
   /** Forgets what became of the last command: whoever was shown it has seen it. */
@@ -172,13 +190,16 @@ export class CommandRunner {
     }
   }
 
-  private async matching(states: DownloadState[] | null, text: string): Promise<number> {
+  private async matching(
+    states: DownloadState[] | null,
+    of: Pick<Everything, "text" | "queue" | "category">,
+  ): Promise<number> {
     if (states !== null && states.length === 0) {
       return 0;
     }
     const counted = await this.connection.call("downloads.list", {
       ...(states === null ? {} : { states }),
-      ...(text === "" ? {} : { text }),
+      ...withinOf(of),
       length: 0,
     });
     return counted.matching;
@@ -210,7 +231,7 @@ export class CommandRunner {
     for (;;) {
       const portion = await this.connection.call("downloads.list", {
         ...(states === null ? {} : { states }),
-        ...(of.text === "" ? {} : { text: of.text }),
+        ...withinOf(of),
         sort: "added",
         order: "ascending",
         offset,

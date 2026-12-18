@@ -4,13 +4,16 @@ import { formatCount } from "../state/format";
 import { nameOf } from "../state/names";
 import { strings } from "../strings";
 import { downloadsOf } from "./offers";
-import type { Asked } from "./useCommands";
+import type { Answer, Asked } from "./useCommands";
 
 export interface CommandDialogProps {
   /** What the user is asked. `null`: nothing, and the dialog is closed. */
   asked: Asked | null;
-  /** The answer yes. `deleteFiles` is what the box of this dialog says, and `false` without one. */
-  onConfirm(deleteFiles: boolean): void;
+  /**
+   * The answer yes, with what the question asked beside it: what the box of a removal says,
+   * `false` without one, and the queue that was chosen, where one was asked for.
+   */
+  onConfirm(answer: Answer): void;
   onCancel(): void;
 }
 
@@ -23,6 +26,10 @@ export interface CommandDialogProps {
  * box of its own. The box is empty every time the dialog opens: it is set by nobody but the
  * user, and what it was the last time is kept nowhere. A command for everything says first how
  * many downloads it is for.
+ *
+ * **"Move to queue…" asks which queue** (Phase 6, subphase 6F): the queues are offered as a
+ * group of options, and the button moves the downloads to the one that is chosen. Nothing is
+ * chosen until the user chooses.
  */
 export function CommandDialog({ asked, onConfirm, onCancel }: CommandDialogProps) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -73,6 +80,8 @@ interface Words {
   readonly yes: string | null;
   /** The answer yes takes something away for good. */
   readonly removes: boolean;
+  /** The question asks for a queue, and the answer yes waits until one is chosen. */
+  readonly asksForAQueue: boolean;
 }
 
 function filesOf(count: number): string {
@@ -94,6 +103,7 @@ function removal(title: string, count: number, completed: number, deleteFiles: b
         ? strings.ask.removeAndDeleteConfirm(downloadsOf(count), filesOf(completed))
         : strings.ask.removeConfirm(downloadsOf(count)),
     removes: true,
+    asksForAQueue: false,
   };
 }
 
@@ -104,6 +114,7 @@ function wordsOf(asked: Asked, deleteFiles: boolean): Words {
     box: null,
     yes: null,
     removes: false,
+    asksForAQueue: false,
   });
   const nothing = (title: string, why: string): Words => ({
     title,
@@ -111,6 +122,7 @@ function wordsOf(asked: Asked, deleteFiles: boolean): Words {
     box: null,
     yes: null,
     removes: false,
+    asksForAQueue: false,
   });
   switch (asked.kind) {
     case "everything": {
@@ -127,6 +139,7 @@ function wordsOf(asked: Asked, deleteFiles: boolean): Words {
         box: null,
         yes: strings.ask.everythingConfirm(label, downloadsOf(asked.count)),
         removes: false,
+        asksForAQueue: false,
       };
     }
     case "remove": {
@@ -167,6 +180,21 @@ function wordsOf(asked: Asked, deleteFiles: boolean): Words {
         box: null,
         yes: strings.ask.clearConfirm(downloadsOf(asked.count)),
         removes: true,
+        asksForAQueue: false,
+      };
+    }
+    case "move_to_queue": {
+      const [only] = asked.rows;
+      return {
+        title:
+          asked.rows.length === 1 && only !== undefined
+            ? strings.ask.moveTitleOne(nameOf(only))
+            : strings.ask.moveTitle(downloadsOf(asked.rows.length)),
+        body: [strings.ask.moveBody],
+        box: null,
+        yes: strings.ask.moveConfirm(downloadsOf(asked.rows.length)),
+        removes: false,
+        asksForAQueue: true,
       };
     }
   }
@@ -175,14 +203,25 @@ function wordsOf(asked: Asked, deleteFiles: boolean): Words {
 interface QuestionProps {
   asked: Asked;
   titleId: string;
-  onConfirm(deleteFiles: boolean): void;
+  onConfirm(answer: Answer): void;
   onCancel(): void;
+}
+
+/** The queues a download can be moved to: every queue but the one all the downloads are in. */
+function queuesToChoose(asked: Asked & { kind: "move_to_queue" }) {
+  const [first] = asked.rows;
+  const ofAll = first !== undefined && asked.rows.every((row) => row.queue === first.queue);
+  return asked.queues.filter((queue) => !(ofAll && queue.id === first.queue));
 }
 
 function Question({ asked, titleId, onConfirm, onCancel }: QuestionProps) {
   // Whether the files of completed downloads go too. It begins as no, each time.
   const [deleteFiles, setDeleteFiles] = useState(false);
+  // The queue that was chosen, where the question asks for one. Nobody chooses for the user.
+  const [chosen, setChosen] = useState<number | null>(null);
   const words = wordsOf(asked, deleteFiles);
+  const queues = asked.kind === "move_to_queue" ? queuesToChoose(asked) : [];
+  const canAnswer = !words.asksForAQueue || chosen !== null;
   return (
     <>
       <h2 id={titleId} className="text-lg font-semibold [overflow-wrap:anywhere]">
@@ -193,6 +232,34 @@ function Question({ asked, titleId, onConfirm, onCancel }: QuestionProps) {
           <p key={line}>{line}</p>
         ))}
       </div>
+      {words.asksForAQueue && (
+        <fieldset className="mt-3">
+          <legend className="mb-1 font-semibold">{strings.ask.moveQueues}</legend>
+          {queues.length === 0 && (
+            <p className="text-content-muted">{strings.commands.oneQueueOnly}</p>
+          )}
+          {queues.map((queue) => (
+            <label key={queue.id} className="flex items-center gap-2 py-0.5">
+              <input
+                type="radio"
+                name="queue"
+                value={String(queue.id)}
+                checked={chosen === queue.id}
+                onChange={() => {
+                  setChosen(queue.id);
+                }}
+              />
+              <span className="[overflow-wrap:anywhere]">{queue.name}</span>
+              {!queue.running && (
+                <>
+                  {/* A space of its own, so that the name reads "Night idle" to whoever hears it. */}{" "}
+                  <span className="text-xs text-content-muted">{strings.groups.idle}</span>
+                </>
+              )}
+            </label>
+          ))}
+        </fieldset>
+      )}
       {words.box !== null && (
         <div className="mt-4">
           <label className="flex items-start gap-2">
@@ -223,12 +290,16 @@ function Question({ asked, titleId, onConfirm, onCancel }: QuestionProps) {
             type="button"
             className={
               words.removes
-                ? "rounded border border-danger px-3 py-1 text-danger"
-                : "rounded border border-line px-3 py-1 font-semibold"
+                ? "rounded border border-danger px-3 py-1 text-danger aria-disabled:opacity-60"
+                : "rounded border border-line px-3 py-1 font-semibold aria-disabled:opacity-60"
             }
+            aria-disabled={canAnswer ? undefined : true}
             onClick={() => {
+              if (!canAnswer) {
+                return;
+              }
               // A box that is not shown says nothing.
-              onConfirm(words.box !== null && deleteFiles);
+              onConfirm({ deleteFiles: words.box !== null && deleteFiles, queue: chosen });
             }}
           >
             {words.yes}

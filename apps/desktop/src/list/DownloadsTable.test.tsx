@@ -160,6 +160,7 @@ describe("the table of the downloads", () => {
       "Completed",
       "Connections",
       "Address",
+      "Queue",
     ]);
     // Each head has a name in the document, by its column and whatever it says.
     expect(screen.getAllByRole("columnheader").map((head) => head.id)).toEqual(
@@ -176,6 +177,8 @@ describe("the table of the downloads", () => {
       formatMoment(completed),
       "",
       engine.row(1)?.url,
+      // The queue by its number: this table was given no queues to name it by.
+      "1",
     ]);
   });
 

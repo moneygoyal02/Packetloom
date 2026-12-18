@@ -39,6 +39,10 @@ const KEY_SPEED_LIMIT: &str = "engine.speed_limit";
 const KEY_INTERFACE_COLUMNS: &str = "interface.columns";
 const KEY_INTERFACE_SORT: &str = "interface.sort";
 const KEY_INTERFACE_ORDER: &str = "interface.order";
+// Phase 6, subphase 6F (docs/phase-6-plan.md, section 4.9): the last limit the user turned on,
+// and whether the groups of the queues are shown.
+const KEY_INTERFACE_LIMIT_LAST: &str = "interface.limit_last";
+const KEY_INTERFACE_GROUPS: &str = "interface.groups";
 
 /// The longest value of a setting as it is written, in bytes (docs/database.md, section 3.1).
 pub(crate) const VALUE_LIMIT: usize = 64 * 1024;
@@ -85,7 +89,11 @@ pub(crate) fn load(connection: &Connection, defaults: Settings) -> Result<Settin
         match key.as_str() {
             KEY_THEME => read_into(&key, &value, &mut settings.general.theme),
             KEY_CLOSE_BUTTON => read_into(&key, &value, &mut settings.general.close_button),
-            KEY_INTERFACE_COLUMNS | KEY_INTERFACE_SORT | KEY_INTERFACE_ORDER => {
+            KEY_INTERFACE_COLUMNS
+            | KEY_INTERFACE_SORT
+            | KEY_INTERFACE_ORDER
+            | KEY_INTERFACE_LIMIT_LAST
+            | KEY_INTERFACE_GROUPS => {
                 read_of_the_interface(&key, &value, &mut interface);
             }
             _ => {
@@ -188,6 +196,10 @@ fn read_of_the_interface(key: &str, value: &str, interface: &mut InterfaceSettin
         }),
         KEY_INTERFACE_SORT => read_into(key, value, &mut interface.sort),
         KEY_INTERFACE_ORDER => read_into(key, value, &mut interface.order),
+        KEY_INTERFACE_LIMIT_LAST => read_within(key, value, &mut interface.limit_last, |limit| {
+            limit.is_none_or(|limit| (limits::SPEED_LIMIT_LEAST..=limits::SPEED_LIMIT_MOST).contains(&limit))
+        }),
+        KEY_INTERFACE_GROUPS => read_into(key, value, &mut interface.groups),
         _ => {}
     }
 }
@@ -338,6 +350,12 @@ fn of_the_interface(
     }
     if let Some(order) = interface.order {
         changes.push((KEY_INTERFACE_ORDER, Some(serde_json::to_string(&order)?)));
+    }
+    if let Some(limit) = interface.limit_last {
+        changes.push((KEY_INTERFACE_LIMIT_LAST, Some(serde_json::to_string(&limit)?)));
+    }
+    if let Some(groups) = interface.groups {
+        changes.push((KEY_INTERFACE_GROUPS, Some(serde_json::to_string(&groups)?)));
     }
     Ok(())
 }

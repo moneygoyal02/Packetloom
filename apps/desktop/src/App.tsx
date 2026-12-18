@@ -16,12 +16,12 @@ import {
 } from "./bridge/handedOver";
 import { QuitDialog } from "./components/QuitDialog";
 import type { QuitQuestion, ShellBridge } from "./bridge/shell";
-import { StatusBar } from "./components/StatusBar";
+import { StatusBar, type LimitInForce, type LimitRequest } from "./components/StatusBar";
 import { shownColumns } from "./list/columns";
 import { DownloadsView } from "./list/DownloadsView";
 import { GroupsNav } from "./list/GroupsNav";
 import { SearchField } from "./list/SearchField";
-import { SettingsDialog } from "./settings/SettingsDialog";
+import { SettingsDialog, type Page } from "./settings/SettingsDialog";
 import { MOST_ADDRESSES, readAddresses } from "./state/addresses";
 import type { AppStore } from "./state/appStore";
 import type { DownloadsData } from "./state/downloadsData";
@@ -117,7 +117,12 @@ export function App({
   const settings = useStore(store, (state) => state.settings);
   const settingsError = useStore(store, (state) => state.settingsError);
   const group = useStore(downloads.list.window, (state) => state.query.group);
+  const shownQueue = useStore(downloads.list.window, (state) => state.query.queue);
+  const shownCategory = useStore(downloads.list.window, (state) => state.query.category);
   const counts = useStore(downloads.counts.state, (state) => state.counts);
+  const queues = useStore(downloads.queues.state);
+  const categories = useStore(downloads.categories.state);
+  const schedules = useStore(downloads.schedules.state, (state) => state.rows);
   const [question, setQuestion] = useState<QuitQuestion | null>(null);
   const [canOpen, setCanOpen] = useState(false);
   useEffect(() => {
@@ -138,11 +143,13 @@ export function App({
       live = false;
     };
   }, [shell]);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  /** The page of the settings that is shown, or `null` while the dialog is closed. */
+  const [settingsPage, setSettingsPage] = useState<Page | null>(null);
   const [adding, setAdding] = useState<Adding | null>(null);
   // Downloads are added through an engine that runs downloads, once it has answered.
   const info = engine.phase === "connected" ? engine.info : null;
   const canAdd = info?.capabilities.includes("downloads") === true;
+  const hasLimits = info?.capabilities.includes("limits") === true;
   // Which columns are shown, in which order and how wide, is what the interface remembers; a
   // column it has not remembered stands where the page places it.
   const remembered = settings?.interface?.columns;
@@ -224,6 +231,37 @@ export function App({
   // The mode is a setting of the engine, and every change of it arrives with the settings.
   const mode =
     settings?.engine?.mode ?? (engine.phase === "connected" ? engine.info.mode : undefined);
+  // The limit in force: what a schedule holds in the place of the settings, else the user's own
+  // (docs/phase-6-plan.md, section 4.8). Said only by a page of an engine that serves limits.
+  const held = settings?.in_force;
+  const limit: LimitInForce | null | undefined = !hasLimits
+    ? undefined
+    : held?.speed_limit !== undefined
+      ? {
+          rate: held.speed_limit,
+          heldBy:
+            schedules.find((one) => one.id === held.schedule)?.name ?? formatCount(held.schedule),
+        }
+      : settings?.engine?.speed_limit !== undefined
+        ? { rate: settings.engine.speed_limit, heldBy: null }
+        : null;
+  const onLimit = async (request: LimitRequest) => {
+    switch (request.kind) {
+      case "off":
+        // Remembered and taken away in one write: the button can put it back.
+        await store.getState().changeSettings({
+          interface: { limit_last: request.rate },
+          engine: { clear: ["speed_limit"] },
+        });
+        break;
+      case "on":
+        await store.getState().changeSettings({ engine: { speed_limit: request.rate } });
+        break;
+      case "set":
+        setSettingsPage("connections");
+        break;
+    }
+  };
 
   /** Downloads were put on record: they are shown in the list, and it is said. */
   const added = (rows: readonly DownloadSummary[]) => {
@@ -245,6 +283,7 @@ export function App({
     pickFolder: (title, startIn) => shell.pickFolder(title, startIn),
     rememberFolder: (folder) =>
       store.getState().changeSettings({ engine: { download_folder: folder } }),
+    records: downloads,
   };
 
   return (
@@ -279,7 +318,7 @@ export function App({
             type="button"
             className="rounded border border-line px-3 py-1"
             onClick={() => {
-              setSettingsOpen(true);
+              setSettingsPage("general");
             }}
           >
             {strings.toolbar.settings}
@@ -292,15 +331,28 @@ export function App({
           aria-label={strings.views.label}
           className="w-48 shrink-0 overflow-auto border-r border-line p-2"
         >
-          <ul className="flex flex-col gap-1">
-            <GroupsNav
-              counts={counts}
-              shown={group}
-              onChoose={(chosen) => {
-                downloads.list.setQuery({ group: chosen });
-              }}
-            />
-          </ul>
+          <GroupsNav
+            counts={counts}
+            shown={shownQueue === null ? group : null}
+            onChoose={(chosen) => {
+              downloads.list.setQuery({ group: chosen, queue: null });
+            }}
+            queues={queues}
+            shownQueue={shownQueue}
+            onChooseQueue={(id) => {
+              // The list of a queue holds every state, in the queue's order.
+              downloads.list.setQuery({ group: "all", queue: id });
+            }}
+            queuesShown={settings?.interface?.groups !== false}
+            onShowQueues={(shown) => {
+              void store.getState().updateSettings({ interface: { groups: shown } });
+            }}
+            categories={categories}
+            category={shownCategory}
+            onChooseCategory={(id) => {
+              downloads.list.setQuery({ category: id });
+            }}
+          />
         </nav>
 
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -320,6 +372,9 @@ export function App({
         mode={mode}
         counts={downloads.counts}
         progress={downloads.progress}
+        limit={limit}
+        limitLast={settings?.interface?.limit_last}
+        onLimit={onLimit}
       />
 
       <AddDialog
@@ -357,7 +412,7 @@ export function App({
         />
       )}
       <SettingsDialog
-        open={settingsOpen}
+        shown={settingsPage}
         settings={settings}
         error={settingsError}
         engine={engine}
@@ -368,8 +423,10 @@ export function App({
         change={(patch) => store.getState().changeSettings(patch)}
         pickFolder={context.pickFolder}
         onReload={() => shell.reload()}
+        connection={connection}
+        records={downloads}
         onClose={() => {
-          setSettingsOpen(false);
+          setSettingsPage(null);
         }}
       />
     </div>

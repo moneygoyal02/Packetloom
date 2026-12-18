@@ -12,4 +12,12 @@ export type InterfaceSettingsPatch = {
  * The columns, as a whole: those that were remembered are replaced by them. A list of no
  * columns remembers none any more, and the interface shows its own again.
  */
-columns?: Array<ColumnSetting>, sort?: ListSort, order?: ListOrder, };
+columns?: Array<ColumnSetting>, sort?: ListSort, order?: ListOrder,
+/**
+ * The last limit the user turned on, bytes a second: between 8 KiB and a tebibyte.
+ */
+limit_last?: number,
+/**
+ * Whether the groups of the queues are shown.
+ */
+groups?: boolean, };

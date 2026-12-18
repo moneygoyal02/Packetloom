@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import { CommandBar } from "./CommandBar";
-import type { Action, Offer } from "./offers";
+import { ACTIONS, type Action, type Offer } from "./offers";
 
 /** Every command offered, but those that are named with the reason they are not. */
 function offersBut(notOffered: Partial<Record<Action, string>> = {}): { [A in Action]: Offer } {
@@ -11,15 +11,8 @@ function offersBut(notOffered: Partial<Record<Action, string>> = {}): { [A in Ac
     const why = notOffered[action];
     return why === undefined ? { offered: true, why: null } : { offered: false, why };
   };
-  return {
-    details: offer("details"),
-    start: offer("start"),
-    pause: offer("pause"),
-    resume: offer("resume"),
-    stop: offer("stop"),
-    remove: offer("remove"),
-    copy: offer("copy"),
-    clear_completed: offer("clear_completed"),
+  return Object.fromEntries(ACTIONS.map((action) => [action, offer(action)])) as {
+    [A in Action]: Offer;
   };
 }
 

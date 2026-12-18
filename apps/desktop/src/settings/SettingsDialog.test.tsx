@@ -7,9 +7,11 @@ import { useStore } from "zustand";
 
 import { EngineConnection } from "../bridge/engine";
 import { createAppStore, type AppStore } from "../state/appStore";
+import { DownloadsData } from "../state/downloadsData";
 import { formatBytes } from "../state/format";
+import { ManualVisibility } from "../state/visibility";
 import { FakeEngine } from "../test/fakeEngine";
-import { SettingsDialog, type PickFolder } from "./SettingsDialog";
+import { SettingsDialog, type Page, type PickFolder } from "./SettingsDialog";
 
 // The tests name no address as it is written (`cargo xtask check-architecture`): it is made of
 // its parts, as in the fake engine.
@@ -18,11 +20,15 @@ const PROXY = ["http", "//proxy.test:3128"].join(":");
 /** The dialog as the window has it: on the settings the engine confirmed, and changing them there. */
 function Harness({
   store,
-  open,
+  connection,
+  records,
+  shown,
   pickFolder,
 }: {
   store: AppStore;
-  open: boolean;
+  connection: EngineConnection;
+  records: DownloadsData;
+  shown: Page | null;
   pickFolder: PickFolder;
 }) {
   const settings = useStore(store, (state) => state.settings);
@@ -33,7 +39,7 @@ function Harness({
   }, [store]);
   return (
     <SettingsDialog
-      open={open}
+      shown={shown}
       settings={settings}
       error={error}
       engine={engine}
@@ -44,22 +50,36 @@ function Harness({
       change={(patch) => store.getState().changeSettings(patch)}
       pickFolder={pickFolder}
       onReload={() => Promise.resolve()}
+      connection={connection}
+      records={records}
       onClose={() => undefined}
     />
   );
 }
 
-async function renderDialog(engine = new FakeEngine()) {
-  const store = createAppStore(new EngineConnection(engine, { name: "test", version: "1" }));
+async function renderDialog(engine = new FakeEngine(), first: Page = "general") {
+  const connection = new EngineConnection(engine, { name: "test", version: "1" });
+  const store = createAppStore(connection);
+  const records = new DownloadsData(connection, new ManualVisibility(true));
+  await records.start();
   const pickFolder = vi.fn((): Promise<string | null> => Promise.resolve(null));
-  const view = render(<Harness store={store} open pickFolder={pickFolder} />);
-  await screen.findByRole("radio", { name: "Follow the system" });
-  const reopen = async () => {
-    view.rerender(<Harness store={store} open={false} pickFolder={pickFolder} />);
-    view.rerender(<Harness store={store} open pickFolder={pickFolder} />);
-    await screen.findByRole("radio", { name: "Follow the system" });
+  const harness = (shown: Page | null) => (
+    <Harness
+      store={store}
+      connection={connection}
+      records={records}
+      shown={shown}
+      pickFolder={pickFolder}
+    />
+  );
+  const view = render(harness(first));
+  await screen.findByRole("tab", { name: "General" });
+  const reopen = async (page: Page = "general") => {
+    view.rerender(harness(null));
+    view.rerender(harness(page));
+    await screen.findByRole("tab", { name: "General" });
   };
-  return { engine, store, pickFolder, reopen, user: userEvent.setup() };
+  return { engine, store, records, pickFolder, reopen, user: userEvent.setup() };
 }
 
 function page() {
@@ -71,7 +91,7 @@ async function goTo(user: ReturnType<typeof userEvent.setup>, name: string) {
 }
 
 describe("the settings", () => {
-  it("are a labelled dialog with six pages, of which the first is shown", async () => {
+  it("are a labelled dialog with nine pages, of which the first is shown", async () => {
     await renderDialog();
 
     expect(screen.getByRole("dialog", { name: "Settings" })).toBeInTheDocument();
@@ -80,6 +100,9 @@ describe("the settings", () => {
       "General",
       "Downloads",
       "Connections",
+      "Queues",
+      "Schedules",
+      "Categories",
       "Resources",
       "Storage",
       "Advanced",

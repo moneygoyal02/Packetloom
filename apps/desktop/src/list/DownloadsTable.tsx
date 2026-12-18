@@ -1,18 +1,22 @@
-import type { DownloadSummary, ListColumn, ListOrder, ListSort } from "@dlm/protocol";
+import type { DownloadSummary, ListColumn, ListOrder, ListSort, Queue } from "@dlm/protocol";
 import {
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
+  type DragEvent,
   type KeyboardEvent,
   type MouseEvent,
   type RefObject,
 } from "react";
 import { useStore } from "zustand";
+import { createStore } from "zustand/vanilla";
 
 import { formatCount } from "../state/format";
 import type { ListStore } from "../state/listStore";
 import type { ProgressStore } from "../state/progressStore";
+import type { RecordStore } from "../state/recordStore";
 import { isSelected, MOST_SELECTED, type SelectionStore } from "../state/selectionStore";
 import { strings } from "../strings";
 import { SORT_OF, sortAfter, type Column } from "./columns";
@@ -35,6 +39,9 @@ export const GRID_ID = "downloads-grid";
 
 /** How far from the left edge of a row its commands are shown when the keys ask for them. */
 const MENU_INSET = 24;
+
+/** The queues of a table that was given none: there are none, and the column says numbers. */
+const NO_QUEUES = createStore<{ rows: readonly Queue[] }>()(() => ({ rows: [] }));
 
 /** The place of the row an event happened in, or `null` where it happened in no row. */
 function positionOf(target: EventTarget): number | null {
@@ -63,6 +70,8 @@ export interface DownloadsTableProps {
   columns: readonly Column[];
   /** What the table is called: the group it shows. */
   label: string;
+  /** The queues, for the column of the queue. Left out: the column says their numbers. */
+  queues?: RecordStore<Queue>;
   /** How high the table is, in pixels, where it is told and not measured: a test has no layout. */
   height?: number;
   /** The commands for what is selected are asked for, at a place of the window. */
@@ -72,6 +81,11 @@ export interface DownloadsTableProps {
   onRemove?(): void;
   /** Something is to be said to the user: why a row was not selected. */
   onSaid?(text: string): void;
+  /**
+   * A row was dragged onto a place of the list of one queue (Phase 6, subphase 6F): the
+   * download is to have that place in its queue, counted from 0.
+   */
+  onDropped?(id: number, to: number): void;
 }
 
 /** The row the keys are on: its place among all that match, and the download that stands there. */
@@ -106,13 +120,24 @@ export function DownloadsTable({
   selection,
   columns,
   label,
+  queues,
   height,
   onDetails,
   onMenu,
   onRemove,
   onSaid,
+  onDropped,
 }: DownloadsTableProps) {
   const query = useStore(list.window, (state) => state.query);
+  /** The rows can be dragged into another order: the list is that of one queue, in its order. */
+  const draggable = query.queue !== null && onDropped !== undefined;
+  /** The download that is being dragged, if one is. */
+  const dragged = useRef<number | null>(null);
+  const queueRows = useStore(queues?.state ?? NO_QUEUES, (state) => state.rows);
+  const queueNames = useMemo(
+    () => new Map(queueRows.map((queue) => [queue.id, queue.name] as const)),
+    [queueRows],
+  );
   const matching = useStore(list.window, (state) => state.matching);
   const offset = useStore(list.window, (state) => state.offset);
   const order = useStore(list.window, (state) => state.order);
@@ -388,6 +413,47 @@ export function DownloadsTable({
     onMenu?.({ x: event.clientX, y: event.clientY });
   };
 
+  /**
+   * A row is taken up: its download is what a drop puts elsewhere. The page keeps the number
+   * of the download for itself and hands the drag nothing to carry: what a drag carries is
+   * what a drop on the window reads (`bridge/handedOver.ts`), and a row is no such thing.
+   */
+  const onDragStart = (event: DragEvent<HTMLDivElement>) => {
+    const position = positionOf(event.target);
+    const id = position === null ? undefined : idAt(position);
+    if (!draggable || id === undefined) {
+      event.preventDefault();
+      return;
+    }
+    dragged.current = id;
+  };
+
+  const onDragOver = (event: DragEvent<HTMLDivElement>) => {
+    if (dragged.current !== null && positionOf(event.target) !== null) {
+      event.preventDefault();
+    }
+  };
+
+  /** The row is let go of on a place: the download takes that place in its queue. */
+  const onDrop = (event: DragEvent<HTMLDivElement>) => {
+    const id = dragged.current;
+    dragged.current = null;
+    const position = positionOf(event.target);
+    if (id === null || position === null) {
+      return;
+    }
+    event.preventDefault();
+    const row = list.rows.get(id);
+    const target = rowAt(position);
+    if (row === undefined || target === undefined || target.id === id) {
+      return;
+    }
+    const to = target.queue_position;
+    if (to !== undefined) {
+      onDropped?.(id, to);
+    }
+  };
+
   const onFocus = () => {
     // The keys are on a row from the moment the table has them: the first that is on screen.
     if (active === null && rows > 0) {
@@ -429,6 +495,12 @@ export function DownloadsTable({
       }}
       onContextMenu={onContextMenu}
       onFocus={onFocus}
+      onDragStart={onDragStart}
+      onDragOver={onDragOver}
+      onDrop={onDrop}
+      onDragEnd={() => {
+        dragged.current = null;
+      }}
     >
       <div
         role="rowgroup"
@@ -443,6 +515,7 @@ export function DownloadsTable({
               index={index}
               sort={query.sort}
               order={query.order}
+              inQueueOrder={query.queue !== null}
               onSort={(pressed) => {
                 list.setQuery(sortAfter(query, pressed));
               }}
@@ -476,6 +549,8 @@ export function DownloadsTable({
               position={position}
               columns={columns}
               active={isActive}
+              queueNames={queueNames}
+              draggable={draggable}
             />
           );
         })}
@@ -490,16 +565,22 @@ interface ColumnHeadProps {
   /** What the list is sorted by, and in which direction. */
   sort: ListSort;
   order: ListOrder;
+  /**
+   * The list is that of one queue, in the queue's order (Phase 6, subphase 6F): the heads
+   * stand aside and sort nothing.
+   */
+  inQueueOrder: boolean;
   onSort(pressed: ListSort): void;
 }
 
 /**
  * The head of a column. Where the engine can sort by the column it is a button: pressed once it
  * sorts the list by the column, and pressed again it turns the list round. The engine sorts;
- * the page orders nothing.
+ * the page orders nothing. While the list of one queue is shown, in the queue's order, no head
+ * is a button.
  */
-function ColumnHead({ column, index, sort, order, onSort }: ColumnHeadProps) {
-  const key = SORT_OF[column.id];
+function ColumnHead({ column, index, sort, order, inQueueOrder, onSort }: ColumnHeadProps) {
+  const key = inQueueOrder ? undefined : SORT_OF[column.id];
   const title = strings.list.columns[column.id];
   const sorted = key !== undefined && key === sort;
   return (
@@ -508,6 +589,7 @@ function ColumnHead({ column, index, sort, order, onSort }: ColumnHeadProps) {
       role="columnheader"
       aria-colindex={index + 1}
       aria-sort={key === undefined ? undefined : sorted ? order : "none"}
+      title={inQueueOrder ? strings.list.inQueueOrder : undefined}
       className="shrink-0 truncate px-2 font-semibold"
       style={{ width: column.width }}
     >

@@ -1,4 +1,4 @@
-import type { DownloadSummary } from "@dlm/protocol";
+import type { Category, DownloadSummary, Queue, Schedule } from "@dlm/protocol";
 
 import type { EngineConnection } from "../bridge/engine";
 import { DetailStore } from "./detailStore";
@@ -6,9 +6,11 @@ import { Announcer } from "./announcer";
 import { CommandRunner } from "./commandRunner";
 import { CountsStore } from "./countsStore";
 import { GROUP_STATES, countOf, isAtWork } from "./groups";
-import { ListStore, textThatFinds } from "./listStore";
+import { ListStore, sameDownloads, textThatFinds } from "./listStore";
+import { Mover } from "./moving";
 import { nameOf } from "./names";
 import { ProgressStore } from "./progressStore";
+import { CATEGORIES, QUEUES, RecordStore, SCHEDULES } from "./recordStore";
 import { SelectionStore } from "./selectionStore";
 import type { Visibility } from "./visibility";
 
@@ -43,6 +45,15 @@ import type { Visibility } from "./visibility";
  * **What is selected** is held here too, by the numbers of the downloads, with what a command
  * did and what is said of it (docs/phase-5b-plan.md, section 4.4). A download that is selected,
  * or has the keys, is followed: when its state changes, that is said to whoever listens.
+ *
+ * **The queues, the schedules and the categories** are held beside the downloads (Phase 6,
+ * subphase 6F; docs/phase-6-plan.md, section 4.8), each read in one request and kept right by
+ * its events while the page can be seen. A queue that changed has the list read again, so that
+ * the rows it shows say afresh whether their queue holds them, however far down the list they
+ * stand (docs/roadmap.md, D104); at most twice a second, however many queues change. The
+ * counts of a queue change with its downloads, of which no event of the queue tells: the
+ * queues are read again, as the counts of the states are, when a download was added, removed
+ * or entered another state, at most twice a second.
  */
 export class DownloadsData {
   readonly detail: DetailStore;
@@ -52,6 +63,10 @@ export class DownloadsData {
   readonly selection: SelectionStore;
   readonly commands: CommandRunner;
   readonly announcer: Announcer;
+  readonly queues: RecordStore<Queue>;
+  readonly schedules: RecordStore<Schedule>;
+  readonly categories: RecordStore<Category>;
+  readonly moving: Mover;
 
   private readonly connection: EngineConnection;
   private readonly visibility: Visibility;
@@ -87,10 +102,15 @@ export class DownloadsData {
     this.selection = new SelectionStore();
     this.commands = new CommandRunner(connection);
     this.announcer = new Announcer();
+    this.queues = new RecordStore(connection, mayRead, QUEUES);
+    this.schedules = new RecordStore(connection, mayRead, SCHEDULES);
+    this.categories = new RecordStore(connection, mayRead, CATEGORIES);
+    this.moving = new Mover(connection);
     this.list.window.subscribe((now, before) => {
-      // Another group or another text is another set of downloads. What was selected of the
-      // one before may not be in it, and a command must not reach what nobody sees.
-      if (now.query.group !== before.query.group || now.query.text !== before.query.text) {
+      // Another group, another text, another queue or another category is another set of
+      // downloads. What was selected of the one before may not be in it, and a command must
+      // not reach what nobody sees.
+      if (!sameDownloads(now.query, before.query)) {
         this.selection.clear();
       }
       // What the list has read of a selected download is newer than what was kept of it.
@@ -181,22 +201,26 @@ export class DownloadsData {
    */
   show(row: DownloadSummary): void {
     // Asked for first: another part of the list clears what was selected in the one before.
-    this.list.setQuery({ group: "all", text: textThatFinds(row) });
+    this.list.setQuery({ group: "all", text: textThatFinds(row), queue: null, category: null });
     this.selection.only(row);
   }
 
   /**
    * Downloads were added. Where the part of the list that is shown cannot hold them, because
-   * it is a group their state is not in or is searched for a text, all downloads are shown: who
-   * adds a download sees it in the list. What is shown is left as it is where it holds them.
+   * it is a group their state is not in, is searched for a text, or is one queue or one
+   * category and not all of theirs, all downloads are shown: who adds a download sees it in
+   * the list. What is shown is left as it is where it holds them.
    */
   makeRoomFor(rows: readonly DownloadSummary[]): void {
-    const { group, text } = this.list.window.getState().query;
+    const { group, text, queue, category } = this.list.window.getState().query;
     const states = GROUP_STATES[group];
     const held =
-      text === "" && (states === null || rows.every((row) => states.includes(row.state)));
+      text === "" &&
+      (states === null || rows.every((row) => states.includes(row.state))) &&
+      (queue === null || rows.every((row) => row.queue === queue)) &&
+      (category === null || rows.every((row) => row.category === category));
     if (!held) {
-      this.list.setQuery({ group: "all", text: "" });
+      this.list.setQuery({ group: "all", text: "", queue: null, category: null });
     }
   }
 
@@ -248,6 +272,8 @@ export class DownloadsData {
       this.connection.on("download.added", () => {
         this.list.added();
         this.counts.stale();
+        // The counts of its queue changed; no event of the queue says so.
+        this.queues.stale();
       }),
       this.connection.on("download.updated", (row) => {
         // A download that is selected or has the keys is followed: a change of its state is
@@ -258,6 +284,7 @@ export class DownloadsData {
         }
         if (this.list.updated(row)) {
           this.counts.stale();
+          this.queues.stale();
         }
       }),
       this.connection.on("download.removed", (row) => {
@@ -265,10 +292,20 @@ export class DownloadsData {
         this.selection.removed(row.id);
         this.list.removed();
         this.counts.stale();
+        this.queues.stale();
       }),
       this.connection.on("download.progress", (data) => {
         this.detail.progress(data);
         this.progress.message(data);
+      }),
+      this.queues.follow(),
+      this.schedules.follow(),
+      this.categories.follow(),
+      // A queue that changed can have let its downloads go, or taken them back: the rows say
+      // whether their queue holds them, and the counts of the states can have changed.
+      this.connection.on("queue.updated", () => {
+        this.list.everythingIsStale();
+        this.counts.stale();
       }),
     ]);
     const listeners: (() => void)[] = [];
@@ -300,6 +337,9 @@ export class DownloadsData {
     this.detail.refresh();
     this.list.readAgain();
     this.counts.readAgain();
+    this.queues.readAgain();
+    this.schedules.readAgain();
+    this.categories.readAgain();
   }
 
   private unseen(): void {
@@ -317,6 +357,9 @@ export class DownloadsData {
     this.detail.hidden();
     this.list.hidden();
     this.counts.hidden();
+    this.queues.hidden();
+    this.schedules.hidden();
+    this.categories.hidden();
     // Nor is what waited to be said: the page says what is so when it is seen again.
     this.announcer.forget();
   }
@@ -326,6 +369,9 @@ export class DownloadsData {
     this.detail.refresh();
     this.list.everythingIsStale();
     this.counts.stale();
+    this.queues.stale();
+    this.schedules.stale();
+    this.categories.stale();
   }
 }
 

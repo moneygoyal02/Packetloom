@@ -1,7 +1,9 @@
 import { LIMITS, type ConflictPolicy, type Priority } from "@dlm/protocol";
-import { useId, useState, type RefObject } from "react";
+import { useEffect, useId, useRef, useState, type RefObject } from "react";
 
+import { LIMIT_UNITS } from "../settings/limitInput";
 import type { OptionValues } from "../state/adding";
+import { formatBytes } from "../state/format";
 import { strings } from "../strings";
 
 const CONFLICT_POLICIES: readonly ConflictPolicy[] = ["ask", "rename", "overwrite", "skip"];
@@ -21,6 +23,13 @@ export interface OptionsFieldsProps {
   password: RefObject<HTMLInputElement | null>;
   /** What is wrong with one of these fields, where the page can tell. */
   problem: string | null;
+  /**
+   * Fetches the text of a checksum file at an address, through the engine (docs/roadmap.md,
+   * D85). Left out: the button for it is not offered. Rejects with the engine's reason.
+   */
+  fetchChecksum?: ((url: string) => Promise<string>) | undefined;
+  /** Whether the engine serves limits: the field of the download's own limit is offered then. */
+  servesLimits?: boolean | undefined;
 }
 
 const FIELD = "w-full rounded border border-line bg-surface px-2 py-1";
@@ -44,12 +53,63 @@ export function OptionsFields({
   user,
   password,
   problem,
+  fetchChecksum,
+  servesLimits = false,
 }: OptionsFieldsProps) {
   const [open, setOpen] = useState(false);
   const id = useId();
   const of = (name: string) => `${id}-${name}`;
   // What is wrong with a field is not said behind a fold.
   const unfolded = open || problem !== null;
+  /** The address of a checksum file, and what became of fetching it. */
+  const [checksumAddress, setChecksumAddress] = useState("");
+  const [fetching, setFetching] = useState<
+    | { readonly kind: "idle" }
+    | { readonly kind: "busy" }
+    | { readonly kind: "said"; readonly text: string }
+  >({ kind: "idle" });
+  /** Whether the dialog is still there: an answer that comes after it has closed is dropped. */
+  const here = useRef(true);
+  useEffect(() => {
+    here.current = true;
+    return () => {
+      here.current = false;
+    };
+  }, []);
+
+  const fetchTheChecksum = () => {
+    if (fetchChecksum === undefined || fetching.kind === "busy") {
+      return;
+    }
+    const url = checksumAddress.trim();
+    if (url === "") {
+      setFetching({ kind: "said", text: strings.options.fetchAddressMissing });
+      return;
+    }
+    setFetching({ kind: "busy" });
+    fetchChecksum(url).then(
+      (text) => {
+        if (!here.current) {
+          return;
+        }
+        onChange({ checksumText: text });
+        setFetching({
+          kind: "said",
+          text: strings.options.fetched(formatBytes(new TextEncoder().encode(text).length)),
+        });
+      },
+      (error: unknown) => {
+        if (here.current) {
+          setFetching({
+            kind: "said",
+            text: strings.options.notFetched(
+              error instanceof Error ? error.message : String(error),
+            ),
+          });
+        }
+      },
+    );
+  };
 
   return (
     <details
@@ -233,7 +293,88 @@ export function OptionsFields({
           <p id={of("checksums-note")} className={NOTE}>
             {forOne ? strings.options.checksumTextNote : strings.options.checksumTextForManyNote}
           </p>
+          {fetchChecksum !== undefined && (
+            <div className="mt-2">
+              <label htmlFor={of("checksum-address")} className={LABEL}>
+                {strings.options.fetchChecksumAddress}
+              </label>
+              <div className="flex gap-2">
+                <input
+                  id={of("checksum-address")}
+                  type="text"
+                  inputMode="url"
+                  className={FIELD}
+                  value={checksumAddress}
+                  autoComplete="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
+                  aria-describedby={of("checksum-address-note")}
+                  onChange={(event) => {
+                    setChecksumAddress(event.target.value);
+                  }}
+                />
+                <button
+                  type="button"
+                  className="shrink-0 whitespace-nowrap rounded border border-line px-3 py-1 aria-disabled:opacity-60"
+                  aria-disabled={fetching.kind === "busy" ? true : undefined}
+                  onClick={fetchTheChecksum}
+                >
+                  {fetching.kind === "busy"
+                    ? strings.options.fetching
+                    : strings.options.fetchChecksum}
+                </button>
+              </div>
+              <p id={of("checksum-address-note")} className={NOTE}>
+                {strings.options.fetchChecksumNote}
+              </p>
+              <p role="status" className={NOTE}>
+                {fetching.kind === "said" ? fetching.text : ""}
+              </p>
+            </div>
+          )}
         </div>
+
+        {servesLimits && (
+          <div>
+            <label htmlFor={of("speed-limit")} className={LABEL}>
+              {forOne ? strings.options.speedLimit : strings.options.speedLimitMany}
+            </label>
+            <div className="flex gap-2">
+              <input
+                id={of("speed-limit")}
+                type="text"
+                inputMode="numeric"
+                className={FIELD}
+                value={values.speedLimit}
+                autoComplete="off"
+                aria-describedby={of("speed-limit-note")}
+                onChange={(event) => {
+                  onChange({ speedLimit: event.target.value });
+                }}
+              />
+              <label htmlFor={of("speed-limit-unit")} className="sr-only">
+                {strings.settings.limit.unit}
+              </label>
+              <select
+                id={of("speed-limit-unit")}
+                className="rounded border border-line bg-surface px-2 py-1"
+                value={String(values.speedLimitUnit)}
+                onChange={(event) => {
+                  onChange({ speedLimitUnit: Number(event.target.value) });
+                }}
+              >
+                {LIMIT_UNITS.map(([name, bytes]) => (
+                  <option key={name} value={String(bytes)}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <p id={of("speed-limit-note")} className={NOTE}>
+              {strings.options.speedLimitNote}
+            </p>
+          </div>
+        )}
 
         <fieldset aria-describedby={of("sign-in-note")}>
           <legend className={LABEL}>{strings.options.signIn}</legend>

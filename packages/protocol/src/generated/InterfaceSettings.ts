@@ -27,4 +27,15 @@ sort?: ListSort,
 /**
  * The direction of the list.
  */
-order?: ListOrder, };
+order?: ListOrder,
+/**
+ * The last limit on bytes a second the user turned on, so that the button of the status
+ * bar and the tray can turn it on again (Phase 6, subphase 6F; docs/phase-6-plan.md,
+ * sections 4.8 and 4.9). Between 8 KiB and a tebibyte, as `engine.speed_limit` is.
+ */
+limit_last?: number,
+/**
+ * Whether the groups of the queues are shown beside those of the states. Left out: they
+ * are.
+ */
+groups?: boolean, };

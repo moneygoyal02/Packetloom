@@ -11,6 +11,7 @@ import {
   engineWithAProposal,
   fill,
   FOLDER,
+  noRecords,
   otherAddressOf,
   SYSTEM_FOLDER,
 } from "../test/adding";
@@ -36,6 +37,7 @@ function renderDialog(engine = engineWithAFolder(), change: Partial<AddManyDialo
     rememberFolder: async (folder) => {
       await connection.call("settings.set", { engine: { download_folder: folder } });
     },
+    records: noRecords(connection),
     onAdded,
     onClose,
     ...change,

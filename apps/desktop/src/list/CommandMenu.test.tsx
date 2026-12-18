@@ -3,22 +3,15 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import { CommandMenu } from "./CommandMenu";
-import { MORE_ACTIONS, ROW_ACTIONS, type Action, type Offer } from "./offers";
+import { ACTIONS, MORE_ACTIONS, ROW_ACTIONS, type Action, type Offer } from "./offers";
 
 function offersBut(notOffered: Partial<Record<Action, string>> = {}): { [A in Action]: Offer } {
   const offer = (action: Action): Offer => {
     const why = notOffered[action];
     return why === undefined ? { offered: true, why: null } : { offered: false, why };
   };
-  return {
-    details: offer("details"),
-    start: offer("start"),
-    pause: offer("pause"),
-    resume: offer("resume"),
-    stop: offer("stop"),
-    remove: offer("remove"),
-    copy: offer("copy"),
-    clear_completed: offer("clear_completed"),
+  return Object.fromEntries(ACTIONS.map((action) => [action, offer(action)])) as {
+    [A in Action]: Offer;
   };
 }
 
@@ -52,8 +45,13 @@ describe("a menu of commands", () => {
     expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
       "Copy address",
       "Clear completed",
+      "Move to queue…",
+      "Move up",
+      "Move down",
+      "Move to the top",
+      "Move to the end",
     ]);
-    expect(screen.queryByRole("separator")).not.toBeInTheDocument();
+    expect(screen.getAllByRole("separator")).toHaveLength(1);
   });
 
   it("is a menu of the commands of a row, in groups, with the keys on its first", () => {
@@ -68,8 +66,13 @@ describe("a menu of commands", () => {
       "Stop",
       "Remove",
       "Copy address",
+      "Move to queue…",
+      "Move up",
+      "Move down",
+      "Move to the top",
+      "Move to the end",
     ]);
-    expect(screen.getAllByRole("separator")).toHaveLength(2);
+    expect(screen.getAllByRole("separator")).toHaveLength(3);
     expect(screen.getByRole("menuitem", { name: "Details" })).toHaveFocus();
     // Where it was asked for; the style sheet keeps it inside the window.
     expect(menu.style.getPropertyValue("--menu-x")).toBe("300px");
@@ -83,11 +86,11 @@ describe("a menu of commands", () => {
     await userEvent.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}");
     expect(item("Resume")).toHaveFocus();
     await userEvent.keyboard("{End}");
-    expect(item("Copy address")).toHaveFocus();
+    expect(item("Move to the end")).toHaveFocus();
     await userEvent.keyboard("{ArrowDown}");
     expect(item("Details")).toHaveFocus();
     await userEvent.keyboard("{ArrowUp}");
-    expect(item("Copy address")).toHaveFocus();
+    expect(item("Move to the end")).toHaveFocus();
     await userEvent.keyboard("{Home}");
     expect(item("Details")).toHaveFocus();
   });

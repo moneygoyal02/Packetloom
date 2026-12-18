@@ -67,7 +67,7 @@ describe("the question before a removal", () => {
     expect(screen.queryByText(/not complete is deleted/)).not.toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("button", { name: "Remove 1 download" }));
-    expect(answers.confirm).toHaveBeenCalledExactlyOnceWith(false);
+    expect(answers.confirm).toHaveBeenCalledExactlyOnceWith({ deleteFiles: false, queue: null });
   });
 
   it("says yes to the files only when their box was ticked, and its button says so", async () => {
@@ -88,7 +88,7 @@ describe("the question before a removal", () => {
       screen.getByRole("button", { name: "Remove 3 downloads and delete 2 files" }),
     );
 
-    expect(answers.confirm).toHaveBeenCalledExactlyOnceWith(true);
+    expect(answers.confirm).toHaveBeenCalledExactlyOnceWith({ deleteFiles: true, queue: null });
   });
 
   it("has an empty box again every time it is asked, whatever was ticked the time before", async () => {
@@ -104,11 +104,11 @@ describe("the question before a removal", () => {
 
     expect(screen.getByRole("checkbox")).not.toBeChecked();
     await userEvent.click(screen.getByRole("button", { name: "Remove 1 download" }));
-    expect(answers.confirm).toHaveBeenCalledExactlyOnceWith(false);
+    expect(answers.confirm).toHaveBeenCalledExactlyOnceWith({ deleteFiles: false, queue: null });
   });
 
   it("counts first where everything that is listed is to go, and asks about the files of the completed ones", async () => {
-    const of = { group: "all", text: "" } as const;
+    const of = { group: "all", text: "", queue: null, category: null } as const;
     const { answers, ask } = renderDialog({
       kind: "remove_everything",
       of,
@@ -129,13 +129,13 @@ describe("the question before a removal", () => {
       }),
     ).not.toBeChecked();
     await userEvent.click(screen.getByRole("button", { name: "Remove 1,200 downloads" }));
-    expect(answers.confirm).toHaveBeenCalledExactlyOnceWith(false);
+    expect(answers.confirm).toHaveBeenCalledExactlyOnceWith({ deleteFiles: false, queue: null });
   });
 
   it("has nothing to say yes to where nothing is listed", () => {
     renderDialog({
       kind: "remove_everything",
-      of: { group: "failed", text: "" },
+      of: { group: "failed", text: "", queue: null, category: null },
       count: 0,
       completed: 0,
     });
@@ -162,12 +162,12 @@ describe("the question before the completed downloads are cleared", () => {
     ).toBeInTheDocument();
     expect(box()).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Clear 12 downloads" }));
-    expect(answers.confirm).toHaveBeenCalledExactlyOnceWith(false);
+    expect(answers.confirm).toHaveBeenCalledExactlyOnceWith({ deleteFiles: false, queue: null });
   });
 });
 
 describe("the question before a command for everything that is listed", () => {
-  const of = { group: "all", text: "holiday" } as const;
+  const of = { group: "all", text: "holiday", queue: null, category: null } as const;
 
   it("says first how many downloads the command is for", async () => {
     const { answers, ask } = renderDialog({
@@ -188,7 +188,7 @@ describe("the question before a command for everything that is listed", () => {
     ).toBeInTheDocument();
     expect(box()).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Pause 1,000 downloads" }));
-    expect(answers.confirm).toHaveBeenCalledExactlyOnceWith(false);
+    expect(answers.confirm).toHaveBeenCalledExactlyOnceWith({ deleteFiles: false, queue: null });
   });
 
   it("has nothing to say yes to where the command would do nothing", () => {
@@ -209,5 +209,80 @@ describe("the question before a command for everything that is listed", () => {
 
     expect(answers.cancel).toHaveBeenCalledTimes(1);
     expect(answers.confirm).not.toHaveBeenCalled();
+  });
+});
+
+describe("the question before downloads are moved to another queue (Phase 6, subphase 6F)", () => {
+  const queues = [
+    {
+      id: 1,
+      name: "Downloads",
+      priority: "normal",
+      max_active: 5,
+      enabled: true,
+      running: true,
+      is_default: true,
+      counts: { waiting: 0, active: 0, all: 2 },
+    },
+    {
+      id: 2,
+      name: "Night",
+      priority: "low",
+      max_active: 1,
+      enabled: true,
+      running: false,
+      is_default: false,
+      counts: { waiting: 0, active: 0, all: 0 },
+    },
+  ] as const;
+
+  it("offers every queue but the one the downloads are all in, and says yes only once one is chosen", async () => {
+    const { answers } = renderDialog({
+      kind: "move_to_queue",
+      rows: [
+        { ...row(1, "queued"), queue: 1 },
+        { ...row(2, "paused"), queue: 1 },
+      ],
+      queues: [...queues],
+    });
+
+    expect(
+      screen.getByRole("dialog", { name: "Move 2 downloads to which queue?" }),
+    ).toBeInTheDocument();
+    expect(screen.getAllByRole("radio").map((radio) => radio.getAttribute("value"))).toEqual(["2"]);
+    expect(screen.getByRole("radio", { name: "Night idle" })).not.toBeChecked();
+    const move = screen.getByRole("button", { name: "Move 2 downloads" });
+    expect(move).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(move);
+    expect(answers.confirm).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByRole("radio", { name: "Night idle" }));
+    await userEvent.click(move);
+    expect(answers.confirm).toHaveBeenCalledExactlyOnceWith({ deleteFiles: false, queue: 2 });
+  });
+
+  it("offers every queue where the downloads are in several, named by the download where there is one", () => {
+    renderDialog({
+      kind: "move_to_queue",
+      rows: [
+        { ...row(1, "queued"), queue: 1 },
+        { ...row(2, "paused"), queue: 2 },
+      ],
+      queues: [...queues],
+    });
+    expect(screen.getAllByRole("radio")).toHaveLength(2);
+  });
+
+  it("says that there is nowhere to move to where there is one queue", () => {
+    renderDialog({
+      kind: "move_to_queue",
+      rows: [{ ...row(1, "queued"), queue: 1 }],
+      queues: [queues[0]],
+    });
+    expect(
+      screen.getByRole("dialog", { name: "Move file-1.bin to which queue?" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("radio")).not.toBeInTheDocument();
+    expect(screen.getByText("There is no other queue to move to.")).toBeInTheDocument();
   });
 });

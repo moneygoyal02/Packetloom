@@ -6,7 +6,7 @@ import { COLUMNS, FIRST_ORDER, shownColumns, SORT_OF, sortAfter } from "./column
 const ids = (columns: readonly { id: ListColumn }[]) => columns.map((column) => column.id);
 
 describe("the columns of the list", () => {
-  it("are ten, each once", () => {
+  it("are eleven, each once", () => {
     expect(ids(COLUMNS)).toEqual([
       "name",
       "size",
@@ -18,6 +18,7 @@ describe("the columns of the list", () => {
       "completed",
       "connections",
       "address",
+      "queue",
     ]);
   });
 

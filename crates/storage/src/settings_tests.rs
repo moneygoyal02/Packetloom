@@ -1001,7 +1001,7 @@ async fn what_the_interface_remembers_is_stored_in_rows_of_its_own_and_left_out_
             for_the_interface(InterfaceSettingsPatch {
                 columns: Some(columns.clone()),
                 sort: Some(ListSort::Completed),
-                order: None,
+                ..InterfaceSettingsPatch::default()
             }),
             told_nothing(),
         )
@@ -1010,7 +1010,7 @@ async fn what_the_interface_remembers_is_stored_in_rows_of_its_own_and_left_out_
     let remembered = InterfaceSettings {
         columns: Some(columns.clone()),
         sort: Some(ListSort::Completed),
-        order: None,
+        ..InterfaceSettings::default()
     };
     assert_eq!(written.interface, Some(remembered.clone()));
     // Nothing else changed by it: the settings of the engine are what holds by default.
@@ -1076,6 +1076,7 @@ async fn what_the_interface_remembers_is_stored_in_rows_of_its_own_and_left_out_
         columns: Some(narrower),
         sort: Some(ListSort::Completed),
         order: Some(ListOrder::Descending),
+        ..InterfaceSettings::default()
     };
     assert_eq!(
         database.load_settings().await.unwrap().interface,
@@ -1140,6 +1141,77 @@ async fn what_the_interface_remembers_is_stored_in_rows_of_its_own_and_left_out_
     assert_eq!(written.general.theme, Theme::Light);
     assert_eq!(written.engine.unwrap().mode, ResourceMode::Performance);
     assert_eq!(written.interface.unwrap().sort, Some(ListSort::Name));
+}
+
+/// Phase 6, subphase 6F (docs/phase-6-plan.md, section 4.9): the last limit the user turned
+/// on, and whether the groups of the queues are shown, are two rows more of the interface's,
+/// written as the three of Phase 5B are and read back after a restart.
+#[tokio::test]
+async fn the_last_limit_and_the_groups_of_the_queues_are_remembered_for_the_interface() {
+    let (_folder, path) = scratch_database();
+    let database = Database::open(&path).unwrap();
+    let written = database
+        .update_settings_over(
+            for_the_interface(InterfaceSettingsPatch {
+                limit_last: Some(2 * 1024 * 1024),
+                groups: Some(false),
+                ..InterfaceSettingsPatch::default()
+            }),
+            told_nothing(),
+        )
+        .await
+        .unwrap();
+    let remembered = InterfaceSettings {
+        limit_last: Some(2 * 1024 * 1024),
+        groups: Some(false),
+        ..InterfaceSettings::default()
+    };
+    assert_eq!(written.interface, Some(remembered.clone()));
+    assert_eq!(
+        rows(&path),
+        [("interface.groups", "false"), ("interface.limit_last", "2097152"),]
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+    );
+    // Each is replaced by itself and leaves the other as it is.
+    let written = database
+        .update_settings_over(
+            for_the_interface(InterfaceSettingsPatch {
+                groups: Some(true),
+                ..InterfaceSettingsPatch::default()
+            }),
+            told_nothing(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        written.interface,
+        Some(InterfaceSettings {
+            groups: Some(true),
+            ..remembered.clone()
+        })
+    );
+    database.close();
+    let database = Database::open(&path).unwrap();
+    assert_eq!(
+        database.load_settings().await.unwrap().interface,
+        Some(InterfaceSettings {
+            groups: Some(true),
+            ..remembered
+        })
+    );
+    // A last limit that is outside the range of a limit, as another build may have written
+    // it, is not taken; the groups beside it are read.
+    for strange in ["8191", "1099511627777", "-1", r#""fast""#] {
+        write_row(&path, "interface.limit_last", strange);
+        assert_eq!(
+            database.load_settings().await.unwrap().interface,
+            Some(InterfaceSettings {
+                groups: Some(true),
+                ..InterfaceSettings::default()
+            }),
+            "{strange}"
+        );
+    }
 }
 
 #[tokio::test]

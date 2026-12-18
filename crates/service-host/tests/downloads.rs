@@ -9544,6 +9544,10 @@ fn what_the_interface_remembers_is_kept_by_the_engine_and_told_like_any_setting(
         columns: Some(columns.clone()),
         sort: Some(ListSort::Completed),
         order: Some(ListOrder::Descending),
+        // Phase 6, subphase 6F: the last limit the user turned on, and whether the groups of
+        // the queues are shown (docs/phase-6-plan.md, section 4.9).
+        limit_last: Some(4 * 1024 * 1024),
+        groups: Some(false),
     };
 
     run(async {
@@ -9563,7 +9567,9 @@ fn what_the_interface_remembers_is_kept_by_the_engine_and_told_like_any_setting(
                         { "id": "speed", "width": 90, "shown": false }
                     ],
                     "sort": "completed",
-                    "order": "descending"
+                    "order": "descending",
+                    "limit_last": 4194304,
+                    "groups": false
                 } }),
             )
             .await;
@@ -9592,6 +9598,10 @@ fn what_the_interface_remembers_is_kept_by_the_engine_and_told_like_any_setting(
             (
                 json!({ "columns": [{ "id": "size", "width": 39, "shown": true }] }),
                 "the width of the column `size` must be between 40 and 2000",
+            ),
+            (
+                json!({ "limit_last": 8191 }),
+                "interface.limit_last must be between 8192 and 1099511627776 bytes a second",
             ),
         ] {
             let refused = session

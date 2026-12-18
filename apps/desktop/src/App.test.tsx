@@ -35,7 +35,7 @@ function renderApp(engine = new FakeEngine()) {
       listHeight={LIST_HEIGHT}
     />,
   );
-  return { engine, store, downloads, visibility, shell, clipboard };
+  return { engine, store, downloads, connection, visibility, shell, clipboard };
 }
 
 /** The line at the foot of the window. */
@@ -297,6 +297,10 @@ describe("the list in the window", () => {
       "Waits for you 0",
       "Failed 1",
       "Completed 2",
+      // The groups of the queues (Phase 6, subphase 6F): the default queue, with what waits
+      // and is at work; and the button that hides them.
+      "Downloads 1",
+      "Hide the queues",
     ]);
     expect(views.getByRole("button", { name: "All 6" })).toHaveAttribute("aria-current", "page");
   });
@@ -537,6 +541,8 @@ describe("the status bar", () => {
     expect([...(bar?.children ?? [])].map((part) => part.textContent)).toEqual([
       "1 at work, 0 waiting",
       "2.0 KiB/s",
+      // The limit in force, with its button (Phase 6, subphase 6F).
+      "Limit offSet a speed limit…",
       "Balanced mode",
       "Engine: connected, version 9.9.9, protocol 1",
     ]);
@@ -597,6 +603,145 @@ describe("the status bar", () => {
       visibility.set(true);
     });
     expect(await screen.findByText("1 at work, 1 waiting")).toBeInTheDocument();
+  });
+});
+
+describe("the limit in the status bar (Phase 6, subphase 6F)", () => {
+  /** The requests of `settings.set`, as the engine received them. */
+  function settingsSet(engine: FakeEngine): unknown[] {
+    return engine.requests
+      .filter((request) => request.method === "settings.set")
+      .map((request) => request.params);
+  }
+
+  it("offers to set a limit where none was ever turned on, which opens the Connections page", async () => {
+    renderApp();
+    expect(await statusBar().findByText("Limit off")).toBeInTheDocument();
+
+    await userEvent.click(statusBar().getByRole("button", { name: "Set a speed limit…" }));
+
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Connections" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(screen.getByRole("group", { name: "Speed limit for everything" })).toBeInTheDocument();
+  });
+
+  it("turns the user's limit off and remembers it, and turns it on again from what it remembered", async () => {
+    const engine = new FakeEngine();
+    const ofTheEngine = engine.settings.engine;
+    if (ofTheEngine === undefined) {
+      throw new Error("the engine of the tests has the settings of an engine");
+    }
+    engine.settings = {
+      ...engine.settings,
+      engine: { ...ofTheEngine, speed_limit: 2 * 1024 * 1024 },
+    };
+    renderApp(engine);
+    expect(await statusBar().findByText("Limit 2.0 MiB/s")).toBeInTheDocument();
+
+    await userEvent.click(statusBar().getByRole("button", { name: "Turn the speed limit off" }));
+
+    expect(await statusBar().findByText("Limit off")).toBeInTheDocument();
+    expect(settingsSet(engine)).toEqual([
+      { interface: { limit_last: 2 * 1024 * 1024 }, engine: { clear: ["speed_limit"] } },
+    ]);
+    await userEvent.click(
+      statusBar().getByRole("button", { name: "Turn the speed limit on again (2.0 MiB/s)" }),
+    );
+    expect(await statusBar().findByText("Limit 2.0 MiB/s")).toBeInTheDocument();
+    expect(settingsSet(engine).at(-1)).toEqual({ engine: { speed_limit: 2 * 1024 * 1024 } });
+  });
+
+  it("says that a schedule holds the limit, by its name, and offers no button while it does", async () => {
+    const engine = new FakeEngine();
+    const { connection } = renderApp(engine);
+    await statusBar().findByText("Limit off");
+    await act(async () => {
+      await connection.call("schedules.create", {
+        name: "Nights",
+        start: "00:00",
+        recurrence: { kind: "daily" },
+        queues: [1],
+        on_start: { speed_limit: 4 * 1024 * 1024 },
+      });
+    });
+
+    act(() => {
+      engine.announceSettings({
+        ...engine.settings,
+        in_force: { schedule: 1, speed_limit: 4 * 1024 * 1024 },
+      });
+    });
+
+    expect(
+      await statusBar().findByText("Limit 4.0 MiB/s, held by the schedule Nights"),
+    ).toBeInTheDocument();
+    expect(statusBar().queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("says why the engine refused to change the limit", async () => {
+    const engine = new FakeEngine();
+    renderApp(engine);
+    await statusBar().findByText("Limit off");
+    act(() => {
+      engine.announceSettings({ ...engine.settings, interface: { limit_last: 65536 } });
+    });
+    engine.failNext("settings.set", "internal", "the database did not answer");
+
+    await userEvent.click(
+      await statusBar().findByRole("button", {
+        name: "Turn the speed limit on again (64.0 KiB/s)",
+      }),
+    );
+
+    expect(await statusBar().findByRole("alert")).toHaveTextContent(
+      "The limit could not be changed. the database did not answer",
+    );
+  });
+});
+
+describe("a page on an engine without the capabilities of Phase 6", () => {
+  function engineOfPhase5B(): FakeEngine {
+    const engine = new FakeEngine();
+    engine.info = { ...engine.info, capabilities: ["settings", "downloads"] };
+    for (const method of ["queues.list", "categories.list", "schedules.list"] as const) {
+      engine.notServed.add(method);
+    }
+    return engine;
+  }
+
+  it("shows no groups of the queues, no filter by category and no limit, and says on each page that the engine does not serve it", async () => {
+    const engine = engineOfPhase5B();
+    engine.seed(1);
+    const { downloads } = renderApp(engine);
+    await untilTheDownloadsAreRead(downloads);
+    await waitFor(() => {
+      expect(downloads.queues.state.getState().phase).toBe("not_served");
+    });
+
+    const views = within(screen.getByRole("navigation", { name: "Views" }));
+    expect(views.queryByRole("region", { name: "Queues" })).not.toBeInTheDocument();
+    expect(views.queryByRole("combobox", { name: "Category" })).not.toBeInTheDocument();
+    expect(statusBar().queryByText(/^Limit/)).not.toBeInTheDocument();
+    // The commands of the queues say that the engine serves none.
+    await userEvent.click(screen.getByRole("button", { name: "More" }));
+    expect(screen.getByRole("menuitem", { name: "Move to queue…" })).toHaveAccessibleDescription(
+      "This engine serves no queues.",
+    );
+    await userEvent.keyboard("{Escape}");
+
+    await userEvent.click(screen.getByRole("button", { name: "Settings" }));
+    for (const [page, said] of [
+      ["Queues", "This engine serves no queues."],
+      ["Schedules", "This engine serves no schedules."],
+      ["Categories", "This engine serves no categories."],
+      ["Connections", "This engine serves no speed limits."],
+    ] as const) {
+      await userEvent.click(screen.getByRole("tab", { name: page }));
+      expect(within(screen.getByRole("tabpanel")).getByText(said)).toBeInTheDocument();
+    }
   });
 });
 

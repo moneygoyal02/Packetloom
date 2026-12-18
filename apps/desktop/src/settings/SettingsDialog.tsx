@@ -1,16 +1,24 @@
-import type { Settings, SettingsPatch } from "@dlm/protocol";
+import type { Capability, Settings, SettingsPatch } from "@dlm/protocol";
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 
+import type { EngineConnection } from "../bridge/engine";
 import { DiagnosticsPanel } from "../components/DiagnosticsPanel";
 import type { EngineStatus } from "../state/appStore";
+import type { DownloadsData } from "../state/downloadsData";
 import { strings } from "../strings";
+import { CategoriesPage } from "./CategoriesPage";
 import { ConnectionsPage, DownloadsPage, GeneralPage, ResourcesPage, StoragePage } from "./pages";
+import { QueuesPage } from "./QueuesPage";
+import { SchedulesPage } from "./SchedulesPage";
 
 /** The pages of the settings, in the order of their tabs. */
 export const PAGES = [
   "general",
   "downloads",
   "connections",
+  "queues",
+  "schedules",
+  "categories",
   "resources",
   "storage",
   "advanced",
@@ -21,7 +29,8 @@ export type Page = (typeof PAGES)[number];
 export type PickFolder = (title: string, startIn?: string) => Promise<string | null>;
 
 export interface SettingsDialogProps {
-  open: boolean;
+  /** The page the dialog is opened on, or `null` while it is closed. */
+  shown: Page | null;
   /** The settings as the engine last confirmed them. `null` until it has answered. */
   settings: Settings | null;
   /** Why the last change of a choice was refused, if it was. */
@@ -36,18 +45,24 @@ export interface SettingsDialogProps {
   pickFolder?: PickFolder | undefined;
   /** Asks the shell to load the page again. */
   onReload(): Promise<void>;
+  /** The session with the engine, for the pages of the queues, the schedules and the categories. */
+  connection: EngineConnection;
+  /** The queues, the schedules and the categories, as the page holds them. */
+  records: Pick<DownloadsData, "queues" | "schedules" | "categories">;
   onClose(): void;
 }
 
 /**
- * The settings, on six pages (docs/phase-5b-plan.md, section 4.8). Each page offers settings
+ * The settings, on nine pages (docs/phase-5b-plan.md, section 4.8; docs/phase-6-plan.md,
+ * section 4.8 for the queues, the schedules and the categories). Each page offers settings
  * that have an effect today, and every value it shows is one the engine confirmed: a choice is
  * sent at once, and what is typed is sent with the button of its group, which says what the
- * engine answered. The pages are made anew each time the dialog opens, on the first of them, so
- * that nothing typed into one, a password least of all, outlives the dialog.
+ * engine answered. The pages are made anew each time the dialog opens, on the page it was
+ * opened on, so that nothing typed into one, a password least of all, outlives the dialog.
  */
 export function SettingsDialog(props: SettingsDialogProps) {
-  const { open, onClose } = props;
+  const { shown, onClose } = props;
+  const open = shown !== null;
   const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
 
@@ -74,7 +89,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
         <h2 id={titleId} className="px-5 pt-4 text-lg font-semibold">
           {strings.settings.title}
         </h2>
-        {open && <Pages {...props} />}
+        {shown !== null && <Pages {...props} first={shown} />}
         <div className="flex justify-end border-t border-line px-5 py-3">
           <button
             type="button"
@@ -90,8 +105,8 @@ export function SettingsDialog(props: SettingsDialogProps) {
 }
 
 /** The tabs and the page that is chosen. */
-function Pages(props: SettingsDialogProps) {
-  const [page, setPage] = useState<Page>("general");
+function Pages(props: SettingsDialogProps & { first: Page }) {
+  const [page, setPage] = useState<Page>(props.first);
   const tabs = useRef<Partial<Record<Page, HTMLButtonElement | null>>>({});
   const prefix = useId();
 
@@ -159,11 +174,47 @@ function Pages(props: SettingsDialogProps) {
 }
 
 function PageBody({ page, ...props }: SettingsDialogProps & { page: Page }) {
-  const { settings, error, engine, interfaceVersion, onChange, change, pickFolder, onReload } =
-    props;
+  const {
+    settings,
+    error,
+    engine,
+    interfaceVersion,
+    onChange,
+    change,
+    pickFolder,
+    onReload,
+    connection,
+    records,
+  } = props;
   if (page === "advanced") {
     return (
       <DiagnosticsPanel engine={engine} interfaceVersion={interfaceVersion} onReload={onReload} />
+    );
+  }
+  /** Whether the engine lists a capability: a page of what it does not serve says so. */
+  const serves = (capability: Capability) =>
+    engine.phase === "connected" && engine.info.capabilities.includes(capability);
+  if (page === "queues") {
+    return <QueuesPage connection={connection} queues={records.queues} served={serves("queues")} />;
+  }
+  if (page === "schedules") {
+    return (
+      <SchedulesPage
+        connection={connection}
+        schedules={records.schedules}
+        queues={records.queues}
+        served={serves("scheduler")}
+      />
+    );
+  }
+  if (page === "categories") {
+    return (
+      <CategoriesPage
+        connection={connection}
+        categories={records.categories}
+        served={serves("categories")}
+        pickFolder={pickFolder}
+      />
     );
   }
   if (settings === null) {
@@ -191,7 +242,7 @@ function PageBody({ page, ...props }: SettingsDialogProps & { page: Page }) {
   return (
     <>
       {page === "downloads" && <DownloadsPage {...shared} pickFolder={pickFolder} />}
-      {page === "connections" && <ConnectionsPage {...shared} />}
+      {page === "connections" && <ConnectionsPage {...shared} servesLimits={serves("limits")} />}
       {page === "resources" && <ResourcesPage {...shared} />}
       {page === "storage" && <StoragePage {...shared} />}
       {failure}

@@ -211,6 +211,12 @@ export interface OptionValues {
   readonly digest: string;
   readonly checksumText: string;
   readonly startPaused: boolean;
+  /**
+   * The limit on bytes a second of the download's own, as it was typed, and the unit it was
+   * typed in (Phase 6, subphase 6F). Nothing typed: what its queue and the whole allow.
+   */
+  readonly speedLimit: string;
+  readonly speedLimitUnit: number;
 }
 
 /** The fields as a dialog opens with them: nothing is asked for beyond the address. */
@@ -224,6 +230,8 @@ export const NO_OPTIONS: OptionValues = {
   digest: "",
   checksumText: "",
   startPaused: false,
+  speedLimit: "",
+  speedLimitUnit: 1024,
 };
 
 /** What a dialog holds that goes into the options of a request. */
@@ -235,6 +243,10 @@ export interface Given {
   readonly password: string;
   /** The user said that an address which is on record is to be added once more. */
   readonly again: boolean;
+  /** The queue that was chosen (Phase 6, subphase 6F). `null`: the default queue. */
+  readonly queue?: number | null;
+  /** The category that was chosen. `null`: the one the engine decides on, or none. */
+  readonly category?: number | null;
 }
 
 const MEBIBYTE = 1024 * 1024;
@@ -304,6 +316,21 @@ export function optionsOf(
   }
   if (given.again) {
     options.again = true;
+  }
+  const speedLimit = values.speedLimit.trim();
+  if (speedLimit !== "") {
+    const number = Number(speedLimit);
+    if (!Number.isFinite(number) || number <= 0) {
+      return { problem: strings.options.speedLimitWrong };
+    }
+    // Whole bytes; the engine says why not where it cannot take them.
+    options.speed_limit = Math.round(number * values.speedLimitUnit);
+  }
+  if (given.queue !== undefined && given.queue !== null) {
+    options.queue = given.queue;
+  }
+  if (given.category !== undefined && given.category !== null) {
+    options.category = given.category;
   }
   return { options };
 }

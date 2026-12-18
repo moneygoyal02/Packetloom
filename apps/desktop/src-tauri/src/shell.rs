@@ -259,11 +259,17 @@ fn follow_settings<R: Runtime>(app: &AppHandle<R>) {
         // The numbers of this session's requests: three were made before this task began.
         let mut asked = 3;
         while let Some(announcement) = events.recv().await {
+            // The tray's summary follows the downloads, and its menu the queues and the
+            // settings (Phase 6, subphase 6F).
             if matches!(
                 announcement.event.as_str(),
                 event::DOWNLOAD_ADDED
                     | event::DOWNLOAD_UPDATED
                     | event::DOWNLOAD_REMOVED
+                    | event::QUEUE_ADDED
+                    | event::QUEUE_UPDATED
+                    | event::QUEUE_REMOVED
+                    | event::SETTINGS_CHANGED
                     | event::EVENTS_LOST
             ) {
                 let _pending = updates.try_send(());

@@ -101,10 +101,14 @@ describe("optionsOf", () => {
           digest: " sha-256:00ff ",
           checksumText: "",
           startPaused: true,
+          speedLimit: " 2 ",
+          speedLimitUnit: 1024 * 1024,
         },
         user: "ada",
         password: " with spaces ",
         again: true,
+        queue: 3,
+        category: 5,
       }),
     );
 
@@ -122,8 +126,27 @@ describe("optionsOf", () => {
         // A password is sent as it was typed: a space can be part of one.
         credentials: { user: "ada", password: " with spaces " },
         again: true,
+        // Phase 6, subphase 6F: the limit in whole bytes, and the queue and the category.
+        speed_limit: 2 * 1024 * 1024,
+        queue: 3,
+        category: 5,
       },
     });
+  });
+
+  it("says what is wrong with a speed limit before the engine is asked, and sends none for nothing typed", () => {
+    for (const speedLimit of ["0", "-1", "fast", "1e400"]) {
+      expect(optionsOf(given({ values: { ...NO_OPTIONS, speedLimit } }))).toEqual({
+        problem: "The speed limit is a number above zero, or nothing.",
+      });
+    }
+    expect(optionsOf(given({ values: { ...NO_OPTIONS, speedLimit: " " } }))).toEqual({
+      options: { folder: "D:/Downloads" },
+    });
+    // A part of a unit is whole bytes to the engine.
+    expect(
+      optionsOf(given({ values: { ...NO_OPTIONS, speedLimit: "1.5", speedLimitUnit: 1024 } })),
+    ).toEqual({ options: { folder: "D:/Downloads", speed_limit: 1536 } });
   });
 
   it("sends the text of a checksum file as it was pasted, in place of a digest", () => {

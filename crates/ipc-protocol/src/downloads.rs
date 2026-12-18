@@ -364,6 +364,9 @@ vocabulary! {
         Connections => "connections",
         /// The address the file comes from.
         Address => "address",
+        /// The queue the download is in (Phase 6, subphase 6F; docs/phase-6-plan.md, section
+        /// 4.8). Off until the user shows it, like the four before it.
+        Queue => "queue",
     }
 }
 
@@ -502,6 +505,7 @@ mod tests {
                 "completed",
                 "connections",
                 "address",
+                "queue",
             ]
         );
         // What the settings of the interface can hold is more than there are columns today.

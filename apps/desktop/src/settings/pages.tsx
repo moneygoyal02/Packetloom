@@ -12,8 +12,9 @@ import {
 } from "@dlm/protocol";
 import { useId, useState, type ReactNode } from "react";
 
-import { formatBytes, formatCount } from "../state/format";
+import { formatBytes, formatCount, formatRate } from "../state/format";
 import { strings } from "../strings";
+import { LimitInput, useLimitInput } from "./limitInput";
 import type { PickFolder } from "./SettingsDialog";
 
 const words = strings.settings;
@@ -23,8 +24,8 @@ const CHANGED_SOURCES: readonly ChangedSource[] = ["start_over", "ask"];
 const MODES: readonly ResourceMode[] = ["economy", "balanced", "performance"];
 const PROXY_KINDS = ["system", "none", "named"] as const;
 
-const button = "rounded border border-line px-3 py-1 disabled:opacity-50";
-const field = "w-full rounded border border-line bg-surface px-2 py-1";
+export const button = "rounded border border-line px-3 py-1 disabled:opacity-50";
+export const field = "w-full rounded border border-line bg-surface px-2 py-1";
 
 interface EnginePageProps {
   engine: EngineSettings;
@@ -70,7 +71,7 @@ function Options<T extends string>({
 }
 
 /** What a button that saves is doing, and what the engine said to it. */
-interface Saving {
+export interface Saving {
   busy: boolean;
   problem: string | null;
   saved: boolean;
@@ -80,9 +81,9 @@ interface Saving {
  * Sends what a group saves, and keeps what the engine answered: a refusal with its reason, or
  * that it was saved. `after` runs once the engine has taken it.
  */
-function useSaving(change: (patch: SettingsPatch) => Promise<void>) {
+export function useSaving<P = SettingsPatch>(change: (patch: P) => Promise<unknown>) {
   const [state, setState] = useState<Saving>({ busy: false, problem: null, saved: false });
-  const save = (patch: SettingsPatch, after?: () => void) => {
+  const save = (patch: P, after?: () => void) => {
     setState({ busy: true, problem: null, saved: false });
     change(patch).then(
       () => {
@@ -106,7 +107,7 @@ function useSaving(change: (patch: SettingsPatch) => Promise<void>) {
 }
 
 /** What a group's button last got from the engine, said where a screen reader hears it. */
-function Outcome({ saving }: { saving: Saving }) {
+export function Outcome({ saving }: { saving: Saving }) {
   if (saving.problem !== null) {
     return (
       <p role="alert" className="mt-1 text-danger">
@@ -122,7 +123,7 @@ function Outcome({ saving }: { saving: Saving }) {
 }
 
 /** A field with its label and, where it has one, a line that says what it takes. */
-function Field({
+export function Field({
   label,
   help,
   children,
@@ -358,10 +359,79 @@ function Ceiling({
   );
 }
 
-export function ConnectionsPage({ engine, onChange, change }: EnginePageProps) {
+/**
+ * The limit on bytes a second for everything (Phase 6, subphase 6F; docs/phase-6-plan.md,
+ * section 4.4): a typed number with its unit, saved with its button, or none. What a schedule
+ * holds in its place is said by the status bar, not here: the setting is the user's own.
+ */
+export function SpeedLimit({
+  value,
+  change,
+}: {
+  value: number | undefined;
+  change(patch: SettingsPatch): Promise<void>;
+}) {
+  const input = useLimitInput(value);
+  const saving = useSaving(change);
+  return (
+    <fieldset className="flex flex-col gap-2">
+      <legend className="mb-1 font-semibold">{words.limit.heading}</legend>
+      <p className="text-content-muted">
+        {value === undefined ? words.limit.none : words.limit.ofYourOwn(formatRate(value))}
+      </p>
+      <div className="flex flex-wrap items-end gap-2">
+        <LimitInput label={words.limit.field} input={input} />
+        <button
+          type="button"
+          className={button}
+          aria-label={words.limit.save}
+          disabled={saving.busy}
+          onClick={() => {
+            const read = input.read();
+            if (read.kind !== "bytes") {
+              saving.refuse(words.limit.empty);
+              return;
+            }
+            saving.save({ engine: { speed_limit: read.bytes } });
+          }}
+        >
+          {words.save}
+        </button>
+        {value !== undefined && (
+          <button
+            type="button"
+            className={button}
+            disabled={saving.busy}
+            onClick={() => {
+              saving.save({ engine: { clear: ["speed_limit"] } }, () => {
+                input.reset(undefined);
+              });
+            }}
+          >
+            {words.limit.clear}
+          </button>
+        )}
+      </div>
+      <p className="text-xs text-content-muted">{words.limit.note}</p>
+      <Outcome saving={saving} />
+    </fieldset>
+  );
+}
+
+export function ConnectionsPage({
+  engine,
+  onChange,
+  change,
+  servesLimits,
+}: EnginePageProps & { servesLimits: boolean }) {
   const ofTheMode = MODE_CEILINGS[engine.mode];
   return (
     <section aria-label={words.pageNames.connections} className="flex flex-col gap-5">
+      {servesLimits ? (
+        <SpeedLimit value={engine.speed_limit} change={change} />
+      ) : (
+        <p className="text-content-muted">{words.limit.notServed}</p>
+      )}
       <Ceiling
         label={words.activeDownloads}
         value={engine.max_active_downloads}

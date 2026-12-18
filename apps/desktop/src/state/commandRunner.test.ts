@@ -175,20 +175,37 @@ describe("a command for everything a part of the list holds", () => {
     }));
     const runner = runnerOn(engine);
 
-    expect(await runner.count("resume", { group: "all", text: "" })).toBe(12);
+    expect(
+      await runner.count("resume", { group: "all", text: "", queue: null, category: null }),
+    ).toBe(12);
     expect(requestsOf(engine, "downloads.list").at(-1)).toEqual({ states: ["paused"], length: 0 });
-    expect(await runner.count("pause", { group: "all", text: "" })).toBe(8);
-    expect(await runner.count("remove", { group: "all", text: "" })).toBe(30);
+    expect(
+      await runner.count("pause", { group: "all", text: "", queue: null, category: null }),
+    ).toBe(8);
+    expect(
+      await runner.count("remove", { group: "all", text: "", queue: null, category: null }),
+    ).toBe(30);
     expect(requestsOf(engine, "downloads.list").at(-1)).toEqual({ length: 0 });
     // The complete ones are the last ten, and nine of them have this text in their addresses.
-    expect(await runner.count("remove", { group: "completed", text: "file-2" })).toBe(9);
+    expect(
+      await runner.count("remove", {
+        group: "completed",
+        text: "file-2",
+        queue: null,
+        category: null,
+      }),
+    ).toBe(9);
     expect(requestsOf(engine, "downloads.list").at(-1)).toEqual({
       states: ["completed"],
       text: "file-2",
       length: 0,
     });
-    expect(await runner.countCompleted({ group: "all", text: "" })).toBe(10);
-    expect(await runner.countCompleted({ group: "paused", text: "" })).toBe(0);
+    expect(
+      await runner.countCompleted({ group: "all", text: "", queue: null, category: null }),
+    ).toBe(10);
+    expect(
+      await runner.countCompleted({ group: "paused", text: "", queue: null, category: null }),
+    ).toBe(0);
   });
 
   it("asks nothing where the group holds no state the command does something in", async () => {
@@ -196,8 +213,17 @@ describe("a command for everything a part of the list holds", () => {
     engine.seed(5, () => ({ state: "completed" }));
     const runner = runnerOn(engine);
 
-    expect(await runner.count("pause", { group: "completed", text: "" })).toBe(0);
-    expect(await runner.forEverything("pause", { group: "completed", text: "" })).toMatchObject({
+    expect(
+      await runner.count("pause", { group: "completed", text: "", queue: null, category: null }),
+    ).toBe(0);
+    expect(
+      await runner.forEverything("pause", {
+        group: "completed",
+        text: "",
+        queue: null,
+        category: null,
+      }),
+    ).toMatchObject({
       accepted: 0,
       refused: 0,
       failure: null,
@@ -211,7 +237,12 @@ describe("a command for everything a part of the list holds", () => {
     engine.seed(1300, (index) => ({ state: index % 13 === 0 ? "completed" : "paused" }));
     const runner = runnerOn(engine);
 
-    const outcome = await runner.forEverything("resume", { group: "all", text: "" });
+    const outcome = await runner.forEverything("resume", {
+      group: "all",
+      text: "",
+      queue: null,
+      category: null,
+    });
 
     expect(outcome).toMatchObject({ command: "resume", accepted: 1200, refused: 0, failure: null });
     const told = requestsOf(engine, "downloads.resume").flatMap((params) => params.ids as number[]);
@@ -242,7 +273,12 @@ describe("a command for everything a part of the list holds", () => {
     engine.restsLater = true;
     const runner = runnerOn(engine);
 
-    const outcome = await runner.forEverything("pause", { group: "all", text: "" });
+    const outcome = await runner.forEverything("pause", {
+      group: "all",
+      text: "",
+      queue: null,
+      category: null,
+    });
 
     expect(outcome).toMatchObject({ accepted: 703, refused: 0, failure: null });
     const told = requestsOf(engine, "downloads.pause").flatMap((params) => params.ids as number[]);
@@ -268,7 +304,12 @@ describe("a command for everything a part of the list holds", () => {
     }));
     const runner = runnerOn(engine);
 
-    const outcome = await runner.forEverything("start", { group: "paused", text: "holiday" });
+    const outcome = await runner.forEverything("start", {
+      group: "paused",
+      text: "holiday",
+      queue: null,
+      category: null,
+    });
 
     expect(outcome).toMatchObject({ accepted: 10, refused: 0 });
     expect(requestsOf(engine, "downloads.list")[0]).toMatchObject({
@@ -286,7 +327,12 @@ describe("a command for everything a part of the list holds", () => {
     );
     const runner = runnerOn(engine);
 
-    const outcome = await runner.forEverything("start", { group: "all", text: "" });
+    const outcome = await runner.forEverything("start", {
+      group: "all",
+      text: "",
+      queue: null,
+      category: null,
+    });
 
     expect(outcome).toMatchObject({ accepted: 100, refused: 600, failure: null });
     expect(outcome?.reasons).toHaveLength(REFUSALS_KEPT);
@@ -301,7 +347,10 @@ describe("a command for everything a part of the list holds", () => {
     engine.seed(1100, (index) => ({ state: index < 600 ? "completed" : "paused" }));
     const runner = runnerOn(engine);
 
-    const kept = await runner.removeEverything({ group: "completed", text: "" }, false);
+    const kept = await runner.removeEverything(
+      { group: "completed", text: "", queue: null, category: null },
+      false,
+    );
 
     expect(kept).toMatchObject({ command: "remove", accepted: 600, refused: 0 });
     expect(requestsOf(engine, "downloads.remove").map((params) => params.delete_file)).toEqual([
@@ -313,7 +362,10 @@ describe("a command for everything a part of the list holds", () => {
     expect(engine.row(601)?.state).toBe("paused");
 
     engine.seed(3, () => ({ state: "completed" }));
-    const deleted = await runner.removeEverything({ group: "all", text: "" }, true);
+    const deleted = await runner.removeEverything(
+      { group: "all", text: "", queue: null, category: null },
+      true,
+    );
 
     expect(deleted).toMatchObject({ accepted: 503 });
     expect(
@@ -330,7 +382,12 @@ describe("a command for everything a part of the list holds", () => {
     const runner = runnerOn(engine);
     // The first portion is told; the list cannot be read for the second.
     const held = engine.hold("downloads.stop");
-    const outcome = runner.forEverything("stop", { group: "all", text: "" });
+    const outcome = runner.forEverything("stop", {
+      group: "all",
+      text: "",
+      queue: null,
+      category: null,
+    });
     await expect.poll(() => held.waiting()).toBe(1);
     engine.failNext("downloads.list", "internal", "internal error (reference 000042)");
     held.end();

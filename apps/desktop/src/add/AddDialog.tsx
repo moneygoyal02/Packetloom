@@ -1,5 +1,6 @@
 import type { DownloadSummary, EngineInfo, ProbeResult, Settings } from "@dlm/protocol";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useStore } from "zustand";
 
 import type { EngineConnection } from "../bridge/engine";
 import {
@@ -10,11 +11,13 @@ import {
   probe,
   type OptionValues,
 } from "../state/adding";
+import type { DownloadsData } from "../state/downloadsData";
 import { formatBytes, formatCount, formatMoment } from "../state/format";
 import { nameOf } from "../state/names";
 import { strings } from "../strings";
 import { FolderField } from "./FolderField";
 import { OptionsFields } from "./OptionsFields";
+import { SortingFields } from "./SortingFields";
 
 /** What the dialog for one address is opened with. */
 export interface OneAddress {
@@ -34,6 +37,8 @@ export interface AddingContext {
   pickFolder(title: string, startIn?: string): Promise<string | null>;
   /** Makes a folder the one of the settings. Rejects with the engine's reason where it refuses. */
   rememberFolder(folder: string): Promise<void>;
+  /** The queues and the categories, as the page holds them (Phase 6, subphase 6F). */
+  records: Pick<DownloadsData, "queues" | "categories">;
 }
 
 export interface AddDialogProps extends AddingContext {
@@ -141,6 +146,7 @@ function AddForm({
   info,
   pickFolder,
   rememberFolder,
+  records,
   onAdded,
   onShow,
   onCancel,
@@ -151,7 +157,14 @@ function AddForm({
   const [address, setAddress] = useState(opened.address);
   const [asked, setAsked] = useState<Asked>({ phase: "not_asked" });
   const [folder, setFolder] = useState(shown.folder);
+  /** The user typed or chose a folder: no category puts its own into the field any more. */
+  const [folderTouched, setFolderTouched] = useState(false);
   const [remember, setRemember] = useState(false);
+  const queues = useStore(records.queues.state);
+  const categories = useStore(records.categories.state);
+  const [queue, setQueue] = useState<number | null>(null);
+  const [category, setCategory] = useState<number | null>(null);
+  const servesLimits = info?.capabilities.includes("limits") === true;
   const [values, setValues] = useState<OptionValues>(NO_OPTIONS);
   const [problems, setProblems] = useState<Problems>(NO_PROBLEMS);
   const [sending, setSending] = useState(false);
@@ -171,6 +184,27 @@ function AddForm({
   const addressId = useId();
   const addressNoteId = useId();
   const serverId = useId();
+
+  // The category the download would be sorted into: the one that is chosen, else the one the
+  // engine proposes for the address. Where it has a folder of its own, that folder is shown in
+  // the field, and named in the request, until the user puts another there: the request names
+  // the folder the dialog showed, and the category's folder is the one it proposes
+  // (docs/phase-6-plan.md, section 4.6).
+  const proposed = asked.phase === "said" ? (asked.said.category ?? null) : undefined;
+  const sortedInto = category ?? proposed ?? null;
+  const ofTheCategory =
+    sortedInto === null ? undefined : categories.rows.find((one) => one.id === sortedInto);
+  const categoryFolder = ofTheCategory?.folder;
+  useEffect(() => {
+    if (folderTouched) {
+      return;
+    }
+    setFolder(categoryFolder ?? shown.folder);
+  }, [categoryFolder, folderTouched, shown.folder]);
+  const folderOfCategory =
+    !folderTouched && categoryFolder !== undefined && ofTheCategory !== undefined
+      ? ofTheCategory.name
+      : null;
 
   /** Asks the engine what the server says of an address, unless that is known or being asked. */
   const ask = (text: string) => {
@@ -245,6 +279,8 @@ function AddForm({
       user: user.current?.value ?? "",
       password: password.current?.value ?? "",
       again,
+      queue,
+      category,
     });
     const found: Problems = {
       address: url === "" ? strings.add.addressMissing : null,
@@ -384,13 +420,25 @@ function AddForm({
           </div>
         </section>
 
+        <SortingFields
+          queues={queues}
+          categories={categories}
+          queue={queue}
+          onQueue={setQueue}
+          category={category}
+          onCategory={setCategory}
+          proposed={proposed}
+        />
+
         <FolderField
           value={folder}
           onChange={(next) => {
             setFolder(next);
+            setFolderTouched(true);
             setProblems((before) => ({ ...before, folder: null }));
           }}
           shown={shown}
+          ofCategory={folderOfCategory}
           remember={remember}
           onRemember={setRemember}
           problem={problems.folder}
@@ -407,6 +455,10 @@ function AddForm({
           user={user}
           password={password}
           problem={problems.options}
+          servesLimits={servesLimits}
+          fetchChecksum={(url) =>
+            connection.call("downloads.fetch_checksum", { url }).then((result) => result.text)
+          }
         />
       </fieldset>
 

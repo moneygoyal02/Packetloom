@@ -1,9 +1,10 @@
-import type { DownloadCounts, DownloadSummary } from "@dlm/protocol";
+import type { DownloadCounts, DownloadSummary, Queue } from "@dlm/protocol";
 
 import type { Everything, Outcome } from "../state/commandRunner";
 import { doesSomething, statesFor, STATE_COMMANDS, type StateCommand } from "../state/commands";
 import { formatCount } from "../state/format";
 import { nameOf } from "../state/names";
+import type { Records } from "../state/recordStore";
 import type { Targets } from "../state/selectionStore";
 import { strings } from "../strings";
 
@@ -17,8 +18,24 @@ export const ACTIONS = [
   "remove",
   "copy",
   "clear_completed",
+  "move_to_queue",
+  "move_up",
+  "move_down",
+  "move_to_top",
+  "move_to_end",
 ] as const;
 export type Action = (typeof ACTIONS)[number];
+
+/**
+ * The commands that move a download within its queue (Phase 6, subphase 6F;
+ * docs/phase-6-plan.md, section 4.8). Each is for one download, in the list of its queue.
+ */
+export const MOVES = ["move_up", "move_down", "move_to_top", "move_to_end"] as const;
+export type Move = (typeof MOVES)[number];
+
+export function isMove(action: Action): action is Move {
+  return (MOVES as readonly string[]).includes(action);
+}
 
 /** The commands that have a button of their own in the toolbar, in its order. */
 export const BAR_ACTIONS: readonly Action[] = [
@@ -31,7 +48,16 @@ export const BAR_ACTIONS: readonly Action[] = [
 ];
 
 /** The commands behind the last button of the toolbar. */
-export const MORE_ACTIONS: readonly (Action | null)[] = ["copy", "clear_completed"];
+export const MORE_ACTIONS: readonly (Action | null)[] = [
+  "copy",
+  "clear_completed",
+  null,
+  "move_to_queue",
+  "move_up",
+  "move_down",
+  "move_to_top",
+  "move_to_end",
+];
 
 /** The commands of the menu of a row. `null`: a line between two groups. */
 export const ROW_ACTIONS: readonly (Action | null)[] = [
@@ -44,6 +70,12 @@ export const ROW_ACTIONS: readonly (Action | null)[] = [
   "remove",
   null,
   "copy",
+  null,
+  "move_to_queue",
+  "move_up",
+  "move_down",
+  "move_to_top",
+  "move_to_end",
 ];
 
 /** Whether something is offered, and why not where it is not. */
@@ -64,6 +96,8 @@ export interface Circumstances {
   readonly listed: Everything;
   /** How many downloads that part holds, as the engine last said. */
   readonly matching: number | null;
+  /** The queues, as the page holds them: the commands that move are for their lists. */
+  readonly queues: Records<Queue>;
 }
 
 const OFFERED: Offer = { offered: true, why: null };
@@ -89,6 +123,12 @@ export function downloadsOf(count: number): string {
 export function offerOf(action: Action, given: Circumstances): Offer {
   if (given.busy) {
     return notOffered(strings.commands.busy);
+  }
+  if (action === "move_to_queue") {
+    return offerOfMoveToQueue(given);
+  }
+  if (isMove(action)) {
+    return offerOfMove(action, given);
   }
   if (action === "clear_completed") {
     // Offered until the engine has counted: it says how many it is for before it does anything.
@@ -143,6 +183,57 @@ export function offerOf(action: Action, given: Circumstances): Offer {
   }
 }
 
+/**
+ * Whether "Move to queue…" is offered: for downloads that are selected one by one, where the
+ * engine serves queues and there is another queue to move to.
+ */
+function offerOfMoveToQueue(given: Circumstances): Offer {
+  if (given.queues.phase === "not_served") {
+    return notOffered(strings.commands.noQueues);
+  }
+  switch (given.targets.kind) {
+    case "none":
+      return notOffered(strings.commands.nothingSelected);
+    case "everything":
+      return notOffered(strings.commands.moveNotForEverything);
+    case "some":
+      return given.queues.rows.length > 1 ? OFFERED : notOffered(strings.commands.oneQueueOnly);
+  }
+}
+
+/**
+ * Whether a command that moves a download within its queue is offered: in the list of one
+ * queue, for one download, and where the move changes something. The engine orders the queue;
+ * the page knows the place of the download from its row, and the length of the queue from the
+ * queue's counts.
+ */
+function offerOfMove(action: Move, given: Circumstances): Offer {
+  const label = strings.commands.labels[action];
+  if (given.queues.phase === "not_served") {
+    return notOffered(strings.commands.noQueues);
+  }
+  if (given.listed.queue === null) {
+    return notOffered(strings.commands.notWithinAQueue(label));
+  }
+  const { targets } = given;
+  if (targets.kind === "none") {
+    return notOffered(strings.commands.nothingSelected);
+  }
+  if (targets.kind === "everything") {
+    return notOffered(strings.commands.moveNotForEverything);
+  }
+  const [only] = targets.rows;
+  if (targets.rows.length !== 1 || only === undefined) {
+    return notOffered(strings.commands.onlyOneMoves(label));
+  }
+  const position = only.queue_position ?? 0;
+  const queue = given.queues.rows.find((one) => one.id === given.listed.queue);
+  const last = queue === undefined ? Number.POSITIVE_INFINITY : queue.counts.all - 1;
+  const changesSomething =
+    action === "move_up" || action === "move_to_top" ? position > 0 : position < last;
+  return changesSomething ? OFFERED : notOffered(strings.commands.alreadyThere(label));
+}
+
 /** Every command with whether it is offered. */
 export function offersOf(given: Circumstances): { readonly [A in Action]: Offer } {
   return {
@@ -154,6 +245,11 @@ export function offersOf(given: Circumstances): { readonly [A in Action]: Offer 
     remove: offerOf("remove", given),
     copy: offerOf("copy", given),
     clear_completed: offerOf("clear_completed", given),
+    move_to_queue: offerOf("move_to_queue", given),
+    move_up: offerOf("move_up", given),
+    move_down: offerOf("move_down", given),
+    move_to_top: offerOf("move_to_top", given),
+    move_to_end: offerOf("move_to_end", given),
   };
 }
 

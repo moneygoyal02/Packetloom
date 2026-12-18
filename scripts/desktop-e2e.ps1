@@ -202,6 +202,8 @@ Add-PatienceCheck $checks $PSBoundParameters
 $ownBefore = Get-OwnFolderState
 $folders = New-RunFolders -Name "e2e"
 $deliveryReport = Join-Path $folders "delivery-report.json"
+# The fifth run of the program keeps to a folder of this name inside the folder of the test.
+$sixBelow = "queues"
 # The second run of the program keeps to a folder of this name inside the folder of the test.
 $longBelow = "long-list"
 # And the third, in which downloads are added through the window, to this one.
@@ -497,18 +499,29 @@ $addSize = 1048576
 # The box of the dialogs that add which makes the folder they show the folder for downloads.
 $rememberBox = "Use this folder for the downloads that follow"
 
+# The fifth run (Phase 6, subphase 6F): the file its server serves, sixteen mebibytes, so that
+# a limit on the rate can be measured on it and a download is still in the middle when its
+# queue is stopped; the limit, as it is typed and as the status bar writes it; and how long the
+# rate is measured over.
+$sixSize = 16777216
+$sixLimitKib = 512
+$sixLimitText = '512.0 KiB/s'
+$sixMeasureSeconds = 20
+
 # Named before anything can fail, for what is said about a run that stopped early.
 $server = $null
 $small = $null
 $addServer = $null
 $setServer = $null
 $setProxy = $null
+$sixServer = $null
 $service = $null
 $program = $null
 $window = $null
 $longStarted = $false
 $addStarted = $false
 $setStarted = $false
+$sixStarted = $false
 try {
     # --- The test servers ----------------------------------------------------------------------
     $server = Start-FaultServer -Path $programs.Server -Arguments @("--size", "$fileSize", "--rate-total", "$fileRate")
@@ -2077,10 +2090,12 @@ try {
         throw "The program did not start, or did not connect to its engine, on its fourth run."
     }
     Open-Settings -Window $window
-    $pages = @("General", "Downloads", "Connections", "Resources", "Storage", "Advanced" |
+    # Nine since subphase 6F of Phase 6: the queues, the schedules and the categories have a page
+    # each (docs/phase-6-plan.md, section 4.8).
+    $pages = @("General", "Downloads", "Connections", "Queues", "Schedules", "Categories", "Resources", "Storage", "Advanced" |
         Where-Object { $null -ne (Find-PageElement -Window $window -Name $_ -Kind "TabItem") })
-    Add-Check $checks "the settings have six pages: General, Downloads, Connections, Resources, Storage and Advanced" (
-        $pages.Count -eq 6) "pages: $($pages -join ', ')"
+    Add-Check $checks "the settings have nine pages: General, Downloads, Connections, Queues, Schedules, Categories, Resources, Storage and Advanced" (
+        $pages.Count -eq 9) "pages: $($pages -join ', ')"
 
     # Downloads: the folder, typed and saved.
     Open-SettingsPage -Window $window -Name "Downloads"
@@ -2215,6 +2230,268 @@ try {
     $setProxy = $null
     $null = Stop-FaultServer -Server $setServer
     $setServer = $null
+
+    # --- A fifth run of the program: the queues, the limit, the schedules and the categories ---
+    # Phase 6, subphase 6F (docs/phase-6-plan.md, sections 4.8 and 5). On a record of its own
+    # the engine's service puts a second queue, Night, with a ceiling of one, gives the default
+    # queue a ceiling of one too, and puts five downloads on record, paused: two in the default
+    # queue and three in Night. Through the window a limit is set first, then everything is
+    # resumed: the queues run them in their order, one from each queue at a time, and the limit
+    # is measured by the server's count. Night is stopped in the middle of a download and
+    # started again; a download is moved to the top of Night and another to the default queue;
+    # the limit is turned off from the status bar, and every file is finished with its digest.
+    # A schedule that starts in a minute is seen to start Night, and its stop a minute later is
+    # seen to stop it. A category is given a folder, and a file whose name is of that category
+    # lands in it. After a restart every queue, schedule and category is as it was, and the
+    # engine's own service says the same.
+    $sixFolders = Join-Path $folders $sixBelow
+    $sixData = Join-Path $sixFolders "data"
+    $sixDownloads = Join-Path $sixFolders "downloads"
+    $sixFilms = Join-Path $sixFolders "films"
+    $null = New-Item -ItemType Directory -Force -Path $sixDownloads
+    $null = New-Item -ItemType Directory -Force -Path $sixFilms
+    $sixServer = Start-FaultServer -Path $programs.Server -Arguments @("--size", "$sixSize")
+    $sixFrom = "http://$($sixServer.Info.address)"
+
+    $service = Start-EngineService -Path $programs.Harness -DataDir $sixData
+    $null = Send-ServiceHello -Service $service
+    $null = Get-ServiceResult -Service $service -Method "settings.set" -Params @{ engine = @{ proxy = @{ kind = "none" }; download_folder = $sixDownloads } }
+    $night = Get-ServiceResult -Service $service -Method "queues.create" -Params @{ name = "Night"; max_active = 1 }
+    $nightId = [long]$night.id
+    $null = Get-ServiceResult -Service $service -Method "queues.update" -Params @{ id = 1; max_active = 1 }
+    # Paused, so that the service fetches nothing of them: the program resumes them, once the
+    # limit is set, and the queues run them.
+    foreach ($name in @("day-1.bin", "day-2.bin")) {
+        $null = Get-ServiceResult -Service $service -Method "downloads.add" -Params @{ url = "$sixFrom/files/$name"; options = @{ folder = $sixDownloads; start_paused = $true } }
+    }
+    foreach ($name in @("night-1.bin", "night-2.bin", "night-3.bin")) {
+        $null = Get-ServiceResult -Service $service -Method "downloads.add" -Params @{ url = "$sixFrom/files/$name"; options = @{ folder = $sixDownloads; queue = $nightId; start_paused = $true } }
+    }
+    $sixCounted = Get-ServiceResult -Service $service -Method "downloads.counts"
+    $null = Stop-EngineService -Service $service
+    $service = $null
+    $servedBefore = Get-ServedBytes -Server $sixServer
+    Add-Check $checks "a second queue with a ceiling of one, the default queue at a ceiling of one, and five downloads in the two, paused, are on record before the fifth run" (
+        $nightId -gt 1 -and [long]$sixCounted.all -eq 5 -and [long]$sixCounted.paused -eq 5 -and $servedBefore -eq 0) "queue $nightId; $($sixCounted.all) on record, $($sixCounted.paused) paused; the server served $servedBefore bytes to the service"
+
+    Assert-ProgramNotRunning
+    $sixStarted = $true
+    $watch.Restart()
+    $program = Start-Program -Below $sixBelow
+    $window = Wait-MainWindow -ProcessId $program.Id
+    if ($null -eq $window -or -not (Wait-EngineStatus -Window $window)) {
+        throw "The program did not start, or did not connect to its engine, on its fifth run."
+    }
+    $null = Wait-StatusBarText -Window $window -Pattern '^0 at work, 0 waiting$' -TimeoutMilliseconds 15000
+
+    # --- The limit, set on the Connections page before anything runs ---------------------------
+    Open-Settings -Window $window
+    Open-SettingsPage -Window $window -Name "Connections"
+    Set-PageNumber -Window $window -Name "At most" -Number $sixLimitKib
+    Invoke-PageButton -Window $window -Name "Save the speed limit"
+    $limitSaid = Wait-PageText -Window $window -Pattern ("^At most " + [regex]::Escape($sixLimitText) + " for all downloads together, by your setting\.$")
+    Close-Settings -Window $window
+    $limitInBar = Wait-StatusBarText -Window $window -Pattern ("^Limit " + [regex]::Escape($sixLimitText) + "$")
+    Add-Check $checks "a limit for everything is typed and saved on the Connections page, and the status bar shows it in force" (
+        [bool]$limitSaid -and [bool]$limitInBar) "$limitInBar"
+
+    # --- Everything is resumed: one place for each queue ---------------------------------------
+    # The floor of D103 with a ceiling of one each: one download of each queue is at work, the
+    # first of each in the queue's order, and the other three wait.
+    $null = Wait-ListRows -Window $window -Holds { param($rows) $rows.Count -eq 5 }
+    Invoke-PageButton -Window $window -Name "Select all 5"
+    Invoke-PageCommand -Window $window -Name "Resume"
+    Invoke-PageButton -Window $window -Name "Resume 5 downloads"
+    $oneEach = Wait-StatusBarText -Window $window -Pattern '^2 at work, 3 waiting$' -TimeoutMilliseconds 15000
+    $nightGroup = Wait-Until -TimeoutMilliseconds 10000 -IntervalMilliseconds 100 -Condition {
+        Find-PageButtonLike -Window $window -Pattern '^Night \d+$'
+    }
+    $nightGroupName = if ($null -ne $nightGroup) { $nightGroup.Current.Name } else { "no group of the queue Night" }
+    Add-Check $checks "with two queues at a ceiling of one each, two downloads are at work, one from each queue, and the groups beside the list show the queue with its count" (
+        [bool]$oneEach -and $nightGroupName -eq "Night 3") "$oneEach; $nightGroupName"
+
+    # --- The limit, measured by the server's count ---------------------------------------------
+    # Once the limit has had a moment to hold: what the two downloads at work took together,
+    # against the limit.
+    Start-Sleep -Seconds 3
+    $servedAtStart = Get-ServedBytes -Server $sixServer
+    $measuring = [Diagnostics.Stopwatch]::StartNew()
+    Start-Sleep -Seconds $sixMeasureSeconds
+    $servedAtEnd = Get-ServedBytes -Server $sixServer
+    $measuredSeconds = $measuring.Elapsed.TotalSeconds
+    $measuredRate = ($servedAtEnd - $servedAtStart) / $measuredSeconds
+    $limitBytes = $sixLimitKib * 1024
+    Add-Check $checks "the server's count over the measuring time shows the limit in force: between 70 and 115 per cent of it for the downloads together" (
+        $measuredRate -ge 0.70 * $limitBytes -and $measuredRate -le 1.15 * $limitBytes) ("{0:n0} bytes a second over {1:n1} s, against a limit of {2:n0}" -f $measuredRate, $measuredSeconds, $limitBytes)
+
+    # --- Night is stopped in the middle of a download, and its list is put in another order ----
+    Invoke-PageButtonLike -Window $window -Pattern '^Night \d+$'
+    $nightList = Wait-PageElement -Window $window -Name "Downloads of the queue Night" -TimeoutMilliseconds 10000
+    $nightRows = Wait-ListRows -Window $window -Holds {
+        param($rows)
+        $rows.Count -eq 3 -and $rows[0].Text -match '^night-1\.bin' -and $rows[1].Text -match '^night-2\.bin' -and $rows[2].Text -match '^night-3\.bin'
+    }
+    $headsAside = -not (Get-ListHeadSort -Window $window -Column "name") -and -not (Get-ListHeadSort -Window $window -Column "added")
+    Add-Check $checks "the group of a queue shows the queue's downloads in the queue's order, the first of the queue first, and the heads of the columns sort nothing meanwhile" (
+        $null -ne $nightList -and $nightRows.Count -eq 3 -and $headsAside) "rows: $(($nightRows | ForEach-Object { $_.Text }) -join ' | ')"
+
+    Open-Settings -Window $window
+    Open-SettingsPage -Window $window -Name "Queues"
+    $nightWords = Wait-GroupText -Window $window -Group "Night" -Pattern '^Running\. 2 waiting, 1 at work, 3 in all\.'
+    Invoke-GroupButton -Window $window -Group "Night" -Name "Stop"
+    $nightIdle = Wait-GroupText -Window $window -Group "Night" -Pattern '^Idle\. 3 waiting, 0 at work, 3 in all\.'
+    Close-Settings -Window $window
+    $oneAtWork = Wait-StatusBarText -Window $window -Pattern '^1 at work, 4 waiting$' -TimeoutMilliseconds 10000
+    $nightHeld = Wait-ListRows -Window $window -Holds {
+        param($rows)
+        $rows.Count -eq 3 -and @($rows | Where-Object { $_.Text -match 'Waiting$' }).Count -eq 3
+    }
+    Add-Check $checks "the Queues page shows each queue with its words and counts, and a queue that is stopped there takes its download at work out of its place: it waits, with the others, until the queue is started" (
+        [bool]$nightWords -and [bool]$nightIdle -and [bool]$oneAtWork -and $nightHeld.Count -eq 3) "$nightWords; then $nightIdle; $oneAtWork"
+
+    # The last of Night to the top, by the command behind the last button of the toolbar.
+    Select-ListRow -Window $window -Position 2
+    Open-PageMenu -Window $window -Button "More" -Menu "More commands"
+    Invoke-PageMenuItem -Window $window -Name "Move to the top"
+    $movedUp = Wait-ListRows -Window $window -Holds {
+        param($rows)
+        $rows.Count -eq 3 -and $rows[0].Text -match '^night-3\.bin' -and $rows[1].Text -match '^night-1\.bin' -and $rows[2].Text -match '^night-2\.bin'
+    }
+    Add-Check $checks "a download of the queue is moved to the top of the queue, and the list shows the queue's new order" (
+        $movedUp.Count -eq 3) "rows: $(($movedUp | ForEach-Object { $_.Text }) -join ' | ')"
+    # And the one now last to the default queue, which asks which queue in a question of its own.
+    Select-ListRow -Window $window -Position 2
+    Open-PageMenu -Window $window -Button "More" -Menu "More commands"
+    Invoke-PageMenuItem -Window $window -Name "Move to queue…"
+    $null = Wait-PageElement -Window $window -Name "Move night-2.bin to which queue?" -TimeoutMilliseconds 5000
+    Select-PageOption -Window $window -Name "Downloads"
+    Invoke-PageButton -Window $window -Name "Move 1 download"
+    $movedOut = Wait-ListRows -Window $window -Holds {
+        param($rows)
+        $rows.Count -eq 2 -and $rows[0].Text -match '^night-3\.bin' -and $rows[1].Text -match '^night-1\.bin'
+    }
+    $dayGroup = Wait-Until -TimeoutMilliseconds 10000 -IntervalMilliseconds 100 -Condition {
+        Find-PageButtonLike -Window $window -Pattern '^Downloads 3$'
+    }
+    Add-Check $checks "a download is moved to another queue, at its end: it leaves the list of the queue it was in, and the groups count it in the other" (
+        $movedOut.Count -eq 2 -and $null -ne $dayGroup) "rows: $(($movedOut | ForEach-Object { $_.Text }) -join ' | ')"
+
+    # --- Night is started again, the limit is turned off from the status bar, and every file is finished
+    Open-Settings -Window $window
+    Open-SettingsPage -Window $window -Name "Queues"
+    Invoke-GroupButton -Window $window -Group "Night" -Name "Start"
+    $nightRunning = Wait-GroupText -Window $window -Group "Night" -Pattern '^Running\. \d+ waiting, \d+ at work, 2 in all\.'
+    Close-Settings -Window $window
+    Invoke-PageButton -Window $window -Name "Turn the speed limit off"
+    $limitOff = Wait-StatusBarText -Window $window -Pattern '^Limit off$'
+    $turnOnAgain = Wait-PageElement -Window $window -Name "Turn the speed limit on again ($sixLimitText)" -Kind "Button" -TimeoutMilliseconds 5000
+    $allDone = Wait-StatusBarText -Window $window -Pattern '^0 at work, 0 waiting$' -TimeoutMilliseconds 90000
+    $sixHashes = @("day-1.bin", "day-2.bin", "night-1.bin", "night-2.bin", "night-3.bin" | ForEach-Object {
+            $file = Join-Path $sixDownloads $_
+            if (Test-Path -LiteralPath $file) { Get-Sha256 -Path $file } else { "no file" }
+        })
+    Add-Check $checks "the queue is started again, the limit is turned off from the status bar, which then offers to turn it on again at the same rate, and every file is finished with the digest the server states, the one that was stopped in the middle among them" (
+        [bool]$nightRunning -and [bool]$limitOff -and $null -ne $turnOnAgain -and [bool]$allDone -and @($sixHashes | Where-Object { $_ -ne "$($sixServer.Info.sha256)" }).Count -eq 0) "$($sixHashes -join ', ')"
+
+    # --- A schedule that starts in a minute, and stops a minute after that -----------------------
+    # The clock of this machine, as the schedule's form takes a time of day: the start is the
+    # next minute but one, so that it is at least a minute away, and the stop the minute after.
+    $scheduleStart = (Get-Date).AddMinutes(2)
+    $scheduleStart = $scheduleStart.AddSeconds(-$scheduleStart.Second)
+    $scheduleStop = $scheduleStart.AddMinutes(1)
+    Open-Settings -Window $window
+    Open-SettingsPage -Window $window -Name "Queues"
+    # Night is idle for the schedule to start.
+    Invoke-GroupButton -Window $window -Group "Night" -Name "Stop"
+    $null = Wait-GroupText -Window $window -Group "Night" -Pattern '^Idle\.'
+    Open-SettingsPage -Window $window -Name "Schedules"
+    $adding = "Add a schedule"
+    Set-GroupFieldText -Window $window -Group $adding -Name "Name" -Text "Soon"
+    Set-GroupFieldText -Window $window -Group $adding -Name "Start" -Text $scheduleStart.ToString("HH:mm")
+    Set-GroupFieldText -Window $window -Group $adding -Name "Stop" -Text $scheduleStop.ToString("HH:mm")
+    Set-GroupBoxTicked -Window $window -Group $adding -Name "Night"
+    Invoke-GroupButton -Window $window -Group $adding -Name "Add: add a schedule"
+    $scheduleShown = Wait-GroupText -Window $window -Group "Soon" -Pattern ('^Next start: \d{4}-\d{2}-\d{2} ' + $scheduleStart.ToString("HH:mm"))
+    Close-Settings -Window $window
+    Add-Check $checks "a schedule is added on the Schedules page, for the queue Night, and the page shows the next start as the engine computes it" (
+        [bool]$scheduleShown) "$scheduleShown"
+    # Seen to fire: Night runs from the start, and is idle again from the stop. Each is waited
+    # for until a minute after its moment: the engine looks in slices of at most a minute.
+    $untilStart = [int]($scheduleStart - (Get-Date)).TotalMilliseconds + 75000
+    $startFired = Wait-Until -TimeoutMilliseconds ([Math]::Max($untilStart, 1000)) -IntervalMilliseconds 1000 -Condition {
+        Find-PageButtonLike -Window $window -Pattern '^Night \d+$'
+    }
+    $startFiredAt = Get-Date
+    $untilStop = [int]($scheduleStop - (Get-Date)).TotalMilliseconds + 75000
+    $stopFired = Wait-Until -TimeoutMilliseconds ([Math]::Max($untilStop, 1000)) -IntervalMilliseconds 1000 -Condition {
+        Find-PageButtonLike -Window $window -Pattern '^Night idle \d+$'
+    }
+    $stopFiredAt = Get-Date
+    Add-Check $checks "the schedule fires while the program runs: its start starts the queue, which the groups beside the list show as running, and its stop a minute later stops it" (
+        $null -ne $startFired -and $null -ne $stopFired -and $startFiredAt -ge $scheduleStart.AddSeconds(-5) -and $stopFiredAt -ge $scheduleStop.AddSeconds(-5)) "start $($scheduleStart.ToString('HH:mm')), seen running at $($startFiredAt.ToString('HH:mm:ss')); stop $($scheduleStop.ToString('HH:mm')), seen idle at $($stopFiredAt.ToString('HH:mm:ss'))"
+
+    # --- A category with a folder, and a file that lands in it --------------------------------
+    Open-Settings -Window $window
+    Open-SettingsPage -Window $window -Name "Categories"
+    Set-GroupFieldText -Window $window -Group "Video" -Name "Folder" -Text $sixFilms
+    Invoke-GroupButton -Window $window -Group "Video" -Name "Save the category Video"
+    $videoSaved = Wait-GroupText -Window $window -Group "Video" -Pattern '^Saved\.$'
+    Close-Settings -Window $window
+    Invoke-PageButton -Window $window -Name "Add"
+    $null = Wait-PageElement -Window $window -Name "Address" -Kind "Edit"
+    Set-PageFieldText -Window $window -Name "Address" -Text "$sixFrom/files/holiday.mp4"
+    $proposedVideo = Wait-PageText -Window $window -Pattern '^Proposed by the name or the kind of the file: Video\.$'
+    $folderOffered = Wait-Until -TimeoutMilliseconds 5000 -IntervalMilliseconds 100 -Condition {
+        if ((Get-PageFieldText -Window $window -Name "Folder") -eq $sixFilms) { $sixFilms }
+    }
+    Invoke-PageButton -Window $window -Name "Add download"
+    $null = Wait-Until -TimeoutMilliseconds 10000 -IntervalMilliseconds 100 -Condition {
+        $null -eq (Find-PageElement -Window $window -Name "Address" -Kind "Edit")
+    }
+    $filmDone = Wait-StatusBarText -Window $window -Pattern '^0 at work, 0 waiting$' -TimeoutMilliseconds 60000
+    $filmFile = Join-Path $sixFilms "holiday.mp4"
+    $filmHash = if (Test-Path -LiteralPath $filmFile) { Get-Sha256 -Path $filmFile } else { "no file" }
+    Add-Check $checks "a category is given a folder on the Categories page, the dialog proposes the category and its folder for a file whose name is of it, and the file lands in that folder" (
+        [bool]$videoSaved -and [bool]$proposedVideo -and $null -ne $folderOffered -and [bool]$filmDone -and $filmHash -eq "$($sixServer.Info.sha256)") "proposed: $proposedVideo; folder offered: $folderOffered; $filmHash"
+
+    # --- Quit, start again, and look at every queue, schedule and category ---------------------
+    $null = Request-ProgramQuit
+    $null = $program.WaitForExit((Get-Patient 10000))
+    $program = Start-Program -Below $sixBelow
+    $window = Wait-MainWindow -ProcessId $program.Id
+    if ($null -eq $window -or -not (Wait-EngineStatus -Window $window)) {
+        throw "The program did not start again on its fifth record."
+    }
+    $limitRemembered = $null -ne (Wait-PageElement -Window $window -Name "Turn the speed limit on again ($sixLimitText)" -Kind "Button" -TimeoutMilliseconds 10000)
+    Open-Settings -Window $window
+    Open-SettingsPage -Window $window -Name "Queues"
+    $nightKept = $null -ne (Wait-GroupElement -Window $window -Group "Night" -Name "Save the queue Night" -Kind "Button")
+    $nightCeiling = (Get-GroupNumber -Window $window -Group "Night" -Name "Downloads at work at once, at most") -eq 1
+    Open-SettingsPage -Window $window -Name "Schedules"
+    $soonKept = $null -ne (Wait-GroupElement -Window $window -Group "Soon" -Name "Save the schedule Soon" -Kind "Button")
+    $soonStart = (Get-GroupFieldText -Window $window -Group "Soon" -Name "Start") -eq $scheduleStart.ToString("HH:mm")
+    $soonStop = (Get-GroupFieldText -Window $window -Group "Soon" -Name "Stop") -eq $scheduleStop.ToString("HH:mm")
+    Open-SettingsPage -Window $window -Name "Categories"
+    $videoKept = (Get-GroupFieldText -Window $window -Group "Video" -Name "Folder") -eq $sixFilms
+    Close-Settings -Window $window
+    Add-Check $checks "after a restart every queue, schedule and category is as it was: Night with its ceiling, Soon with its start and stop, Video with its folder, and the limit that was turned off is remembered" (
+        $nightKept -and $nightCeiling -and $soonKept -and $soonStart -and $soonStop -and $videoKept -and $limitRemembered) "queue $nightKept, ceiling of one $nightCeiling; schedule $soonKept, start $soonStart, stop $soonStop; category $videoKept; limit remembered $limitRemembered"
+    $quitSix = Request-ProgramQuit
+    $null = $program.WaitForExit((Get-Patient 10000))
+    $service = Start-EngineService -Path $programs.Harness -DataDir $sixData
+    $null = Send-ServiceHello -Service $service
+    $sixQueues = Get-ServiceResult -Service $service -Method "queues.list"
+    $sixSchedules = Get-ServiceResult -Service $service -Method "schedules.list"
+    $sixCategories = Get-ServiceResult -Service $service -Method "categories.list"
+    $null = Stop-EngineService -Service $service
+    $service = $null
+    $nightOnRecord = @($sixQueues.queues | Where-Object { (Get-JsonField $_ "name") -eq "Night" -and [long](Get-JsonField $_ "max_active") -eq 1 }).Count
+    $soonOnRecord = @($sixSchedules.schedules | Where-Object { (Get-JsonField $_ "name") -eq "Soon" -and (Get-JsonField $_ "start") -eq $scheduleStart.ToString("HH:mm") }).Count
+    $videoOnRecord = @($sixCategories.categories | Where-Object { (Get-JsonField $_ "name") -eq "Video" -and (Get-JsonField $_ "folder") -eq $sixFilms }).Count
+    Add-Check $checks "the engine's own service has the queue, the schedule and the category as they were set through the window" (
+        $quitSix -eq 0 -and $nightOnRecord -eq 1 -and $soonOnRecord -eq 1 -and $videoOnRecord -eq 1) "queues: $(@($sixQueues.queues).Count); schedules: $(@($sixSchedules.schedules).Count); categories: $(@($sixCategories.categories).Count)"
+    $null = Stop-FaultServer -Server $sixServer
+    $sixServer = $null
 } catch {
     Add-Check $checks "the test ran to its end" $false "$_"
     # Where the test stopped, the window may show why.
@@ -2266,6 +2543,9 @@ try {
     if ($null -ne $setProxy) {
         $null = Stop-FaultProxy -Proxy $setProxy
     }
+    if ($null -ne $sixServer) {
+        $null = Stop-FaultServer -Server $sixServer
+    }
 }
 
 # Everything above ran on the folder of this test. The application's folder of the user must be
@@ -2283,6 +2563,9 @@ if ($exitCode -ne 0) {
     }
     if ($setStarted) {
         Write-ProgramLog -Since $startedAt -Below $setBelow
+    }
+    if ($sixStarted) {
+        Write-ProgramLog -Since $startedAt -Below $sixBelow
     }
     Write-Host "the folder of this run is kept: $(Hide-UserFolder $folders)"
 } else {

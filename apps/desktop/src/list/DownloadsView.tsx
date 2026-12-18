@@ -60,12 +60,18 @@ export function DownloadsView({
   openItem,
   tableHeight,
 }: DownloadsViewProps) {
-  const { list, progress, selection, announcer } = downloads;
+  const { list, progress, selection, announcer, queues } = downloads;
   const query = useStore(list.window, (state) => state.query);
   const phase = useStore(list.window, (state) => state.phase);
   const failure = useStore(list.window, (state) => state.failure);
   const matching = useStore(list.window, (state) => state.matching);
-  const label = strings.list.labels[query.group];
+  const shownQueue = useStore(queues.state, (state) =>
+    query.queue === null ? undefined : state.rows.find((queue) => queue.id === query.queue),
+  );
+  const label =
+    query.queue === null
+      ? strings.list.labels[query.group]
+      : strings.list.ofQueue(shownQueue?.name ?? formatCount(query.queue));
   const reading = matching === null && phase === "loading";
   const readingForLong = useLate(reading, READING_NOTE_AFTER_MS);
   const commands = useCommands(downloads, clipboard);
@@ -146,6 +152,7 @@ export function DownloadsView({
           selection={selection}
           columns={columns}
           label={label}
+          queues={queues}
           {...(tableHeight === undefined ? {} : { height: tableHeight })}
           onDetails={(id) => downloads.detail.open(id)}
           onMenu={(at) => {
@@ -155,6 +162,9 @@ export function DownloadsView({
             commands.run("remove");
           }}
           onSaid={commands.tell}
+          onDropped={(id, to) => {
+            commands.moveTo(id, to);
+          }}
         />
         {readingForLong && (
           <p
@@ -190,7 +200,7 @@ function nothingToShow(query: ListQuery): ReactNode {
   if (query.text !== "") {
     return <p className="text-content-muted">{strings.list.noneFound(query.text)}</p>;
   }
-  if (query.group !== "all") {
+  if (query.group !== "all" || query.queue !== null || query.category !== null) {
     return <p className="text-content-muted">{strings.list.emptyGroup}</p>;
   }
   return (

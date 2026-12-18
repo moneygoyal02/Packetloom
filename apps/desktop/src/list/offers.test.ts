@@ -3,7 +3,17 @@ import { describe, expect, it } from "vitest";
 
 import type { Outcome } from "../state/commandRunner";
 import type { Targets } from "../state/selectionStore";
-import { ACTIONS, noticeOf, offerOf, offersOf, saidOf, type Circumstances } from "./offers";
+import {
+  ACTIONS,
+  isMove,
+  MOVES,
+  noticeOf,
+  offerOf,
+  offersOf,
+  saidOf,
+  type Action,
+  type Circumstances,
+} from "./offers";
 
 function row(
   id: number,
@@ -43,13 +53,42 @@ function counts(given: Partial<DownloadCounts>): DownloadCounts {
   };
 }
 
+/** The queues as the page holds them: the default one, running, and a second one. */
+const QUEUES: Circumstances["queues"] = {
+  rows: [
+    {
+      id: 1,
+      name: "Downloads",
+      priority: "normal",
+      max_active: 5,
+      enabled: true,
+      running: true,
+      is_default: true,
+      counts: { waiting: 2, active: 1, all: 10 },
+    },
+    {
+      id: 2,
+      name: "Night",
+      priority: "low",
+      max_active: 1,
+      enabled: true,
+      running: false,
+      is_default: false,
+      counts: { waiting: 3, active: 0, all: 3 },
+    },
+  ],
+  phase: "ready",
+  failure: null,
+};
+
 function given(targets: Targets, more: Partial<Circumstances> = {}): Circumstances {
   return {
     targets,
     busy: false,
     counts: counts({ all: 10, paused: 4, completed: 6 }),
-    listed: { group: "all", text: "" },
+    listed: { group: "all", text: "", queue: null, category: null },
     matching: 10,
+    queues: QUEUES,
     ...more,
   };
 }
@@ -58,10 +97,18 @@ function some(...rows: DownloadSummary[]): Targets {
   return { kind: "some", rows, byTheKeys: false };
 }
 
-/** The commands that are offered, in the order of the toolbar. */
+/** The commands of Phase 5B that are offered, in the order of the toolbar. */
 function offered(circumstances: Circumstances): string[] {
   const offers = offersOf(circumstances);
-  return ACTIONS.filter((action) => offers[action].offered);
+  return ACTIONS.filter((action) => !isMove(action) && action !== "move_to_queue").filter(
+    (action) => offers[action].offered,
+  );
+}
+
+/** The commands of the queues that are offered (Phase 6, subphase 6F). */
+function offeredMoves(circumstances: Circumstances): string[] {
+  const offers = offersOf(circumstances);
+  return ["move_to_queue", ...MOVES].filter((action) => offers[action as Action].offered);
 }
 
 describe("what the list offers to do", () => {
@@ -146,13 +193,16 @@ describe("what the list offers to do", () => {
 
     const ofTheCompleted = given(
       { kind: "everything" },
-      { listed: { group: "completed", text: "" } },
+      { listed: { group: "completed", text: "", queue: null, category: null } },
     );
     expect(offered(ofTheCompleted)).toEqual(["remove", "clear_completed"]);
   });
 
   it("offers every command for everything a search found: the engine has not counted its states", () => {
-    const found = given({ kind: "everything" }, { listed: { group: "all", text: "holiday" } });
+    const found = given(
+      { kind: "everything" },
+      { listed: { group: "all", text: "holiday", queue: null, category: null } },
+    );
 
     expect(offered(found)).toEqual([
       "start",
@@ -189,6 +239,67 @@ describe("what the list offers to do", () => {
 
     expect(offered(busy)).toEqual([]);
     expect(offerOf("start", busy).why).toBe("The last command is still being carried out.");
+  });
+
+  it("offers the commands of the queues in the list of one queue, for one download, where they change something (Phase 6, subphase 6F)", () => {
+    const inNight = (position: number) =>
+      row(1, "queued", { queue: 2, queue_position: position, held_by_queue: true });
+    const listedNight = { group: "all" as const, text: "", queue: 2, category: null };
+
+    // In the list of the queue, a download in the middle can be moved every way.
+    expect(offeredMoves(given(some(inNight(1)), { listed: listedNight }))).toEqual([
+      "move_to_queue",
+      "move_up",
+      "move_down",
+      "move_to_top",
+      "move_to_end",
+    ]);
+    // The first cannot go up, the last cannot go down: the queue holds three.
+    expect(offeredMoves(given(some(inNight(0)), { listed: listedNight }))).toEqual([
+      "move_to_queue",
+      "move_down",
+      "move_to_end",
+    ]);
+    expect(offerOf("move_up", given(some(inNight(0)), { listed: listedNight }))).toEqual({
+      offered: false,
+      why: "Move up does nothing: the download is there already.",
+    });
+    expect(offeredMoves(given(some(inNight(2)), { listed: listedNight }))).toEqual([
+      "move_to_queue",
+      "move_up",
+      "move_to_top",
+    ]);
+    // Outside the list of a queue the moves within one are not offered, and say so; "Move to
+    // queue…" is, for downloads selected one by one.
+    const allListed = given(some(inNight(1)));
+    expect(offeredMoves(allListed)).toEqual(["move_to_queue"]);
+    expect(offerOf("move_to_top", allListed).why).toBe(
+      "Move to the top is for the list of one queue: choose a queue beside the list first.",
+    );
+    // Several at once are moved to a queue, and not within one.
+    const two = given(some(inNight(0), row(2, "paused", { queue: 2, queue_position: 1 })), {
+      listed: listedNight,
+    });
+    expect(offeredMoves(two)).toEqual(["move_to_queue"]);
+    expect(offerOf("move_down", two).why).toBe("Move down moves one download at a time.");
+    // Everything as a whole is moved nowhere.
+    const everything = given({ kind: "everything" }, { listed: listedNight });
+    expect(offeredMoves(everything)).toEqual([]);
+    expect(offerOf("move_to_queue", everything).why).toBe(
+      "The downloads that are moved are selected one by one.",
+    );
+    // With one queue there is nowhere to move to; and an engine without queues serves none of it.
+    const oneQueue = given(some(inNight(1)), {
+      listed: listedNight,
+      queues: { ...QUEUES, rows: QUEUES.rows.slice(0, 1) },
+    });
+    expect(offerOf("move_to_queue", oneQueue).why).toBe("There is no other queue to move to.");
+    const noQueues = given(some(inNight(1)), {
+      listed: listedNight,
+      queues: { rows: [], phase: "not_served", failure: "unsupported" },
+    });
+    expect(offeredMoves(noQueues)).toEqual([]);
+    expect(offerOf("move_up", noQueues).why).toBe("This engine serves no queues.");
   });
 });
 

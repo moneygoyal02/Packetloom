@@ -37,6 +37,10 @@ export interface DownloadRowProps {
   columns: readonly Column[];
   /** Whether the keys are on this row. */
   active: boolean;
+  /** The names of the queues, by their numbers, for the column of the queue. */
+  queueNames: ReadonlyMap<number, string>;
+  /** Whether the row can be dragged into another place: the list is that of one queue. */
+  draggable?: boolean;
 }
 
 /**
@@ -56,6 +60,8 @@ export const DownloadRow = memo(function DownloadRow({
   position,
   columns,
   active,
+  queueNames,
+  draggable = false,
 }: DownloadRowProps) {
   const row = useKeyed(list.rows, id);
   const numbers = useKeyed(progress.numbers, id);
@@ -72,6 +78,7 @@ export const DownloadRow = memo(function DownloadRow({
       data-active={active ? "true" : undefined}
       aria-rowindex={position + 2}
       aria-selected={selected}
+      draggable={draggable || undefined}
       className="absolute left-0 flex min-w-full items-center border-b border-line"
       style={placeOf(position)}
     >
@@ -87,7 +94,7 @@ export const DownloadRow = memo(function DownloadRow({
           {column.id === "progress" ? (
             <ProgressCell row={row} numbers={numbers} />
           ) : (
-            textOf(column.id, row, numbers)
+            textOf(column.id, row, numbers, queueNames)
           )}
         </div>
       ))}
@@ -134,6 +141,7 @@ function placeOf(position: number): CSSProperties {
 
 const TEXT = "shrink-0 truncate px-2";
 const NUMBER = `${TEXT} text-right tabular-nums`;
+const NO_NAMES: ReadonlyMap<number, string> = new Map();
 
 const CELL_CLASSES: { readonly [C in ListColumn]: string } = {
   name: TEXT,
@@ -146,6 +154,7 @@ const CELL_CLASSES: { readonly [C in ListColumn]: string } = {
   completed: `${TEXT} tabular-nums`,
   connections: NUMBER,
   address: TEXT,
+  queue: TEXT,
 };
 
 /**
@@ -165,7 +174,12 @@ function tipOf(column: ListColumn, row: DownloadSummary): string | undefined {
 }
 
 /** What a cell says. A value that is not known is said by an empty cell, and by no made-up one. */
-function textOf(column: ListColumn, row: DownloadSummary, numbers: Numbers | undefined): string {
+export function textOf(
+  column: ListColumn,
+  row: DownloadSummary,
+  numbers: Numbers | undefined,
+  queueNames: ReadonlyMap<number, string>,
+): string {
   switch (column) {
     case "name":
       return nameOf(row);
@@ -198,6 +212,15 @@ function textOf(column: ListColumn, row: DownloadSummary, numbers: Numbers | und
     }
     case "address":
       return row.url;
+    case "queue": {
+      // The queue by its name where the page knows it, else by its number; and that it holds
+      // the download back, where it does. An engine without queues says nothing here.
+      if (row.queue === undefined) {
+        return "";
+      }
+      const name = queueNames.get(row.queue) ?? formatCount(row.queue);
+      return row.held_by_queue === true ? strings.list.heldByQueue(name) : name;
+    }
   }
 }
 
@@ -215,7 +238,7 @@ function ProgressCell({
   numbers: Numbers | undefined;
 }): ReactNode {
   const { fraction } = progressOf(row, numbers);
-  const text = textOf("progress", row, numbers);
+  const text = textOf("progress", row, numbers, NO_NAMES);
   if (fraction === undefined) {
     return <span className="min-w-0 flex-1 truncate text-right tabular-nums">{text}</span>;
   }

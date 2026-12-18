@@ -714,6 +714,8 @@ fn what_the_interface_remembers_has_the_documented_shape() {
             ]),
             sort: Some(ListSort::Completed),
             order: Some(ListOrder::Descending),
+            limit_last: Some(2_097_152),
+            groups: Some(false),
         }),
         in_force: None,
     };
@@ -722,7 +724,7 @@ fn what_the_interface_remembers_has_the_documented_shape() {
         concat!(
             r#""snapshots":true},"interface":{"columns":[{"id":"name","width":320,"shown":true},"#,
             r#"{"id":"size","width":96,"shown":true},{"id":"time_left","width":80,"shown":false}],"#,
-            r#""sort":"completed","order":"descending"}}"#
+            r#""sort":"completed","order":"descending","limit_last":2097152,"groups":false}}"#
         ),
         1,
     );
@@ -757,7 +759,9 @@ fn a_patch_for_the_interface_names_what_is_to_be_remembered() {
             { "id": "address", "width": 2000, "shown": false }
         ],
         "sort": "size",
-        "order": "ascending"
+        "order": "ascending",
+        "limit_last": 8192,
+        "groups": true
     }));
     assert_eq!(
         everything,
@@ -768,14 +772,22 @@ fn a_patch_for_the_interface_names_what_is_to_be_remembered() {
             ]),
             sort: Some(ListSort::Size),
             order: Some(ListOrder::Ascending),
+            limit_last: Some(limits::SPEED_LIMIT_LEAST),
+            groups: Some(true),
         }
     );
     assert_eq!(
         to_json(&everything),
         concat!(
             r#"{"columns":[{"id":"name","width":40,"shown":true},"#,
-            r#"{"id":"address","width":2000,"shown":false}],"sort":"size","order":"ascending"}"#
+            r#"{"id":"address","width":2000,"shown":false}],"sort":"size","order":"ascending","#,
+            r#""limit_last":8192,"groups":true}"#
         )
+    );
+    // The column of the queue (Phase 6, subphase 6F) is a column like the others.
+    assert_eq!(
+        interface_patch(json!({ "columns": [{ "id": "queue", "width": 120, "shown": true }] })).columns,
+        Some(vec![column(ListColumn::Queue, 120, true)])
     );
 
     // What is left out stays as it is, and `null` says nothing, as in every request.
@@ -830,6 +842,14 @@ fn a_patch_for_the_interface_is_held_to_its_limits() {
         refused_for_the_interface(json!({ "columns": too_many })),
         "interface.columns must not name more than 16 columns"
     );
+    // The last limit is held to the range of a limit (Phase 6, subphase 6F).
+    for outside in [0, 8_191, 1_099_511_627_777_u64] {
+        assert_eq!(
+            refused_for_the_interface(json!({ "limit_last": outside })),
+            "interface.limit_last must be between 8192 and 1099511627776 bytes a second",
+            "{outside}"
+        );
+    }
 
     // What is no word of the vocabulary, no number, or no field of the type is refused by
     // the decoder, and nothing of it is repeated.
@@ -845,6 +865,9 @@ fn a_patch_for_the_interface_is_held_to_its_limits() {
         json!({ "sort": MARK }),
         json!({ "sort": "speed" }),
         json!({ "order": MARK }),
+        json!({ "limit_last": MARK }),
+        json!({ "limit_last": -8192 }),
+        json!({ "groups": MARK }),
         json!({ MARK: true }),
         json!({ "clear": ["columns"] }),
     ] {

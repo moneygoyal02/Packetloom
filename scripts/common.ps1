@@ -1167,6 +1167,213 @@ function Invoke-PageMenuItem {
     }
 }
 
+# --- Within one group of the page (Phase 6, subphase 6F) ------------------------------------
+# The pages of the queues, the schedules and the categories hold one form for each record, and
+# the forms have fields and buttons of the same names: every queue has a "Stop" or a "Start",
+# every form a "Name". A form is a group of the page, named as its heading is, and what is in
+# it is found within it.
+
+# The group of the page with this name, or $null.
+function Find-PageGroup {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][string]$Group
+    )
+    return Find-PageElement -Window $Window -Name $Group -Kind "Group"
+}
+
+# The first element within a group of the page with this name and, if given, this kind.
+function Find-GroupElement {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][string]$Group,
+        [Parameter(Mandatory)][string]$Name,
+        [string]$Kind
+    )
+    $within = Find-PageGroup -Window $Window -Group $Group
+    if ($null -eq $within) {
+        return $null
+    }
+    $all = [System.Windows.Automation.Condition]::TrueCondition
+    foreach ($element in @($within.FindAll([System.Windows.Automation.TreeScope]::Descendants, $all))) {
+        $identity = Get-PageIdentity -Element $element
+        if ($null -ne $identity -and $identity.Name -eq $Name -and (-not $Kind -or $identity.Kind -eq $Kind)) {
+            return $element
+        }
+    }
+    return $null
+}
+
+function Wait-GroupElement {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][string]$Group,
+        [Parameter(Mandatory)][string]$Name,
+        [string]$Kind,
+        [int]$TimeoutMilliseconds = 10000
+    )
+    return Wait-Until -TimeoutMilliseconds $TimeoutMilliseconds -IntervalMilliseconds 100 -Condition {
+        Find-GroupElement -Window $Window -Group $Group -Name $Name -Kind $Kind
+    }
+}
+
+# The texts within a group of the page: the name of every element in it that has one.
+function Get-GroupTexts {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][string]$Group
+    )
+    $texts = New-Object System.Collections.Generic.List[string]
+    $within = Find-PageGroup -Window $Window -Group $Group
+    if ($null -eq $within) {
+        return $texts.ToArray()
+    }
+    $all = [System.Windows.Automation.Condition]::TrueCondition
+    foreach ($element in @($within.FindAll([System.Windows.Automation.TreeScope]::Descendants, $all))) {
+        $name = $null
+        try {
+            $name = $element.Current.Name
+        } catch {
+            continue
+        }
+        if ($name) {
+            $texts.Add($name)
+        }
+    }
+    return $texts.ToArray()
+}
+
+# Waits until a group of the page shows a text that matches a pattern, and returns the first
+# that does, or $null if none comes.
+function Wait-GroupText {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][string]$Group,
+        [Parameter(Mandatory)][string]$Pattern,
+        [int]$TimeoutMilliseconds = 10000
+    )
+    return Wait-Until -TimeoutMilliseconds $TimeoutMilliseconds -IntervalMilliseconds 100 -Condition {
+        try {
+            Get-GroupTexts -Window $Window -Group $Group | Where-Object { $_ -match $Pattern } | Select-Object -First 1
+        } catch {
+            $null
+        }
+    }
+}
+
+# Presses a button within a group of the page, the way a screen reader's "activate" does.
+function Invoke-GroupButton {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][string]$Group,
+        [Parameter(Mandatory)][string]$Name
+    )
+    $button = Wait-GroupElement -Window $Window -Group $Group -Name $Name -Kind "Button"
+    if ($null -eq $button) {
+        throw "The group '$Group' of the page has no button named '$Name'."
+    }
+    Invoke-AndReturnTheKeys {
+        $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    }
+}
+
+# Puts a text into a field within a group of the page, as a screen reader sets it.
+function Set-GroupFieldText {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][string]$Group,
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][AllowEmptyString()][string]$Text
+    )
+    $field = Wait-GroupElement -Window $Window -Group $Group -Name $Name -Kind "Edit"
+    if ($null -eq $field) {
+        throw "The group '$Group' of the page has no field named '$Name'."
+    }
+    Invoke-AndReturnTheKeys {
+        $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Text)
+    }
+}
+
+# What a field within a group of the page holds, or $null where there is no such field.
+function Get-GroupFieldText {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][string]$Group,
+        [Parameter(Mandatory)][string]$Name
+    )
+    try {
+        $field = Find-GroupElement -Window $Window -Group $Group -Name $Name -Kind "Edit"
+        if ($null -eq $field) {
+            return $null
+        }
+        return "$($field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value)"
+    } catch {
+        return $null
+    }
+}
+
+# Puts a number into a field for numbers within a group of the page.
+function Set-GroupNumber {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][string]$Group,
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][double]$Number
+    )
+    $field = Wait-GroupElement -Window $Window -Group $Group -Name $Name -Kind "Spinner"
+    if ($null -eq $field) {
+        throw "The group '$Group' of the page has no field for a number named '$Name'."
+    }
+    Invoke-AndReturnTheKeys {
+        $value = $null
+        if ($field.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$value)) {
+            $value.SetValue([string]$Number)
+        } else {
+            $field.GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern).SetValue($Number)
+        }
+    }
+}
+
+# What a field for numbers within a group of the page holds, or $null where there is none.
+function Get-GroupNumber {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][string]$Group,
+        [Parameter(Mandatory)][string]$Name
+    )
+    $field = Find-GroupElement -Window $Window -Group $Group -Name $Name -Kind "Spinner"
+    if ($null -eq $field) {
+        return $null
+    }
+    return [double]$field.GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern).Current.Value
+}
+
+# Ticks a box within a group of the page, and waits until the box says that it is ticked.
+function Set-GroupBoxTicked {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][string]$Group,
+        [Parameter(Mandatory)][string]$Name
+    )
+    $box = Wait-GroupElement -Window $Window -Group $Group -Name $Name -Kind "CheckBox"
+    if ($null -eq $box) {
+        throw "The group '$Group' of the page has no box named '$Name'."
+    }
+    $isTicked = {
+        $now = Find-GroupElement -Window $Window -Group $Group -Name $Name -Kind "CheckBox"
+        $null -ne $now -and "$($now.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState)" -eq "On"
+    }
+    if (-not (& $isTicked)) {
+        Invoke-AndReturnTheKeys {
+            $box.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+        }
+    }
+    $saysSo = Wait-Until -TimeoutMilliseconds 5000 -IntervalMilliseconds 100 -Condition { & $isTicked }
+    if (-not $saysSo) {
+        throw "The box '$Name' of the group '$Group' was ticked and never said so."
+    }
+}
+
 # Whether a box of the page is ticked, as a screen reader is told. $null where the page shows
 # no box of that name.
 function Test-PageBoxTicked {
@@ -1517,7 +1724,7 @@ function Open-Settings {
 function Open-SettingsPage {
     param(
         [Parameter(Mandatory)]$Window,
-        [Parameter(Mandatory)][ValidateSet("General", "Downloads", "Connections", "Resources", "Storage", "Advanced")][string]$Name
+        [Parameter(Mandatory)][ValidateSet("General", "Downloads", "Connections", "Queues", "Schedules", "Categories", "Resources", "Storage", "Advanced")][string]$Name
     )
     $tab = Wait-PageElement -Window $Window -Name $Name -Kind "TabItem"
     if ($null -eq $tab) {

@@ -9,6 +9,7 @@ import {
   type ChangeEvent,
   type FormEvent,
 } from "react";
+import { useStore } from "zustand";
 
 import { textOfFiles } from "../bridge/handedOver";
 import { MOST_ADDRESSES, readAddresses } from "../state/addresses";
@@ -27,6 +28,7 @@ import { strings } from "../strings";
 import type { AddingContext } from "./AddDialog";
 import { FolderField } from "./FolderField";
 import { OptionsFields } from "./OptionsFields";
+import { SortingFields } from "./SortingFields";
 
 /** What the dialog for many addresses is opened with. */
 export interface ManyAddresses {
@@ -151,6 +153,7 @@ function ManyForm({
   info,
   pickFolder,
   rememberFolder,
+  records,
   onAdded,
   onCancel,
 }: ManyFormProps) {
@@ -158,7 +161,29 @@ function ManyForm({
   const [text, setText] = useState(opened.text);
   const [fileNote, setFileNote] = useState<string | null>(null);
   const [folder, setFolder] = useState(shown.folder);
+  /** The user typed or chose a folder: no category puts its own into the field any more. */
+  const [folderTouched, setFolderTouched] = useState(false);
   const [remember, setRemember] = useState(false);
+  const queues = useStore(records.queues.state);
+  const categories = useStore(records.categories.state);
+  const [queue, setQueue] = useState<number | null>(null);
+  const [category, setCategory] = useState<number | null>(null);
+  const servesLimits = info?.capabilities.includes("limits") === true;
+  // A category that is chosen for all and has a folder of its own puts it into the field,
+  // until the user puts another there (docs/phase-6-plan.md, section 4.6).
+  const ofTheCategory =
+    category === null ? undefined : categories.rows.find((one) => one.id === category);
+  const categoryFolder = ofTheCategory?.folder;
+  useEffect(() => {
+    if (folderTouched) {
+      return;
+    }
+    setFolder(categoryFolder ?? shown.folder);
+  }, [categoryFolder, folderTouched, shown.folder]);
+  const folderOfCategory =
+    !folderTouched && categoryFolder !== undefined && ofTheCategory !== undefined
+      ? ofTheCategory.name
+      : null;
   const [values, setValues] = useState<OptionValues>(NO_OPTIONS);
   const [stage, setStage] = useState<Stage>({ at: "write" });
   /** The places, in the list of what was checked, of the addresses that are to be added. */
@@ -197,6 +222,8 @@ function ManyForm({
       user: user.current?.value ?? "",
       password: password.current?.value ?? "",
       again: false,
+      queue,
+      category,
     });
     // What is read now is what is checked: the text as it stands, not as it stood a moment ago.
     const addresses = readAddresses(text).addresses;
@@ -403,13 +430,24 @@ function ManyForm({
           )}
         </div>
 
+        <SortingFields
+          queues={queues}
+          categories={categories}
+          queue={queue}
+          onQueue={setQueue}
+          category={category}
+          onCategory={setCategory}
+        />
+
         <FolderField
           value={folder}
           onChange={(next) => {
             setFolder(next);
+            setFolderTouched(true);
             setProblems((before) => ({ ...before, folder: null }));
           }}
           shown={shown}
+          ofCategory={folderOfCategory}
           remember={remember}
           onRemember={setRemember}
           problem={problems.folder}
@@ -426,6 +464,7 @@ function ManyForm({
           user={user}
           password={password}
           problem={problems.options}
+          servesLimits={servesLimits}
         />
       </div>
 
