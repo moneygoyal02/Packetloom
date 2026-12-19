@@ -1,4 +1,4 @@
-//! `dlm-engine`: the download engine on the command line.
+//! `packetloom-engine`: the download engine on the command line.
 //!
 //! This is a harness for trying and measuring the engine, not the product's command-line client,
 //! which arrives with Phase 7 (docs/roadmap.md, D52). It runs one download, or asks a server about one file, and ends.
@@ -40,7 +40,7 @@ fn main() -> ExitCode {
     let command = match arguments::parse(words) {
         Ok(command) => command,
         Err(mistake) => {
-            eprintln!("dlm-engine: {mistake}\n\n{USAGE}");
+            eprintln!("packetloom-engine: {mistake}\n\n{USAGE}");
             return ExitCode::from(run::EXIT_USAGE);
         }
     };
@@ -50,7 +50,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Command::Version => {
-            println!("dlm-engine {}{}", env!("CARGO_PKG_VERSION"), BUILD_KIND);
+            println!("packetloom-engine {}{}", env!("CARGO_PKG_VERSION"), BUILD_KIND);
             return ExitCode::SUCCESS;
         }
         // The service has a runtime of its own, as it has in the desktop program: this thread
@@ -62,7 +62,7 @@ fn main() -> ExitCode {
     }
     #[cfg(feature = "measurement")]
     eprintln!(
-        "dlm-engine: this is a build for measurements; it accepts `--trust-root`, `--hold-writes`, `--writes none`, `--connections`, `--threads` and `--timings`"
+        "packetloom-engine: this is a build for measurements; it accepts `--trust-root`, `--hold-writes`, `--writes none`, `--connections`, `--threads` and `--timings`"
     );
 
     let threads = match &command {
@@ -80,7 +80,7 @@ fn main() -> ExitCode {
     let runtime = match runtime {
         Ok(runtime) => runtime,
         Err(error) => {
-            eprintln!("dlm-engine: the runtime could not be started: {error}");
+            eprintln!("packetloom-engine: the runtime could not be started: {error}");
             return ExitCode::from(run::EXIT_FAILED);
         }
     };

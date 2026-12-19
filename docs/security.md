@@ -150,6 +150,7 @@ Further rules: frames are size-limited, `engine.hello` is required first, method
 - The JavaScript runtime is run without file, network or environment permissions where the runtime supports that restriction.
 - Sandboxing these tools more tightly (AppContainer, seccomp or Landlock, the macOS sandbox) is recorded as a Phase 11 hardening item, not promised for v1.
 - DRM is not circumvented. Protected streams are reported as unsupported.
+- **Their licences, decided before either is brought in** (D9 and D115, 2026-12-19; `architecture.md` §14): FFmpeg is used only as an LGPL-2.1-or-later build, never one built with `--enable-gpl` or a GPL component, run as a separate program and never linked into any program of this project, and ships with its licence and the offer of its source in `THIRD-PARTY-NOTICES.md`; yt-dlp (Unlicense) is run as a separate program. Neither is in the repository or the dependency graphs today; the plans of Phases 8 and 9 say how each is obtained, and the audit is made again with them.
 
 ## 10. WebView hardening
 

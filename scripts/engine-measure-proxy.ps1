@@ -7,7 +7,7 @@
     The measurements of docs/phase-4d-plan.md, section 9. Every run starts the test server and,
     where the run goes through one, the test proxy, each in a process of its own, so that what they
     cost is not counted as the engine's; and downloads one generated file with the release build of
-    `dlm-engine`. Everything stays on the loopback interface of this machine.
+    `packetloom-engine`. Everything stays on the loopback interface of this machine.
 
     The proxy is the proxy of the tests. It is not a fast one, and it was not built to be: its
     numbers say what the engine costs beside it, and not what a proxy costs. How fast a download
@@ -176,8 +176,8 @@ $scratch = New-ScratchFolder -Name "engine-measure-proxy"
 
 $programs = Build-EnginePrograms -Profile release -SkipBuild:$SkipBuild
 # The harness with the options of a measurement, set aside beside the plain one: see
-# scripts\engine-measure.ps1. `target\release\dlm-engine.exe` is always the plain build.
-$measurementHarness = Join-Path (Get-ProfileFolder -Profile release) "dlm-engine-measurement.exe"
+# scripts\engine-measure.ps1. `target\release\packetloom-engine.exe` is always the plain build.
+$measurementHarness = Join-Path (Get-ProfileFolder -Profile release) "packetloom-engine-measurement.exe"
 if (-not $SkipBuild) {
     Invoke-Cargo @("build", "--locked", "--release", "--package", "dlm-engine", "--features", "measurement")
     Copy-Item -LiteralPath $programs.Harness -Destination $measurementHarness -Force

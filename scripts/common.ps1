@@ -18,7 +18,7 @@ Add-Type -AssemblyName UIAutomationTypes
 
 $script:RepositoryRoot = Split-Path -Parent $PSScriptRoot
 $script:ShellFolder = Join-Path $script:RepositoryRoot "apps\desktop\src-tauri"
-$script:ProgramName = "dlm-desktop"
+$script:ProgramName = "packetloom"
 $script:WebViewProcessName = "msedgewebview2.exe"
 $script:MainWindowClass = "Tauri Window"
 

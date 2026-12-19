@@ -630,7 +630,7 @@ mod tests {
         assert!(app.get_webview_window(window::MAIN).is_none());
 
         // What a launch without arguments hands over: the name it was started under.
-        second_launch(app.handle(), vec!["dlm-desktop".to_owned()]);
+        second_launch(app.handle(), vec!["packetloom".to_owned()]);
 
         // The window is made after the launch has its answer, by whoever runs the windows.
         let patience = Instant::now() + Duration::from_secs(20);
@@ -645,8 +645,8 @@ mod tests {
         // A program that was started to quit another, and found none, has set nothing up.
         let app = mock_builder().build(context()).unwrap();
 
-        second_launch(app.handle(), vec!["dlm-desktop".to_owned()]);
-        second_launch(app.handle(), vec!["dlm-desktop".to_owned(), "--quit".to_owned()]);
+        second_launch(app.handle(), vec!["packetloom".to_owned()]);
+        second_launch(app.handle(), vec!["packetloom".to_owned(), "--quit".to_owned()]);
 
         assert!(app.get_webview_window(window::MAIN).is_none());
     }

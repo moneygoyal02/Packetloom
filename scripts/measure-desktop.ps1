@@ -350,7 +350,7 @@ function Measure-Ubuntu {
 # The list-only executable is built by build-list-benchmark.ps1 from the release
 # assets. It refuses to start without a diagnostic data folder.
 function Measure-List {
-    $fixture = Join-Path (Get-RepositoryRoot) 'target\release\dlm-list-bench.exe'
+    $fixture = Join-Path (Get-RepositoryRoot) 'target\release\packetloom-list-bench.exe'
     Require (Test-Path -LiteralPath $fixture) 'Build the list benchmark first.'
     $addresses = @(foreach ($n in 0..99999) { 'http://127.0.0.1:9/sample-{0:d6}.bin' -f $n })
     $layout = @{columns = @('name','size','state','added','completed' | ForEach-Object {

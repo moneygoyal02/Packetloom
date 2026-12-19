@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 
 use crate::report::Check;
-use crate::sources::{PLACEHOLDERS, rust_code_only};
+use crate::sources::{NAMES, rust_code_only};
 use crate::workspace::{Workspace, line_of};
 
 const SHELL: &str = "dlm-desktop";
@@ -495,11 +495,11 @@ fn read_json(workspace: &Workspace, path: &str, check: &mut Check) -> Option<Val
 fn configuration_problems(configuration: &Value) -> Vec<String> {
     let mut problems = Vec::new();
 
-    for (field, placeholder) in ["productName", "identifier"].into_iter().zip(PLACEHOLDERS) {
-        if configuration[field] != placeholder.text {
+    for (field, name) in ["productName", "identifier"].into_iter().zip(NAMES) {
+        if configuration[field] != name.text {
             problems.push(format!(
-                "`{field}` is {}; the {} is still the temporary `{}` until branding is confirmed",
-                configuration[field], placeholder.what, placeholder.text
+                "`{field}` is {}; the {} is `{}` (crates/ipc-protocol/src/brand.rs; docs/roadmap.md, D114)",
+                configuration[field], name.what, name.text
             ));
         }
     }
@@ -769,8 +769,8 @@ mod tests {
 
     fn good_configuration() -> Value {
         json!({
-            "productName": PLACEHOLDERS[0].text,
-            "identifier": PLACEHOLDERS[1].text,
+            "productName": NAMES[0].text,
+            "identifier": NAMES[1].text,
             "build": { "devUrl": "http://127.0.0.1:1420" },
             "app": {
                 "withGlobalTauri": false,

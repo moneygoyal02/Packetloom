@@ -205,7 +205,7 @@ Decisions made by the project owner on 2026-12-01, in two reviews.
 
 ### 2.2 Placeholders in use until branding is confirmed
 
-**Branding was decided on 2026-12-19 (D2).** The placeholders below stand until subphase 7A of Phase 7 replaces them (`phase-7-plan.md` §2.2 and §4.1); the rules of this section hold until then.
+**Branding was decided on 2026-12-19 (D2) and applied the same day in subphase 7A of Phase 7** (`phase-7-plan.md` §2.2 and §4.1; D114): the display name is `Packetloom`, the identifier `in.moneygoyal.packetloom`, the programs `packetloom`, `packetloom-engine` and, when they exist, `packetloom-bridge` and `packetloom-cli`; the crates keep the codename. `crates/ipc-protocol/src/brand.rs` defines the names, `cargo xtask check-architecture` holds the shell's configuration to them and refuses the former names outside the documents, and `cargo xtask names` lists every occurrence. The table below is what stood before, kept for the reports of Phases 3 to 6, which name the placeholders.
 
 | Thing | Placeholder |
 |---|---|
@@ -220,7 +220,7 @@ Decisions made by the project owner on 2026-12-01, in two reviews.
 
 ### 2.3 Licence handling while D9 is open
 
-**The licence was decided on 2026-12-19 (D9): MIT OR Apache-2.0.** The rules below hold until subphase 7A of Phase 7 applies it (`phase-7-plan.md` §2.3); the allow-list and the notices stay as they are, now for an open-source outcome.
+**The licence was decided on 2026-12-19 (D9) and applied the same day in subphase 7A of Phase 7** (`phase-7-plan.md` §2.3; D115): `LICENSE-MIT` and `LICENSE-APACHE` at the root, `MIT OR Apache-2.0` declared by every package, the `README.md` section for the documentation and for contributions, `THIRD-PARTY-NOTICES.md` generated and held current by `cargo xtask licenses --check-notices` in the workflow. The rules below are what held before; the allow-list stays as it is, now for an open-source outcome.
 
 - No licence file is added and no licence is declared in package metadata. Packages are marked private and unpublishable.
 - The dependency allow-list contains only licences that suit both a proprietary and an open-source outcome. Anything else fails CI and is brought to the owner as an explicit decision.

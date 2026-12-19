@@ -1,14 +1,14 @@
 <#
 .SYNOPSIS
     Measures the download service of the desktop program, run on a data folder by
-    `dlm-engine serve` and told what to do in the engine's protocol: a thousand small files in
+    `packetloom-engine serve` and told what to do in the engine's protocol: a thousand small files in
     each mode, a history of a hundred thousand downloads, what the service costs beside the
     engine, and a start after a run that was ended by force.
 
 .DESCRIPTION
     The measurements of docs/phase-5a-plan.md, section 9, that are made through the service.
     Every run starts the test server in a process of its own, so that what the server costs is
-    not counted as the service's, and starts `dlm-engine serve`, the release build without any
+    not counted as the service's, and starts `packetloom-engine serve`, the release build without any
     option of a measurement, on a data folder below `target\tmp`. The script speaks to it as any
     client does: one request a line on its standard input, answers and events on its standard
     output. Everything stays on the loopback interface, over plain HTTP: `serve` cannot be told
@@ -37,7 +37,7 @@
                 the cut of the history, a snapshot and every list at the level of the crate, and
                 leaves the database for the service. A test of `service-host` reads the same
                 lists from a copy of it through the client the desktop program uses, inside one
-                process. Then `dlm-engine serve` is started on it and asked through its pipe:
+                process. Then `packetloom-engine serve` is started on it and asked through its pipe:
                 the first start, which cuts the history and makes a snapshot; a window of 500
                 rows at the start, in the middle and at the end of every list, by each sort key,
                 in both directions, for each group of states; a text in the name or the
@@ -275,7 +275,7 @@ function Get-FolderBytes {
 $programs = Build-EnginePrograms -Profile release -SkipBuild:$SkipBuild
 $kind = (Invoke-Harness -Path $programs.Harness -Arguments @("--version")).Output.Trim()
 if ($kind -match "measurement") {
-    throw "target\release\dlm-engine.exe is a build for measurements: $kind. The service is measured as the plain build has it."
+    throw "target\release\packetloom-engine.exe is a build for measurements: $kind. The service is measured as the plain build has it."
 }
 
 # --- Speaking to the service -----------------------------------------------------------------------
@@ -416,7 +416,7 @@ function Complete-MeasuredService {
     Watch-ServiceThreads -Service $Service
     $ended = Stop-EngineService -Service $Service
     if ($ended.ExitCode -ne 0) {
-        throw "dlm-engine serve ended with exit code $($ended.ExitCode): $($ended.Errors)"
+        throw "packetloom-engine serve ended with exit code $($ended.ExitCode): $($ended.Errors)"
     }
     $process = $Service.Process
     $counters = Get-ProcessCounters -Process $process
@@ -1037,7 +1037,7 @@ function Invoke-M5Run {
     $service = Measure-Start -DataDir $data -Kind $Kind -Run $Run -Downloads $Downloads -Scenario "m5"
     $ended = Stop-EngineService -Service $service
     if ($ended.ExitCode -ne 0) {
-        throw "dlm-engine serve ended with exit code $($ended.ExitCode): $($ended.Errors)"
+        throw "packetloom-engine serve ended with exit code $($ended.ExitCode): $($ended.Errors)"
     }
 }
 

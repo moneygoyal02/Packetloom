@@ -1,6 +1,6 @@
 //! Round H of the kill loop: the service (docs/phase-5a-plan.md, section 7).
 //!
-//! `dlm-engine serve` is started on a data folder and given four downloads in the engine's
+//! `packetloom-engine serve` is started on a data folder and given four downloads in the engine's
 //! protocol, each from a test server of its own. A service that is told nothing is in the
 //! Balanced mode: three of the four are at work and the fourth waits for a place. The service is
 //! ended by force, by the operating system and without a word, at a moment a seeded generator
@@ -167,7 +167,7 @@ fn rows_of(list: &Value) -> Result<BTreeMap<u64, Row>, String> {
     Ok(by_id)
 }
 
-/// `dlm-engine serve` as a running program, and the loop as its client.
+/// `packetloom-engine serve` as a running program, and the loop as its client.
 struct Service {
     running: Running,
     asked: u64,

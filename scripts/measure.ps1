@@ -428,7 +428,7 @@ if ($IdleOnly) {
         # timer towards its start exists from the program's start.
         $start = (Get-Date).AddHours(12)
         $start = $start.AddSeconds(-$start.Second)
-        $harness = Join-Path (Get-ProfileFolder -Profile release) "dlm-engine.exe"
+        $harness = Join-Path (Get-ProfileFolder -Profile release) "packetloom-engine.exe"
         $service = Start-EngineService -Path $harness -DataDir (Join-Path $folders "data")
         $null = Send-ServiceHello -Service $service
         $null = Get-ServiceResult -Service $service -Method "settings.set" -Params @{ engine = @{ proxy = @{ kind = "none" } } }

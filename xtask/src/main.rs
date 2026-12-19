@@ -31,10 +31,10 @@ tasks:
   check-architecture   dependency rules, source rules, temporary names, that no file names the
                        folder of the user who runs it, and a self-test that the restrictions
                        reject what they should
-  placeholders         list every occurrence of the temporary names
+  names                list every occurrence of the product's names, the former names and the codename
   audit-binary <program> [--record]
                        compare what a built program imports with its reviewed baseline
-  licenses [--inventory <file>] [--notices <file>]
+  licenses [--inventory <file>] [--notices <file>] [--check-notices <file>]
                        check every third-party licence against the policy
   kill-loop [--rounds <letters>] [--kills <n>] [--seed <n>] [--skip-build] [--second-volume <folder>]
             [--results <file>]
@@ -50,9 +50,7 @@ fn main() -> ExitCode {
         Some("gen-types") => types::generate(&repository),
         Some("check-types") => types::check(&repository),
         Some("check-architecture") => check_architecture(&repository),
-        Some("placeholders") => {
-            Workspace::load(&repository).map(|workspace| sources::list_placeholders(&workspace))
-        }
+        Some("names") => Workspace::load(&repository).map(|workspace| sources::list_names(&workspace)),
         Some("audit-binary") => binary::audit(&repository, options),
         Some("licenses") => licences::run(&repository, options),
         Some("kill-loop") => killloop::run(&repository, options),
@@ -90,7 +88,7 @@ fn check_architecture(repository: &Path) -> Result<(), String> {
     report.add(sources::unsafe_code(&workspace));
     report.add(sources::interface_network_apis(&workspace));
     report.add(sources::scratch_folders(&workspace));
-    report.add(sources::placeholders(&workspace));
+    report.add(sources::names(&workspace));
     report.add(sources::user_folders(&workspace));
     report.add(sources::ascii_scripts(&workspace));
     report.add(selftest::restrictions(&workspace)?);

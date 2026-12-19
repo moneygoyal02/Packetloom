@@ -6,12 +6,35 @@
 use std::io;
 use std::path::Path;
 
+use platform_services::Taskbar;
+use tauri::image::Image;
 use tauri::{Manager, Runtime, Url, WebviewWindowBuilder};
 
 /// Whether the shell opens the file of a download, or its folder, on this system
 /// (`commands::shell_open`): on Windows so far, where `platform-services` has the call for it.
 /// The page is told, and where it is not so it offers to open nothing.
 pub const OPEN_SUPPORTED: bool = cfg!(windows);
+
+/// The tray's icon for this system, and whether it is a template the system colours itself.
+///
+/// The two forms of the mark are embedded as raw pixels, 32 by 32, so that no image decoder is
+/// needed: white for a dark taskbar, midnight navy for a light one, chosen by the system's theme
+/// as it is when the tray is made (`platform_services::taskbar`; docs/roadmap.md, D121). On macOS
+/// the navy form is handed over as a template, which the system draws in the colour of its menu
+/// bar; elsewhere the form is drawn as it is.
+pub fn tray_icon() -> (Image<'static>, bool) {
+    const SIDE: u32 = 32;
+    const WHITE: &[u8] = include_bytes!("../icons/tray-32-white.rgba");
+    const NAVY: &[u8] = include_bytes!("../icons/tray-32-navy.rgba");
+    if cfg!(target_os = "macos") {
+        return (Image::new(NAVY, SIDE, SIDE), true);
+    }
+    let form = match platform_services::taskbar() {
+        Taskbar::Light => NAVY,
+        Taskbar::Dark => WHITE,
+    };
+    (Image::new(form, SIDE, SIDE), false)
+}
 
 /// Whether `url` is inside the address from which the system WebView serves the bundled interface.
 ///

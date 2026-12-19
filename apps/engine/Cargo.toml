@@ -5,9 +5,13 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+license.workspace = true
 
+# The program is named by the product (docs/roadmap.md, D114; crates/ipc-protocol/src/brand.rs):
+# one program, the harness and, from Phase 7, the engine behind the endpoint; the crate keeps
+# its name.
 [[bin]]
-name = "dlm-engine"
+name = "packetloom-engine"
 path = "src/main.rs"
 
 [features]

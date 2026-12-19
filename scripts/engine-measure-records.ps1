@@ -5,7 +5,7 @@
 
 .DESCRIPTION
     The measurements of docs/phase-4c-plan.md, section 9. Each run starts the test server in a
-    process of its own and downloads one generated file with the release build of `dlm-engine`
+    process of its own and downloads one generated file with the release build of `packetloom-engine`
     that is made for measurements. That build can be told to write down, at the end of a run, how
     long every sync of the partial file and every write to the records took (`--timings`); the
     test server tells when each connection was opened and closed and when each request arrived
@@ -249,8 +249,8 @@ function ConvertTo-Milliseconds {
 
 $programs = Build-EnginePrograms -Profile release -SkipBuild:$SkipBuild
 # The build for measurements is made in the usual place, copied aside, and the plain build is put
-# back, so that `target\release\dlm-engine.exe` is always the program without its options.
-$harnessPath = Join-Path (Get-ProfileFolder -Profile release) "dlm-engine-measurement.exe"
+# back, so that `target\release\packetloom-engine.exe` is always the program without its options.
+$harnessPath = Join-Path (Get-ProfileFolder -Profile release) "packetloom-engine-measurement.exe"
 if (-not $SkipBuild) {
     Invoke-Cargo @("build", "--locked", "--release", "--package", "dlm-engine", "--features", "measurement")
     Copy-Item -LiteralPath $programs.Harness -Destination $harnessPath -Force

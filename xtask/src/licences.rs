@@ -19,10 +19,11 @@ use crate::workspace::{Features, Metadata, Node, Package};
 const POLICY_FILE: &str = "xtask/baselines/licences.txt";
 
 const USAGE: &str = "\
-usage: cargo xtask licenses [--inventory <file>] [--notices <file>]
+usage: cargo xtask licenses [--inventory <file>] [--notices <file>] [--check-notices <file>]
 
-  --inventory <file>   write the full list of packages, licences and roles as Markdown
-  --notices <file>     write the notices file for everything that is shipped";
+  --inventory <file>       write the full list of packages, licences and roles as Markdown
+  --notices <file>         write the notices file for everything that is shipped
+  --check-notices <file>   fail unless that file is what --notices would write now";
 
 /// The platforms the application is built for, as target triples and as the names used in reports.
 const PLATFORMS: &[(&str, &str)] = &[
@@ -166,11 +167,13 @@ fn contains(list: &[String], candidate: &str) -> bool {
 pub fn run(repository: &Path, arguments: &[String]) -> Result<(), String> {
     let mut inventory_file = None;
     let mut notices_file = None;
+    let mut check_notices_file = None;
     let mut remaining = arguments.iter();
     while let Some(argument) = remaining.next() {
         let target = match argument.as_str() {
             "--inventory" => &mut inventory_file,
             "--notices" => &mut notices_file,
+            "--check-notices" => &mut check_notices_file,
             _ => return Err(USAGE.to_owned()),
         };
         *target = Some(PathBuf::from(remaining.next().ok_or(USAGE)?));
@@ -210,7 +213,7 @@ pub fn run(repository: &Path, arguments: &[String]) -> Result<(), String> {
         println!("inventory written to {}", path.display());
     }
     if let Some(path) = notices_file {
-        let (text, without_text) = render_notices(&items);
+        let (text, without_text) = render_notices(repository, &items);
         write(&path, &text)?;
         println!("notices written to {}", path.display());
         if !without_text.is_empty() {
@@ -221,14 +224,40 @@ pub fn run(repository: &Path, arguments: &[String]) -> Result<(), String> {
             );
         }
     }
+    // The committed notices file is held to the lock files: what it holds must be what the
+    // generator writes now, or the check fails and says how to bring it up to date.
+    let mut notices_behind = 0;
+    if let Some(path) = check_notices_file {
+        let (expected, _) = render_notices(repository, &items);
+        let found = std::fs::read_to_string(&path)
+            .map_err(|error| format!("could not read {}: {error}", path.display()))?
+            .replace("\r\n", "\n");
+        if found == expected {
+            println!("notices file {} is what the lock files say", path.display());
+        } else {
+            notices_behind = 1;
+            println!(
+                "notices file {} is behind the lock files: run `cargo xtask licenses --notices {}`",
+                path.display(),
+                path.display()
+            );
+        }
+    }
 
-    if awaiting + refused == 0 {
+    if awaiting + refused + notices_behind == 0 {
         println!("licence check: every package meets the policy");
         Ok(())
     } else {
-        Err(format!(
-            "licence check: {refused} packages are not accepted and {awaiting} await the owner's decision"
-        ))
+        let mut reasons = Vec::new();
+        if refused + awaiting > 0 {
+            reasons.push(format!(
+                "{refused} packages are not accepted and {awaiting} await the owner's decision"
+            ));
+        }
+        if notices_behind > 0 {
+            reasons.push("the notices file is behind the lock files".to_owned());
+        }
+        Err(format!("licence check: {}", reasons.join("; ")))
     }
 }
 
@@ -616,7 +645,10 @@ fn render_inventory(items: &[Item], verdicts: &[Verdict]) -> String {
 }
 
 /// The notices file for everything that is shipped, and the packages that carry no licence text.
-fn render_notices(items: &[Item]) -> (String, Vec<String>) {
+/// Markdown: the list of the shipped packages, then each distinct licence text once, fenced, in
+/// the order the list refers to them. Development tools and build-time packages are not shipped
+/// and are not in it.
+fn render_notices(repository: &Path, items: &[Item]) -> (String, Vec<String>) {
     // Many packages carry byte-identical texts; each distinct text is printed once.
     let mut texts: Vec<(String, String)> = Vec::new();
     let mut index_of: BTreeMap<String, usize> = BTreeMap::new();
@@ -635,36 +667,109 @@ fn render_notices(items: &[Item]) -> (String, Vec<String>) {
                 references.push(index);
             }
         }
-        let _ = writeln!(list, "{label}  ({})", item.ecosystem);
-        let _ = writeln!(
-            list,
-            "    Licence: {}",
-            item.licence.as_deref().unwrap_or("none declared")
-        );
-        let _ = writeln!(list, "    Source:  {}", item.source);
+        let licence = item.licence.as_deref().unwrap_or("none declared");
+        // A package that ships no text of its own is given the standard text of the licence it
+        // declares (xtask/baselines/licence-texts): of an OR the first, of an AND every one.
+        let mut standard = false;
         if references.is_empty() {
-            let _ = writeln!(list, "    Text:    not included in the package; see the source");
-            without_text.push(label);
+            for identifier in licences_taken(licence) {
+                if let Some(standard_text) = standard_text(repository, &identifier) {
+                    let index = *index_of.entry(standard_text.clone()).or_insert_with(|| {
+                        texts.push((format!("the standard text of {identifier}"), standard_text));
+                        texts.len()
+                    });
+                    if !references.contains(&index) {
+                        references.push(index);
+                    }
+                    standard = true;
+                }
+            }
+        }
+        let text_said = if references.is_empty() {
+            without_text.push(label.clone());
+            "text not in the package; see the source".to_owned()
         } else {
             let references: Vec<String> = references.iter().map(|index| format!("[{index}]")).collect();
-            let _ = writeln!(list, "    Text:    {}", references.join(" "));
+            let how = if standard { "the standard text " } else { "text " };
+            format!("{how}{}", references.join(" "))
+        };
+        let _ = writeln!(
+            list,
+            "- **{label}** ({}): licence `{licence}`; source <{}>; {text_said}",
+            item.ecosystem, item.source
+        );
+        if licence.to_ascii_uppercase().contains("MPL") {
+            let _ = writeln!(
+                list,
+                "  - Mozilla Public License 2.0: used without modification; the source form of this \
+                 version is at the address above, as the licence asks"
+            );
         }
-        list.push('\n');
     }
 
     let mut text = String::from(
-        "THIRD-PARTY NOTICES\n\n\
-         This software includes the third-party packages listed below. Each one is included without\n\
-         modification and remains under its own licence. The exact source of every package is\n\
-         available at the address given with it. The licence texts follow the list.\n\n",
+        "# Third-party notices\n\n\
+         The programs of this repository include the third-party packages listed below. Each one is\n\
+         included without modification and remains under its own licence. The exact source of every\n\
+         package is available at the address given with it. The licence texts follow the list, each\n\
+         distinct text once, numbered as the list refers to them.\n\n\
+         Generated by `cargo xtask licenses --notices THIRD-PARTY-NOTICES.md` from the lock files of\n\
+         both ecosystems; `cargo xtask licenses --check-notices THIRD-PARTY-NOTICES.md` fails when\n\
+         this file is behind them. Development tools and build-time packages are not shipped and are\n\
+         not listed.\n\n\
+         ## Packages\n\n",
     );
     text.push_str(&list);
+    text.push_str("\n## Licence texts\n");
     for (index, (origin, licence_text)) in texts.iter().enumerate() {
-        let _ = writeln!(text, "{}\n[{}] {origin}\n", "-".repeat(78), index + 1);
+        // A fence must be longer than any run of backticks inside the text it holds.
+        let longest_run = licence_text
+            .split(|character| character != '`')
+            .map(str::len)
+            .max()
+            .unwrap_or(0);
+        let fence = "`".repeat(longest_run.max(2) + 1);
+        let _ = write!(text, "\n### [{}] {origin}\n\n{fence}text\n", index + 1);
         text.push_str(licence_text);
-        text.push_str("\n\n");
+        let _ = write!(text, "\n{fence}\n");
     }
     (text, without_text)
+}
+
+/// The licences a package without a text of its own is taken under: of an `OR` the first, of an
+/// `AND` every one; an exception (`WITH`) is left to the text of the licence it qualifies.
+fn licences_taken(expression: &str) -> Vec<String> {
+    expression
+        .split(" AND ")
+        .filter_map(|part| {
+            let part = part
+                .trim()
+                .trim_matches(|character| character == '(' || character == ')');
+            let first = part.split(" OR ").next()?.trim();
+            let identifier = first.split(" WITH ").next()?.trim();
+            (!identifier.is_empty()).then(|| identifier.to_owned())
+        })
+        .collect()
+}
+
+/// The standard text of a licence, by its SPDX identifier, from `xtask/baselines/licence-texts`.
+fn standard_text(repository: &Path, identifier: &str) -> Option<String> {
+    // An identifier names a file of the folder and nothing outside it.
+    if identifier.contains(['/', '\\'])
+        || identifier.contains("..")
+        || identifier.contains(char::is_whitespace)
+    {
+        return None;
+    }
+    let path = repository
+        .join("xtask/baselines/licence-texts")
+        .join(format!("{identifier}.txt"));
+    std::fs::read(path).ok().map(|bytes| {
+        String::from_utf8_lossy(&bytes)
+            .replace("\r\n", "\n")
+            .trim()
+            .to_owned()
+    })
 }
 
 /// The licence and notice files at the top of a package folder: file name and text.

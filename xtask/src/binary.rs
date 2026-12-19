@@ -47,7 +47,7 @@ programs:
   platform-tests  the layer of the operating-system differences by itself: the unit tests of
                   platform-services, linked into one program. The same holds for it
   desktop         the desktop program as last built with `pnpm build`. It is not rebuilt here
-  engine          dlm-engine, the harness of the download engine, built here in release mode
+  engine          packetloom-engine, the harness of the download engine, built here in release mode
                   without its optional features
 
 --record writes the baseline from what the program imports now. Review the result, give every
@@ -324,20 +324,20 @@ fn build_engine_program(repository: &Path) -> Result<PathBuf, String> {
             continue;
         };
         if record["reason"] == "compiler-artifact"
-            && record["target"]["name"] == "dlm-engine"
+            && record["target"]["name"] == "packetloom-engine"
             && let Some(executable) = record["executable"].as_str()
         {
             // A program built with the feature for measurements is not what is audited here.
             let features = record["features"].as_array().cloned().unwrap_or_default();
             if !features.is_empty() {
                 return Err(format!(
-                    "cargo built dlm-engine with features {features:?}; the audit is of the plain build"
+                    "cargo built packetloom-engine with features {features:?}; the audit is of the plain build"
                 ));
             }
             return Ok(PathBuf::from(executable));
         }
     }
-    Err("cargo did not report the program dlm-engine".to_owned())
+    Err("cargo did not report the program packetloom-engine".to_owned())
 }
 
 /// The desktop program as the last release build left it. Building it takes minutes and needs the
@@ -347,7 +347,7 @@ fn build_engine_program(repository: &Path) -> Result<PathBuf, String> {
 /// cannot be replaced, so the one in `target/release` may be older than the sources; the same
 /// build made elsewhere is the same program.
 fn built_desktop_program(repository: &Path, at: Option<&Path>) -> Result<PathBuf, String> {
-    let file_name = format!("dlm-desktop{}", std::env::consts::EXE_SUFFIX);
+    let file_name = format!("packetloom{}", std::env::consts::EXE_SUFFIX);
     let Some(at) = at else {
         let path = repository.join("target").join("release").join(file_name);
         return if path.is_file() {
@@ -1203,12 +1203,12 @@ mod tests {
 
     #[test]
     fn the_desktop_program_can_be_audited_where_another_build_left_it() {
-        let asked = words("desktop --at elsewhere/release/dlm-desktop.exe");
+        let asked = words("desktop --at elsewhere/release/packetloom.exe");
         let request = parse(&asked).unwrap();
         assert_eq!(request.program, "desktop");
         assert_eq!(
             request.at.as_deref(),
-            Some(Path::new("elsewhere/release/dlm-desktop.exe"))
+            Some(Path::new("elsewhere/release/packetloom.exe"))
         );
         assert!(!request.record && !request.list);
 
@@ -1218,7 +1218,7 @@ mod tests {
 
         // The programs the audit builds itself are audited where cargo puts them.
         for refused in [
-            "engine --at somewhere/dlm-engine.exe",
+            "engine --at somewhere/packetloom-engine.exe",
             "storage-tests --at somewhere/storage.exe",
             "platform-tests --at somewhere/platform_services.exe",
             "desktop --at",
@@ -1245,7 +1245,7 @@ mod tests {
         // This test program exists, and is not the desktop program.
         let other = built_desktop_program(folder, Some(Path::new(here.file_name().unwrap())));
         assert!(other.unwrap_err().contains("is not a file named"));
-        let name = format!("dlm-desktop{}", std::env::consts::EXE_SUFFIX);
+        let name = format!("packetloom{}", std::env::consts::EXE_SUFFIX);
         let missing = built_desktop_program(folder, Some(&Path::new("no-such-folder").join(name)));
         assert!(missing.unwrap_err().contains("is not there"));
     }

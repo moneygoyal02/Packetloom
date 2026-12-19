@@ -5,6 +5,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+license.workspace = true
 
 # Until step 11 of Phase 5A this crate reached the download engine through a feature of its
 # own, `engine`, which the harness asked for and the desktop program did not: the program

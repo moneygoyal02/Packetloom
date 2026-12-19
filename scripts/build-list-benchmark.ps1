@@ -34,7 +34,7 @@ if (-not $code.Contains('    shell::run(launch, clock)')) { throw 'Benchmark gua
 $library = [IO.File]::ReadAllText((Join-Path $root 'Cargo.toml'))
 $library = $library.Substring($library.IndexOf('[workspace.package]'))
 $library = $library.Replace('path = "', ('path = "' + $root.Replace('\','/') + '/'))
-$manifest = [IO.File]::ReadAllText((Join-Path $source 'Cargo.toml')).Replace('name = "dlm-desktop"','name = "dlm-list-bench"')
+$manifest = [IO.File]::ReadAllText((Join-Path $source 'Cargo.toml')).Replace('name = "dlm-desktop"','name = "dlm-list-bench"').Replace('name = "packetloom"','name = "packetloom-list-bench"')
 $manifest += "`n[workspace]`nresolver = `"3`"`n" + $library
 $manifestPath = Join-Path $copy 'Cargo.toml'
 [IO.File]::WriteAllText($manifestPath, $manifest, $utf8)

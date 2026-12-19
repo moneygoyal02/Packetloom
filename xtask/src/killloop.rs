@@ -1,7 +1,7 @@
 //! The kill loop (docs/architecture.md, section 13; docs/phase-4c-plan.md, section 7.3).
 //!
 //! The harness downloads a file with a data folder and is ended by force, by the operating
-//! system and without a word, after a time a seeded generator picks. `dlm-engine resume --all`
+//! system and without a word, after a time a seeded generator picks. `packetloom-engine resume --all`
 //! takes the download up, is ended in the same way, and so on, until a run ends by itself. Then
 //! the file is compared with what the server generated, by the server's own program; the data
 //! folder must hold one record, of a complete download, and no partial file; and the server's
@@ -25,7 +25,7 @@
 //! must never ask, and where it wants a user and a password, every run must have signed in.
 //!
 //! Round H is the round of the service (docs/phase-5a-plan.md, section 7; `service.rs`): what is
-//! ended by force there is `dlm-engine serve`, the download service of the desktop program, with
+//! ended by force there is `packetloom-engine serve`, the download service of the desktop program, with
 //! four downloads on record and at most three of them at work. It is told what to do in the
 //! engine's protocol, and after every kill it is asked, in the protocol, what it has on record.
 //!
@@ -158,7 +158,7 @@ struct Part {
     ceiling: u64,
     /// The proxy the downloads go through, if they go through one.
     proxy: Option<Through>,
-    /// The downloads are given to `dlm-engine serve`, four at a time, in the engine's protocol,
+    /// The downloads are given to `packetloom-engine serve`, four at a time, in the engine's protocol,
     /// and it is the service that is ended by force (`service.rs`). The numbers of the part are
     /// then those of each of the four: the sizes of the files, what the server gives each
     /// connection, and the most connections one download may have.
@@ -550,10 +550,10 @@ fn version_of(program: &Path, repository: &Path) -> Result<String, String> {
 fn programs(repository: &Path, needs_measurement: bool, skip_build: bool) -> Result<Programs, String> {
     let suffix = std::env::consts::EXE_SUFFIX;
     let release = repository.join("target").join("release");
-    let set_aside = release.join(format!("dlm-engine-measurement{suffix}"));
+    let set_aside = release.join(format!("packetloom-engine-measurement{suffix}"));
     let (plain, server) = if skip_build {
         (
-            release.join(format!("dlm-engine{suffix}")),
+            release.join(format!("packetloom-engine{suffix}")),
             release.join("examples").join(format!("fault-server{suffix}")),
         )
     } else {
@@ -563,13 +563,13 @@ fn programs(repository: &Path, needs_measurement: bool, skip_build: bool) -> Res
             let measured = built(
                 repository,
                 &["--package", "dlm-engine", "--features", "measurement"],
-                "dlm-engine",
+                "packetloom-engine",
             )?;
             std::fs::copy(&measured, &set_aside)
                 .map_err(|error| format!("{} could not be set aside: {error}", measured.display()))?;
         }
         (
-            built(repository, &["--package", "dlm-engine"], "dlm-engine")?,
+            built(repository, &["--package", "dlm-engine"], "packetloom-engine")?,
             built(
                 repository,
                 &["--package", "test-support", "--example", "fault-server"],

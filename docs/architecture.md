@@ -59,12 +59,14 @@ In Stage A (section 3.2) the engine box lives inside the shell's Rust core; from
 
 | Process | Binary | Lifetime | Contains |
 |---|---|---|---|
-| Shell | `dlm-desktop` | While the user wants a window or tray icon | Tray, windows, WebView host, notifications. In Stage A also the engine |
+| Shell | `packetloom` (crate `dlm-desktop`) | While the user wants a window or tray icon | Tray, windows, WebView host, notifications. In Stage A also the engine |
 | WebView | OS WebView (WebView2, WKWebView, WebKitGTK) | Only while a window exists | React UI |
-| Engine | `dlm-engine` (Stage B) | While downloads, queues or schedules need it | Engine services and the IPC server |
-| Bridge | `dlm-bridge` | One browser message | Native-messaging host, stateless |
+| Engine | `packetloom-engine` (crate `dlm-engine`; Stage B) | While downloads, queues or schedules need it | Engine services and the IPC server; the harness's commands beside |
+| Bridge | `packetloom-bridge` (crate `dlm-bridge`) | One browser message | Native-messaging host, stateless |
 | Tools | `yt-dlp`, `ffmpeg`, `ffprobe`, a JavaScript runtime | One job | Media extraction and processing |
-| CLI | `dlm` | One command | Scripting and tests |
+| CLI | `packetloom-cli` (crate `dlm-cli`) | One command | Scripting and tests |
+
+The programs are named by the product since subphase 7A of Phase 7 (`roadmap.md`, D2 and D114; `crates/ipc-protocol/src/brand.rs`): the crates keep the codename `dlm` in their names, the built programs carry `packetloom`. Until then the shell was `dlm-desktop` and the engine `dlm-engine`, as the reports of Phases 3 to 6 name them.
 
 ### 3.2 Two stages, one interface
 
@@ -541,7 +543,8 @@ State after Phase 4A, on Windows only (`reports/phase-4a.md`):
 - **Cross-compilation.** macOS bundles cannot be built on Windows and Linux packages need Linux. All three come from CI runners, not from the development machine.
 - **Signing.** Windows and macOS signing need certificates and an Apple developer account that only the project owner can provide (Phase 12).
 - **TLS provider.** According to its build documentation, the HTTP stack's default cryptography provider needs CMake and NASM to build on Windows, and this machine has neither. The plan is to start with the alternative provider that builds with the MSVC toolchain alone, confirm that when the workspace is created, and compare the two in Phase 10.
-- **Third-party licences.** A notices file is generated from the dependency graph and CI enforces a licence allow-list (`cargo xtask licenses`; the policy is `xtask/baselines/licences.txt`). FFmpeg and yt-dlp are credited in the About dialog with links to their sources. The project's own licence is undecided (decision D9); until it is, the allow-list contains only licences that suit both a proprietary and an open-source outcome (`roadmap.md` §2.3).
+- **The project's licence** (decided 2026-12-19, D9; applied in subphase 7A of Phase 7, D115): MIT or Apache-2.0, at the choice of whoever receives it, with `Copyright (c) 2026 Money Goyal`; the texts are `LICENSE-MIT` and `LICENSE-APACHE` at the root, every `Cargo.toml` and `package.json` declares `MIT OR Apache-2.0`, the `README.md` says so for the documentation too and carries the usual sentence for contributions, and no source file carries a header. The packages stay private and unpublished: the programs are what is distributed.
+- **Third-party licences.** CI enforces a licence allow-list (`cargo xtask licenses`; the policy is `xtask/baselines/licences.txt`, MIT, Apache-2.0, BSD, ISC, Zlib, Unlicense, CC0, MPL-2.0 unmodified by D16, CDLA-Permissive-2.0 by D19; nothing copyleft is linked), and `THIRD-PARTY-NOTICES.md` at the root is generated from the lock files of both ecosystems (`cargo xtask licenses --notices`): every shipped package with its licence and its source, each distinct licence text once, the standard text of its licence for a package that ships none (`xtask/baselines/licence-texts/`), and the source form named for every MPL-2.0 package; development tools and build-time packages are not shipped and are not in it. `--check-notices` fails the workflow when the file is behind the lock files. **FFmpeg and yt-dlp** are in no graph and no folder yet (Phases 8 and 9); the rule for them stands now: FFmpeg only as an LGPL-2.1-or-later build, never a GPL one, run as a separate program and never linked, with its licence and the offer of its source in the notices when it ships; yt-dlp (Unlicense) as a separate program; both re-audited with the plans of those phases, and credited in the About dialog with links to their sources.
 
 ## 15. Requirement traceability
 

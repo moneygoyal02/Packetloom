@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Watches the sockets of a running `dlm-engine` from outside: every connection must go to the test
+    Watches the sockets of a running `packetloom-engine` from outside: every connection must go to the test
     server, there must never be more of them at once than the ceiling, and the program must listen
     on nothing.
 
@@ -32,7 +32,7 @@
 
     The first three say `--proxy none`, so that what they show does not depend on the machine.
 
-    Then it watches `dlm-engine serve`, the download service of the desktop program, which is
+    Then it watches `packetloom-engine serve`, the download service of the desktop program, which is
     told what to do in the engine's protocol on its standard input:
 
       the service     before it is given anything it must have no connection, listen on nothing
@@ -380,7 +380,7 @@ function Watch-ResumedDownload {
     }
 }
 
-# The service, watched: `dlm-engine serve` on a data folder of its own, from before it is given
+# The service, watched: `packetloom-engine serve` on a data folder of its own, from before it is given
 # anything until after everything it was given is there. It is given four downloads, each from a
 # test server of its own, which gives a connection one mebibyte per second: three are at work at
 # once, and the fourth takes the place of the first that is complete.
@@ -665,7 +665,7 @@ try {
         "$($asItComes.listening_sockets -join ', ') $($asItComes.udp_sockets -join ', ')"
 
     # --- the service ------------------------------------------------------------------------------
-    # `dlm-engine serve`: what Windows shows of it before it is given anything, while four
+    # `packetloom-engine serve`: what Windows shows of it before it is given anything, while four
     # downloads run of which three are at work at once, and after they are there.
     $half = [int][Math]::Max(5, [Math]::Floor($Seconds / 2))
     $served = Watch-Service -Name "the service" -Bytes ((Get-MebibytesFetched -InSeconds $half -Connections 4) * $mebibyte)

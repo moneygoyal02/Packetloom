@@ -1,21 +1,21 @@
 //! The command line of the harness, read by hand.
 //!
 //! ```text
-//! dlm-engine download <url> --dir <folder> [--name <file name>] [--sha256 <hex>]
+//! packetloom-engine download <url> --dir <folder> [--name <file name>] [--sha256 <hex>]
 //!                           [--on-conflict ask|rename|overwrite|skip] [--referrer <url>]
 //!                           [--max-bytes <n>] [--max-attempts <n>] [--events text|json|none]
 //!                           [--partials-dir <folder>]
 //!                           [--mode economy|balanced|performance] [--max-connections <n>]
 //!                           [--proxy <address>|system|none] [--proxy-bypass <list>]
 //!                           [--data-dir <folder>] [--checkpoint-interval <ms>] [--control stdin]
-//! dlm-engine resume <id> | --all  --data-dir <folder> [--start-over] [--on-conflict <policy>]
+//! packetloom-engine resume <id> | --all  --data-dir <folder> [--start-over] [--on-conflict <policy>]
 //!                           [--mode <mode>] [--max-attempts <n>] [--events text|json|none]
 //!                           [--proxy <address>|system|none] [--proxy-bypass <list>]
 //!                           [--checkpoint-interval <ms>] [--control stdin]
-//! dlm-engine list --data-dir <folder> [--events text|json]
-//! dlm-engine inspect <url> [--events text|json] [--proxy <address>|system|none]
+//! packetloom-engine list --data-dir <folder> [--events text|json]
+//! packetloom-engine inspect <url> [--events text|json] [--proxy <address>|system|none]
 //!                           [--proxy-bypass <list>]
-//! dlm-engine serve --data-dir <folder>
+//! packetloom-engine serve --data-dir <folder>
 //! ```
 //!
 //! A build for measurements reads six more options of `download` and of `resume`, which a plain
@@ -30,12 +30,12 @@ use download_engine::{BypassList, ConflictPolicy, Mode, Proxy, ProxySetting, Sha
 /// The text printed for `--help`, and after a mistake in the command line.
 pub const USAGE: &str = "\
 Usage:
-  dlm-engine download <url> --dir <folder> [options]
-  dlm-engine resume <id> | --all  --data-dir <folder> [options]
-  dlm-engine list --data-dir <folder> [--events text|json]
-  dlm-engine inspect <url> [--events text|json] [--proxy ...] [--proxy-bypass ...]
-  dlm-engine serve --data-dir <folder>
-  dlm-engine --help | --version
+  packetloom-engine download <url> --dir <folder> [options]
+  packetloom-engine resume <id> | --all  --data-dir <folder> [options]
+  packetloom-engine list --data-dir <folder> [--events text|json]
+  packetloom-engine inspect <url> [--events text|json] [--proxy ...] [--proxy-bypass ...]
+  packetloom-engine serve --data-dir <folder>
+  packetloom-engine --help | --version
 
 Options of `download`:
   --dir <folder>           Where the file goes. The folder must exist.
@@ -1372,7 +1372,7 @@ mod tests {
     #[test]
     fn the_usage_text_says_what_serve_is() {
         for said in [
-            "dlm-engine serve --data-dir <folder>",
+            "packetloom-engine serve --data-dir <folder>",
             "one JSON envelope a line",
             "the role `cli`",
             "It listens on nothing",

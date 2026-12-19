@@ -19,7 +19,10 @@ members = [
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
-# Nothing here is published, and no licence is declared: the project licence is not decided yet.
+# The project's licence (docs/roadmap.md, D9 and D115): MIT or Apache-2.0, at the choice of whoever
+# receives it; the texts are LICENSE-MIT and LICENSE-APACHE at the root. Nothing is published to a
+# registry: the programs are what is distributed.
+license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]

@@ -224,7 +224,7 @@ impl Watch {
             && let Err(error) = timings.write_to(file)
         {
             eprintln!(
-                "dlm-engine: the timings could not be written to {}: {error}",
+                "packetloom-engine: the timings could not be written to {}: {error}",
                 file.display()
             );
         }
@@ -465,7 +465,7 @@ fn without_mark(first_line: &str) -> &str {
 /// be seen in it written out, so that the one who sent it finds what was wrong with it.
 fn not_a_word(line: &str) -> String {
     format!(
-        "dlm-engine: a run understands pause, stop and quit, and not \"{}\"",
+        "packetloom-engine: a run understands pause, stop and quit, and not \"{}\"",
         line.trim().escape_debug()
     )
 }
@@ -500,7 +500,7 @@ fn words_from_standard_input() -> mpsc::UnboundedReceiver<Word> {
             }
         });
     if let Err(error) = reading {
-        eprintln!("dlm-engine: standard input cannot be read: {error}");
+        eprintln!("packetloom-engine: standard input cannot be read: {error}");
     }
     words
 }
@@ -1832,7 +1832,7 @@ mod tests {
         // A line that is no word is shown with what cannot be seen in it.
         assert_eq!(
             not_a_word("\u{feff}pause\r"),
-            "dlm-engine: a run understands pause, stop and quit, and not \"\\u{feff}pause\""
+            "packetloom-engine: a run understands pause, stop and quit, and not \"\\u{feff}pause\""
         );
     }
 

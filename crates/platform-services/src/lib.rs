@@ -22,6 +22,7 @@ pub mod origin;
 pub mod paths;
 pub mod proxy;
 pub mod system;
+pub mod theme;
 pub mod volume;
 #[cfg(windows)]
 mod windows;
@@ -34,4 +35,5 @@ pub use origin::{OriginMark, mark_as_downloaded};
 pub use paths::{AppPaths, PathsError, user_downloads_dir};
 pub use proxy::{ProxyEnvironment, SystemProxyValues, WindowsProxyValues, system_proxy_values};
 pub use system::{ProcessorTime, SystemMemory, processor_time, system_memory};
+pub use theme::{Taskbar, taskbar};
 pub use volume::{SparseFiles, VolumeFacts, free_space, largest_file_on, mark_sparse, volume_facts};

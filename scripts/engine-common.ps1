@@ -1,7 +1,7 @@
 # Helpers shared by the scripts that run the engine's harness. Windows only: other systems are
 # tested in CI.
 #
-# The scripts start two programs of this repository, `dlm-engine` and the test server, on the
+# The scripts start two programs of this repository, `packetloom-engine` and the test server, on the
 # loopback interface, and read what they print and what the system counted for them. They need no
 # elevation, install nothing, and write only below `target\tmp` and, for results, below
 # `docs\reports\data`.
@@ -46,7 +46,7 @@ function Build-EnginePrograms {
     }
     $folder = Get-ProfileFolder -Profile $Profile
     $programs = [pscustomobject]@{
-        Harness = Join-Path $folder "dlm-engine.exe"
+        Harness = Join-Path $folder "packetloom-engine.exe"
         Server  = Join-Path $folder "examples\fault-server.exe"
     }
     foreach ($path in @($programs.Harness, $programs.Server)) {
@@ -332,7 +332,7 @@ function Wait-Harness {
     $process = $Started.Process
     if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
         $process.Kill()
-        throw "dlm-engine did not end within $TimeoutSeconds seconds: $($Started.Arguments -join ' ')"
+        throw "packetloom-engine did not end within $TimeoutSeconds seconds: $($Started.Arguments -join ' ')"
     }
     $process.WaitForExit()
     $text = $Started.Output.Result
@@ -373,7 +373,7 @@ function Get-JsonField {
     return $Object.$Name
 }
 
-# Starts `dlm-engine serve` on a data folder and returns it with what is needed to talk to it: the
+# Starts `packetloom-engine serve` on a data folder and returns it with what is needed to talk to it: the
 # download service of the desktop program, which reads requests of the engine's protocol from its
 # standard input, one JSON envelope a line, and writes its answers and its events to its standard
 # output, one a line. Its input stays open; closing it ends the service in order
@@ -578,7 +578,7 @@ function Stop-EngineService {
     }
     if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
         $process.Kill()
-        throw "dlm-engine serve did not end within $TimeoutSeconds seconds of the end of its input."
+        throw "packetloom-engine serve did not end within $TimeoutSeconds seconds of the end of its input."
     }
     $process.WaitForExit()
     return [pscustomobject]@{ ExitCode = $process.ExitCode; Errors = $Service.Errors.Result }

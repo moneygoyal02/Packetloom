@@ -4,3 +4,5 @@
 *.png  binary
 *.ico  binary
 *.icns binary
+# The tray's forms, raw pixels the shell embeds (apps/desktop/src-tauri/icons).
+*.rgba binary

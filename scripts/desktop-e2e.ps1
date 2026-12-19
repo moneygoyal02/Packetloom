@@ -17,7 +17,7 @@
         is served at, so that the download of it is at work for as long as the test runs. The
         other is for the downloads that are at rest when the program starts.
       - A list is put on record before the program starts, through the engine's own service
-        (`dlm-engine serve`) on the data folder of this run: ninety-six downloads that are paused
+        (`packetloom-engine serve`) on the data folder of this run: ninety-six downloads that are paused
         from the start, two that are fetched to their end, one the server answers with "not
         found", and last the one that stays at work. The service queues that one again when it
         ends. The window adds downloads in a run of its own, further down.

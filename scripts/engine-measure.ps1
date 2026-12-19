@@ -6,7 +6,7 @@
 .DESCRIPTION
     Each run starts the test server in a process of its own, so that what the server costs is not
     counted as the engine's, and downloads one generated file with the release build of
-    `dlm-engine`. For every run the script records:
+    `packetloom-engine`. For every run the script records:
 
       - the time the download took and the throughput;
       - the processor time of the harness, in user and in kernel mode, and of the server;
@@ -104,7 +104,7 @@ param(
     [long]$ReserveGibibytes = 30,
     [string]$OutputFolder,
     # Take the two builds of the harness from this folder, where they were set aside as
-    # `dlm-engine.exe` and `dlm-engine-measurement.exe`, and build nothing.
+    # `packetloom-engine.exe` and `packetloom-engine-measurement.exe`, and build nothing.
     [string]$HarnessFolder,
     # Keep the rows of earlier runs of the same scenarios, and number the new runs after them.
     [switch]$Append,
@@ -296,14 +296,14 @@ if ($HarnessFolder) {
 $programs = Build-EnginePrograms -Profile release -SkipBuild:$SkipBuild
 # The same program with five more options: `--trust-root`, `--hold-writes`, `--writes none`,
 # `--connections` and `--threads`. It is built into the usual place, copied aside, and the plain
-# build is put back, so that `target\release\dlm-engine.exe` is always the program without those
+# build is put back, so that `target\release\packetloom-engine.exe` is always the program without those
 # options.
-$measurementHarness = Join-Path (Get-ProfileFolder -Profile release) "dlm-engine-measurement.exe"
+$measurementHarness = Join-Path (Get-ProfileFolder -Profile release) "packetloom-engine-measurement.exe"
 if ($HarnessFolder) {
     # Two builds that were set aside: the test server is the one of this build either way.
     $HarnessFolder = (Resolve-Path -LiteralPath $HarnessFolder).Path
-    $programs.Harness = Join-Path $HarnessFolder "dlm-engine.exe"
-    $measurementHarness = Join-Path $HarnessFolder "dlm-engine-measurement.exe"
+    $programs.Harness = Join-Path $HarnessFolder "packetloom-engine.exe"
+    $measurementHarness = Join-Path $HarnessFolder "packetloom-engine-measurement.exe"
     foreach ($path in @($programs.Harness, $measurementHarness)) {
         if (-not (Test-Path -LiteralPath $path)) {
             throw "$path is not there."
@@ -323,7 +323,7 @@ if ($kind -notmatch "measurement build") {
 $measurementBytes = (Get-Item -LiteralPath $measurementHarness).Length
 $plainKind = (Invoke-Harness -Path $programs.Harness -Arguments @("--version")).Output.Trim()
 if ($plainKind -match "measurement") {
-    throw "target\release\dlm-engine.exe is a build for measurements: $plainKind"
+    throw "target\release\packetloom-engine.exe is a build for measurements: $plainKind"
 }
 
 # --- One run ---------------------------------------------------------------------------------------

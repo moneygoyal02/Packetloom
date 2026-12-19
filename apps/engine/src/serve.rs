@@ -1,4 +1,4 @@
-//! `dlm-engine serve`: the download service of the desktop program on a data folder of its own,
+//! `packetloom-engine serve`: the download service of the desktop program on a data folder of its own,
 //! speaking the engine's protocol on standard input and output (docs/phase-5a-plan.md,
 //! section 4.10; docs/roadmap.md, D52).
 //!
@@ -41,7 +41,10 @@ fn serve_beside(
     // Asked here as well as by the host, which asks before it makes anything: the log is begun
     // before the host is, and nothing is to be made in a folder that is refused.
     if cloud::is_inside_any(&folder, &cloud_sync_roots) {
-        eprintln!("dlm-engine: {}", HostError::DataFolderIsSynchronised(folder));
+        eprintln!(
+            "packetloom-engine: {}",
+            HostError::DataFolderIsSynchronised(folder)
+        );
         return EXIT_FAILED;
     }
     // The names of the files in a data folder are the application's own; its log and what it
@@ -57,7 +60,7 @@ fn serve_beside(
     let _log = match logging::init(&paths.logs_dir) {
         Ok(log) => Some(log),
         Err(error) => {
-            eprintln!("dlm-engine: the log could not be begun: {error}");
+            eprintln!("packetloom-engine: the log could not be begun: {error}");
             None
         }
     };
@@ -67,7 +70,7 @@ fn serve_beside(
         Ok(host) => host,
         Err(error) => {
             // Another engine holds the folder, or the folder or its database cannot be used.
-            eprintln!("dlm-engine: the service could not be started: {error}");
+            eprintln!("packetloom-engine: the service could not be started: {error}");
             return EXIT_FAILED;
         }
     };
@@ -75,14 +78,14 @@ fn serve_beside(
         Ok(Ended::InputEnded | Ended::ShutDown) => EXIT_COMPLETED,
         Ok(Ended::OutputLost) => {
             eprintln!(
-                "dlm-engine: what the service had to say could not be written. The engine was ended in order: \
+                "packetloom-engine: what the service had to say could not be written. The engine was ended in order: \
                  what was at work is queued for the next start"
             );
             EXIT_FAILED
         }
         // The threads of the lines could not be started, or the service failed.
         Err(error) => {
-            eprintln!("dlm-engine: {error}");
+            eprintln!("packetloom-engine: {error}");
             EXIT_FAILED
         }
     }

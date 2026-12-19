@@ -5,6 +5,7 @@
 //! can all share it. The same types are the source of the generated TypeScript declarations.
 
 mod adding;
+pub mod brand;
 mod categories;
 mod commands;
 mod digest;

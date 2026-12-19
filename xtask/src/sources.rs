@@ -950,98 +950,129 @@ pub fn user_folders(workspace: &Workspace) -> Check {
 // Temporary names
 // ---------------------------------------------------------------------------------------------
 
-pub struct Placeholder {
+pub struct Name {
     pub what: &'static str,
     pub text: &'static str,
 }
 
-/// The temporary names that must be replaced when branding is confirmed (docs/roadmap.md, 2.2).
-pub const PLACEHOLDERS: &[Placeholder] = &[
-    Placeholder {
+/// The names of the product (docs/roadmap.md, D2 and D114), defined once in `ipc-protocol`
+/// (`brand.rs`) and written into the shell's configuration file, which `check-architecture`
+/// holds to the same two. Their occurrences are counted for the record.
+pub const NAMES: &[Name] = &[
+    Name {
         what: "display name",
+        text: ipc_protocol::brand::PRODUCT_NAME,
+    },
+    Name {
+        what: "application identifier",
+        text: ipc_protocol::brand::IDENTIFIER,
+    },
+];
+
+/// The temporary names of Phases 3 to 6, replaced in subphase 7A of Phase 7 (D114). They may
+/// stand only where their time is described: the documents, and this check.
+pub const FORMER_NAMES: &[Name] = &[
+    Name {
+        what: "former display name",
         text: "Download Manager (dev)",
     },
-    Placeholder {
-        what: "application identifier",
+    Name {
+        what: "former application identifier",
         text: "dev.dlm.placeholder",
     },
 ];
 
-/// Where those two may be written: the one file that defines them, the documents that describe
-/// them, and this check.
-const PLACEHOLDER_HOMES: &[&str] = &[
-    "apps/desktop/src-tauri/tauri.conf.json",
-    "docs/",
-    "README.md",
-    "xtask/src/sources.rs",
-];
+/// Where the former names may still be written.
+const FORMER_NAME_HOMES: &[&str] = &["docs/", "xtask/src/sources.rs"];
 
 /// The working codename. It is used for internal names throughout, so it is listed, not restricted.
 pub const CODENAME: &str = "dlm";
 
 /// How often each temporary name occurs, per file.
 pub struct Occurrences {
-    pub by_placeholder: Vec<BTreeMap<String, usize>>,
+    pub by_name: Vec<BTreeMap<String, usize>>,
+    pub by_former_name: Vec<BTreeMap<String, usize>>,
     pub codename: BTreeMap<String, usize>,
 }
 
-pub fn placeholder_occurrences(workspace: &Workspace) -> Occurrences {
-    let mut by_placeholder = vec![BTreeMap::new(); PLACEHOLDERS.len()];
+fn count_in_files(workspace: &Workspace, names: &[Name]) -> Vec<BTreeMap<String, usize>> {
+    let mut by_name = vec![BTreeMap::new(); names.len()];
+    for path in &workspace.files {
+        let Some(text) = workspace.read(path) else {
+            continue;
+        };
+        for (name, counts) in names.iter().zip(by_name.iter_mut()) {
+            let count = text.matches(name.text).count();
+            if count > 0 {
+                counts.insert(path.clone(), count);
+            }
+        }
+    }
+    by_name
+}
+
+pub fn name_occurrences(workspace: &Workspace) -> Occurrences {
     let mut codename = BTreeMap::new();
     for path in &workspace.files {
         let Some(text) = workspace.read(path) else {
             continue;
         };
-        for (placeholder, counts) in PLACEHOLDERS.iter().zip(by_placeholder.iter_mut()) {
-            let count = text.matches(placeholder.text).count();
-            if count > 0 {
-                counts.insert(path.clone(), count);
-            }
-        }
         let count = count_codename(&text);
         if count > 0 {
             codename.insert(path.clone(), count);
         }
     }
     Occurrences {
-        by_placeholder,
+        by_name: count_in_files(workspace, NAMES),
+        by_former_name: count_in_files(workspace, FORMER_NAMES),
         codename,
     }
 }
 
-pub fn placeholders(workspace: &Workspace) -> Check {
-    let mut check = Check::new("temporary names appear only where they are expected");
-    let occurrences = placeholder_occurrences(workspace);
-    for (placeholder, counts) in PLACEHOLDERS.iter().zip(&occurrences.by_placeholder) {
+/// The names of the product are what `ipc-protocol` says, and the temporary names of the phases
+/// before the branding are gone from everything but the documents.
+pub fn names(workspace: &Workspace) -> Check {
+    let mut check =
+        Check::new("the names of the product are the ones decided, and the former names are gone");
+    let occurrences = name_occurrences(workspace);
+    for (name, counts) in FORMER_NAMES.iter().zip(&occurrences.by_former_name) {
         for (path, count) in counts {
-            if !starts_with_any(path, PLACEHOLDER_HOMES) {
+            if !starts_with_any(path, FORMER_NAME_HOMES) {
                 check.problem(format!(
-                    "{path}: the {} `{}` is written here ({count} times); it belongs in one definition",
-                    placeholder.what, placeholder.text
+                    "{path}: the {} `{}` is still written here ({count} times); the name is `{}` since Phase 7 (D114)",
+                    name.what,
+                    name.text,
+                    NAMES.iter().find(|current| current.what.ends_with(&name.what["former ".len()..])).map_or("", |current| current.text)
                 ));
             }
         }
+    }
+    for (name, counts) in NAMES.iter().zip(&occurrences.by_name) {
         check.note(format!(
             "{} `{}`: {} occurrences in {} files",
-            placeholder.what,
-            placeholder.text,
+            name.what,
+            name.text,
             counts.values().sum::<usize>(),
             counts.len()
         ));
     }
     check.note(format!(
-        "codename `{CODENAME}`: {} occurrences in {} files (`cargo xtask placeholders` lists them)",
+        "codename `{CODENAME}`: {} occurrences in {} files (`cargo xtask names` lists them)",
         occurrences.codename.values().sum::<usize>(),
         occurrences.codename.len()
     ));
     check
 }
 
-/// Prints every occurrence, for the day the names are replaced.
-pub fn list_placeholders(workspace: &Workspace) {
-    let occurrences = placeholder_occurrences(workspace);
-    for (placeholder, counts) in PLACEHOLDERS.iter().zip(&occurrences.by_placeholder) {
-        println!("{} `{}`", placeholder.what, placeholder.text);
+/// Prints every occurrence of the names, the former names and the codename.
+pub fn list_names(workspace: &Workspace) {
+    let occurrences = name_occurrences(workspace);
+    for (name, counts) in NAMES.iter().zip(&occurrences.by_name) {
+        println!("{} `{}`", name.what, name.text);
+        print_counts(counts);
+    }
+    for (name, counts) in FORMER_NAMES.iter().zip(&occurrences.by_former_name) {
+        println!("{} `{}`", name.what, name.text);
         print_counts(counts);
     }
     println!("codename `{CODENAME}`");

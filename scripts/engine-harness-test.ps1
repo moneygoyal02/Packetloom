@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Runs the built `dlm-engine` against the test server, each in a process of its own, and checks
+    Runs the built `packetloom-engine` against the test server, each in a process of its own, and checks
     the exit code and the result of every kind of outcome.
 
 .DESCRIPTION
@@ -76,7 +76,7 @@ $large = $null
 $signedIn = $null
 $socks = $null
 $served = $null
-# `dlm-engine serve` of the last part, while one runs: ended at the end whatever happens.
+# `packetloom-engine serve` of the last part, while one runs: ended at the end whatever happens.
 $service = $null
 $exitCode = 1
 # The words for a run that goes to its source whatever the machine is set to.
@@ -298,7 +298,7 @@ try {
     Add-Check $checks "--help prints the usage and exits with 0" ($run.ExitCode -eq 0 -and $run.Output.Contains("Exit codes:"))
     $run = Invoke-Harness -Path $programs.Harness -Arguments @("--version")
     Add-Check $checks "--version names the program and no measurement build" `
-        ($run.ExitCode -eq 0 -and $run.Output -match '^dlm-engine \d+\.\d+\.\d+\s*$') $run.Output.Trim()
+        ($run.ExitCode -eq 0 -and $run.Output -match '^packetloom-engine \d+\.\d+\.\d+\s*$') $run.Output.Trim()
 
     # --- inspect ----------------------------------------------------------------------------------
     $run = Invoke-Harness -Path $programs.Harness -Arguments (@("inspect", "$base/file.bin", "--events", "json") + $noProxy)
@@ -607,7 +607,7 @@ try {
         (($inKept -join ",") -eq "large.bin,recorded.bin") ($inKept -join ", ")
 
     # --- the service ------------------------------------------------------------------------------
-    # `dlm-engine serve`: the download service of the desktop program on a data folder, told what
+    # `packetloom-engine serve`: the download service of the desktop program on a data folder, told what
     # to do in the engine's protocol. A server that gives a connection one mebibyte per second, and
     # a file that lasts long enough at that speed to be paused, ended by force and taken up. The
     # pause and the forced end come when the server has sent three mebibytes more.
@@ -622,7 +622,7 @@ try {
     $run = Invoke-Harness -Path $programs.Harness -Arguments @("serve")
     Add-Check $checks "serve without a data folder exits with 2 and prints the usage" `
         ($run.ExitCode -eq 2 -and $run.Errors.Contains("--data-dir") -and
-        $run.Errors.Contains("dlm-engine serve --data-dir <folder>") -and $run.Output -eq "") "exit code $($run.ExitCode)"
+        $run.Errors.Contains("packetloom-engine serve --data-dir <folder>") -and $run.Output -eq "") "exit code $($run.ExitCode)"
 
     $service = Start-EngineService -Path $programs.Harness -DataDir $serviceData
     $answer = Invoke-ServiceRequest -Service $service -Method "engine.info"

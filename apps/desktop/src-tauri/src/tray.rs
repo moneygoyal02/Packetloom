@@ -18,6 +18,7 @@ use tauri::menu::{CheckMenuItemBuilder, Menu, MenuBuilder, MenuItemBuilder, Subm
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Runtime};
 
+use crate::platform;
 use crate::shell::{self, ShellState, ask, handshake};
 use crate::window;
 
@@ -229,7 +230,8 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>, contents: &MenuContents) -> tauri:
         .build()
 }
 
-/// Adds the tray icon. `scratch` is a folder of the application's own, in which the icon file is
+/// Adds the tray icon: the mark in white on a dark taskbar and in midnight navy on a light one,
+/// read from the system when the tray is made (`platform::tray_icon`). `scratch` is a folder of the application's own, in which the icon file is
 /// written on systems whose tray needs a file (Linux). The menu begins with the entries that
 /// need no engine; `watch` fills in the rest once the engine has been asked.
 pub fn create<R: Runtime>(app: &AppHandle<R>, tooltip: &str, scratch: Option<&Path>) -> tauri::Result<()> {
@@ -261,9 +263,12 @@ pub fn create<R: Runtime>(app: &AppHandle<R>, tooltip: &str, scratch: Option<&Pa
                 window::show(tray.app_handle());
             }
         });
-    if let Some(icon) = app.default_window_icon() {
-        tray = tray.icon(icon.clone());
-    }
+    let (icon, is_template) = platform::tray_icon();
+    tray = if is_template {
+        tray.icon_templated(icon)
+    } else {
+        tray.icon(icon)
+    };
     if let Some(scratch) = scratch {
         tray = tray.temp_dir_path(scratch);
     }

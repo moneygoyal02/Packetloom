@@ -140,7 +140,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           cargo xtask check-types
           cargo xtask check-architecture
-          cargo xtask licenses
+          cargo xtask licenses --check-notices THIRD-PARTY-NOTICES.md
           # The two programs of crates that open no connection, then the two that do. Until step
           # 11 of Phase 5A the first two were one, the tests of a service host without the engine.
           cargo xtask audit-binary storage-tests
@@ -349,7 +349,7 @@ jobs:
           failed=0
           cargo xtask check-types || failed=1
           cargo xtask check-architecture || failed=1
-          cargo xtask licenses || failed=1
+          cargo xtask licenses --check-notices THIRD-PARTY-NOTICES.md || failed=1
           for program in storage-tests platform-tests desktop engine; do
             cargo xtask audit-binary "$program" 2>&1 | tee "$RUNNER_TEMP/audit-$program.log" || failed=1
           done
@@ -506,7 +506,7 @@ jobs:
           failed=0
           cargo xtask check-types || failed=1
           cargo xtask check-architecture || failed=1
-          cargo xtask licenses || failed=1
+          cargo xtask licenses --check-notices THIRD-PARTY-NOTICES.md || failed=1
           for program in storage-tests platform-tests desktop engine; do
             cargo xtask audit-binary "$program" 2>&1 | tee "$RUNNER_TEMP/audit-$program.log" || failed=1
           done
