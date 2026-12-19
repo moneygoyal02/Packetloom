@@ -108,16 +108,16 @@ Each failure shows a specific message, what the app did automatically, and the a
 ### 4.5 Queues, scheduler and limits
 
 1. Any number of named queues, each with priority, simultaneous-download limit, speed limit, and an enabled flag.
-2. Queue order is changed by drag and drop or move commands.
+2. Queue order is changed by drag and drop or move commands. As built in Phase 6 (`api.md` §1.13; `phase-6-plan.md` §4.2): the order within a queue by drag with the pointer and by the commands "Move to the top", "Move up", "Move down" and "Move to the end"; a download goes to another queue with "Move to queue…", at its end. A queue is started and stopped; a stop takes its downloads at work out of their places and holds them, with every download the user had started by hand (D104, D110).
 3. Schedules start and stop queues at set times, once, daily or on chosen weekdays, and can apply a speed limit or resource mode for the period.
-4. When a scheduled run finishes the app can do nothing, quit, put the computer to sleep, or shut it down. The last two are opt-in and show a cancellable countdown.
-5. Limits exist globally, per queue and per download, and hold regardless of how many connections are open.
-6. Queues and schedules survive restarts. Schedules fire only while the engine is running (see `architecture.md` §3.4).
+4. When a scheduled run finishes the app can do nothing, quit, put the computer to sleep, or shut it down. The last two are opt-in and show a cancellable countdown. As built in Phase 6: nothing and quit (D98); sleep and shutdown wait for the installer of Phase 12, and a schedule that names one is refused as not served (`api.md` §1.15).
+5. Limits exist globally, per queue and per download, and hold regardless of how many connections are open. As built in Phase 6 (`api.md` §1.14; `download-engine.md` §14): the three together, the lowest in force; set where what they belong to is set, and not by a method of their own (D99).
+6. Queues and schedules survive restarts. Schedules fire only while the engine is running (see `architecture.md` §3.4). As built: a start found inside its window at the engine's start fires then; a window that passed while the engine was not running is skipped, once, with a line in the log (`api.md` §1.15).
 
 ### 4.6 Files
 
-1. Categories: General, Documents, Archives, Programs, Videos, Music, plus custom ones. Each has extensions and an optional folder.
-2. Filename templates with tokens for name, extension, host, date, category and, for media, title, creator, playlist and index.
+1. Categories: General, Documents, Archives, Programs, Videos, Music, plus custom ones. Each has extensions and an optional folder. As built in Phase 6 (`api.md` §1.16; D100): six come with the program, Documents, Video, Audio, Images, Archives and Programs, with their endings and kinds, none with a folder; a download without a category is of none, which stands for "General". A download is sorted when it is added, by the category the request names, else by the ending of its name, and nothing is moved after the first byte.
+2. Filename templates with tokens for name, extension, host, date, category and, for media, title, creator, playlist and index. As built in Phase 6: a category's rule for a name with `{name}`, `{stem}`, `{ext}`, `{host}` and `{date}`, applied when the download is added; the tokens of media wait for Phase 8.
 3. History with search, sort and filter; open file; open containing folder; copy URL; remove record; delete file with confirmation.
 4. Cleanup rules exist but are off by default. Nothing deletes a user's completed files unless they enabled a rule that says so.
 5. Downloaded files are never opened or run automatically.

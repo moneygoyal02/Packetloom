@@ -18,7 +18,7 @@ The brief's targets are engineering goals, not promises. Each has one definition
 | 2–4 progress updates per second | Progress messages per second received by a subscriber | Counting subscriber in a protocol test |
 | Memory independent of file size | Peak engine memory of one transfer never exceeds the buffer pool of its mode by more than 8 MiB, whatever the file size; and two transfers that both fill the pool differ by less than 8 MiB | Generated-stream tests. The first part is judged over every measured transfer. The second compares a 256 MiB and an 8 GiB transfer whose writes are held back, so that both fill the pool. Reworded on 2026-12-02 by decision D22. The first wording compared the two sizes as they ran, which measures how far the pool filled and not what the size of the file does: a small file that the disk keeps up with ends before it needs its whole pool |
 | No unbounded tasks or threads | With 1,000 queued downloads, live async tasks and OS threads stay within the configured ceilings | Runtime metrics and thread count |
-| No polling loops | An idle engine has no pending timer other than schedule deadlines | Timer inventory test; context switches per second |
+| No polling loops | An idle engine has no pending timer other than schedule deadlines. As built in Phase 6 (`api.md` §1.15): the download service has one pending timer while a schedule is enabled, its sleep towards the next moment of interest in slices of at most sixty seconds, and none while no schedule is; a speed limit adds no timer and no task, since the limiter sleeps the connection that asked and nothing else (`download-engine.md` §14) | Timer inventory test (`Timers` in `crates/service-host/src/downloads/mod.rs`, asked by the tests of the schedules); context switches per second |
 | Stable after frontend reload | A transfer continues and completes across a page reload and a window close | End-to-end test |
 | No corrupted files | Hash of every transferred file equals the generator's, including fault-injection and kill tests | Every transfer test |
 
@@ -66,6 +66,17 @@ These are budgets the design is built to stay within, in Balanced mode. They are
 | S12 | History of 100,000 records: scroll, sort, search | List responsiveness and memory |
 
 S1–S7 and S9–S12 use the local fault-injection server and are repeatable. S8 depends on the network and is reported with its spread.
+
+**The measurements of Phase 6** (`phase-6-plan.md` §9; the numbers with their conditions in `roadmap.md`, D104 and D105, and in `reports/phase-6.md`):
+
+| ID | Scenario | Answers | Result |
+|---|---|---|---|
+| M1 | One download at 1, 4 and 16 MiB/s against a server at full speed, one and eight connections, thirty seconds, three runs each | Accuracy of a limit | Measured in 6C: 99.4 to 100.3 % of the limit over thirty seconds, 105.7 to 109.8 % in the busiest second, with the reservation kept across reads (D105) |
+| M2 | Four downloads under one limit of 4 MiB/s, thirty seconds, three runs | Fairness under a limit | Measured in 6C: each within 1.3 % of a quarter; the round-robin bucket of the plan's §4.5 was not needed |
+| M3 | The program at rest with a schedule enabled and none, ten minutes each; one download limited to 4 MiB/s against one at full speed, in Balanced | What a schedule and a limit cost | The timer inventory holds by test (one timer with a schedule, none without). The ten-minute runs and the two transfers are 6G's, at 512 MiB each for the transfers by the owner's decision of 2026-12-18; see `reports/phase-6.md` for whether they were run |
+| M4 | 100,000 downloads in one queue: a move to the top, to the end, a removal in the middle, a list by queue | What the order of a queue costs | Measured in 6B: at 10,000 rows 54, 94 and 54 ms, within the target; at 100,000 rows the dense renumbering stalls the service's task and the checkpoint write for 2.0 to 2.1 s, above the 250 ms target, while the list by queue stays within `database.md` §6 (22 ms or less). Kept for Phase 6 by the owner's decision; gapped positions are a Phase 10 item (D104) |
+| M5 | The engine's start with 100,000 on record, five queues, three schedules | What recovery costs at a start | 6G's; see `reports/phase-6.md` |
+| M6 | S9 with two queues and a limit | That the page's cost did not grow | 6G's; see `reports/phase-6.md` |
 
 ## 5. Hardware tiers
 
