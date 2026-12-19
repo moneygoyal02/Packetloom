@@ -3,7 +3,13 @@
 param(
     [Parameter(Mandatory)][ValidateSet('S9','Small','Ubuntu','List')][string]$Scenario,
     [ValidateRange(1,3)][int]$Rounds = 3,
-    [ValidateRange(5,60)][int]$Seconds = 60
+    [ValidateRange(5,60)][int]$Seconds = 60,
+    # With S9: two queues and a limit (Phase 6, M6; docs/phase-6-plan.md, section 9). The second
+    # and the third download go into a second queue, running, with a ceiling of three, and a
+    # limit of three times 512 KiB/s holds for everything, which is what the servers allow the
+    # three connections together: the limiter is in the path of every byte, and the transfers
+    # are as fast as in Phase 5B.
+    [switch]$Phase6
 )
 . (Join-Path $PSScriptRoot 'engine-common.ps1')
 Set-Patience 1
@@ -106,6 +112,29 @@ function Resume-Group {
     Invoke-PageCommand -Window $Main -Name 'Resume'
     Invoke-PageCommand -Window $Main -Name "Resume $Count downloads"
 }
+# Phase 6, M6: a second queue with two of the three downloads, and a limit for everything, put on
+# record by the engine's service after Setup-Records and before the program starts.
+function Add-QueuesAndLimit {
+    param([string]$Below)
+    $dir = Join-Path $base $Below
+    $script:service = Start-EngineService -Path $programs.Harness -DataDir (Join-Path $dir 'data')
+    $null = Send-ServiceHello -Service $service
+    $night = Get-ServiceResult -Service $service -Method 'queues.create' -Params @{ name = 'Night'; max_active = 3 }
+    Require ($night.running -eq $true) 'The second queue is not running.'
+    $rows = Get-ServiceResult -Service $service -Method 'downloads.list' -Params @{ length = 10 }
+    $ids = @($rows.rows | Sort-Object { [long]$_.id } | ForEach-Object { [long]$_.id })
+    Require ($ids.Count -eq 3) 'Three downloads were expected on record.'
+    foreach ($id in $ids[1..2]) {
+        $moved = Get-ServiceResult -Service $service -Method 'downloads.update' -Params @{ id = $id; queue = $night.id }
+        Require ($moved.queue -eq $night.id) 'The download did not move to the second queue.'
+    }
+    $limited = Get-ServiceResult -Service $service -Method 'settings.set' -Params @{ engine = @{ speed_limit = 3 * 512 * 1024 } }
+    Require ($limited.engine.speed_limit -eq 3 * 512 * 1024) 'The limit was not set.'
+    $ended = Stop-EngineService -Service $service
+    $script:service = $null
+    Require ($ended.ExitCode -eq 0) 'Service failed.'
+    Write-Host "Phase 6: queue $($night.id) holds downloads $($ids[1]) and $($ids[2]); a limit of $(3 * 512) KiB/s holds for everything"
+}
 function Read-Delivery {
     param([string]$ReportFile)
     $delivery = Get-Content -LiteralPath $ReportFile -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -120,6 +149,7 @@ function Measure-Work {
         "http://$($servers[$index].Info.address)/bench-$index.bin"
     })
     Setup-Records $below $addresses $true
+    if ($Phase6) { Add-QueuesAndLimit $below }
     $script:program = Start-Program -Below $below -Arguments @('--delivery-report', $reportFile)
     $main = Ready-Window
     Resume-Group $main '3'

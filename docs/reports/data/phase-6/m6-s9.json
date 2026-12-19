@@ -1,0 +1,506 @@
+{
+  "scenario": "M6: S9 of Phase 5B (three 128 MiB transfers from servers at 512 KiB/s each; the window open, minimised and closed to the tray, sixty seconds per state) on the build of 2026-12-19",
+  "with_two_queues_and_a_limit": {
+    "setup": "downloads 2 and 3 in a second running queue with a ceiling of three; engine.speed_limit 1,572,864 bytes a second, which is what the three servers allow together; three rounds, the states rotated",
+    "rows": [
+      {
+        "scenario": "S9",
+        "sha256": "358b556fd56f3a8ff2382a004bbc916218f8457480e7d597674695bde7d7289e",
+        "started": "2026-12-19T13:08:51.1615487+05:30",
+        "kind": "build"
+      },
+      {
+        "kind": "active",
+        "round": 1,
+        "view": "open",
+        "start": 1797665936765,
+        "end": 1797665997071,
+        "seconds": 60.306,
+        "bytes": [
+          31795833,
+          31795422,
+          31794921
+        ],
+        "host_cpu_pct_core": 4.068,
+        "web_cpu_pct_core": 8.213,
+        "system_pct": 20,
+        "host_peak_private_bytes": 20783104,
+        "host_private_mean_bytes": 20658018.46153846,
+        "web_private_mean_bytes": 203208546.46153846,
+        "gpu_busiest_engine_pct": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "full_seconds": 60,
+        "progress": 234,
+        "peak_per_second": 4
+      },
+      {
+        "kind": "active",
+        "round": 1,
+        "view": "min",
+        "start": 1797665999536,
+        "end": 1797666059846,
+        "seconds": 60.31,
+        "bytes": [
+          31763560,
+          31764263,
+          31764466
+        ],
+        "host_cpu_pct_core": 2.979,
+        "web_cpu_pct_core": 0.181,
+        "system_pct": 18,
+        "host_peak_private_bytes": 20783104,
+        "host_private_mean_bytes": 20566646.153846152,
+        "web_private_mean_bytes": 191522658.46153846,
+        "gpu_busiest_engine_pct": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "full_seconds": 59,
+        "progress": 0,
+        "peak_per_second": 0
+      },
+      {
+        "kind": "active",
+        "round": 1,
+        "view": "tray",
+        "start": 1797666062588,
+        "end": 1797666122888,
+        "seconds": 60.3,
+        "bytes": [
+          31736011,
+          31734893,
+          31736818
+        ],
+        "host_cpu_pct_core": 2.254,
+        "web_cpu_pct_core": 0,
+        "system_pct": 19,
+        "host_peak_private_bytes": 20783104,
+        "host_private_mean_bytes": 20439985.230769232,
+        "web_private_mean_bytes": 0,
+        "gpu_busiest_engine_pct": [],
+        "full_seconds": 59,
+        "progress": 0,
+        "peak_per_second": 0
+      },
+      {
+        "ms": 703,
+        "round": 2,
+        "kind": "reopen"
+      },
+      {
+        "kind": "active",
+        "round": 2,
+        "view": "min",
+        "start": 1797666128718,
+        "end": 1797666189003,
+        "seconds": 60.285,
+        "bytes": [
+          31713892,
+          31728521,
+          31726391
+        ],
+        "host_cpu_pct_core": 2.67,
+        "web_cpu_pct_core": 1.659,
+        "system_pct": 18,
+        "host_peak_private_bytes": 20525056,
+        "host_private_mean_bytes": 20444081.230769232,
+        "web_private_mean_bytes": 191467835.07692307,
+        "gpu_busiest_engine_pct": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "full_seconds": 60,
+        "progress": 0,
+        "peak_per_second": 0
+      },
+      {
+        "kind": "active",
+        "round": 2,
+        "view": "tray",
+        "start": 1797666192030,
+        "end": 1797666252281,
+        "seconds": 60.251,
+        "bytes": [
+          31688643,
+          31668965,
+          31688107
+        ],
+        "host_cpu_pct_core": 1.712,
+        "web_cpu_pct_core": 0,
+        "system_pct": 18,
+        "host_peak_private_bytes": 20525056,
+        "host_private_mean_bytes": 20238020.923076924,
+        "web_private_mean_bytes": 0,
+        "gpu_busiest_engine_pct": [],
+        "full_seconds": 59,
+        "progress": 0,
+        "peak_per_second": 0
+      },
+      {
+        "kind": "active",
+        "round": 2,
+        "view": "open",
+        "start": 1797666255202,
+        "end": 1797666315476,
+        "seconds": 60.274,
+        "bytes": [
+          31691023,
+          31689850,
+          31690549
+        ],
+        "host_cpu_pct_core": 3.085,
+        "web_cpu_pct_core": 6.222,
+        "system_pct": 23,
+        "host_peak_private_bytes": 24788992,
+        "host_private_mean_bytes": 20384846.769230768,
+        "web_private_mean_bytes": 198329580.30769232,
+        "gpu_busiest_engine_pct": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "full_seconds": 59,
+        "progress": 230,
+        "peak_per_second": 4
+      },
+      {
+        "ms": 717,
+        "round": 3,
+        "kind": "reopen"
+      },
+      {
+        "kind": "active",
+        "round": 3,
+        "view": "tray",
+        "start": 1797666321835,
+        "end": 1797666382078,
+        "seconds": 60.243,
+        "bytes": [
+          31696549,
+          31646862,
+          31690087
+        ],
+        "host_cpu_pct_core": 2.412,
+        "web_cpu_pct_core": 0,
+        "system_pct": 19,
+        "host_peak_private_bytes": 20439040,
+        "host_private_mean_bytes": 20326242.46153846,
+        "web_private_mean_bytes": 0,
+        "gpu_busiest_engine_pct": [],
+        "full_seconds": 60,
+        "progress": 0,
+        "peak_per_second": 0
+      },
+      {
+        "kind": "active",
+        "round": 3,
+        "view": "open",
+        "start": 1797666385022,
+        "end": 1797666445254,
+        "seconds": 60.232,
+        "bytes": [
+          31658036,
+          31658970,
+          31656197
+        ],
+        "host_cpu_pct_core": 3.061,
+        "web_cpu_pct_core": 5.188,
+        "system_pct": 21,
+        "host_peak_private_bytes": 24678400,
+        "host_private_mean_bytes": 21115510.153846152,
+        "web_private_mean_bytes": 198371485.53846154,
+        "gpu_busiest_engine_pct": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "full_seconds": 59,
+        "progress": 231,
+        "peak_per_second": 4
+      },
+      {
+        "kind": "active",
+        "round": 3,
+        "view": "min",
+        "start": 1797666447578,
+        "end": 1797666507925,
+        "seconds": 60.347,
+        "bytes": [
+          31758700,
+          31772885,
+          31763177
+        ],
+        "host_cpu_pct_core": 1.528,
+        "web_cpu_pct_core": 0.337,
+        "system_pct": 19,
+        "host_peak_private_bytes": 24678400,
+        "host_private_mean_bytes": 21225787.076923076,
+        "web_private_mean_bytes": 188120457.84615386,
+        "gpu_busiest_engine_pct": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "full_seconds": 59,
+        "progress": 0,
+        "peak_per_second": 0
+      }
+    ]
+  },
+  "control_one_queue_no_limit": {
+    "setup": "the same build with every download in the default queue and no limit; two rounds",
+    "rows": [
+      {
+        "scenario": "S9",
+        "sha256": "358b556fd56f3a8ff2382a004bbc916218f8457480e7d597674695bde7d7289e",
+        "started": "2026-12-19T13:21:23.2670651+05:30",
+        "kind": "build"
+      },
+      {
+        "kind": "active",
+        "round": 1,
+        "view": "open",
+        "start": 1797666688841,
+        "end": 1797666749197,
+        "seconds": 60.356,
+        "bytes": [
+          31903062,
+          31898862,
+          31896323
+        ],
+        "host_cpu_pct_core": 3.081,
+        "web_cpu_pct_core": 4.427,
+        "system_pct": 19,
+        "host_peak_private_bytes": 27160576,
+        "host_private_mean_bytes": 26612657.230769232,
+        "web_private_mean_bytes": 198591094.15384614,
+        "gpu_busiest_engine_pct": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "full_seconds": 60,
+        "progress": 234,
+        "peak_per_second": 4
+      },
+      {
+        "kind": "active",
+        "round": 1,
+        "view": "min",
+        "start": 1797666751576,
+        "end": 1797666811893,
+        "seconds": 60.317,
+        "bytes": [
+          31736848,
+          31739615,
+          31737474
+        ],
+        "host_cpu_pct_core": 3.627,
+        "web_cpu_pct_core": 0.44,
+        "system_pct": 18,
+        "host_peak_private_bytes": 27160576,
+        "host_private_mean_bytes": 26947899.076923076,
+        "web_private_mean_bytes": 189704664.6153846,
+        "gpu_busiest_engine_pct": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "full_seconds": 59,
+        "progress": 0,
+        "peak_per_second": 0
+      },
+      {
+        "kind": "active",
+        "round": 1,
+        "view": "tray",
+        "start": 1797666814870,
+        "end": 1797666875189,
+        "seconds": 60.319,
+        "bytes": [
+          31765702,
+          31766435,
+          31765525
+        ],
+        "host_cpu_pct_core": 5.699,
+        "web_cpu_pct_core": 0,
+        "system_pct": 18,
+        "host_peak_private_bytes": 27160576,
+        "host_private_mean_bytes": 26932775.384615384,
+        "web_private_mean_bytes": 0,
+        "gpu_busiest_engine_pct": [],
+        "full_seconds": 60,
+        "progress": 0,
+        "peak_per_second": 0
+      },
+      {
+        "ms": 771,
+        "round": 2,
+        "kind": "reopen"
+      },
+      {
+        "kind": "active",
+        "round": 2,
+        "view": "min",
+        "start": 1797666880126,
+        "end": 1797666940412,
+        "seconds": 60.286,
+        "bytes": [
+          31691060,
+          31691213,
+          31691164
+        ],
+        "host_cpu_pct_core": 5.624,
+        "web_cpu_pct_core": 0.959,
+        "system_pct": 17,
+        "host_peak_private_bytes": 24342528,
+        "host_private_mean_bytes": 23600206.769230768,
+        "web_private_mean_bytes": 180281028.92307693,
+        "gpu_busiest_engine_pct": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "full_seconds": 59,
+        "progress": 0,
+        "peak_per_second": 0
+      },
+      {
+        "kind": "active",
+        "round": 2,
+        "view": "tray",
+        "start": 1797666943510,
+        "end": 1797667003751,
+        "seconds": 60.241,
+        "bytes": [
+          31699444,
+          31697635,
+          31697648
+        ],
+        "host_cpu_pct_core": 7.444,
+        "web_cpu_pct_core": 0,
+        "system_pct": 19,
+        "host_peak_private_bytes": 24342528,
+        "host_private_mean_bytes": 23790513.230769232,
+        "web_private_mean_bytes": 0,
+        "gpu_busiest_engine_pct": [],
+        "full_seconds": 59,
+        "progress": 0,
+        "peak_per_second": 0
+      },
+      {
+        "kind": "active",
+        "round": 2,
+        "view": "open",
+        "start": 1797667009605,
+        "end": 1797667069867,
+        "seconds": 60.262,
+        "bytes": [
+          31672468,
+          31669560,
+          31671425
+        ],
+        "host_cpu_pct_core": 4.019,
+        "web_cpu_pct_core": 4.2,
+        "system_pct": 18,
+        "host_peak_private_bytes": 28409856,
+        "host_private_mean_bytes": 23955928.615384616,
+        "web_private_mean_bytes": 194761334.15384614,
+        "gpu_busiest_engine_pct": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "full_seconds": 59,
+        "progress": 231,
+        "peak_per_second": 4
+      }
+    ]
+  },
+  "phase_5b_for_comparison": "docs/reports/data/phase-5b/step-10-observations.json, key active-2"
+}

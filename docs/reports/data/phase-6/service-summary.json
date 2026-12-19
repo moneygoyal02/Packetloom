@@ -1,0 +1,143 @@
+{
+    "conditions":  [
+                       {
+                           "scenarios":  "m3",
+                           "measured_at":  "2026-12-19T13:36:22",
+                           "minutes":  2.2,
+                           "system":  "Microsoft Windows 11 Pro 10.0.26300",
+                           "processor":  "12th Gen Intel(R) Core(TM) i5-12500H",
+                           "logical_processors":  16,
+                           "memory_gib":  31.7,
+                           "on_mains_power":  true,
+                           "drive":  "C:",
+                           "free_gib_before":  119.4,
+                           "harness":  "dlm-engine 0.1.0",
+                           "harness_bytes":  12318208,
+                           "interface":  "loopback, plain HTTP",
+                           "size_factor":  1,
+                           "note":  "Other programs were running. No antivirus exclusion was added."
+                       },
+                       {
+                           "scenarios":  "m5",
+                           "measured_at":  "2026-12-19T13:41:01",
+                           "minutes":  0.3,
+                           "system":  "Microsoft Windows 11 Pro 10.0.26300",
+                           "processor":  "12th Gen Intel(R) Core(TM) i5-12500H",
+                           "logical_processors":  16,
+                           "memory_gib":  31.7,
+                           "on_mains_power":  true,
+                           "drive":  "C:",
+                           "free_gib_before":  119.4,
+                           "harness":  "full",
+                           "harness_bytes":  12318208,
+                           "interface":  "loopback, plain HTTP",
+                           "size_factor":  1,
+                           "note":  "Other programs were running. No antivirus exclusion was added."
+                       },
+                       {
+                           "scenarios":  "m5",
+                           "measured_at":  "2026-12-19T13:42:24",
+                           "minutes":  0.5,
+                           "system":  "Microsoft Windows 11 Pro 10.0.26300",
+                           "processor":  "12th Gen Intel(R) Core(TM) i5-12500H",
+                           "logical_processors":  16,
+                           "memory_gib":  31.7,
+                           "on_mains_power":  true,
+                           "drive":  "C:",
+                           "free_gib_before":  119.4,
+                           "harness":  "full-queued",
+                           "harness_bytes":  12318208,
+                           "interface":  "loopback, plain HTTP",
+                           "size_factor":  1,
+                           "note":  "Other programs were running. No antivirus exclusion was added."
+                       }
+                   ],
+    "scenarios":  {
+                      "cost":  {
+                                   "serve":  {
+                                                 "downloads":  1,
+                                                 "bytes_each":  536870912,
+                                                 "mebibytes_per_second":  {
+                                                                              "runs":  1,
+                                                                              "min":  487.2,
+                                                                              "median":  487.2,
+                                                                              "max":  487.2
+                                                                          },
+                                                 "cpu_seconds_per_gib":  {
+                                                                             "runs":  1,
+                                                                             "min":  1.219,
+                                                                             "median":  1.219,
+                                                                             "max":  1.219
+                                                                         },
+                                                 "peak_private_mib":  {
+                                                                          "runs":  1,
+                                                                          "min":  19.32,
+                                                                          "median":  19.32,
+                                                                          "max":  19.32
+                                                                      },
+                                                 "peak_working_set_mib":  {
+                                                                              "runs":  1,
+                                                                              "min":  30.41,
+                                                                              "median":  30.41,
+                                                                              "max":  30.41
+                                                                          },
+                                                 "threads_most":  17,
+                                                 "progress_events":  {
+                                                                         "runs":  1,
+                                                                         "min":  0,
+                                                                         "median":  0,
+                                                                         "max":  0
+                                                                     },
+                                                 "every_hash_matches":  true,
+                                                 "system_load_percent":  {
+                                                                             "runs":  1,
+                                                                             "min":  25.2,
+                                                                             "median":  25.2,
+                                                                             "max":  25.2
+                                                                         }
+                                             },
+                                   "serve-limited":  {
+                                                         "downloads":  1,
+                                                         "bytes_each":  536870912,
+                                                         "mebibytes_per_second":  {
+                                                                                      "runs":  1,
+                                                                                      "min":  4,
+                                                                                      "median":  4,
+                                                                                      "max":  4
+                                                                                  },
+                                                         "cpu_seconds_per_gib":  {
+                                                                                     "runs":  1,
+                                                                                     "min":  2.25,
+                                                                                     "median":  2.25,
+                                                                                     "max":  2.25
+                                                                                 },
+                                                         "peak_private_mib":  {
+                                                                                  "runs":  1,
+                                                                                  "min":  10.2,
+                                                                                  "median":  10.2,
+                                                                                  "max":  10.2
+                                                                              },
+                                                         "peak_working_set_mib":  {
+                                                                                      "runs":  1,
+                                                                                      "min":  21.36,
+                                                                                      "median":  21.36,
+                                                                                      "max":  21.36
+                                                                                  },
+                                                         "threads_most":  17,
+                                                         "progress_events":  {
+                                                                                 "runs":  1,
+                                                                                 "min":  0,
+                                                                                 "median":  0,
+                                                                                 "max":  0
+                                                                             },
+                                                         "every_hash_matches":  true,
+                                                         "system_load_percent":  {
+                                                                                     "runs":  1,
+                                                                                     "min":  17.4,
+                                                                                     "median":  17.4,
+                                                                                     "max":  17.4
+                                                                                 }
+                                                     }
+                               }
+                  }
+}

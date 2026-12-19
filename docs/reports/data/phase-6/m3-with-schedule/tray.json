@@ -1,0 +1,46 @@
+{
+    "environment":  {
+                        "measured_at_local":  "2026-12-19 12:45:42 +05:30",
+                        "program":  "C:\\download-manager\\target\\release\\dlm-desktop.exe",
+                        "program_bytes":  19437056,
+                        "program_sha256":  "358b556fd56f3a8ff2382a004bbc916218f8457480e7d597674695bde7d7289e",
+                        "program_built_local":  "2026-12-19 12:26:12",
+                        "source_commit":  "2ddb061",
+                        "source_files_not_committed":  4,
+                        "operating_system":  "Microsoft Windows 11 Pro build 26300",
+                        "processor":  "12th Gen Intel(R) Core(TM) i5-12500H",
+                        "logical_processors":  16,
+                        "memory_gb":  31.7,
+                        "power":  "mains",
+                        "webview_runtime":  null,
+                        "starts":  0,
+                        "settle_seconds_before_idle":  60,
+                        "idle_minutes_per_state":  10,
+                        "network_log_minutes":  0,
+                        "run_folders":  "a folder of this run\u0027s own below target/tmp/desktop-runs; the settings are the defaults of a new data folder",
+                        "note":  "Other programs were running on this machine while it was measured.",
+                        "schedule_on_record":  "daily, 00:45 to 01:15, for the default queue, holding nothing; its window did not open during the measurement"
+                    },
+    "idle":  {
+                 "state":  "tray",
+                 "seconds":  600.5,
+                 "readings":  21,
+                 "shell_cpu_seconds":  0,
+                 "webview_cpu_seconds":  0,
+                 "shell_cpu_percent_of_one_core":  0,
+                 "webview_cpu_percent_of_one_core":  0,
+                 "shell_private_working_set_mb":  9.1,
+                 "webview_private_working_set_mb":  0,
+                 "shell_private_bytes_mb":  10.7,
+                 "webview_private_bytes_mb":  0,
+                 "processes":  1,
+                 "processes_most":  1,
+                 "threads":  30,
+                 "handles":  324,
+                 "netstat_readings":  1311,
+                 "sockets_seen":  [
+
+                                  ],
+                 "system_processor_load_percent":  16.7
+             }
+}

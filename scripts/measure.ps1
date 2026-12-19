@@ -56,10 +56,16 @@ param(
     # Where the raw numbers are written. Defaults to the Phase 3 report's data folder.
     [string]$OutputFolder,
     # Another build of the program. With it only the start-up is measured, of both builds in turns.
-    [string]$CompareWith
+    [string]$CompareWith,
+    # With -IdleOnly: a schedule is put on record before the program starts, daily, in a window far
+    # from the moment, for the default queue and holding nothing, so that what the program spends
+    # at rest with the timer of a schedule is measured against what it spends with none (Phase 6,
+    # M3; docs/phase-6-plan.md, section 9). The engine's harness writes it on the folder of the run.
+    [switch]$WithSchedule
 )
 
 . (Join-Path $PSScriptRoot "common.ps1")
+. (Join-Path $PSScriptRoot "engine-common.ps1")
 
 if (-not $OutputFolder) {
     $OutputFolder = Join-Path (Get-RepositoryRoot) "docs\reports\data\phase-3"
@@ -416,6 +422,34 @@ $environment = [ordered]@{
 
 if ($IdleOnly) {
     $samples = New-Object System.Collections.Generic.List[object]
+    if ($WithSchedule) {
+        # The window of the schedule begins twelve hours from now, by the clock of this machine,
+        # and lasts half an hour: nothing of it fires while the program is measured, and the
+        # timer towards its start exists from the program's start.
+        $start = (Get-Date).AddHours(12)
+        $start = $start.AddSeconds(-$start.Second)
+        $harness = Join-Path (Get-ProfileFolder -Profile release) "dlm-engine.exe"
+        $service = Start-EngineService -Path $harness -DataDir (Join-Path $folders "data")
+        $null = Send-ServiceHello -Service $service
+        $null = Get-ServiceResult -Service $service -Method "settings.set" -Params @{ engine = @{ proxy = @{ kind = "none" } } }
+        $schedule = Get-ServiceResult -Service $service -Method "schedules.create" -Params @{
+            name       = "At rest"
+            start      = $start.ToString("HH:mm")
+            stop       = $start.AddMinutes(30).ToString("HH:mm")
+            recurrence = @{ kind = "daily" }
+            queues     = @(1)
+        }
+        $ended = Stop-EngineService -Service $service
+        # A start that never fired is left out of the answer, not written as null.
+        $fired = $schedule.PSObject.Properties['last_start_fired_at']
+        if ($ended.ExitCode -ne 0 -or -not $schedule.enabled -or ($null -ne $fired -and $null -ne $fired.Value)) {
+            throw "The schedule for the measurement at rest was not put on record as meant: $($schedule | ConvertTo-Json -Compress)"
+        }
+        $environment.schedule_on_record = "daily, $($schedule.start) to $($schedule.stop), for the default queue, holding nothing; its window did not open during the measurement"
+        Write-Host "a schedule is on record for the run: $($schedule.start) to $($schedule.stop), daily"
+    } else {
+        $environment.schedule_on_record = "none"
+    }
     $program = Start-Program
     try {
         $window = Wait-MainWindow -ProcessId $program.Id

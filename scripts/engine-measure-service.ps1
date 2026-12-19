@@ -110,6 +110,17 @@ $catalogue = [ordered]@{
     "three"   = @{ Runs = 2 }
     "history" = @{ Runs = 1 }
     "restart" = @{ Runs = 3 }
+    # Phase 6, M3 (docs/phase-6-plan.md, section 9): the download of `cost` through the service,
+    # at full speed and under a limit of 4 MiB/s for everything, in turns. Processor time for
+    # each GiB and the connections the server saw at once, of the two side by side. Once, at
+    # 512 MiB, by the owner's decision of 2026-12-18 on the disk writes of the phase.
+    "m3"      = @{ Runs = 1 }
+    # Phase 6, M5: the start of the service with 100,000 downloads on record in five queues and
+    # three schedules, against a start on an empty record, five starts each in turns: the
+    # handshake answered, and a first list answered, from the moment the process was started.
+    # The lines of the queues are built at a start from every download that waits, which is
+    # what the phase added to a start (docs/phase-6-plan.md, section 9; docs/roadmap.md, D95).
+    "m5"      = @{ Runs = 5 }
 }
 $known = @($catalogue.Keys)
 if (-not $Scenarios) {
@@ -711,7 +722,7 @@ function Add-CostRow {
 }
 
 function Invoke-CostRun {
-    param([Parameter(Mandatory)][string]$Way, [Parameter(Mandatory)][int]$Run)
+    param([Parameter(Mandatory)][string]$Way, [Parameter(Mandatory)][int]$Run, [string]$Scenario = "cost")
     $bytes = Get-ScaledBytes 512
     $server = Start-FaultServer -Path $programs.Server -Arguments @("--size", "$bytes", "--seed", "$(7100 + $Run)", "--threads", "8")
     $folder = Join-Path $scratch "cost-$Way-$Run"
@@ -738,6 +749,14 @@ function Invoke-CostRun {
                 $topics += "progress"
             }
             Set-ServiceForARun -Service $service -Topics $topics
+            if ($Way -eq "serve-limited") {
+                # A limit of 4 MiB/s for everything (Phase 6, M3): the one download is held to
+                # it by the limiter in the engine, from its first byte.
+                $limited = Get-ServiceResult -Service $service -Method "settings.set" -Params @{ engine = @{ speed_limit = 4 * $mebibyte } }
+                if ([long]$limited.engine.speed_limit -ne 4 * $mebibyte) {
+                    throw "The limit was not set: $($limited | ConvertTo-Json -Compress)"
+                }
+            }
             $asked = Send-ServiceRequest -Service $service -Method "downloads.add" -Params @{
                 url     = $server.Info.url
                 options = @{ folder = $files }
@@ -751,7 +770,7 @@ function Invoke-CostRun {
         $loadAfter = Get-ProcessorReading
         $summary = Stop-FaultServer $server
         $hashOk = Test-Files -Folder $files -Server $server -Count 1
-        Add-CostRow -Rows $costRows -Scenario "cost" -Way $Way -Run $Run -Downloads 1 -BytesEach $bytes -Fetched $bytes -Seconds $seconds `
+        Add-CostRow -Rows $costRows -Scenario $Scenario -Way $Way -Run $Run -Downloads 1 -BytesEach $bytes -Fetched $bytes -Seconds $seconds `
             -Cost $cost -Summary $summary -HashOk $hashOk -ProgressEvents $progressEvents -LoadPercent (Get-ProcessorLoadPercent $loadBefore $loadAfter)
     } finally {
         if ($null -ne $service) {
@@ -915,7 +934,8 @@ function Measure-Start {
         [Parameter(Mandatory)][string]$Kind,
         [Parameter(Mandatory)][int]$Run,
         [Parameter(Mandatory)][int]$Downloads,
-        [switch]$WaitForASnapshot
+        [switch]$WaitForASnapshot,
+        [string]$Scenario = "history"
     )
     $database = Join-Path $DataDir "dlm.sqlite3"
     $logBefore = Get-FileBytes "$database-wal"
@@ -941,7 +961,7 @@ function Measure-Start {
         }
     }
     $startRows.Add([pscustomobject]@{
-            scenario              = "history"
+            scenario              = $Scenario
             downloads             = $Downloads
             kind                  = $Kind
             run                   = $Run
@@ -952,9 +972,73 @@ function Measure-Start {
             snapshot_ms           = $(if ($null -ne $snapshot) { [Math]::Round($snapshot, 1) } else { $null })
             snapshot_bytes        = $snapshotBytes
         })
-    Write-Host ("history: {0}, run {1}: handshake answered after {2:N0} ms, a first list after {3:N0} ms{4}" -f `
-        $Kind, $Run, $service.HelloMilliseconds, $firstList, $(if ($null -ne $snapshot) { ", the snapshot there after {0:N0} ms" -f $snapshot } else { "" }))
+    Write-Host ("{5}: {0}, run {1}: handshake answered after {2:N0} ms, a first list after {3:N0} ms{4}" -f `
+        $Kind, $Run, $service.HelloMilliseconds, $firstList, $(if ($null -ne $snapshot) { ", the snapshot there after {0:N0} ms" -f $snapshot } else { "" }), $Scenario)
     return $service
+}
+
+# Phase 6, M5: the record of a hundred thousand downloads at rest in five queues, with three
+# schedules, written once by the service into `DataDir`; nothing is fetched, since every
+# download is put on record paused and no server is there to be asked.
+function Set-M5Record {
+    param([Parameter(Mandatory)][string]$DataDir, [Parameter(Mandatory)][string]$Files, [switch]$Queued)
+    $service = Start-MeasuredService -DataDir $DataDir
+    Set-ServiceForARun -Service $service
+    # With -Queued every queue is idle and every download waits in it, `queued` and held: a
+    # start builds the five lines, twenty thousand in each, and takes nothing up. Without it
+    # every download is paused, as the long list of the end-to-end script is (D95).
+    $queues = @(1)
+    if ($Queued) {
+        $null = Get-ServiceResult -Service $service -Method "queues.stop" -Params @{ ids = @(1) }
+    }
+    foreach ($name in @("Night", "Work", "Large files", "Later")) {
+        $made = Get-ServiceResult -Service $service -Method "queues.create" -Params @{ name = $name; running = -not $Queued }
+        $queues += [long]$made.id
+    }
+    $count = Get-ScaledCount 100000 1000
+    $batches = [int][Math]::Ceiling($count / 1000.0)
+    for ($batch = 0; $batch -lt $batches; $batch++) {
+        $queue = $queues[$batch % $queues.Count]
+        $urls = @(0..999 | ForEach-Object { "http://127.0.0.1:9/files/part-{0:d3}-{1:d4}.bin" -f $batch, $_ })
+        $added = Get-ServiceResult -Service $service -Method "downloads.add_batch" -Params @{
+            urls    = $urls
+            options = @{ folder = $Files; start_paused = -not $Queued; queue = $queue }
+        }
+        if (@($added.items | Where-Object { $_.outcome -eq "added" }).Count -ne 1000) {
+            throw "Not every address of batch $batch was added."
+        }
+    }
+    $windows = @(@("22:00", "23:00", @($queues[1])), @("01:00", "03:00", @($queues[2], $queues[3])), @("04:00", "04:30", @($queues[4])))
+    foreach ($window in $windows) {
+        $null = Get-ServiceResult -Service $service -Method "schedules.create" -Params @{
+            name       = "Window $($window[0])"
+            start      = $window[0]
+            stop       = $window[1]
+            recurrence = @{ kind = "daily" }
+            queues     = @($window[2])
+        }
+    }
+    $counted = Get-ServiceResult -Service $service -Method "downloads.counts"
+    $listed = Get-ServiceResult -Service $service -Method "queues.list"
+    $schedules = Get-ServiceResult -Service $service -Method "schedules.list"
+    $ended = Stop-EngineService -Service $service
+    $atRest = $(if ($Queued) { [long]$counted.queued } else { [long]$counted.paused })
+    if ($ended.ExitCode -ne 0 -or $atRest -ne $count -or @($listed.queues).Count -ne 5 -or @($schedules.schedules).Count -ne 3) {
+        throw "The record for M5 is not as meant: $($counted | ConvertTo-Json -Compress); $(@($listed.queues).Count) queues; $(@($schedules.schedules).Count) schedules"
+    }
+    Write-Host "m5: $count downloads on record, $(if ($Queued) { 'queued and held by five idle queues' } else { 'paused, in five queues' }), with three schedules"
+    return $count
+}
+
+function Invoke-M5Run {
+    param([Parameter(Mandatory)][string]$Kind, [Parameter(Mandatory)][int]$Run, [Parameter(Mandatory)][int]$Downloads)
+    $data = Join-Path $scratch "m5-$Kind\data"
+    $null = New-Item -ItemType Directory -Force -Path $data
+    $service = Measure-Start -DataDir $data -Kind $Kind -Run $Run -Downloads $Downloads -Scenario "m5"
+    $ended = Stop-EngineService -Service $service
+    if ($ended.ExitCode -ne 0) {
+        throw "dlm-engine serve ended with exit code $($ended.ExitCode): $($ended.Errors)"
+    }
 }
 
 # Runs one test that measures, by name, on a release build, and returns what it wrote down: its
@@ -1320,6 +1404,23 @@ try {
                 "cost" {
                     foreach ($way in (Get-Turn -Parts @("harness", "serve", "serve-progress") -Round $round)) {
                         Invoke-Part "run $round of cost, $way" { Invoke-CostRun -Way $way -Run $round }
+                    }
+                }
+                "m3" {
+                    foreach ($way in (Get-Turn -Parts @("serve", "serve-limited") -Round $round)) {
+                        Invoke-Part "run $round of m3, $way" { Invoke-CostRun -Way $way -Run $round -Scenario "m3" }
+                    }
+                }
+                "m5" {
+                    if ($round -eq 1) {
+                        $m5Files = Join-Path $scratch "m5-files"
+                        $null = New-Item -ItemType Directory -Force -Path $m5Files
+                        $m5Count = Set-M5Record -DataDir (Join-Path $scratch "m5-full\data") -Files $m5Files
+                        $null = Set-M5Record -DataDir (Join-Path $scratch "m5-full-queued\data") -Files $m5Files -Queued
+                    }
+                    foreach ($kind in (Get-Turn -Parts @("empty", "full", "full-queued") -Round $round)) {
+                        $downloads = $(if ($kind -eq "empty") { 0 } else { $m5Count })
+                        Invoke-Part "run $round of m5, $kind" { Invoke-M5Run -Kind $kind -Run $round -Downloads $downloads }
                     }
                 }
                 "three" {
