@@ -509,6 +509,9 @@ $sixLimitKib = 512
 # point below that (`formatBytes` in apps/desktop/src/state/format.ts): "512 KiB/s", "2.0 MiB/s".
 $sixLimitText = '512 KiB/s'
 $sixMeasureSeconds = 20
+# The schedule's name is marked like the texts typed into the dialogs, so that the files of the
+# run can be looked through for it afterwards.
+$sixSchedule = 'Soon-7q4z'
 
 # Named before anything can fail, for what is said about a run that stopped early.
 $server = $null
@@ -2413,12 +2416,12 @@ try {
     $null = Wait-GroupText -Window $window -Group "Night" -Pattern '^Idle\.'
     Open-SettingsPage -Window $window -Name "Schedules"
     $adding = "Add a schedule"
-    Set-GroupFieldText -Window $window -Group $adding -Name "Name" -Text "Soon"
+    Set-GroupFieldText -Window $window -Group $adding -Name "Name" -Text $sixSchedule
     Set-GroupFieldText -Window $window -Group $adding -Name "Start" -Text $scheduleStart.ToString("HH:mm")
     Set-GroupFieldText -Window $window -Group $adding -Name "Stop" -Text $scheduleStop.ToString("HH:mm")
     Set-GroupBoxTicked -Window $window -Group $adding -Name "Night"
     Invoke-GroupButton -Window $window -Group $adding -Name "Add: add a schedule"
-    $scheduleShown = Wait-GroupText -Window $window -Group "Soon" -Pattern ('^Next start: \d{4}-\d{2}-\d{2} ' + $scheduleStart.ToString("HH:mm"))
+    $scheduleShown = Wait-GroupText -Window $window -Group $sixSchedule -Pattern ('^Next start: \d{4}-\d{2}-\d{2} ' + $scheduleStart.ToString("HH:mm"))
     Close-Settings -Window $window
     Add-Check $checks "a schedule is added on the Schedules page, for the queue Night, and the page shows the next start as the engine computes it" (
         [bool]$scheduleShown) "$scheduleShown"
@@ -2489,13 +2492,13 @@ try {
     $nightKept = $null -ne (Wait-GroupElement -Window $window -Group "Night" -Name "Save the queue Night" -Kind "Button")
     $nightCeiling = (Get-GroupNumber -Window $window -Group "Night" -Name "Downloads at work at once, at most") -eq 1
     Open-SettingsPage -Window $window -Name "Schedules"
-    $soonKept = $null -ne (Wait-GroupElement -Window $window -Group "Soon" -Name "Save the schedule Soon" -Kind "Button")
-    $soonStart = (Get-GroupFieldText -Window $window -Group "Soon" -Name "Start") -eq $scheduleStart.ToString("HH:mm")
-    $soonStop = (Get-GroupFieldText -Window $window -Group "Soon" -Name "Stop") -eq $scheduleStop.ToString("HH:mm")
+    $soonKept = $null -ne (Wait-GroupElement -Window $window -Group $sixSchedule -Name "Save the schedule $sixSchedule" -Kind "Button")
+    $soonStart = (Get-GroupFieldText -Window $window -Group $sixSchedule -Name "Start") -eq $scheduleStart.ToString("HH:mm")
+    $soonStop = (Get-GroupFieldText -Window $window -Group $sixSchedule -Name "Stop") -eq $scheduleStop.ToString("HH:mm")
     Open-SettingsPage -Window $window -Name "Categories"
     $videoKept = (Get-GroupFieldText -Window $window -Group "Video" -Name "Folder") -eq $sixFilms
     Close-Settings -Window $window
-    Add-Check $checks "after a restart every queue, schedule and category is as it was: Night with its ceiling, Soon with its start and stop, Video with its folder, and the limit that was turned off is remembered" (
+    Add-Check $checks "after a restart every queue, schedule and category is as it was: Night with its ceiling, the schedule with its start and stop, Video with its folder, and the limit that was turned off is remembered" (
         $nightKept -and $nightCeiling -and $soonKept -and $soonStart -and $soonStop -and $videoKept -and $limitRemembered) "queue $nightKept, ceiling of one $nightCeiling; schedule $soonKept, start $soonStart, stop $soonStop; category $videoKept; limit remembered $limitRemembered"
     $quitSix = Request-ProgramQuit
     $null = $program.WaitForExit((Get-Patient 10000))
@@ -2507,10 +2510,25 @@ try {
     $null = Stop-EngineService -Service $service
     $service = $null
     $nightOnRecord = @($sixQueues.queues | Where-Object { (Get-JsonField $_ "name") -eq "Night" -and [long](Get-JsonField $_ "max_active") -eq 1 }).Count
-    $soonOnRecord = @($sixSchedules.schedules | Where-Object { (Get-JsonField $_ "name") -eq "Soon" -and (Get-JsonField $_ "start") -eq $scheduleStart.ToString("HH:mm") }).Count
+    $soonOnRecord = @($sixSchedules.schedules | Where-Object { (Get-JsonField $_ "name") -eq $sixSchedule -and (Get-JsonField $_ "start") -eq $scheduleStart.ToString("HH:mm") }).Count
     $videoOnRecord = @($sixCategories.categories | Where-Object { (Get-JsonField $_ "name") -eq "Video" -and (Get-JsonField $_ "folder") -eq $sixFilms }).Count
     Add-Check $checks "the engine's own service has the queue, the schedule and the category as they were set through the window" (
         $quitSix -eq 0 -and $nightOnRecord -eq 1 -and $soonOnRecord -eq 1 -and $videoOnRecord -eq 1) "queues: $(@($sixQueues.queues).Count); schedules: $(@($sixSchedules.schedules).Count); categories: $(@($sixCategories.categories).Count)"
+
+    # --- What the files of the fifth run hold of what was typed into the pages -----------------
+    # The schedule's name and the category's folder were typed into the pages of the settings.
+    # The WebView's own files may hold neither (docs/phase-6-plan.md, section 8, check 3), as
+    # they hold nothing typed into the dialogs of the third run; the data folder holds both,
+    # the record, which shows that the search finds what is there.
+    # The WebView's processes are given time to end first, as the third run gives them, so that
+    # every file of theirs can be read.
+    $sixWebViewEnded = Wait-WebViewEnded -TimeoutMilliseconds (Get-Patient 30000)
+    $sixTyped = @($sixSchedule, $sixFilms)
+    $inSixWebView = Find-TextsInFolder -Folder (Join-Path $sixFolders "cache\webview") -Texts $sixTyped
+    $inSixData = Find-TextsInFolder -Folder $sixData -Texts $sixTyped
+    $typedOnRecord = @($sixTyped | Where-Object { $text = $_; @($inSixData.Found | Where-Object { $_.StartsWith("'$text' in ") }).Count -gt 0 }).Count
+    Add-Check $checks "the WebView's own files hold nothing that was typed into the pages of the schedules and the categories, and the data folder holds both as the record" (
+        $inSixWebView.Files -gt 0 -and $inSixWebView.Unread.Count -eq 0 -and $inSixWebView.Found.Count -eq 0 -and $typedOnRecord -eq 2) "$($inSixWebView.Files) files, $($inSixWebView.Bytes) bytes looked through; found: $($inSixWebView.Found.Count) $($inSixWebView.Found -join '; '); not read: $($inSixWebView.Unread.Count); WebView ended: $sixWebViewEnded; on record: $typedOnRecord of 2"
     $null = Stop-FaultServer -Server $sixServer
     $sixServer = $null
 } catch {
