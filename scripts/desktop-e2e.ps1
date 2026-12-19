@@ -2320,16 +2320,26 @@ try {
     # --- The limit, measured by the server's count ---------------------------------------------
     # Once the limit has had a moment to hold: what the two downloads at work took together,
     # against the limit.
+    # The server counts what it wrote into its sockets, which runs ahead of what the engine's
+    # limiter let through by whatever the kernel's buffers hold: a connection opened during the
+    # measuring time brings a fresh buffer's worth (docs/roadmap.md, section 2.1, the sixty-third
+    # run). The server's counts of connections are said with the rate, so that a reading above
+    # the limit can be told apart from a limiter that let too much through.
     Start-Sleep -Seconds 3
     $servedAtStart = Get-ServedBytes -Server $sixServer
+    $connectionsAtStart = Send-ServerLine -Server $sixServer -Line "served"
     $measuring = [Diagnostics.Stopwatch]::StartNew()
     Start-Sleep -Seconds $sixMeasureSeconds
     $servedAtEnd = Get-ServedBytes -Server $sixServer
+    $connectionsAtEnd = Send-ServerLine -Server $sixServer -Line "served"
     $measuredSeconds = $measuring.Elapsed.TotalSeconds
     $measuredRate = ($servedAtEnd - $servedAtStart) / $measuredSeconds
     $limitBytes = $sixLimitKib * 1024
+    $connectionsSaid = foreach ($line in @($connectionsAtStart, $connectionsAtEnd)) {
+        if ($line -match '"connections":(\d+),"peak_connections":(\d+),"open_connections":(\d+)') { "$($Matches[1]) made, $($Matches[3]) open" } else { "unknown" }
+    }
     Add-Check $checks "the server's count over the measuring time shows the limit in force: between 70 and 115 per cent of it for the downloads together" (
-        $measuredRate -ge 0.70 * $limitBytes -and $measuredRate -le 1.15 * $limitBytes) ("{0:n0} bytes a second over {1:n1} s, against a limit of {2:n0}" -f $measuredRate, $measuredSeconds, $limitBytes)
+        $measuredRate -ge 0.70 * $limitBytes -and $measuredRate -le 1.15 * $limitBytes) ("{0:n0} bytes a second over {1:n1} s, against a limit of {2:n0}; connections at the start: {3}; at the end: {4}" -f $measuredRate, $measuredSeconds, $limitBytes, $connectionsSaid[0], $connectionsSaid[1])
 
     # --- Night is stopped in the middle of a download, and its list is put in another order ----
     Invoke-PageButtonLike -Window $window -Pattern '^Night \d+$'
