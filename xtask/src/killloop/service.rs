@@ -48,8 +48,15 @@
 //! midnight, with no stop, for the default queue, with nothing to hold. Made inside its window,
 //! it fires at once, and is read after every kill: it is on record as the downloads are, its
 //! start fired once and its window still open, and a service that is started with it enabled
-//! has its timer, which the kill cuts short like everything else. When the four files are
-//! complete the window has ended with nothing left, and the record says so.
+//! has its timer, which the kill cuts short like everything else. When the three files of the
+//! default queue are complete the window has ended with nothing left, and the record says so.
+//!
+//! In those sets a second queue is on record too (subphase 6G): idle, with the fourth download
+//! in it, which the queue holds back through every kill, with no byte of its file, while the
+//! other three run with the places the mode allows. After every kill the queue is found as it
+//! was made, idle, holding its one download, and no service that starts with it idle takes the
+//! download up. When the other three are complete the queue is started, and the fourth runs
+//! alone to its end, as the last one of every set does.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -121,6 +128,8 @@ struct Row {
     downloaded: u64,
     /// When the download was completed, in milliseconds since 1970.
     completed_at: Option<u64>,
+    /// Its queue is idle and holds it back: it waits for the queue, not for a place.
+    held_by_queue: bool,
 }
 
 fn row_of(row: &Value) -> Result<Row, String> {
@@ -132,6 +141,7 @@ fn row_of(row: &Value) -> Result<Row, String> {
             .as_u64()
             .ok_or_else(|| missing("downloaded_size"))?,
         completed_at: row["completed_at"].as_u64(),
+        held_by_queue: row["held_by_queue"] == true,
     })
 }
 
@@ -298,6 +308,8 @@ struct File {
     /// Whether it was seen with a place in this run.
     had_a_place: bool,
     pause: Pause,
+    /// It is in the second queue of the set, which holds it back until the queue is started.
+    in_the_held_queue: bool,
 }
 
 impl File {
@@ -364,15 +376,67 @@ struct Set<'part> {
     /// The schedule of the set, as the service said it when it was made: in the first two
     /// sets of the round.
     schedule: Option<Value>,
+    /// The second queue of the set, idle, as the service said it when it was made: in the
+    /// first two sets of the round, with the fourth download in it.
+    queue: Option<Value>,
+    /// The run in which the second queue was started, once the other three files were complete.
+    queue_started_in_run: Option<u32>,
 }
 
-/// The sets that have a schedule on record.
+/// The sets that have a schedule, and a second queue, on record.
 const SETS_WITH_A_SCHEDULE: u64 = 2;
+
+/// What is wrong with the second queue as it is found after a kill, if anything is: it is the
+/// one that was made, beside the default queue, idle until it was started and running since,
+/// and it holds its one download while it is idle.
+fn wrong_queue_after_a_kill(made: &Value, found: &[Value], started: bool) -> Option<String> {
+    if found.len() != 2 {
+        return Some(format!(
+            "{} queues are on record, and the default queue and one more were expected",
+            found.len()
+        ));
+    }
+    let Some(queue) = found.iter().find(|queue| queue["id"] == made["id"]) else {
+        return Some(format!("the queue {} that was made is not on record", made["id"]));
+    };
+    for field in ["name", "priority", "max_active", "enabled", "is_default"] {
+        if queue[field] != made[field] {
+            return Some(format!(
+                "the queue's {field} is {} and was {}",
+                queue[field], made[field]
+            ));
+        }
+    }
+    if queue["running"] != started {
+        return Some(format!(
+            "the queue is {} and was {} before the kill",
+            if queue["running"] == true {
+                "running"
+            } else {
+                "idle"
+            },
+            if started { "running" } else { "idle" }
+        ));
+    }
+    if queue["counts"]["all"] != 1 {
+        return Some(format!(
+            "the queue counts {} downloads, and holds one",
+            queue["counts"]["all"]
+        ));
+    }
+    if !started && queue["counts"]["active"] != 0 {
+        return Some(format!(
+            "the queue is idle and counts {} downloads at work",
+            queue["counts"]["active"]
+        ));
+    }
+    None
+}
 
 /// What is wrong with a schedule as it is found after a kill, if anything is: it is the one
 /// that was made, enabled, with its start fired at the moment it was fired before, and its
-/// window still open.
-fn wrong_schedule_after_a_kill(made: &Value, found: &[Value]) -> Option<String> {
+/// window still open while a file of its queue is still to come (`to_come`).
+fn wrong_schedule_after_a_kill(made: &Value, found: &[Value], to_come: bool) -> Option<String> {
     let [schedule] = found else {
         return Some(format!(
             "{} schedules are on record, and one was made",
@@ -398,9 +462,9 @@ fn wrong_schedule_after_a_kill(made: &Value, found: &[Value]) -> Option<String> 
     if schedule["enabled"] != true {
         return Some("the schedule is not enabled".to_owned());
     }
-    if !schedule["last_stop_fired_at"].is_null() {
+    if to_come && !schedule["last_stop_fired_at"].is_null() {
         return Some(format!(
-            "the schedule's window ended at {} while files were still to come",
+            "the schedule's window ended at {} while files of its queue were still to come",
             schedule["last_stop_fired_at"]
         ));
     }
@@ -449,6 +513,29 @@ fn wrong_after_a_kill(before: Option<&Row>, after: &Row, size: u64, pause: Pause
         return Some(format!(
             "was paused with {} bytes on record, and has {} after the kill",
             before.downloaded, after.downloaded
+        ));
+    }
+    None
+}
+
+/// What is wrong with the state the download of the idle queue is found in after a kill, if
+/// anything is: it waits for its queue, with no byte of its file, as it did before the kill.
+fn wrong_held_after_a_kill(after: &Row) -> Option<String> {
+    if after.state != "queued" || !after.held_by_queue {
+        return Some(format!(
+            "is {} after the kill{}, and its queue is idle and held it before the kill",
+            after.state,
+            if after.held_by_queue {
+                ""
+            } else {
+                " and not held by its queue"
+            }
+        ));
+    }
+    if after.downloaded != 0 {
+        return Some(format!(
+            "has {} bytes on record after the kill, and its idle queue never let it fetch a byte",
+            after.downloaded
         ));
     }
     None
@@ -503,15 +590,40 @@ impl Set<'_> {
             json!({ "engine": { "proxy": { "kind": "none" } } }),
         )?;
         let folder = text(&self.folders.destination)?;
+        if self.number <= SETS_WITH_A_SCHEDULE {
+            // Idle from the moment it is made: it holds its download back until it is started.
+            let made = service.ask("queues.create", json!({ "name": "Held", "running": false }))?;
+            if made["running"] != false || made["id"].as_u64().is_none() {
+                return Err(format!(
+                    "{}: the queue was made idle and is not: {made}",
+                    self.place()
+                ));
+            }
+            self.queue = Some(made);
+            if let Some(last) = self.files.last_mut() {
+                last.in_the_held_queue = true;
+            }
+        }
         for file in &mut self.files {
             let mut options = json!({ "folder": folder, "file_name": file.name });
             if file.with_digest {
                 options["digest"] = json!(format!("sha-256:{}", file.server.sha256));
             }
+            if file.in_the_held_queue
+                && let Some(queue) = &self.queue
+            {
+                options["queue"] = queue["id"].clone();
+            }
             let added = service.ask(
                 "downloads.add",
                 json!({ "url": file.server.url, "options": options }),
             )?;
+            if file.in_the_held_queue && (added["state"] != "queued" || added["held_by_queue"] != true) {
+                return Err(format!(
+                    "{}: the download of the idle queue was added and is not held by it: {added}",
+                    self.place()
+                ));
+            }
             file.id = added["id"]
                 .as_u64()
                 .ok_or_else(|| format!("a download was added without a number: {added}"))?;
@@ -548,6 +660,41 @@ impl Set<'_> {
             .ok_or_else(|| format!("the list of the schedules has no schedules: {listed}"))
     }
 
+    /// The queues as the service lists them.
+    fn queues_listed(service: &mut Service) -> Result<Vec<Value>, String> {
+        let listed = service.ask("queues.list", Value::Null)?;
+        listed["queues"]
+            .as_array()
+            .cloned()
+            .ok_or_else(|| format!("the list of the queues has no queues: {listed}"))
+    }
+
+    /// Starts the second queue once every other file is complete: its download, held back
+    /// through the kills, runs alone to its end then. Never while a kill is to come: what a
+    /// kill does to one download alone is what the other rounds show.
+    fn start_the_queue_if_due(&mut self, service: &mut Service) -> Result<(), String> {
+        let Some(queue) = &self.queue else {
+            return Ok(());
+        };
+        if self.queue_started_in_run.is_some() {
+            return Ok(());
+        }
+        let others_complete = self
+            .files
+            .iter()
+            .all(|file| file.in_the_held_queue || file.state() == "completed");
+        if !others_complete {
+            return Ok(());
+        }
+        let id = queue["id"].clone();
+        let answer = service.ask("queues.start", json!({ "ids": [id] }))?;
+        if answer["accepted"] != json!([queue["id"]]) {
+            return Err(format!("{}: the queue was not started: {answer}", self.place()));
+        }
+        self.queue_started_in_run = Some(self.run);
+        Ok(())
+    }
+
     /// What the service has on record at the start of a run, before it is asked anything else:
     /// held against what the run before left, and written down as what this run begins with.
     fn take_stock(
@@ -571,6 +718,12 @@ impl Set<'_> {
                 .ok_or_else(|| format!("{place}: download {} is not on record any more", file.id))?;
             if after_a_kill {
                 if let Some(problem) = wrong_after_a_kill(file.row.as_ref(), row, file.size, file.pause) {
+                    return Err(format!("{place}: download {} {problem}", file.id));
+                }
+                if file.in_the_held_queue
+                    && self.queue_started_in_run.is_none()
+                    && let Some(problem) = wrong_held_after_a_kill(row)
+                {
                     return Err(format!("{place}: download {} {problem}", file.id));
                 }
                 if row.downloaded < file.held {
@@ -622,10 +775,13 @@ impl Set<'_> {
         // A run that begins with fewer than three downloads that can run has a place free. If
         // one is paused then, the service has that place and the paused download before it for
         // the whole run, and must leave the one alone.
+        let held = self.queue_started_in_run.is_none();
         let can_run = self
             .files
             .iter()
-            .filter(|file| file.pause == Pause::No && file.state() != "completed")
+            .filter(|file| {
+                file.pause == Pause::No && file.state() != "completed" && !(held && file.in_the_held_queue)
+            })
             .count();
         let one_is_paused = self.files.iter().any(|file| file.pause == Pause::Paused);
         if one_is_paused && can_run < PLACES {
@@ -652,8 +808,12 @@ impl Set<'_> {
             ));
         }
         self.most_at_work = self.most_at_work.max(at_work);
-        // No place is lost: a download does not wait while a place is free.
-        let waiting = rows.values().filter(|row| row.state == "queued").count();
+        // No place is lost: a download does not wait while a place is free. One its idle queue
+        // holds back waits for the queue, and not for a place.
+        let waiting = rows
+            .values()
+            .filter(|row| row.state == "queued" && !row.held_by_queue)
+            .count();
         if at_work < PLACES && waiting > 0 {
             let since = *self.free_since.get_or_insert_with(Instant::now);
             if since.elapsed() > PLACE_PATIENCE {
@@ -671,6 +831,12 @@ impl Set<'_> {
                 .ok_or_else(|| format!("{place}: download {} is not on record any more", file.id))?;
             if let Some(problem) = wrong_in_a_run(row, file.pause) {
                 return Err(format!("{place}: download {} {problem}: {rows:?}", file.id));
+            }
+            if file.in_the_held_queue && self.queue_started_in_run.is_none() && has_a_place(&row.state) {
+                return Err(format!(
+                    "{place}: download {} is {} while its queue is idle: {rows:?}",
+                    file.id, row.state
+                ));
             }
             if row.state == "waiting_retry" && file.state() != "waiting_retry" {
                 self.waits_for_an_attempt += 1;
@@ -843,10 +1009,23 @@ impl Set<'_> {
                     settings["engine"]
                 ));
             }
-            // And so is the schedule, with its start fired once, before the kill.
+            // And so is the schedule, with its start fired once, before the kill, and its
+            // window open while a file of its queue, the default queue, is still to come.
             if let Some(made) = &self.schedule {
                 let found = Self::schedules_listed(&mut service)?;
-                if let Some(problem) = wrong_schedule_after_a_kill(made, &found) {
+                let to_come = self
+                    .files
+                    .iter()
+                    .any(|file| !file.in_the_held_queue && file.state() != "completed");
+                if let Some(problem) = wrong_schedule_after_a_kill(made, &found, to_come) {
+                    return Err(format!("{}: {problem}", self.place()));
+                }
+            }
+            // And the second queue, idle until it is started, holding its download.
+            if let Some(made) = &self.queue {
+                let found = Self::queues_listed(&mut service)?;
+                let started = self.queue_started_in_run.is_some();
+                if let Some(problem) = wrong_queue_after_a_kill(made, &found, started) {
                     return Err(format!("{}: {problem}", self.place()));
                 }
             }
@@ -863,6 +1042,9 @@ impl Set<'_> {
         // For the moment a file is being finished, which no list is sure to show.
         service.ask("events.subscribe", json!({ "topics": ["downloads"] }))?;
         self.resume_if_due(&mut service, kill_after.is_some())?;
+        if kill_after.is_none() {
+            self.start_the_queue_if_due(&mut service)?;
+        }
 
         let every = sampling(part.interval);
         let mut sample_due = Duration::ZERO;
@@ -905,6 +1087,9 @@ impl Set<'_> {
                     return Ok(Ending::Complete);
                 }
                 self.resume_if_due(&mut service, kill_after.is_some())?;
+                if kill_after.is_none() {
+                    self.start_the_queue_if_due(&mut service)?;
+                }
                 // One download of each four is paused while it is at work, in a run that has
                 // a second or more to go.
                 let room = kill_at.is_none_or(|at| at > started.elapsed() + Duration::from_secs(2));
@@ -1040,9 +1225,20 @@ impl Set<'_> {
                 ));
             }
         }
+        let queue_said = match (&self.queue, self.queue_started_in_run) {
+            (Some(_), Some(run)) => format!(
+                "; a second queue was on record through the kills, idle, holding its download until it was started in run {run}"
+            ),
+            (Some(_), None) => {
+                return Err(format!(
+                    "{place}: every file is complete, and the second queue was never started"
+                ));
+            }
+            (None, _) => String::new(),
+        };
         looping.say(&format!(
             "      set {:>2}: {taken_up} times a download was taken up with what the list of its run said it held; at \
-             most {} at work and {} connections at once{}",
+             most {} at work and {} connections at once{}{queue_said}",
             self.number,
             self.most_at_work,
             self.most_connections,
@@ -1360,6 +1556,7 @@ fn set(looping: &mut Loop<'_>, part: &Part, number: u64, kills_wanted: usize) ->
             samples: Vec::new(),
             had_a_place: false,
             pause: Pause::No,
+            in_the_held_queue: false,
         });
     }
     let names_and_sizes = files
@@ -1385,6 +1582,8 @@ fn set(looping: &mut Loop<'_>, part: &Part, number: u64, kills_wanted: usize) ->
         pauses: Vec::new(),
         names_and_sizes,
         schedule: None,
+        queue: None,
+        queue_started_in_run: None,
     };
     let mut made = 0;
     loop {
@@ -1465,6 +1664,7 @@ mod tests {
             state: state.to_owned(),
             downloaded,
             completed_at: (state == "completed").then_some(1_000),
+            held_by_queue: false,
         }
     }
 
@@ -1485,10 +1685,18 @@ mod tests {
                 id: 2,
                 state: "completed".to_owned(),
                 downloaded: 500,
-                completed_at: Some(77)
+                completed_at: Some(77),
+                held_by_queue: false,
             }
         );
         assert_eq!(rows[&4].completed_at, None);
+        // A row its idle queue holds back says so; one that says nothing of it is not held.
+        let held = json!({
+            "matching": 1,
+            "rows": [{ "id": 7, "state": "queued", "downloaded_size": 0, "held_by_queue": true }],
+        });
+        assert!(rows_of(&held).unwrap()[&7].held_by_queue);
+        assert!(!rows[&4].held_by_queue);
 
         // A download that is listed twice, a count that is not the number of the rows, and a
         // row without what a row has.
@@ -1752,6 +1960,73 @@ mod tests {
     }
 
     #[test]
+    fn a_queue_is_found_after_a_kill_as_it_was_made_and_its_download_held_until_it_is_started() {
+        let default_queue = json!({
+            "id": 1, "name": "Downloads", "priority": "normal", "max_active": 5, "enabled": true,
+            "running": true, "is_default": true, "counts": { "all": 3, "waiting": 1, "active": 2 }
+        });
+        let made = json!({
+            "id": 2, "name": "Held", "priority": "normal", "max_active": 5, "enabled": true,
+            "running": false, "is_default": false, "counts": { "all": 0, "waiting": 0, "active": 0 }
+        });
+        let mut holding = made.clone();
+        holding["counts"] = json!({ "all": 1, "waiting": 1, "active": 0 });
+        let found = vec![default_queue.clone(), holding.clone()];
+        assert_eq!(wrong_queue_after_a_kill(&made, &found, false), None);
+        // Started: running, with its download at work or done; idle before, not after.
+        let mut running = holding.clone();
+        running["running"] = json!(true);
+        running["counts"] = json!({ "all": 1, "waiting": 0, "active": 1 });
+        assert_eq!(
+            wrong_queue_after_a_kill(&made, &[default_queue.clone(), running.clone()], true),
+            None
+        );
+        assert!(
+            wrong_queue_after_a_kill(&made, &[default_queue.clone(), running], false)
+                .is_some_and(|problem| problem.contains("running"))
+        );
+        assert!(
+            wrong_queue_after_a_kill(&made, &found, true).is_some_and(|problem| problem.contains("idle"))
+        );
+        // Gone, changed, or holding more or less than its one download.
+        assert!(wrong_queue_after_a_kill(&made, std::slice::from_ref(&default_queue), false).is_some());
+        let mut renamed = holding.clone();
+        renamed["name"] = json!("Nights");
+        assert!(
+            wrong_queue_after_a_kill(&made, &[default_queue.clone(), renamed], false)
+                .is_some_and(|problem| problem.contains("name"))
+        );
+        let mut empty = holding.clone();
+        empty["counts"] = json!({ "all": 0, "waiting": 0, "active": 0 });
+        assert!(
+            wrong_queue_after_a_kill(&made, &[default_queue.clone(), empty], false)
+                .is_some_and(|problem| problem.contains("counts 0"))
+        );
+        let mut at_work = holding;
+        at_work["counts"] = json!({ "all": 1, "waiting": 0, "active": 1 });
+        assert!(
+            wrong_queue_after_a_kill(&made, &[default_queue, at_work], false)
+                .is_some_and(|problem| problem.contains("at work"))
+        );
+
+        // The download the idle queue holds: queued and held, with nothing fetched.
+        let held = Row {
+            held_by_queue: true,
+            ..row("queued", 0)
+        };
+        assert_eq!(wrong_held_after_a_kill(&held), None);
+        assert!(
+            wrong_held_after_a_kill(&row("queued", 0)).is_some_and(|problem| problem.contains("not held"))
+        );
+        assert!(wrong_held_after_a_kill(&row("downloading", 10)).is_some());
+        let fetched = Row {
+            held_by_queue: true,
+            ..row("queued", 10)
+        };
+        assert!(wrong_held_after_a_kill(&fetched).is_some_and(|problem| problem.contains("bytes")));
+    }
+
+    #[test]
     fn a_schedule_is_found_after_a_kill_as_it_was_made_and_a_window_that_ended_too_soon_is_refused() {
         let made = json!({
             "id": 1, "name": "Kill loop", "start": "00:00", "recurrence": { "kind": "daily" },
@@ -1759,28 +2034,30 @@ mod tests {
             "next_start": 2_000_000, "last_start_fired_at": 1_000_000
         });
         assert_eq!(
-            wrong_schedule_after_a_kill(&made, std::slice::from_ref(&made)),
+            wrong_schedule_after_a_kill(&made, std::slice::from_ref(&made), true),
             None
         );
         // The next start moves with the clock, and says nothing against the record.
         let mut later = made.clone();
         later["next_start"] = json!(3_000_000);
-        assert_eq!(wrong_schedule_after_a_kill(&made, &[later]), None);
-        assert!(wrong_schedule_after_a_kill(&made, &[]).is_some());
+        assert_eq!(wrong_schedule_after_a_kill(&made, &[later], true), None);
+        assert!(wrong_schedule_after_a_kill(&made, &[], true).is_some());
         let mut fired_again = made.clone();
         fired_again["last_start_fired_at"] = json!(1_500_000);
         assert!(
-            wrong_schedule_after_a_kill(&made, &[fired_again])
+            wrong_schedule_after_a_kill(&made, &[fired_again], true)
                 .is_some_and(|problem| problem.contains("last_start_fired_at"))
         );
         let mut disabled = made.clone();
         disabled["enabled"] = json!(false);
-        assert!(wrong_schedule_after_a_kill(&made, &[disabled]).is_some());
+        assert!(wrong_schedule_after_a_kill(&made, &[disabled], true).is_some());
         let mut ended = made.clone();
         ended["last_stop_fired_at"] = json!(1_200_000);
         assert!(
-            wrong_schedule_after_a_kill(&made, &[ended])
+            wrong_schedule_after_a_kill(&made, &[ended.clone()], true)
                 .is_some_and(|problem| problem.contains("window ended"))
         );
+        // Once the files of its queue are complete, the window has ended, as it should.
+        assert_eq!(wrong_schedule_after_a_kill(&made, &[ended], false), None);
     }
 }

@@ -1,0 +1,459 @@
+kill loop: rounds ABCDEFGH, seed 4
+part A: one connection, a strong tag, a checkpoint every 300 ms (60 kills; 8192 KiB/s for each connection; a checkpoint every 300 ms)
+  A   file   1:  104865022 bytes, 13 runs, 12 kills that cost   20761756 bytes; sent twice:   19629304 bytes
+  A   file   2:   76587017 bytes,  6 runs,  5 kills that cost   12960376 bytes; sent twice:   12960376 bytes
+  A   file   3:  101714952 bytes, 11 runs, 10 kills that cost   19922892 bytes; sent twice:   19042096 bytes
+  A   file   4:  113281083 bytes, 11 runs, 10 kills that cost   10947092 bytes; sent twice:   10569612 bytes
+  A   file   5:  132136925 bytes, 14 runs, 13 kills that cost   23488044 bytes; sent twice:   22103924 bytes
+  A   file   6:   98589813 bytes, 11 runs, 10 kills that cost   23152516 bytes; sent twice:   20971484 bytes
+part B: Performance mode with the controller free, the checkpoint of the product (40 kills; 512 KiB/s for each connection; a checkpoint every 10000 ms)
+  B   file   1:  313564080 bytes,  4 runs,  3 kills that cost   50864740 bytes; sent twice:   46271165 bytes
+  B   file   2:  244382655 bytes,  4 runs,  3 kills that cost   86713007 bytes; sent twice:   77980750 bytes
+  B   file   3:  205531595 bytes,  5 runs,  4 kills that cost  106654058 bytes; sent twice:   81756829 bytes
+  B   file   4:  219182273 bytes,  4 runs,  3 kills that cost   52707224 bytes; sent twice:   46755734 bytes
+  B   file   5:  247493542 bytes,  3 runs,  2 kills that cost   64229484 bytes; sent twice:   63791271 bytes
+  B   file   6:  232787080 bytes,  4 runs,  3 kills that cost   53950611 bytes; sent twice:   52440771 bytes
+  B   file   7:  331362803 bytes,  6 runs,  5 kills that cost  108649269 bytes; sent twice:   81303861 bytes
+  B   file   8:  233877382 bytes,  4 runs,  3 kills that cost   53875997 bytes; sent twice:   53372717 bytes
+  B   file   9:  221252383 bytes,  3 runs,  2 kills that cost   36007672 bytes; sent twice:   35633679 bytes
+  B   file  10:  201371653 bytes,  2 runs,  1 kills that cost   26819335 bytes; sent twice:   26819335 bytes
+  B   file  11:  269519964 bytes, 10 runs,  9 kills that cost  183451402 bytes; sent twice:  137409744 bytes
+  B   file  12:  266360989 bytes,  3 runs,  2 kills that cost   30812841 bytes; sent twice:   29572045 bytes
+part C: a fixed four connections, a weak tag, a checkpoint every 300 ms (60 kills; 4096 KiB/s for each connection; a checkpoint every 300 ms)
+  C   file   1:   74492998 bytes,  5 runs,  4 kills that cost   14769162 bytes; sent twice:   14229146 bytes; fetched again to compare by the run that was not ended: 131072 bytes
+  C   file   2:  123746892 bytes,  9 runs,  8 kills that cost   37114276 bytes; sent twice:   35981828 bytes; fetched again to compare by the run that was not ended: 131072 bytes
+  C   file   3:  100696354 bytes,  5 runs,  4 kills that cost   23119662 bytes; sent twice:   23250734 bytes; fetched again to compare by the run that was not ended: 131072 bytes
+  C   file   4:   95421497 bytes,  5 runs,  4 kills that cost   20212095 bytes; sent twice:   20343167 bytes; fetched again to compare by the run that was not ended: 131072 bytes
+  C   file   5:   69262451 bytes,  8 runs,  7 kills that cost   34005272 bytes; sent twice:   27079430 bytes; fetched again to compare by the run that was not ended: 131072 bytes
+  C   file   6:  109052536 bytes,  5 runs,  4 kills that cost   20903324 bytes; sent twice:   21034396 bytes; fetched again to compare by the run that was not ended: 131072 bytes
+  C   file   7:   73442232 bytes,  6 runs,  5 kills that cost   25396468 bytes; sent twice:   25462006 bytes; fetched again to compare by the run that was not ended: 131072 bytes
+  C   file   8:  119587104 bytes,  8 runs,  7 kills that cost   39541748 bytes; sent twice:   33701202 bytes; fetched again to compare by the run that was not ended: 131072 bytes
+  C   file   9:   99642771 bytes,  7 runs,  6 kills that cost   30476820 bytes; sent twice:   30607892 bytes; fetched again to compare by the run that was not ended: 131072 bytes
+  C   file  10:   76575408 bytes,  3 runs,  2 kills that cost    7890516 bytes; sent twice:    7890516 bytes
+  C   file  11:  117461686 bytes,  6 runs,  5 kills that cost   32678993 bytes; sent twice:   30162429 bytes; fetched again to compare by the run that was not ended: 131072 bytes
+  C   file  12:  109090419 bytes,  4 runs,  3 kills that cost   14732454 bytes; sent twice:   14863526 bytes; fetched again to compare by the run that was not ended: 131072 bytes
+  C   file  13:  109101746 bytes,  2 runs,  1 kills that cost    6626994 bytes; sent twice:    6758066 bytes; fetched again to compare by the run that was not ended: 131072 bytes
+part D: a fixed four connections over TLS, no validator, a checkpoint every 300 ms (30 kills; 4096 KiB/s for each connection; a checkpoint every 300 ms)
+  D   file   1:   80765151 bytes,  5 runs,  4 kills that cost   19267558 bytes; sent twice:   18302876 bytes; fetched again to compare by the run that was not ended: 131072 bytes
+  D   file   2:   97578945 bytes,  6 runs,  5 kills that cost   30643453 bytes; sent twice:   30774525 bytes; fetched again to compare by the run that was not ended: 131072 bytes
+  D   file   3:  117493585 bytes,  7 runs,  6 kills that cost   35509952 bytes; sent twice:   29003556 bytes; fetched again to compare by the run that was not ended: 131072 bytes
+  D   file   4:  101749400 bytes,  5 runs,  4 kills that cost   30172734 bytes; sent twice:   24594324 bytes; fetched again to compare by the run that was not ended: 131072 bytes
+  D   file   5:  101712066 bytes,  7 runs,  6 kills that cost   27666624 bytes; sent twice:   24646728 bytes; fetched again to compare by the run that was not ended: 131072 bytes
+  D   file   6:  132183931 bytes,  6 runs,  5 kills that cost   27032236 bytes; sent twice:   24347884 bytes; fetched again to compare by the run that was not ended: 131072 bytes
+part E1: a file whose size the server does not state (15 kills; 8192 KiB/s for each connection; a checkpoint every 300 ms)
+  E1  file   1:   93356349 bytes,  9 runs,  8 kills that cost   17154648 bytes; sent twice:   16441624 bytes
+  E1  file   2:   85992135 bytes,  8 runs,  7 kills that cost   10527664 bytes; sent twice:   10527664 bytes
+part E2: a file with --sha256, ended while it is being finished (15 kills; 32768 KiB/s for each connection; a checkpoint every 300 ms)
+  E2  file   1:   51425436 bytes,  2 runs,  1 kills that cost          0 bytes; sent twice:          0 bytes
+  E2  file   2:   60860382 bytes,  2 runs,  1 kills that cost          0 bytes; sent twice:          0 bytes
+  E2  file   3:   44046347 bytes,  2 runs,  1 kills that cost    4200459 bytes; sent twice:    4200459 bytes
+  E2  file   4:   39897160 bytes,  2 runs,  1 kills that cost          0 bytes; sent twice:          0 bytes
+  E2  file   5:   60862555 bytes,  2 runs,  1 kills that cost          0 bytes; sent twice:          0 bytes
+  E2  file   6:   53498447 bytes,  2 runs,  1 kills that cost          0 bytes; sent twice:          0 bytes
+  E2  file   7:   52462301 bytes,  2 runs,  1 kills that cost          0 bytes; sent twice:          0 bytes
+  E2  file   8:   61914987 bytes,  2 runs,  1 kills that cost          0 bytes; sent twice:          0 bytes
+  E2  file   9:   51411430 bytes,  2 runs,  1 kills that cost    1211100 bytes; sent twice:    1211100 bytes
+  E2  file  10:   47231445 bytes,  2 runs,  1 kills that cost          0 bytes; sent twice:          0 bytes
+  E2  file  11:   45125655 bytes,  2 runs,  1 kills that cost          0 bytes; sent twice:          0 bytes
+  E2  file  12:   62922908 bytes,  2 runs,  1 kills that cost          0 bytes; sent twice:          0 bytes
+  E2  file  13:   49329530 bytes,  2 runs,  1 kills that cost          0 bytes; sent twice:          0 bytes
+  E2  file  14:   59796879 bytes,  2 runs,  1 kills that cost    9203087 bytes; sent twice:    9203087 bytes
+  E2  file  15:   57685628 bytes,  2 runs,  1 kills that cost          0 bytes; sent twice:          0 bytes
+part F1: on the second volume (10 kills; 8192 KiB/s for each connection; a checkpoint every 300 ms)
+  no second volume was given: this part runs on the repository's volume, with kills as in round A
+  F1  file   1:  123755919 bytes, 11 runs, 10 kills that cost   23949408 bytes; sent twice:   23949408 bytes
+part F2: across volumes, ended in the copy or just after it (10 kills; 8192 KiB/s for each connection; a checkpoint every 300 ms)
+  no second volume was given: this part runs on the repository's volume, with kills as in round A
+  F2  file   1:   95483650 bytes, 11 runs, 10 kills that cost   18580724 bytes; sent twice:   15435008 bytes
+part G1: a fixed four connections through an HTTP proxy that wants a user and a password, the server by a name only the proxy knows (20 kills; 4096 KiB/s for each connection; a checkpoint every 300 ms)
+  G1  file   1:   97529172 bytes,  5 runs,  4 kills that cost   13715350 bytes; sent twice:   13715350 bytes; the proxy was asked 45 times, each time by name, and never had more than 4 connections
+  G1  file   2:   91282969 bytes,  8 runs,  7 kills that cost   29527868 bytes; sent twice:   23110596 bytes; the proxy was asked 61 times, each time by name, and never had more than 4 connections
+  G1  file   3:   77619011 bytes, 10 runs,  9 kills that cost   29989226 bytes; sent twice:   23446118 bytes; the proxy was asked 75 times, each time by name, and never had more than 4 connections
+part G2: a fixed four connections through a SOCKS5 proxy, over TLS, with a weak tag, the server by name (20 kills; 4096 KiB/s for each connection; a checkpoint every 300 ms)
+  G2  file   1:  121690538 bytes,  9 runs,  8 kills that cost   30146502 bytes; sent twice:   27210492 bytes; fetched again to compare by the run that was not ended: 131072 bytes; the proxy was asked 36 times, each time by name, and never had more than 4 connections
+  G2  file   2:  131112068 bytes,  8 runs,  7 kills that cost   24442266 bytes; sent twice:   23718752 bytes; the proxy was asked 28 times, each time by name, and never had more than 4 connections
+  G2  file   3:  127965517 bytes,  6 runs,  5 kills that cost   25139570 bytes; sent twice:   25270642 bytes; fetched again to compare by the run that was not ended: 131072 bytes; the proxy was asked 20 times, each time by name, and never had more than 4 connections
+part H: the service: four downloads on record and at most three at work, the checkpoint of the product (40 kills; 512 KiB/s for each connection; a checkpoint every 10000 ms)
+  every kill of the service is counted once for each download it found at work, or that had been sent something in the run it ended
+      set  1: 29 times a download was taken up with what the list of its run said it held; at most 3 at work and 15 connections at once; a schedule was on record through the kills, fired once, and its window ended with the files; a second queue was on record through the kills, idle, holding its download until it was started in run 19
+  H   set  1: 4 files,  357697780 bytes, 19 runs, 18 kills of the service that cost  226026309 bytes; sent twice:  163761731 bytes; file 1 was paused in run 5 on 1 connections, which cost 0 bytes of the 1443554 that can have been in memory and on the wire
+      set  2: 16 times a download was taken up with what the list of its run said it held; at most 3 at work and 9 connections at once; a schedule was on record through the kills, fired once, and its window ended with the files; a second queue was on record through the kills, idle, holding its download until it was started in run 18
+  H   set  2: 4 files,  349272853 bytes, 18 runs, 17 kills of the service that cost  148890676 bytes; sent twice:   97229519 bytes; file 5 was paused in run 3 on 1 connections, which cost 0 bytes of the 1436730 that can have been in memory and on the wire
+      set  3: 10 times a download was taken up with what the list of its run said it held; at most 3 at work and 13 connections at once
+  H   set  3: 4 files,  233913960 bytes,  6 runs,  5 kills of the service that cost   84418646 bytes; sent twice:   60628976 bytes; file 9 was paused in run 3 on 1 connections, which cost 0 bytes of the 1444687 that can have been in memory and on the wire
+
+every kill: part, file, run, seconds after the start of the run, connections, cost in bytes, the seconds in which that much had arrived, what had arrived in the last checkpoint interval, what the engine promises, how far the download was
+  A     1   1   2.490  1    3523208   0.44    2302836    5791413  fetching
+  A     1   2   2.151  1    1677716   0.20    2488871    6041101  fetching
+  A     1   3   0.700  1    2684352   0.31    2487641    5969363  fetching
+  A     1   4   2.271  1    1677716   0.24    2176755    5582751  fetching
+  A     1   5   0.351  1          -      -          0    1310720  before it began
+  A     1   6   2.294  1    3019892   0.37    2340203    5926377  fetching
+  A     1   7   0.177  1          -      -          0    1310720  before it began
+  A     1   8   1.157  1     964684   0.12    2416471    5836314  fetching
+  A     1   9   2.931  1    1803548   0.22    2463709    5888013  fetching
+  A     1  10   1.731  1    2726288   0.32    2556346    5930467  fetching
+  A     1  11   0.637  1    2181036   0.26    2491307    5588908  fetching
+  A     1  12   0.211  1     503316   0.04     503316    1814036  fetching
+  A     2   1   1.921  1    1929376   0.24    2356562    5793115  fetching
+  A     2   2   0.734  1    2516580   0.30    2550664    5907405  fetching
+  A     2   3   1.647  1    3229604   0.37    2526395    5975223  fetching
+  A     2   4   2.913  1    2977952   0.35    2446781    5945866  fetching
+  A     2   5   2.919  1    2306864   0.28    2473585    5858506  fetching
+  A     3   1   1.762  1    2768232   0.34    2528452    5847786  fetching
+  A     3   2   2.729  1    1300232   0.18    2587766    5737679  fetching
+  A     3   3   2.245  1    1677716   0.21    2636731    5977696  fetching
+  A     3   4   1.015  1    2432692   0.31    2377077    5880355  fetching
+  A     3   5   1.501  1    1551884   0.19    2415671    5742201  fetching
+  A     3   6   1.495  1    2977948   0.36    2452784    5873213  fetching
+  A     3   7   0.747  1    2013264   0.23    2545631    5421136  fetching
+  A     3   8   2.504  1    1593828   0.18    2472377    6478446  fetching
+  A     3   9   1.262  1    3607096   0.42    2570682    5908648  fetching
+  A     3  10   0.366  1          -      -          0    1310720  before it began
+  A     4   1   2.608  1     377480   0.07    2306812    5708033  fetching
+  A     4   2   0.526  1    1887436   0.28    1887436    3198156  fetching
+  A     4   3   2.750  1    1468004   0.18    2414735    5923680  fetching
+  A     4   4   1.194  1    1468000   0.18    2520486    5978048  fetching
+  A     4   5   0.544  1    1006632   0.13    2347255    4414504  fetching
+  A     4   6   2.626  1    2432688   0.32    2248640    5648015  fetching
+  A     4   7   1.270  1     629140   0.09    2406073    5797876  fetching
+  A     4   8   2.727  1    1300232   0.21    2126217    5552476  fetching
+  A     4   9   2.381  1     377480   0.08    2241230    5541889  fetching
+  A     4  10   0.138  1          -      -          0    1310720  before it began
+  A     5   1   1.213  1    3649040   0.47    2077909    5472198  fetching
+  A     5   2   2.075  1    1006628   0.15    2197828    5604882  fetching
+  A     5   3   1.847  1     922744   0.13    2369172    5773405  fetching
+  A     5   4   2.819  1    2139092   0.28    2407670    5821697  fetching
+  A     5   5   2.279  1    3187664   0.37    2545724    5886354  fetching
+  A     5   6   2.062  1    1342172   0.17    2327186    5777703  fetching
+  A     5   7   2.690  1    2894060   0.36    2385638    5812215  fetching
+  A     5   8   0.130  1          -      -          0    1310720  before it began
+  A     5   9   0.328  1    1384120   0.19    1384120    2694840  fetching
+  A     5  10   1.045  1    3103780   0.37    2495278    5940062  fetching
+  A     5  11   1.403  1    3145720   0.38    2481167    5887488  fetching
+  A     5  12   2.423  1     713024   0.07    2688646    5869669  fetching
+  A     5  13   0.326  1          -      -          0    1310720  before it began
+  A     6   1   2.904  1    2097144   0.28    2312981    5792500  fetching
+  A     6   2   2.945  1    1971320   0.24    2520813    6243928  fetching
+  A     6   3   2.723  1    2894064   0.32    2735548    5859829  fetching
+  A     6   4   1.107  1    2852124   0.37    2280374    5809369  fetching
+  A     6   5   2.222  1    2306864   0.30    2366021    5763385  fetching
+  A     6   6   1.491  1    2977948   0.35    2580605    6111795  fetching
+  A     6   7   1.064  1    1593832   0.19    2556032    5832835  fetching
+  A     6   8   1.213  1    2264920   0.26    2609958    5998116  fetching
+  A     6   9   2.021  1    2810180   0.36    2466114    5729545  fetching
+  A     6  10   0.639  1    1384120   0.17    2432696    3743416  fetching
+  B     1   1  43.291 14   25486472   3.50   66334569   85833637  fetching
+  B     1   2  42.626 12   17138468   2.81   61331194   78377896  fetching
+  B     1   3  24.264  4    8239800   3.97   20889017   26656249  fetching
+  B     2   1  39.631 14   60960217  10.25   59666544   79324690  fetching
+  B     2   2  21.010  6    5913540   1.88   27172005   35567781  fetching
+  B     2   3  33.383 10   19839250   3.79   48475004   62636840  fetching
+  B     3   1  22.032  8    9995870   2.88   29181570   40186540  fetching
+  B     3   2  38.342 12   52786437   9.03   57880969   74922060  fetching
+  B     3   3  19.909  6   27806254  10.87   26045040   34445393  fetching
+  B     3   4  23.484  8   16065497   4.35   32151391   43162612  fetching
+  B     4   1  41.419 12   13843195   2.22   60963289   78023634  fetching
+  B     4   2  16.821  6   18039807   7.75   20439310   28569479  fetching
+  B     4   3  25.754  6   20824222   6.65   31360537   40015875  fetching
+  B     5   1  29.530 10   43525049  10.23   42789377   56680442  fetching
+  B     5   2  42.508 12   20704435   3.30   62300090   79335190  fetching
+  B     6   1  31.191 10   10718170   2.07   46150651   60180233  fetching
+  B     6   2  22.530  8   12110350   3.37   30286871   41291812  fetching
+  B     6   3  35.513 10   31122091   6.10   49941210   64096248  fetching
+  B     7   1  42.786 14   25084647   3.43   66357242   86020146  fetching
+  B     7   2  34.531 12   29662585   5.37   51215995   68011849  fetching
+  B     7   3  37.556  8   33392265   8.03   41670173   53195690  fetching
+  B     7   4  27.579  4   16466029   8.36   19918507   25672832  fetching
+  B     7   5  16.987  1    4043743   7.71    5243783    6687598  fetching
+  B     8   1  25.339  8   23604642   6.15   35767361   46970044  fetching
+  B     8   2  34.475 12   26937125   4.86   51165791   67928920  fetching
+  B     8   3  30.234  8    3334230   0.82   40943215   52186783  fetching
+  B     9   1  16.652  6   17283992   7.51   19927669   28058224  fetching
+  B     9   2  42.176 12   18723680   3.01   61755219   78794216  fetching
+  B    10   1  43.519 12   26819335   4.28   62824729   80101839  fetching
+  B    11   1  13.556  4    9238282   4.45   15110495   20616045  fetching
+  B    11   2  23.742  8   17241082   4.60   32834365   43840011  fetching
+  B    11   3  27.537 10   33172817   8.26   38639973   52537190  fetching
+  B    11   4  13.767  4    9762087   4.70   15379298   20885007  fetching
+  B    11   5  23.787  8   17518002   4.67   32937239   43949701  fetching
+  B    11   6  19.552  6   26484424  10.46   25591331   33977734  fetching
+  B    11   7  13.894  4   10085007   4.84   15545699   21045493  fetching
+  B    11   8  15.416  6   13512787   6.34   17410867   25522313  fetching
+  B    11   9  38.862 10   46436914   9.75   47730404   62157073  fetching
+  B    12   1  14.742  4    9384227   4.49   15373108   20878642  fetching
+  B    12   2  17.982  6   21428614   8.84   22701055   30830664  fetching
+  C     1   1   0.745  4     671088   0.05     671088    6045040  fetching
+  C     1   2   0.213  4    2348808   0.13    2348808    7722760  fetching
+  C     1   3   2.628  4    6962530   0.55    2785512   12407252  fetching
+  C     1   4   1.353  4    4786736   0.29    5001256   14556319  fetching
+  C     2   1   0.650  4    5452594   0.34    4756779   14327830  fetching
+  C     2   2   1.891  4    9148808   0.55    4896242   14504101  fetching
+  C     2   3   1.352  4    4451192   0.27    4901197   14626081  fetching
+  C     2   4   1.398  4    5457824   0.32    5114101   14879644  fetching
+  C     2   5   0.472  4    1808792   0.11    4882550   11377048  fetching
+  C     2   6   0.456  4    1808792   0.11    4865806   11377048  fetching
+  C     2   7   1.998  4    2941248   0.18    4848829   14527670  fetching
+  C     2   8   1.453  4    6045026   0.37    4906909   14324630  fetching
+  C     3   1   2.686  4    5788122   0.36    4783393   14372164  fetching
+  C     3   2   1.947  4    6841952   0.41    4944643   14524533  fetching
+  C     3   3   1.739  4    6716114   0.41    4949721   14476120  fetching
+  C     3   4   1.150  4    3773474   0.32    3532408   13070631  fetching
+  C     4   1   1.511  4    7298072   0.45    4973724   14402343  fetching
+  C     4   2   2.624  4    4702850   0.29    4873018   14433085  fetching
+  C     4   3   2.155  4    5457828   0.34    4962202   14448794  fetching
+  C     4   4   0.827  4    2753345   0.25    3456387   13031204  fetching
+  C     5   1   0.524  4    3607098   0.22    5020380   13175354  fetching
+  C     5   2   1.294  4    7638864   0.45    4930001   14628187  fetching
+  C     5   3   0.506  4    2228222   0.16    4766356   11796478  fetching
+  C     5   4   1.204  4    6045030   0.38    4668858   14279652  fetching
+  C     5   5   1.036  4    3444564   0.21    4862335   14528133  fetching
+  C     5   6   1.199  4    6212802   0.37    4931205   14572096  fetching
+  C     5   7   0.375  4    4828692   0.32    4779397   10202644  fetching
+  C     6   1   1.885  4    5033160   0.31    4896555   14401822  fetching
+  C     6   2   0.723  4    2437936   0.16    4871639   14495362  fetching
+  C     6   3   1.921  4    9652124   0.59    4814268   14390150  fetching
+  C     6   4   2.303  4    3780104   0.22    5021726   14654195  fetching
+  C     7   1   2.316  4    7633622   0.45    4960285   14575019  fetching
+  C     7   2   0.813  4    3402624   0.21    4982798   14499676  fetching
+  C     7   3   1.563  4    8142176   0.49    4791898   14433325  fetching
+  C     7   4   0.851  4    4073710   0.24    4968173   14614746  fetching
+  C     7   5   0.457  4    2144336   0.13    4935598   11712592  fetching
+  C     8   1   1.579  4    8388592   0.50    4859216   14607278  fetching
+  C     8   2   0.949  4    6128920   0.35    5141896   14744660  fetching
+  C     8   3   0.312  4    3738170   0.26    3738170    9112122  fetching
+  C     8   4   2.937  4    6045034   0.37    4908176   14513304  fetching
+  C     8   5   2.206  4    6296688   0.37    5063268   14494585  fetching
+  C     8   6   0.628  4    4157600   0.26    4750097   13725856  fetching
+  C     8   7   0.885  4    4786744   0.29    5023790   14511428  fetching
+  C     9   1   1.789  4    3019896   0.19    4851425   14412477  fetching
+  C     9   2   0.948  4    5793376   0.35    5047603   14567682  fetching
+  C     9   3   0.802  4    3192910   0.20    5041341   14606630  fetching
+  C     9   4   0.665  4    5373950   0.33    4988758   14299694  fetching
+  C     9   5   1.297  4    7303320   0.44    5008620   14553245  fetching
+  C     9   6   1.449  4    5793368   0.35    5020742   14548701  fetching
+  C    10   1   2.556  4    7759444   0.47    5007133   14663644  fetching
+  C    10   2   2.921  4     131072   0.09    1006108   10409013  completed
+  C    11   1   1.591  4    7969162   0.49    4717728   14313278  fetching
+  C    11   2   2.559  4    6841940   0.42    4819824   14246780  fetching
+  C    11   3   0.587  4    4073714   0.24    5006998   13641970  fetching
+  C    11   4   2.456  4    5877254   0.39    4560642   14093514  fetching
+  C    11   5   1.853  4    7916923   0.50    4590697   14075900  fetching
+  C    12   1   2.652  4    4949262   0.32    4666976   14236797  fetching
+  C    12   2   1.287  4    6841944   0.42    4879836   14448440  fetching
+  C    12   3   2.026  4    2941248   0.18    5050069   14457576  fetching
+  C    13   1   0.998  4    6626994   0.40    4778639   14431214  fetching
+  D     1   1   1.924  4    5158986   0.32    4788682   14366435  fetching
+  D     1   2   0.570  4    3234854   0.20    4896936   12803110  fetching
+  D     1   3   0.701  4    5373950   0.32    4904995   14435457  fetching
+  D     1   4   2.198  4    5499768   0.35    4594257   14220132  fetching
+  D     2   1   1.067  4    7549740   0.45    4937971   14518655  fetching
+  D     2   2   1.249  4    6212802   0.39    4702924   14229128  fetching
+  D     2   3   1.458  4    5667536   0.34    4924179   14662736  fetching
+  D     2   4   1.511  4    6296684   0.40    4637415   14132050  fetching
+  D     2   5   2.843  4    4916691   0.46    2307261   12003192  fetching
+  D     3   1   2.858  4    8053044   0.49    4739670   14337362  fetching
+  D     3   2   1.891  4    8981036   0.53    5057179   14610084  fetching
+  D     3   3   2.459  4    4828676   0.31    4669777   14336424  fetching
+  D     3   4   0.262  4    1808792   0.17    1808792    7182744  fetching
+  D     3   5   0.459  4    5164236   0.37    4660574   10538188  fetching
+  D     3   6   1.526  4    6674168   0.41    4922570   14443785  fetching
+  D     4   1   2.798  4    6920592   0.42    4766339   14494194  fetching
+  D     4   2   1.090  4    7093606   0.43    4913847   14616038  fetching
+  D     4   3   2.316  4    6758058   0.41    4818018   14408402  fetching
+  D     4   4   0.781  4    9400478   0.57    4974210   14519850  fetching
+  D     5   1   1.470  4    8682194   0.52    5018772   14660525  fetching
+  D     5   2   0.290  4    3150968   0.24    3150968    8524920  fetching
+  D     5   3   1.950  4    2186274   0.14    4997558   14557288  fetching
+  D     5   4   0.558  4    3486512   0.22    4810495   13054768  fetching
+  D     5   5   1.057  4    3402618   0.21    4956854   14391733  fetching
+  D     5   6   1.241  4    6758058   0.41    4882328   14350419  fetching
+  D     6   1   1.429  4    5368696   0.33    4895829   14411178  fetching
+  D     6   2   0.267  4    2815424   0.20    2815424    8189376  fetching
+  D     6   3   2.530  4    6883886   0.42    5020518   14482735  fetching
+  D     6   4   1.435  4    5541710   0.34    4981269   14560675  fetching
+  D     6   5   3.003  4    6422520   0.38    5104720   14621393  fetching
+  E1    1   1   2.249  1    3019892   0.39    2179699    5590671  fetching
+  E1    1   2   2.283  1     713024   0.10    2431123    5809641  fetching
+  E1    1   3   0.389  1    2432696   0.31    2387420    3743416  fetching
+  E1    1   4   1.686  1    3565148   0.43    2438430    5890030  fetching
+  E1    1   5   2.267  1     377480   0.05    2413920    5904542  fetching
+  E1    1   6   1.599  1    3061832   0.36    2468805    5919871  fetching
+  E1    1   7   1.614  1    3397376   0.41    2489384    5880563  fetching
+  E1    1   8   1.662  1     587200   0.08    2348643    5760847  fetching
+  E1    2   1   2.682  1    1342176   0.18    2342137    5760843  fetching
+  E1    2   2   1.448  1    1551884   0.21    2264009    5705971  fetching
+  E1    2   3   1.831  1    1761604   0.21    2528843    5858360  fetching
+  E1    2   4   1.126  1    1342172   0.18    2311687    5721298  fetching
+  E1    2   5   1.425  1    1551884   0.19    2395934    5816953  fetching
+  E1    2   6   2.095  1    1509944   0.20    2337366    5790896  fetching
+  E1    2   7   1.140  1    1468000   0.18    2445881    5815376  fetching
+  E2    1   1   1.712  1          0   0.00    6783120   16578801  whole on record
+  E2    2   1   1.978  1          0   0.00    7951876   17542753  whole on record
+  E2    3   1   1.477  1    4200459   0.20    7631636   17385179  fetching
+  E2    4   1   1.355  1          0   0.00    8419511   18189964  whole on record
+  E2    5   1   1.995  1          0   0.00    7512496   17096045  whole on record
+  E2    6   1   1.719  1          0   0.00    8330035   17939121  whole on record
+  E2    7   1   1.695  1          0   0.00    8648600   18346612  whole on record
+  E2    8   1   2.012  1          0   0.00    7597923   17282987  whole on record
+  E2    9   1   1.692  1    1211100   0.08    8454888   18051119  fetching
+  E2   10   1   1.572  1          0   0.00    7673787   17496315  whole on record
+  E2   11   1   1.540  1          0   0.00    7269536   16954752  whole on record
+  E2   12   1   2.083  1          0   0.00    6909454   16601360  whole on record
+  E2   13   1   1.644  1          0   0.00    8803080   18546450  whole on record
+  E2   14   1   1.991  1    9203087   0.34    7876707   17609886  fetching
+  E2   15   1   1.963  1          0   0.00    7120048   16867833  whole on record
+  F1    1   1   2.122  1    2474636   0.30    2487131    6005500  fetching
+  F1    1   2   0.790  1    1593832   0.20    2427473    5881483  fetching
+  F1    1   3   0.874  1    2432692   0.30    2468044    5852556  fetching
+  F1    1   4   1.357  1    3145720   0.38    2532999    5826041  fetching
+  F1    1   5   2.501  1    3103776   0.38    2398507    5829458  fetching
+  F1    1   6   1.190  1    2306860   0.29    2409835    5854235  fetching
+  F1    1   7   1.582  1    3565148   0.42    2504499    5915671  fetching
+  F1    1   8   1.525  1    2558516   0.33    2353818    5692747  fetching
+  F1    1   9   1.999  1    1342172   0.16    2465784    5795373  fetching
+  F1    1  10   2.267  1    1426056   0.18    2403028    5862345  fetching
+  F2    1   1   1.205  1    2013260   0.24    2529021    5938829  fetching
+  F2    1   2   0.553  1    1719664   0.22    2371903    5127536  fetching
+  F2    1   3   2.075  1    2222976   0.27    2578330    6038200  fetching
+  F2    1   4   1.848  1    1929376   0.26    2231223    5636459  fetching
+  F2    1   5   0.294  1    2055208   0.25    2055208    3365928  fetching
+  F2    1   6   1.185  1    1803544   0.22    2485266    5831669  fetching
+  F2    1   7   1.336  1    1216340   0.15    2497060    5893098  fetching
+  F2    1   8   0.249  1    1384120   0.17    1384120    2694840  fetching
+  F2    1   9   1.856  1    2432692   0.29    2506415    5899543  fetching
+  F2    1  10   1.179  1    1803544   0.23    2429823    5804693  fetching
+  G1    1   1   1.709  4    1593830   0.10    4778338   15404329  fetching
+  G1    1   2   0.532  4    2684352   0.17    4954064   13170112  fetching
+  G1    1   3   1.641  4    4697616   0.29    4799657   15306587  fetching
+  G1    1   4   2.158  4    4739552   0.31    4591377   15141957  fetching
+  G1    2   1   0.342  4    4026528   0.27    4026528   10317984  fetching
+  G1    2   2   2.142  4    4781498   0.30    4761750   15195552  fetching
+  G1    2   3   2.869  4    7507794   0.45    4981221   15588486  fetching
+  G1    2   4   0.292  4    3019896   0.20    3019896    9311352  fetching
+  G1    2   5   0.120  1      83886   0.03      83886    1656750  fetching
+  G1    2   6   0.734  4    6501168   0.39    4915345   15420194  fetching
+  G1    2   7   0.808  4    3607098   0.22    4900403   15335390  fetching
+  G1    3   1   0.345  4    4068472   0.25    4068472   10359928  fetching
+  G1    3   2   0.484  4    2013264   0.12    4920989   12499024  fetching
+  G1    3   3   0.220  4    1845492   0.12    1845492    8136948  fetching
+  G1    3   4   0.549  4    3019896   0.17    5155974   13505656  fetching
+  G1    3   5   0.386  4    5200936   0.32    4909572   11492392  fetching
+  G1    3   6   2.337  4    3565146   0.22    4924370   15420743  fetching
+  G1    3   7   0.963  4    4236240   0.27    4587055   14921103  fetching
+  G1    3   8   1.389  4    4362060   0.28    4639272   15195877  fetching
+  G1    3   9   0.234  4    1677720   0.14    1677720    7969176  fetching
+  G2    1   1   0.276  4    1593834   0.13    1593834    8016362  fetching
+  G2    1   2   0.543  4    2936010   0.18    5035890   13552842  fetching
+  G2    1   3   0.384  4    4325376   0.29    4325376   10747904  fetching
+  G2    1   4   1.200  4    5164224   0.32    4871282   15393539  fetching
+  G2    1   5   2.000  4    1557128   0.11    4814751   15468811  fetching
+  G2    1   6   2.181  4    4744794   0.29    4967653   16231205  fetching
+  G2    1   7   1.648  4    4493144   0.26    5108323   15787446  fetching
+  G2    1   8   1.450  4    5331992   0.33    4935934   17346704  fetching
+  G2    2   1   1.919  4    4236240   0.25    4916572   15640033  fetching
+  G2    2   2   0.452  4    1808792   0.11    5021219   12425624  fetching
+  G2    2   3   1.724  4    5835320   0.35    5014266   15492453  fetching
+  G2    2   4   2.806  4    6967778   0.42    4918263   15505617  fetching
+  G2    2   5   1.414  4    4912562   0.31    4819674   15473905  fetching
+  G2    2   6   0.165  4     550502   0.08     550502    6973030  fetching
+  G2    2   7   1.934  4     131072   0.10    1013168   11329028  completed
+  G2    3   1   0.150  1          -      -          0    1703936  before it began
+  G2    3   2   2.236  4    5746184   0.35    4759416   15483588  fetching
+  G2    3   3   2.680  4    3570398   0.22    4820557   15456143  fetching
+  G2    3   4   1.956  4    9358532   0.57    4818977   15478107  fetching
+  G2    3   5   1.792  4    6464456   0.41    4508005   15231817  fetching
+  H     1   1  27.602  5   21597665   8.32   26013862   33226832  fetching
+  H     2   1  27.602  5   21359565   8.34   25723337   32936270  fetching
+  H     3   1  27.602  5   21294905   8.29   25784497   32992256  fetching
+  H     1   2   2.553  1    1205851   2.34    1205851    2516571  fetching
+  H     2   2   2.553  1    1184881   2.34    1184881    2495601  fetching
+  H     3   2   2.553  1    1184881   2.34    1184881    2495601  fetching
+  H     1   4   0.133  1      31455   0.06      31455    1342175  fetching
+  H     2   4   0.133  1      31455   0.06      31455    1342175  fetching
+  H     3   4   0.133  1      31455   0.06      31455    1342175  fetching
+  H     2   5  29.998  8   43466737  10.87   40733292   52007446  fetching
+  H     3   5  29.998  4          0   0.00    9422191   15177323  completed
+  H     2   6  10.071  4    9866537   9.97    9866537   15109417  fetching
+  H     1   8  21.888  8    9074550   2.63   28945415   39961477  fetching
+  H     2   8  21.888  6    7261930   2.33   28084165   36478787  fetching
+  H     1   9  18.307  6   22637419   9.23   23476605   31600260  fetching
+  H     2   9  18.307  4   18415268   9.23   19254454   24756669  fetching
+  H     1  10   6.242  2    4886162   6.18    4886162    7507602  fetching
+  H     2  10   6.242  2    4886162   6.18    4886162    7507602  fetching
+  H     1  12   4.549  2    3145576   4.49    3145576    5767016  fetching
+  H     2  12   4.549  2    3135091   4.49    3135091    5756531  fetching
+  H     1  13  24.894  6   18140275   5.77   31242257   39634517  fetching
+  H     2  13  24.894  2          0   0.00    9315403   12200813  whole on record
+  H     1  14  20.129  2   11112459  10.60   10478706   13357207  fetching
+  H     2  14  20.129  1          -      -          0    1310720  completed
+  H     1  15  22.145  1    1205775   2.30    5241905    6681545  fetching
+  H     1  16   1.744  1     870255   1.66     870255    2180975  fetching
+  H     1  18  22.828  1          0   0.00     407714    1855020  completed
+  H     5   1   6.839  2    5378957   6.69    5378957    8000397  fetching
+  H     6   1   6.839  2    5410412   6.69    5410412    8031852  fetching
+  H     7   1   6.839  2    5378957   6.69    5378957    8000397  fetching
+  H     5   2   0.107  1      10485   0.02      10485    1321205  fetching
+  H     6   2   0.107  1      10485   0.02      10485    1321205  fetching
+  H     7   2   0.107  1      10485   0.02      10485    1321205  fetching
+  H     6   3  22.009  8    9974855   2.90   29134750   40153052  fetching
+  H     7   3  22.009  2    1467900   2.83    7858145   10739086  fetching
+  H     6   4  27.044  6          0   0.00   24039372   32679163  whole on record
+  H     7   4  27.044  1          0   0.00          0    1310720  completed
+  H     5   5  18.795  6   24254319   9.75   24576676   32704209  fetching
+  H     6   5  18.795  1          -      -          0    1310720  completed
+  H     5   6  11.947  4    6008057   2.90   12915274   18287115  fetching
+  H     5   7  28.538  8   37426902   9.41   39260472   50533326  fetching
+  H     5   8   9.555  4    8891432   9.50    8891432   14134312  fetching
+  H     5   9   0.900  1     440370   0.84     440370    1751090  fetching
+  H     5  10  10.014  4    9824597   9.95    9824597   15067477  fetching
+  H     5  11  12.425  4    6999382   3.38   13653183   19023442  fetching
+  H     5  12   0.125  1      41940   0.07      41940    1352660  fetching
+  H     5  13   0.115  1      20970   0.04      20970    1331690  fetching
+  H     5  14  29.585  6   22265279  10.49   20722669   29362374  fetching
+  H     5  15   0.138  1      31455   0.08      31455    1342175  fetching
+  H     5  16   6.374  2    5043437   6.32    5043437    7664877  fetching
+  H     5  17  26.068  2          0   0.00    7507154   10384319  completed
+  H     9   1  21.315  5    5581150   2.15   24172217   31240462  fetching
+  H    10   1  21.315  4    3118847   2.15   17468938   23226463  fetching
+  H    11   1  21.315  5    5603725   2.14   24207047   31275292  fetching
+  H    10   3   8.999  1          0   0.00    4629653    5940373  whole on record
+  H    11   3   8.999  2    7780022   8.95    7780022   10401462  fetching
+  H    12   3   8.999  2    6773462   8.18    6773462    9394902  fetching
+  H    10   4   9.953  1          -      -          0    1310720  completed
+  H    11   4   9.953  4    9751202   9.90    9751202   14994082  fetching
+  H    12   4   9.953  4    9730232   9.90    9730232   14973112  fetching
+  H    11   5  17.185  6   19155534   8.13   21165957   29296048  fetching
+  H    12   5  17.185  4   16924472   8.12   18944274   24443546  fetching
+
+what the kills cost, in bytes (measured: the kills of runs that had fetched something; one interval: the most that arrived in the last checkpoint interval before a kill; highest, s: the longest time whose data a kill cost)
+part kills measured  median cost      highest one interval above it above the promise highest, s interval s
+A       60       54      2097144      3649040      2735548       20                 0       0.47       0.30
+B       40       40     18723680     60960217     66357242        4                 0      10.87      10.00
+C       60       60      5452594      9652124      5141896       35                 0       0.59       0.30
+D       30       30      5667536      9400478      5104720       23                 0       0.57       0.30
+E1      15       15      1551884      3565148      2528843        5                 0       0.43       0.30
+E2      15       15            0      9203087      8803080        1                 0       0.34       0.30
+F1      10       10      2474636      3565148      2532999        4                 0       0.42       0.30
+F2      10       10      1929376      2432692      2578330        0                 0       0.29       0.30
+G1      20       20      4026528      7507794      5155974        5                 0       0.45       0.30
+G2      20       19      4493144      9358532      5108323        8                 0       0.57       0.30
+H       62       59      5378957     43466737     40733292        3                 0      10.87      10.00
+
+how far the downloads were when they were ended
+part before it began        fetching whole on record     in the copy        in place       completed
+A                  6              54               0               0               0               0
+B                  0              40               0               0               0               0
+C                  0              59               0               0               0               1
+D                  0              30               0               0               0               0
+E1                 0              15               0               0               0               0
+E2                 0               3              12               0               0               0
+F1                 0              10               0               0               0               0
+F2                 0              10               0               0               0               0
+G1                 0              20               0               0               0               0
+G2                 1              18               0               0               0               1
+H                  0              52               3               0               0               7
+
+314 of the 319 runs that followed a kill found that the database had not been closed, checked it, and found it in order
+342 kills in 2570 s
+kill loop: passed
