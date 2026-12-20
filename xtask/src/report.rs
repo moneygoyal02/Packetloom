@@ -34,6 +34,11 @@ impl Check {
     pub fn problems(&self) -> &[String] {
         &self.problems
     }
+
+    #[cfg(test)]
+    pub fn notes(&self) -> &[String] {
+        &self.notes
+    }
 }
 
 #[derive(Default)]

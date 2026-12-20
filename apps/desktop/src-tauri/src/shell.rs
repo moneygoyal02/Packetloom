@@ -264,44 +264,60 @@ fn start_logging(folders: &AppPaths) -> Option<LogGuard> {
 /// reaches for it again, starting it anew where nothing serves, and loads the page of the
 /// window again, which begins from a clean handshake (`crate::engine`). An engine the user
 /// stopped from the tray is not started again by itself: the shell waits until something that
-/// needs the engine has started it, and takes its following up then.
+/// needs the engine has started it, and takes its following up then. An engine that refuses the
+/// shell's handshake (one of another protocol; D117 and D123) is left as it is and asked again
+/// at every wait, with no session held open to it meanwhile, so that it may end by itself when
+/// it has nothing to do; the shell starts its own the moment nothing serves the endpoint.
 fn follow_settings<R: Runtime>(app: &AppHandle<R>) -> bool {
-    let state = app.state::<ShellState>();
-    let first = tauri::async_runtime::block_on(async {
-        let client = state.bridge.connect().await?;
-        let settings = subscribe_and_read(&client).await;
-        Some((client, settings))
-    });
-    let Some((client, settings)) = first else {
-        tracing::warn!("the engine could not be reached: the shell uses the default settings");
-        return false;
+    let first = tauri::async_runtime::block_on(reach(app));
+    let session = match first {
+        Reached::Session(client) => Some(client),
+        Reached::Refused => {
+            tracing::warn!(
+                "the engine at the endpoint did not take the shell's handshake or its first request: it is left as it is, and the shell reaches for the engine again every {} s, starting its own once nothing serves",
+                RECONNECT_WAIT.as_secs()
+            );
+            None
+        }
+        Reached::Unreachable => {
+            tracing::warn!("the engine could not be reached: the shell uses the default settings");
+            return false;
+        }
     };
-    match settings {
-        Some(settings) => state.remember(&settings),
-        // The engine answered at the endpoint and did not take the handshake, or did not
-        // answer the settings: an engine of another protocol, for one. It is left as it is,
-        // never shut down from under its downloads (D117); its session ends when it does, and
-        // the shell reaches for the engine again then, starting its own where nothing serves.
-        None => tracing::warn!(
-            "the engine at the endpoint did not take the shell's handshake or its first request: it is left as it is, and the shell reaches for it again when its session ends"
-        ),
-    }
+    let ready = session.is_some();
     let updates = tray::watch(app);
     let _initial = updates.try_send(());
 
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let mut session = Some(client);
+        let mut session = session;
         let mut lost_in_a_row = 0;
+        let mut refused_before = session.is_none();
         loop {
             let client = match session.take() {
                 Some(client) => client,
                 None => match reconnect(&app, lost_in_a_row).await {
-                    Some(client) => {
+                    Reached::Session(client) => {
                         lost_in_a_row = 0;
+                        refused_before = false;
                         client
                     }
-                    None => {
+                    // An engine that refuses the shell is waited out, not counted: the shell
+                    // asks again at every wait, and starts its own the moment nothing serves.
+                    // Said once, not at every wait.
+                    Reached::Refused => {
+                        lost_in_a_row = 0;
+                        if !refused_before {
+                            refused_before = true;
+                            tracing::warn!(
+                                "the engine at the endpoint did not take the shell's handshake or its first request: it is left as it is, and the shell reaches for the engine again every {} s, starting its own once nothing serves",
+                                RECONNECT_WAIT.as_secs()
+                            );
+                        }
+                        tokio::time::sleep(RECONNECT_WAIT).await;
+                        continue;
+                    }
+                    Reached::Unreachable => {
                         lost_in_a_row += 1;
                         if lost_in_a_row >= RECONNECT_TRIES {
                             tracing::warn!(
@@ -336,7 +352,44 @@ fn follow_settings<R: Runtime>(app: &AppHandle<R>) -> bool {
             }
         }
     });
-    true
+    ready
+}
+
+/// What reaching for the engine came to.
+enum Reached {
+    /// A session on which the handshake, the subscription and the first reading of the
+    /// settings went through, and which is followed from here.
+    Session(RemoteClient),
+    /// Something serves the endpoint and did not take the shell's handshake or its first
+    /// request: an engine of another protocol, for one. It is left as it is, never shut down
+    /// from under its downloads (D117), and the shell holds no session with it.
+    Refused,
+    /// Nothing serves the endpoint and nothing could be started, or the system refused.
+    Unreachable,
+}
+
+/// Opens a session with the engine, shakes hands, subscribes and reads the settings, which the
+/// shell remembers. A session that was refused is dropped at once, and the link told that the
+/// engine is not the shell's to use: an engine of another protocol with nothing to do ends by
+/// itself only with nobody connected to it, and the shell starts its own once it is gone.
+async fn reach<R: Runtime>(app: &AppHandle<R>) -> Reached {
+    let state = app.state::<ShellState>();
+    let Some(client) = state.bridge.connect().await else {
+        return Reached::Unreachable;
+    };
+    match subscribe_and_read(&client).await {
+        Some(settings) => {
+            state.remember(&settings);
+            Reached::Session(client)
+        }
+        None => {
+            drop(client);
+            if let Some(link) = state.bridge.link() {
+                link.lost();
+            }
+            Reached::Refused
+        }
+    }
 }
 
 /// Follows the settings and the schedules on one session, until it ends.
@@ -402,12 +455,12 @@ async fn follow<R: Runtime>(
 
 /// Reaches for the engine again after its session ended: opens a session, subscribes and
 /// reads as at the start, and has the windows load their pages again, since what they hold
-/// is of an engine that is gone. `None` where the engine could not be reached.
-async fn reconnect<R: Runtime>(app: &AppHandle<R>, tried_before: u32) -> Option<RemoteClient> {
-    let state = app.state::<ShellState>();
-    let client = state.bridge.connect().await?;
-    let settings = subscribe_and_read(&client).await?;
-    state.remember(&settings);
+/// is of an engine that is gone.
+async fn reconnect<R: Runtime>(app: &AppHandle<R>, tried_before: u32) -> Reached {
+    let reached = reach(app).await;
+    let Reached::Session(client) = reached else {
+        return reached;
+    };
     tracing::info!(tried_before, "the engine is reached again");
     let _ = app.run_on_main_thread({
         let app = app.clone();
@@ -420,7 +473,7 @@ async fn reconnect<R: Runtime>(app: &AppHandle<R>, tried_before: u32) -> Option<
             }
         }
     });
-    Some(client)
+    Reached::Session(client)
 }
 
 /// Waits until a session with the engine is opened by whatever needs it: the shell reaches for

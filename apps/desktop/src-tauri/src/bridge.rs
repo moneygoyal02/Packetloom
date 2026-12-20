@@ -10,7 +10,9 @@
 //! page is loaded again, so a reloaded page starts from a clean handshake and holds no
 //! subscription that the previous page made. A session whose connection ended under the page,
 //! because the engine went, is replaced by a new one at the page's next request: the page then
-//! has to shake hands again, which it is told by the engine's answer.
+//! has to shake hands again, which it is told by the engine's answer. A session on which the
+//! engine refused the handshake ends at once, so that no connection is held open to an engine
+//! the page cannot use.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -86,7 +88,19 @@ impl Bridge {
                 ErrorBody::bad_request(format!("the request is not a valid envelope: {error}")),
             ),
             Ok(envelope) => match self.session(window).await {
-                Some(session) => session.client.request(envelope).await,
+                Some(session) => {
+                    let is_hello = envelope.method == method::ENGINE_HELLO;
+                    let response = session.client.request(envelope).await;
+                    // A handshake the engine refused leaves a session that can ask for nothing:
+                    // it is ended at once, so that no connection is held open to an engine the
+                    // page cannot use (one of another protocol is left to end by itself when it
+                    // has nothing to do; docs/roadmap.md, D117 and D123). The page's next
+                    // request opens a new session and shakes hands again.
+                    if is_hello && !response.ok {
+                        self.end_session(window);
+                    }
+                    response
+                }
                 None => ResponseEnvelope::failure(envelope.id, ErrorBody::engine_unavailable()),
             },
         };
@@ -418,6 +432,28 @@ mod tests {
         let before_handshake = call(&bridge, "main", 3, method::SETTINGS_GET, Value::Null);
         assert_eq!(code_of(&before_handshake), ErrorCode::HandshakeRequired);
         assert_eq!(hello(&bridge, "main")["ok"], true);
+        bridge.shut_down();
+    }
+
+    #[test]
+    fn a_handshake_the_engine_refused_leaves_the_window_without_a_session() {
+        let folder = test_support::scratch_dir();
+        let (_engine, bridge) = bridge_with_an_engine(folder.path());
+
+        // A page that asks for a protocol the engine does not serve is refused, as a page of
+        // this program is by an engine of another protocol (D117, D123): the session it was
+        // refused on is not kept, so that the window holds no connection to that engine.
+        let of_another_protocol =
+            json!({ "protocols": [999], "client": { "role": "ui", "name": "test", "version": "0" } });
+        let refused = call(&bridge, "main", 1, method::ENGINE_HELLO, of_another_protocol);
+        assert_eq!(code_of(&refused), ErrorCode::ProtocolUnsupported);
+        assert!(!bridge.end_session("main"));
+
+        // The next request opens a new session, which has to shake hands again, and can.
+        let before_handshake = call(&bridge, "main", 2, method::SETTINGS_GET, Value::Null);
+        assert_eq!(code_of(&before_handshake), ErrorCode::HandshakeRequired);
+        assert_eq!(hello(&bridge, "main")["ok"], true);
+        assert!(bridge.end_session("main"));
         bridge.shut_down();
     }
 

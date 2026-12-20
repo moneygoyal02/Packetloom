@@ -20,10 +20,17 @@ libc.so.6
 libgcc_s.so.1
 
 [network]
-libc.so.6!recv        # Rust standard library: reads from a socket. The only socket this program can have is an end of the pair below (see socketpair)
+libc.so.6!accept4     # Rust standard library, for tokio's `UnixListener` (mio): takes the next connection at a socket of the local endpoint (see socket), with the descriptor marked non-blocking and closed on exec in the one call. The process at the other end is read before a byte is (see getsockopt)
+libc.so.6!bind        # Rust standard library, for tokio's `UnixListener`: binds a socket of the local endpoint to its file (see socket)
+libc.so.6!connect     # Rust standard library, for tokio's `UnixStream`: a client of the local endpoint connects to its file (see socket), and to nothing else
+libc.so.6!getsockopt  # Rust standard library, for tokio: reads whether a connection of the local endpoint failed to be made, and whose process is at the other end of one (SO_PEERCRED, `peer_cred`), which each end reads before it reads a byte: a process of another user is refused (see socket)
+libc.so.6!listen      # Rust standard library, for tokio's `UnixListener`: a socket of the local endpoint waits for clients (see socket)
+libc.so.6!recv        # Rust standard library: reads from a socket: an end of the pair below (see socketpair) or, since Phase 7, a connection of the local endpoint (see socket)
 libc.so.6!recvmsg     # Rust standard library: the parent takes the descriptor its child sends over the pair below (see socketpair)
+libc.so.6!send        # Rust standard library: writes to a connection of the local endpoint (see socket), with the flag that fails the write when the other end is gone instead of ending the program
 libc.so.6!sendmsg     # Rust standard library: the child sends that descriptor (see socketpair)
-libc.so.6!socketpair  # Rust standard library, for Rust's test harness, which can run a test in a child process: where it starts a program on Linux, the child hands a descriptor to its parent over a pair of sockets that exists inside the two processes and nowhere else. An empty test program imports the four functions of this section. With them alone nothing can be opened to another machine, no port can be listened on and no name can be looked up: `socket`, `connect`, `bind`, `listen` and `getaddrinfo` are not imported
+libc.so.6!socket      # Rust standard library, for tokio's `UnixListener` and `UnixStream`: the sockets of the local endpoint (platform-services, endpoint.rs; docs/security.md, section 6), which the tests of the crate serve and reach. Each is a file in a folder of the user's own, mode 0600 in a folder of mode 0700, which has no port and no address of a network. The crate makes no other kind of socket: tokio's `net` is switched on for these two types (xtask/baselines/library-dependencies.txt, [platform-services]), and the types of the network are refused it (clippy.toml)
+libc.so.6!socketpair  # Rust standard library, for Rust's test harness, which can run a test in a child process: where it starts a program on Linux, the child hands a descriptor to its parent over a pair of sockets that exists inside the two processes and nowhere else. An empty test program imports these four functions (recv, recvmsg, sendmsg, socketpair); since Phase 7 the seven of the local endpoint stand beside them (see socket), and no other: `getaddrinfo` is not imported, no name can be looked up, and nothing can be opened to another machine
 
 [certificates]
 

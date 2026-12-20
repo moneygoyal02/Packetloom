@@ -622,15 +622,26 @@ fn refused_libraries(program: &str, system: &str, imports: &Imports) -> Check {
 fn refusals(program: &str, system: &str, imports: &Imports) -> Vec<Check> {
     let mut checks = vec![refused_libraries(program, system, imports)];
     if WITHOUT_A_NETWORK.contains(&program) {
-        checks.push(nothing_of_the_network(imports));
+        checks.push(nothing_of_the_network(
+            imports,
+            program == WITH_THE_LOCAL_ENDPOINT,
+        ));
     }
     checks
 }
 
-/// The programs that are made of crates which open no connection: the database layer, and the
-/// layer of the operating-system differences. What they import of the network is not a matter
-/// for a baseline.
+/// The programs that are made of crates which open no connection to another machine: the
+/// database layer, and the layer of the operating-system differences. What they import of the
+/// network is not a matter for a baseline but for a rule: nothing beyond what starting a
+/// program takes and, in the program of the crate that holds the local endpoint, what the
+/// endpoint takes.
 const WITHOUT_A_NETWORK: &[&str] = &["storage-tests", "platform-tests"];
+
+/// The one of those programs that serves and reaches the local endpoint (Phase 7;
+/// platform-services, endpoint.rs; docs/security.md, section 6): on Linux and macOS a socket
+/// that is a file in a folder of the user's own, made and reached with the socket functions of
+/// the C library.
+const WITH_THE_LOCAL_ENDPOINT: &str = "platform-tests";
 
 /// The socket functions the standard library needs on Linux to start a program: the child
 /// hands a descriptor to its parent over a pair of sockets that exists inside the two
@@ -639,20 +650,53 @@ const WITHOUT_A_NETWORK: &[&str] = &["storage-tests", "platform-tests"];
 /// Rust's test harness can run a test in a child process.
 const BETWEEN_A_PARENT_AND_ITS_CHILD: [&str; 4] = ["recv", "recvmsg", "sendmsg", "socketpair"];
 
-/// A program of crates that open no connection imports no networking function and nothing of
-/// the system's certificate libraries, and no baseline can record one for it. The four
-/// functions between a parent and its child are the one thing it may have, from the C library
-/// and from no networking library.
-fn nothing_of_the_network(imports: &Imports) -> Check {
-    let mut check = Check::new("a program of crates that open no connection imports nothing of the network");
+/// The socket functions the local endpoint takes on Linux and macOS. To serve it: `socket`,
+/// `bind`, `listen` and `accept4` (`accept` on macOS). To reach it: `socket` and `connect`. At
+/// either end `getsockopt`, with which the process at the other end is read and a connection
+/// that failed is told apart, and `send`, with which the standard library writes to a socket of
+/// this kind, so that a connection that is gone fails the write instead of ending the program.
+/// The same functions reach another machine when the socket is of another family: that no
+/// socket of the crate is, the reviewed list of its dependencies holds (library-dependencies.txt,
+/// `[platform-services]`), and the baseline says of each function what it is for. Not among
+/// them: a function that looks up a name, with which alone an address of the network could be
+/// found, and nothing from a networking library.
+const OF_THE_LOCAL_ENDPOINT: [&str; 8] = [
+    "accept",
+    "accept4",
+    "bind",
+    "connect",
+    "getsockopt",
+    "listen",
+    "send",
+    "socket",
+];
+
+/// A program of crates that open no connection to another machine imports no networking
+/// function and nothing of the system's certificate libraries, and no baseline can record one
+/// for it. The four functions between a parent and its child are the one thing it may have,
+/// from the C library and from no networking library; the program of the crate that holds the
+/// local endpoint may have the endpoint's functions beside them, `with_the_endpoint`.
+fn nothing_of_the_network(imports: &Imports, with_the_endpoint: bool) -> Check {
+    let mut check = Check::new(if with_the_endpoint {
+        "a program of crates that open no connection to another machine imports nothing of the network beyond the local endpoint"
+    } else {
+        "a program of crates that open no connection imports nothing of the network"
+    });
     let mut between = 0;
+    let mut of_the_endpoint = 0;
     for entry in &imports.network {
         let (library, function) = entry.rsplit_once('!').unwrap_or(("", entry.as_str()));
-        if !is_network_library(library) && BETWEEN_A_PARENT_AND_ITS_CHILD.contains(&function) {
+        if is_network_library(library) {
+            check.problem(format!(
+                "{entry} is imported: no crate of this program may reach a networking library"
+            ));
+        } else if BETWEEN_A_PARENT_AND_ITS_CHILD.contains(&function) {
             between += 1;
+        } else if with_the_endpoint && OF_THE_LOCAL_ENDPOINT.contains(&function) {
+            of_the_endpoint += 1;
         } else {
             check.problem(format!(
-                "{entry} is imported: no crate of this program may open a connection, listen or look up a name"
+                "{entry} is imported: no crate of this program may open a connection to another machine, listen for one or look up a name"
             ));
         }
     }
@@ -661,11 +705,16 @@ fn nothing_of_the_network(imports: &Imports) -> Check {
             "{entry} is imported: no crate of this program has to do with a certificate"
         ));
     }
-    check.note(if between == 0 {
+    check.note(if between == 0 && of_the_endpoint == 0 {
         "no networking function at all".to_owned()
     } else {
+        let endpoint = if of_the_endpoint == 0 {
+            String::new()
+        } else {
+            format!(", {of_the_endpoint} of the eight with which the local endpoint is served and reached")
+        };
         format!(
-            "{between} of the four socket functions with which the standard library starts a program, and no other"
+            "{between} of the four socket functions with which the standard library starts a program{endpoint}, and no other"
         )
     });
     check
@@ -1026,7 +1075,7 @@ mod tests {
         assert!(beyond.is_empty(), "{beyond:?} in {imports:?}");
         // It is itself a program of crates that open no connection, and passes what such a
         // program is held to.
-        assert!(nothing_of_the_network(&imports).passed(), "{imports:?}");
+        assert!(nothing_of_the_network(&imports, false).passed(), "{imports:?}");
     }
 
     #[test]
@@ -1050,6 +1099,17 @@ mod tests {
         }
         for local in BETWEEN_A_PARENT_AND_ITS_CHILD {
             assert!(NETWORK_FUNCTIONS.contains(&local), "{local}");
+        }
+        // The endpoint's eight are networking functions as well, beside the four and not among
+        // them, and none of them looks up a name.
+        for of_the_endpoint in OF_THE_LOCAL_ENDPOINT {
+            assert!(NETWORK_FUNCTIONS.contains(&of_the_endpoint), "{of_the_endpoint}");
+            assert!(
+                !BETWEEN_A_PARENT_AND_ITS_CHILD.contains(&of_the_endpoint),
+                "{of_the_endpoint}"
+            );
+            assert!(!of_the_endpoint.contains("addr"), "{of_the_endpoint}");
+            assert!(!of_the_endpoint.contains("host"), "{of_the_endpoint}");
         }
     }
 
@@ -1519,7 +1579,7 @@ mod tests {
             ..Imports::default()
         };
         // Nothing of the network at all, as on Windows and on macOS.
-        assert!(nothing_of_the_network(&importing(&[], &[])).passed());
+        assert!(nothing_of_the_network(&importing(&[], &[]), false).passed());
         // The four functions between a parent and its child, as on Linux.
         let between = [
             "libc.so.6!recv",
@@ -1527,7 +1587,7 @@ mod tests {
             "libc.so.6!sendmsg",
             "libc.so.6!socketpair",
         ];
-        assert!(nothing_of_the_network(&importing(&between, &[])).passed());
+        assert!(nothing_of_the_network(&importing(&between, &[]), false).passed());
 
         // The deliberate violations: each one a way to reach out, to take a connection or to look
         // up a name, beside the four. One of them carries the name of one of the four and comes
@@ -1548,7 +1608,7 @@ mod tests {
         ] {
             let mut network = between.to_vec();
             network.push(reaches_out);
-            let check = nothing_of_the_network(&importing(&network, &[]));
+            let check = nothing_of_the_network(&importing(&network, &[]), false);
             assert_eq!(check.problems().len(), 1, "{reaches_out}: {:?}", check.problems());
             assert!(
                 check.problems()[0].starts_with(reaches_out),
@@ -1557,8 +1617,55 @@ mod tests {
             );
         }
         // Nor has such a program to do with a certificate.
-        let check = nothing_of_the_network(&importing(&[], &["crypt32.dll!CertOpenStore"]));
+        let check = nothing_of_the_network(&importing(&[], &["crypt32.dll!CertOpenStore"]), false);
         assert_eq!(check.problems().len(), 1, "{:?}", check.problems());
+
+        // The program of the crate that holds the local endpoint may have the endpoint's eight
+        // functions from the C library beside the four, as on Linux (Phase 7), and nothing else:
+        // not a function that looks up a name, not one of the eight from a networking library,
+        // and not a socket function beyond the eight.
+        let endpoint = [
+            "libc.so.6!accept4",
+            "libc.so.6!bind",
+            "libc.so.6!connect",
+            "libc.so.6!getsockopt",
+            "libc.so.6!listen",
+            "libc.so.6!send",
+            "libc.so.6!socket",
+        ];
+        let mut of_both = between.to_vec();
+        of_both.extend(endpoint);
+        let check = nothing_of_the_network(&importing(&of_both, &[]), true);
+        assert!(check.passed(), "{:?}", check.problems());
+        assert!(
+            check.notes().iter().any(|note| note.contains("7 of the eight")),
+            "{:?}",
+            check.notes()
+        );
+        assert!(
+            nothing_of_the_network(&importing(&["/usr/lib/libSystem.B.dylib!accept"], &[]), true).passed()
+        );
+        for beyond in [
+            "libc.so.6!getaddrinfo",
+            "libc.so.6!gethostbyname",
+            "libc.so.6!setsockopt",
+            "libc.so.6!sendto",
+            "ws2_32.dll!connect",
+            "ws2_32.dll!send",
+        ] {
+            let mut network = of_both.clone();
+            network.push(beyond);
+            let check = nothing_of_the_network(&importing(&network, &[]), true);
+            assert_eq!(check.problems().len(), 1, "{beyond}: {:?}", check.problems());
+            assert!(check.problems()[0].starts_with(beyond), "{:?}", check.problems());
+        }
+        // Without the endpoint the eight are refused one by one: the allowance is that program's.
+        assert_eq!(
+            nothing_of_the_network(&importing(&of_both, &[]), false)
+                .problems()
+                .len(),
+            endpoint.len()
+        );
 
         // The two programs that are held to this, whatever their baselines say.
         let reaching = importing(&["ws2_32.dll!connect"], &["crypt32.dll!CertOpenStore"]);
@@ -1569,6 +1676,14 @@ mod tests {
             assert!(checks[0].passed(), "{program}: sockets are no HTTP stack");
             assert_eq!(checks[1].problems().len(), 2, "{program}");
         }
+        // And the endpoint's functions pass in the one of them that holds the endpoint.
+        assert_eq!(WITH_THE_LOCAL_ENDPOINT, "platform-tests");
+        let serving = importing(&of_both, &[]);
+        assert!(refusals("platform-tests", "linux", &serving)[1].passed());
+        assert_eq!(
+            refusals("storage-tests", "linux", &serving)[1].problems().len(),
+            endpoint.len()
+        );
         // The engine and the desktop program open connections: theirs are a matter for the
         // baseline, where every one has its reason.
         for program in ["engine", "desktop"] {

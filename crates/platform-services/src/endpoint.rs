@@ -137,7 +137,8 @@ impl Listener {
     ///
     /// # Errors
     ///
-    /// If the name is bound already, or the system refuses the pipe or the socket.
+    /// If the name is bound already (the kind is `AddrInUse`, on every system), or the system
+    /// refuses the pipe or the socket.
     pub fn bind(name: &str) -> io::Result<Self> {
         Ok(Self {
             inner: system::ListenerInner::bind(name)?,
@@ -300,6 +301,8 @@ mod system {
     /// serves the name is `ERROR_FILE_NOT_FOUND`, which the standard library reads as
     /// `NotFound`.
     const ERROR_PIPE_BUSY: i32 = 231;
+    /// What the system says to a first instance of a pipe whose name is served already.
+    const ERROR_ACCESS_DENIED: i32 = 5;
     /// How long a client keeps trying while every instance is taken. The engine makes the next
     /// instance the moment one is taken, so this is a moment's wait.
     const BUSY_PATIENCE: Duration = Duration::from_secs(2);
@@ -324,7 +327,15 @@ mod system {
             let user = windows::user_sid()?;
             let descriptor = windows::descriptor_for_one_user(&user)?;
             let first = instance_options(true);
-            let waiting = windows::create_pipe_server(&first, name, &descriptor)?;
+            // A name that is served already is refused to a first instance with
+            // `ERROR_ACCESS_DENIED`; it is reported by the kind every system reports it by.
+            let waiting = windows::create_pipe_server(&first, name, &descriptor).map_err(|error| {
+                if error.raw_os_error() == Some(ERROR_ACCESS_DENIED) {
+                    io::Error::new(io::ErrorKind::AddrInUse, "the endpoint is served already")
+                } else {
+                    error
+                }
+            })?;
             Ok(Self {
                 name: name.to_owned(),
                 descriptor,
@@ -454,8 +465,9 @@ mod system {
 
 #[cfg(unix)]
 mod system {
+    use std::fs::{File, OpenOptions, TryLockError};
     use std::io;
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
     use std::path::{Path, PathBuf};
 
     use tokio::net::{UnixListener, UnixStream};
@@ -473,6 +485,9 @@ mod system {
         name: String,
         path: PathBuf,
         listener: UnixListener,
+        /// The lock on the file beside the socket, held for as long as the door is bound: by
+        /// it a second server of the name is refused. Let go of with the door.
+        _lock: File,
         /// The user who runs this program, whom every client must be.
         user: u32,
     }
@@ -480,6 +495,7 @@ mod system {
     impl ListenerInner {
         pub(super) fn bind(name: &str) -> io::Result<Self> {
             let path = PathBuf::from(name);
+            let lock_path = path.with_extension("lock");
             let folder = path.parent().ok_or_else(|| {
                 io::Error::new(io::ErrorKind::InvalidInput, "a socket is named in a folder")
             })?;
@@ -497,18 +513,34 @@ mod system {
                     "the folder of the endpoint belongs to another user",
                 ));
             }
-            // A socket of a run that ended without a word is a file that nothing serves: it is
-            // taken away when nothing answers at it, and left alone when something does.
-            if path.exists() {
-                match std::os::unix::net::UnixStream::connect(&path) {
-                    Ok(_) => {
-                        return Err(io::Error::new(
-                            io::ErrorKind::AddrInUse,
-                            "the endpoint is served already",
-                        ));
-                    }
-                    Err(_) => std::fs::remove_file(&path)?,
+            // One server for a name: the one that serves it holds the system's lock on a file
+            // beside the socket (`main.lock` beside `main.sock`), as the engine holds the lock
+            // of its data folder. A second server finds the lock taken and is refused at once,
+            // without connecting to the first to find out: a connection made for that would
+            // reach the first's `accept` as a client that says nothing. The system lets go of
+            // the lock when its holder ends, in whatever way it ends, so the socket of a run
+            // that ended without a word is one whose lock is free: a file that nothing serves,
+            // which is taken away. The file of the lock stays, as the data folder's does; it
+            // holds nothing.
+            let lock = OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .mode(0o600)
+                .open(&lock_path)?;
+            std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o600))?;
+            match lock.try_lock() {
+                Ok(()) => {}
+                Err(TryLockError::WouldBlock) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AddrInUse,
+                        "the endpoint is served already",
+                    ));
                 }
+                Err(TryLockError::Error(error)) => return Err(error),
+            }
+            if path.exists() {
+                std::fs::remove_file(&path)?;
             }
             let listener = UnixListener::bind(&path)?;
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
@@ -516,6 +548,7 @@ mod system {
                 name: name.to_owned(),
                 path,
                 listener,
+                _lock: lock,
                 user,
             })
         }
@@ -541,7 +574,9 @@ mod system {
 
     impl Drop for ListenerInner {
         fn drop(&mut self) {
-            // The file of a socket outlives the socket; the door takes its name with it.
+            // The file of a socket outlives the socket; the door takes its name with it. The
+            // lock is still held here, so no other server has put a socket of its own in its
+            // place: the fields are let go of after this.
             let _ = std::fs::remove_file(&self.path);
         }
     }
@@ -655,8 +690,13 @@ mod tests {
         runtime().block_on(async {
             let mut door = Listener::bind(&names.main).unwrap();
             assert_eq!(door.name(), names.main);
-            // One engine for a name: a second server of it is refused.
-            assert!(Listener::bind(&names.main).is_err());
+            // One engine for a name: a second server of it is refused, and told by the kind of
+            // the error, without a connection to the first (which would reach its `accept`).
+            let refused = match Listener::bind(&names.main) {
+                Ok(_) => panic!("a second server of the name was let through"),
+                Err(error) => error,
+            };
+            assert_eq!(refused.kind(), io::ErrorKind::AddrInUse, "{refused}");
 
             let serving = tokio::spawn(async move {
                 let connection = door.accept().await.unwrap();

@@ -40,12 +40,6 @@ shell32.dll
 shlwapi.dll
 user32.dll
 
-# Since Phase 7 the download engine is a process of its own (docs/roadmap.md, D117), and this
-# program is its client over the local endpoint: the linker leaves the engine's code out of
-# this program, and with it every function of the network, of the certificate stores and of
-# the data protection that the program imported from step 11 of Phase 5A to Phase 6. The engine's
-# own program imports them (engine.windows-x86_64.txt). The endpoint is a named pipe, which the
-# program reaches through functions of the file system and of the pipes, in no section here.
 [network]
 
 [certificates]
@@ -53,7 +47,7 @@ user32.dll
 [secrets]
 
 [process]
-kernel32.dll!CreateProcessW  # Rust standard library's way of starting a program. Since Phase 7 (docs/roadmap.md, D117) platform-services starts the engine process with it, `packetloom-engine run`, from beside this program's own executable and from nowhere else, when no engine answers at the endpoint (processes.rs, the one file of the product that starts a program of the product's own; docs/architecture.md, section 4, rule 9). Linked before that because Tauri is able to restart the program (tauri::process::restart, reached from its event loop), which this project never asks for
+kernel32.dll!CreateProcessW  # Rust standard library's way of starting a program. Since Phase 7 (docs/roadmap.md, D117) platform-services starts the engine process with it, `packetloom-engine run`, from beside this program's own executable and from nowhere else, when no engine answers at the endpoint (processes.rs, the one file of the product that starts a program of the product's own; docs/architecture.md, section 4, rule 9). Linked before that because Tauri is able to restart the program (tauri::process::restart, reached from its event loop), which this project never asks for. The engine is a process of its own since Phase 7, and this program is its client over the local endpoint, a named pipe, which it reaches through functions of the file system and of the pipes, in no section here: the linker leaves the engine's code out of this program, and with it every function of the network, of the certificate stores and of the data protection that this program imported from step 11 of Phase 5A to Phase 6, which is why the three sections above are empty. The engine's own program imports them (engine.windows-x86_64.txt)
 shell32.dll!ShellExecuteW    # Tauri's message for a machine without the WebView2 Runtime (tauri-runtime-wry, dialog): if the user clicks the link in that message, Microsoft's download page opens in the default browser. And, since step 8 of Phase 5B, platform-services (windows.rs, the tenth of its calls to Windows; docs/roadmap.md, D81): hands the completed file of a download, or its folder, to the system to be opened, by a path that was checked and without arguments, after the user's yes to a question of the system's where the name of the file is one that runs
 
 [dynamic]
@@ -66,6 +60,6 @@ ole32.dll!CoCreateInstance   # tao: the taskbar's own object (ITaskbarList), use
 
 [registry]
 advapi32.dll!RegCloseKey       # Microsoft's WebView2 loader, linked statically through webview2-com-sys: closes the key it opened to find the installed WebView2 Runtime
-advapi32.dll!RegGetValueW      # tao (dark_mode.rs): reads whether the user has chosen the light or the dark theme for programs, so that the window's frame matches. Microsoft's WebView2 loader refers to it as well. Since step 11 of Phase 5A the download engine is inside this program, and platform-services calls it too (windows.rs, the sixth of its calls to Windows; docs/roadmap.md, D41): it reads one value of the current user's Internet settings at a time, when a download starts or is taken up on an engine that follows the system's proxy setting. It reads and cannot write
+advapi32.dll!RegGetValueW      # tao (dark_mode.rs): reads whether the user has chosen the light or the dark theme for programs, so that the window's frame matches. Microsoft's WebView2 loader refers to it as well. And platform-services (windows.rs, the sixth of its calls to Windows): since 7A (docs/roadmap.md, D121 and D122) it reads once, when the tray icon is made, whether the taskbar is light or dark (`SystemUsesLightTheme`, theme.rs), so that the icon takes the form that shows on it. The same call reads one value of the current user's Internet settings at a time for an engine that follows the system's proxy setting (D41), which since Phase 7 happens in the engine's own program (D117), not in this one. It reads and cannot write
 advapi32.dll!RegOpenKeyExW     # Microsoft's WebView2 loader: opens the key under which the installed WebView2 Runtime is registered, to read it
 advapi32.dll!RegQueryValueExW  # Microsoft's WebView2 loader: reads the version and the place of the installed WebView2 Runtime from that key. With the three above this is every function of the registry in this program, and each of them reads: no function that sets or deletes a value or creates a key is imported

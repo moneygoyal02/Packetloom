@@ -93,3 +93,12 @@ at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2026-12-20T14:13:08,7B,7b-prettier-write,0,1,0,8,5
 2026-12-20T14:13:10,7B,7b-format-check-5,0,10,0,42.6,5
 2026-12-20T14:13:23,7B,7b-fmt-check-4,0,4,0,8.9,8
+2026-12-20T15:44:57,7B,7b-fix-endpoint-tests,101,1,7.6,4.1,5
+2026-12-20T15:45:35,7B,7b-fix-endpoint-tests-2,0,3,36.3,39.1,8
+2026-12-20T16:01:48,7B,7b-fix-xtask-tests,0,5,56.6,30.5,10
+2026-12-20T16:02:46,7B,7b-fix-audit-desktop,0,3,49.2,15.4,8
+2026-12-20T16:11:22,7B,7b-fix-desktop-tests,0,60,296.6,257.7,14
+2026-12-20T16:17:39,7B,7b-fix-clippy,0,14,294.3,115.3,33
+2026-12-20T16:18:22,7B,7b-fix-platform-tests,0,5,83.3,83.5,10
+2026-12-20T16:18:28,7B,7b-fix-check-architecture,0,43,140.4,275.9,73
+2026-12-20T16:20:06,7B,7b-fix-audit-platform-tests,0,1,0.1,0.8,6
