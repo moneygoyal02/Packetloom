@@ -240,11 +240,16 @@ fn the_browsers_door_gives_the_role_browser_and_no_other_and_holds_its_rate_acro
     let names = served.names.clone();
     let runtime = client_runtime();
     runtime.block_on(async {
-        // The role comes by the way in: asking for another is refused.
+        // The role comes by the way in: asking for another is refused, whichever it is.
         let shell = connect_to(&names.browser).await;
-        let refused = hello_as(&shell, "ui").await;
-        assert_eq!(error_code(&refused), ErrorCode::BadRequest);
-        assert!(refused.error.unwrap().message.contains("browser"));
+        for other in ["ui", "cli"] {
+            let refused = hello_as(&shell, other).await;
+            assert_eq!(error_code(&refused), ErrorCode::BadRequest, "{other}");
+            assert_eq!(
+                refused.error.unwrap().message,
+                "client.role must be browser on this connection"
+            );
+        }
         let bridge = connect_to(&names.browser).await;
         let greeted = hello_as(&bridge, "browser").await;
         assert!(greeted.ok, "{greeted:?}");

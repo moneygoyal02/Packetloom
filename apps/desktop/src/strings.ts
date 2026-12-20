@@ -595,6 +595,10 @@ export const strings = {
     connected: (version: string, protocol: number) =>
       `Engine: connected, version ${version}, protocol ${protocol}`,
     unavailable: (message: string) => `Engine: unavailable. ${message}`,
+    // Phase 7 (docs/roadmap.md, D117): an engine of another version serves the endpoint, and is
+    // never shut down from under its downloads.
+    anotherProtocol:
+      "An engine of another version is running and cannot serve this program. It is left to finish its work; this program starts its own engine once that one has ended.",
   },
   settings: {
     title: "Settings",

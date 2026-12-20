@@ -1,7 +1,8 @@
 import type { EngineInfo, HelloResult, Settings, SettingsPatch } from "@dlm/protocol";
 import { createStore, type StoreApi } from "zustand/vanilla";
 
-import type { EngineConnection } from "../bridge/engine";
+import { EngineError, type EngineConnection } from "../bridge/engine";
+import { strings } from "../strings";
 
 export type EngineStatus =
   | { phase: "connecting" }
@@ -95,5 +96,10 @@ export function createAppStore(connection: EngineConnection): AppStore {
 }
 
 function messageOf(error: unknown): string {
+  // An engine that is running and speaks another version of the protocol is left to its work
+  // (docs/roadmap.md, D117): what the page can say is why, and what happens next.
+  if (error instanceof EngineError && error.code === "protocol_unsupported") {
+    return strings.status.anotherProtocol;
+  }
   return error instanceof Error ? error.message : String(error);
 }

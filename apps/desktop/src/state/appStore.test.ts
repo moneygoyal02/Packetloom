@@ -54,6 +54,30 @@ describe("app store", () => {
     expect(store.getState().engine.phase).toBe("connected");
   });
 
+  it("says what an engine of another protocol version means, in the page's own words", async () => {
+    const { engine, store } = setup();
+    engine.failNext(
+      "engine.hello",
+      "protocol_unsupported",
+      "no protocol version is supported by both sides",
+    );
+
+    await store.getState().start();
+
+    expect(store.getState().engine).toEqual({
+      phase: "unavailable",
+      message:
+        "An engine of another version is running and cannot serve this program. It is left to finish its work; this program starts its own engine once that one has ended.",
+    });
+    // The engine's own words for every other refusal.
+    engine.failNext("engine.hello", "internal", "internal error (reference 000002)");
+    await store.getState().start();
+    expect(store.getState().engine).toEqual({
+      phase: "unavailable",
+      message: "internal error (reference 000002)",
+    });
+  });
+
   it("shows a changed setting only after the engine has confirmed it", async () => {
     const { engine, store } = setup();
     await store.getState().start();

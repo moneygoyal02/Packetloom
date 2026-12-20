@@ -278,7 +278,13 @@ fn follow_settings<R: Runtime>(app: &AppHandle<R>) -> bool {
     };
     match settings {
         Some(settings) => state.remember(&settings),
-        None => tracing::warn!("the shell could not read the settings and uses the defaults"),
+        // The engine answered at the endpoint and did not take the handshake, or did not
+        // answer the settings: an engine of another protocol, for one. It is left as it is,
+        // never shut down from under its downloads (D117); its session ends when it does, and
+        // the shell reaches for the engine again then, starting its own where nothing serves.
+        None => tracing::warn!(
+            "the engine at the endpoint did not take the shell's handshake or its first request: it is left as it is, and the shell reaches for it again when its session ends"
+        ),
     }
     let updates = tray::watch(app);
     let _initial = updates.try_send(());
@@ -448,7 +454,17 @@ fn quit_if_a_schedule_says_so<R: Runtime>(app: &AppHandle<R>, fired: &ScheduleFi
 }
 
 async fn subscribe_and_read(client: &RemoteClient) -> Option<Settings> {
-    handshake(client).await?;
+    let hello = handshake(client).await?;
+    // An engine of another version that serves this protocol is used as it is, and said
+    // (D117): the handshake has settled the protocol, and the version is a word of the log.
+    let engine_version = hello["engine_version"].as_str().unwrap_or("?");
+    if engine_version != env!("CARGO_PKG_VERSION") {
+        tracing::warn!(
+            engine = engine_version,
+            program = env!("CARGO_PKG_VERSION"),
+            "the engine is of another version than this program, and serves its protocol: it is used as it is"
+        );
+    }
     let topics = TopicsParams {
         topics: vec![Topic::Settings, Topic::Downloads, Topic::Queues],
     };
