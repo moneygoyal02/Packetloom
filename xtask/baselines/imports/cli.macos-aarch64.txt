@@ -1,0 +1,37 @@
+# What `cli` imports from the operating system on macos-aarch64.
+# Written by hand, from baselines that were recorded and reviewed, for a system the file could
+# not be recorded on. Not confirmed yet: the first audit that passes on that system confirms it.
+# 
+# [libraries]     every library the program is linked against
+# [network]       operating-system networking functions
+# [certificates]  functions of the system's certificate stores and of its own verifier
+# [secrets]       functions with which the system seals data for the user of the machine,
+#                 or keeps a secret for that user
+# [process]       functions that start another program
+# [dynamic]       functions that load code or system components at run time
+# [registry]      functions of the registry of Windows, which holds the settings of the
+#                 system and of the user
+# 
+# Every entry in the last six sections carries the reason it is present. A difference
+# between this file and a built program fails `cargo xtask audit-binary cli`.
+
+[libraries]
+/usr/lib/libSystem.B.dylib
+
+[network]
+/usr/lib/libSystem.B.dylib!connect     # Rust standard library, for tokio's `UnixStream`: the client connects to the socket file of the engine's main door (platform-services, endpoint.rs; docs/security.md, section 6), a file in a folder of the user's own, which has no port and no address of a network, and to nothing else
+/usr/lib/libSystem.B.dylib!getsockopt  # Rust standard library, for tokio: reads whether the connection to the endpoint failed to be made (see connect)
+/usr/lib/libSystem.B.dylib!recv        # Rust standard library: reads from the connection to the endpoint, through which the engine's answers arrive (see connect)
+/usr/lib/libSystem.B.dylib!send        # Rust standard library: writes the client's requests to the connection to the endpoint (see connect)
+/usr/lib/libSystem.B.dylib!setsockopt  # Rust standard library: on macOS a new socket is told to fail a write to a connection that is gone instead of ending the program with a signal (SO_NOSIGPIPE)
+/usr/lib/libSystem.B.dylib!socket      # Rust standard library, for tokio's `UnixStream`: the socket with which the client connects to the endpoint (see connect). The only socket of this program; `bind`, `listen`, `accept` and `getaddrinfo` are not imported: it can take no connection and look up no name
+
+[certificates]
+
+[secrets]
+
+[process]
+
+[dynamic]
+
+[registry]

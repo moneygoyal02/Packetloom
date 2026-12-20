@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "apps/cli",
     "apps/engine",
     "crates/download-engine",
     "crates/ipc-protocol",

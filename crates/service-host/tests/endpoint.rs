@@ -337,11 +337,43 @@ fn the_engine_ends_by_itself_when_nobody_is_connected_and_nothing_is_to_be_done_
     // A connection is closed when the runtime lets go of the task that reads it, which a
     // runtime that runs does at once; this one is not driven any more, and is let go of.
     drop(runtime);
-    // With nobody connected, the engine ends after the grace, and not before.
+    // With nobody connected, the engine ends after the grace, and not before. Meanwhile a
+    // client whose handshake is refused, every fifth of a second for longer than the grace, as
+    // the shell of another protocol asks again (docs/roadmap.md, D123): it counts as nobody,
+    // and does not begin the grace anew. Once the engine has ended, nothing answers.
     let left_at = Instant::now();
+    let runtime = client_runtime();
+    let refused_count = runtime.block_on(async {
+        let mut refused_count = 0;
+        for _ in 0..10 {
+            let Ok(refused) = RemoteClient::connect(&names.main).await else {
+                break;
+            };
+            let of_another_protocol =
+                json!({ "protocols": [999], "client": { "role": "ui", "name": "test", "version": "0" } });
+            let answer = call(&refused, 1, method::ENGINE_HELLO, of_another_protocol).await;
+            if answer.ok {
+                panic!("a handshake of another protocol was taken: {answer:?}");
+            }
+            refused_count += 1;
+            drop(refused);
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        refused_count
+    });
+    drop(runtime);
     assert_eq!(served.ended(), Ended::Idle);
     let waited = left_at.elapsed();
     assert!(waited >= Duration::from_millis(500), "{waited:?}");
+    // The first refusal came while the engine was still there; the tenth, a fifth of a second
+    // short of two seconds, found it gone. Had the refusals counted, every one of the ten
+    // would have been answered, and the engine would have ended the grace after the last.
+    assert!(refused_count >= 1, "{refused_count}");
+    assert!(refused_count < 10, "{refused_count} refused, {waited:?}");
+    assert!(
+        waited < Duration::from_secs(4),
+        "{waited:?}, {refused_count} refused"
+    );
     assert!(began.elapsed() < Duration::from_secs(30), "{:?}", began.elapsed());
 }
 

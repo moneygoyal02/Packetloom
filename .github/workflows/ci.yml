@@ -141,10 +141,12 @@ jobs:
           cargo xtask check-types
           cargo xtask check-architecture
           cargo xtask licenses --check-notices THIRD-PARTY-NOTICES.md
-          # The two programs of crates that open no connection, then the two that do. Until step
-          # 11 of Phase 5A the first two were one, the tests of a service host without the engine.
+          # The three programs of crates that open no connection to another machine, then the two
+          # that do. Until step 11 of Phase 5A the first two were one, the tests of a service
+          # host without the engine; the command-line client is the third since Phase 7.
           cargo xtask audit-binary storage-tests
           cargo xtask audit-binary platform-tests
+          cargo xtask audit-binary cli
           cargo xtask audit-binary desktop
           cargo xtask audit-binary engine
       # The last part of each of these two scripts is about `dlm-engine serve`, the download
@@ -350,7 +352,7 @@ jobs:
           cargo xtask check-types || failed=1
           cargo xtask check-architecture || failed=1
           cargo xtask licenses --check-notices THIRD-PARTY-NOTICES.md || failed=1
-          for program in storage-tests platform-tests desktop engine; do
+          for program in storage-tests platform-tests cli desktop engine; do
             cargo xtask audit-binary "$program" 2>&1 | tee "$RUNNER_TEMP/audit-$program.log" || failed=1
           done
           # An audit without a baseline prints the file it would record, between two lines that
@@ -359,7 +361,7 @@ jobs:
           # log, so that it can be copied from there for the review. A baseline that was written
           # by hand, for want of a machine of this kind, and that this run found to be right, is
           # named there too: it can then be taken from the list of unconfirmed ones.
-          for program in storage-tests platform-tests desktop engine; do
+          for program in storage-tests platform-tests cli desktop engine; do
             plain="$(sed -E $'s/\x1b\\[[0-9;]*[A-Za-z]//g' "$RUNNER_TEMP/audit-$program.log")"
             file="$(printf '%s\n' "$plain" | awk '/^----- end of the baseline -----$/ { show = 0 } show { print } /^----- the baseline as it would be recorded -----$/ { show = 1 }')"
             if [ -n "$file" ]; then
@@ -507,7 +509,7 @@ jobs:
           cargo xtask check-types || failed=1
           cargo xtask check-architecture || failed=1
           cargo xtask licenses --check-notices THIRD-PARTY-NOTICES.md || failed=1
-          for program in storage-tests platform-tests desktop engine; do
+          for program in storage-tests platform-tests cli desktop engine; do
             cargo xtask audit-binary "$program" 2>&1 | tee "$RUNNER_TEMP/audit-$program.log" || failed=1
           done
           # An audit without a baseline prints the file it would record, between two lines that
@@ -516,7 +518,7 @@ jobs:
           # log, so that it can be copied from there for the review. A baseline that was written
           # by hand, for want of a machine of this kind, and that this run found to be right, is
           # named there too: it can then be taken from the list of unconfirmed ones.
-          for program in storage-tests platform-tests desktop engine; do
+          for program in storage-tests platform-tests cli desktop engine; do
             plain="$(sed -E $'s/\x1b\\[[0-9;]*[A-Za-z]//g' "$RUNNER_TEMP/audit-$program.log")"
             file="$(printf '%s\n' "$plain" | awk '/^----- end of the baseline -----$/ { show = 0 } show { print } /^----- the baseline as it would be recorded -----$/ { show = 1 }')"
             if [ -n "$file" ]; then

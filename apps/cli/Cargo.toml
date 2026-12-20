@@ -1,0 +1,36 @@
+[package]
+name = "dlm-cli"
+description = "The command-line client of the download engine: packetloom-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# The program is named by the product (docs/roadmap.md, D114; crates/ipc-protocol/src/brand.rs);
+# the crate keeps its name.
+[[bin]]
+name = "packetloom-cli"
+path = "src/main.rs"
+
+[dependencies]
+# The envelopes, the words of the protocol and the names of the product.
+ipc-protocol = { workspace = true }
+# The local endpoint: the client's end of the pipe or the socket, with the check of the process
+# that serves it. Nothing else of the system is asked for.
+platform-services = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+# A runtime for the one connection: `rt` alone. The endpoint's `net` is platform-services's.
+tokio = { workspace = true, features = ["rt"] }
+
+[dev-dependencies]
+# The tests serve an engine of their own at doors of their own, as the shell's tests do, and run
+# every command against it. A development dependency and no other: the client itself holds
+# nothing of the engine (xtask/src/graph.rs, the rules for tests).
+service-host = { workspace = true }
+test-support = { workspace = true }
+tokio = { workspace = true, features = ["rt", "sync"] }
+
+[lints]
+workspace = true

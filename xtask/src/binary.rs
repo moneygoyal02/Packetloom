@@ -45,10 +45,13 @@ programs:
                   program with SQLite, the cipher of the stored credentials and ipc-protocol.
                   It may import nothing of the network, whatever its baseline says
   platform-tests  the layer of the operating-system differences by itself: the unit tests of
-                  platform-services, linked into one program. The same holds for it
+                  platform-services, linked into one program. The same holds for it, but for
+                  the socket functions of the local endpoint on Linux and macOS
   desktop         the desktop program as last built with `pnpm build`. It is not rebuilt here
   engine          packetloom-engine, the harness of the download engine, built here in release mode
                   without its optional features
+  cli             packetloom-cli, the command-line client, built here in release mode. It is held
+                  to what platform-tests is held to: nothing of the network beyond the endpoint
 
 --record writes the baseline from what the program imports now. Review the result, give every
 entry under [network], [certificates], [secrets], [process], [dynamic] and [registry] its reason,
@@ -121,7 +124,7 @@ fn parse(arguments: &[String]) -> Result<Request<'_>, String> {
         }
     }
     let program = match program {
-        Some(name @ ("storage-tests" | "platform-tests" | "desktop" | "engine")) => name,
+        Some(name @ ("storage-tests" | "platform-tests" | "desktop" | "engine" | "cli")) => name,
         _ => return Err(USAGE.to_owned()),
     };
     // The other programs are built by the audit itself, where cargo puts them.
@@ -144,7 +147,8 @@ pub fn audit(repository: &Path, arguments: &[String]) -> Result<(), String> {
         "storage-tests" => build_unit_tests(repository, "storage")?,
         "platform-tests" => build_unit_tests(repository, "platform-services")?,
         "desktop" => built_desktop_program(repository, request.at.as_deref())?,
-        _ => build_engine_program(repository)?,
+        "cli" => build_program(repository, "dlm-cli", "packetloom-cli")?,
+        _ => build_program(repository, "dlm-engine", "packetloom-engine")?,
     };
     println!("program: {}", describe_file(&path));
     if list {
@@ -245,6 +249,10 @@ const WRITTEN_BY_HAND: &[(&str, &str)] = &[
     ("desktop", "macos-aarch64"),
     ("storage-tests", "macos-aarch64"),
     ("platform-tests", "macos-aarch64"),
+    // The command-line client (Phase 7, subphase 7C): recorded on Windows; the Linux job of
+    // the workflow confirms the one for Linux, as it confirmed the three of step 11.
+    ("cli", "linux-x86_64"),
+    ("cli", "macos-aarch64"),
 ];
 
 /// How a baseline came to be, which its second line says.
@@ -305,7 +313,9 @@ fn unit_test_program(reported: &str, package: &str) -> Option<PathBuf> {
 }
 
 /// Builds the harness as a product build would be made: release mode, no optional features.
-fn build_engine_program(repository: &Path) -> Result<PathBuf, String> {
+/// Builds the program `program` of the crate `package` in release mode, plain, and says where
+/// cargo put it.
+fn build_program(repository: &Path, package: &str, program: &str) -> Result<PathBuf, String> {
     let output = process::run_checked(
         "cargo",
         &[
@@ -313,7 +323,7 @@ fn build_engine_program(repository: &Path) -> Result<PathBuf, String> {
             "--locked",
             "--release",
             "--package",
-            "dlm-engine",
+            package,
             "--message-format",
             "json",
         ],
@@ -324,20 +334,21 @@ fn build_engine_program(repository: &Path) -> Result<PathBuf, String> {
             continue;
         };
         if record["reason"] == "compiler-artifact"
-            && record["target"]["name"] == "packetloom-engine"
+            && record["target"]["name"] == program
             && let Some(executable) = record["executable"].as_str()
         {
-            // A program built with the feature for measurements is not what is audited here.
+            // A program built with a feature, such as the engine's for measurements, is not
+            // what is audited here.
             let features = record["features"].as_array().cloned().unwrap_or_default();
             if !features.is_empty() {
                 return Err(format!(
-                    "cargo built packetloom-engine with features {features:?}; the audit is of the plain build"
+                    "cargo built {program} with features {features:?}; the audit is of the plain build"
                 ));
             }
             return Ok(PathBuf::from(executable));
         }
     }
-    Err("cargo did not report the program packetloom-engine".to_owned())
+    Err(format!("cargo did not report the program {program}"))
 }
 
 /// The desktop program as the last release build left it. Building it takes minutes and needs the
@@ -624,24 +635,24 @@ fn refusals(program: &str, system: &str, imports: &Imports) -> Vec<Check> {
     if WITHOUT_A_NETWORK.contains(&program) {
         checks.push(nothing_of_the_network(
             imports,
-            program == WITH_THE_LOCAL_ENDPOINT,
+            WITH_THE_LOCAL_ENDPOINT.contains(&program),
         ));
     }
     checks
 }
 
 /// The programs that are made of crates which open no connection to another machine: the
-/// database layer, and the layer of the operating-system differences. What they import of the
-/// network is not a matter for a baseline but for a rule: nothing beyond what starting a
-/// program takes and, in the program of the crate that holds the local endpoint, what the
-/// endpoint takes.
-const WITHOUT_A_NETWORK: &[&str] = &["storage-tests", "platform-tests"];
+/// database layer, the layer of the operating-system differences, and the command-line client.
+/// What they import of the network is not a matter for a baseline but for a rule: nothing
+/// beyond what starting a program takes and, in the programs that hold the local endpoint,
+/// what the endpoint takes.
+const WITHOUT_A_NETWORK: &[&str] = &["storage-tests", "platform-tests", "cli"];
 
-/// The one of those programs that serves and reaches the local endpoint (Phase 7;
-/// platform-services, endpoint.rs; docs/security.md, section 6): on Linux and macOS a socket
-/// that is a file in a folder of the user's own, made and reached with the socket functions of
-/// the C library.
-const WITH_THE_LOCAL_ENDPOINT: &str = "platform-tests";
+/// Those of them that serve or reach the local endpoint (Phase 7; platform-services,
+/// endpoint.rs; docs/security.md, section 6): on Linux and macOS a socket that is a file in a
+/// folder of the user's own, made and reached with the socket functions of the C library. The
+/// tests of the endpoint's crate serve it and reach it; the command-line client reaches it.
+const WITH_THE_LOCAL_ENDPOINT: &[&str] = &["platform-tests", "cli"];
 
 /// The socket functions the standard library needs on Linux to start a program: the child
 /// hands a descriptor to its parent over a pair of sockets that exists inside the two
@@ -654,13 +665,14 @@ const BETWEEN_A_PARENT_AND_ITS_CHILD: [&str; 4] = ["recv", "recvmsg", "sendmsg",
 /// `bind`, `listen` and `accept4` (`accept` on macOS). To reach it: `socket` and `connect`. At
 /// either end `getsockopt`, with which the process at the other end is read and a connection
 /// that failed is told apart, and `send`, with which the standard library writes to a socket of
-/// this kind, so that a connection that is gone fails the write instead of ending the program.
+/// this kind, so that a connection that is gone fails the write instead of ending the program;
+/// on macOS `setsockopt` as well, with which every new socket is told the same (SO_NOSIGPIPE).
 /// The same functions reach another machine when the socket is of another family: that no
 /// socket of the crate is, the reviewed list of its dependencies holds (library-dependencies.txt,
 /// `[platform-services]`), and the baseline says of each function what it is for. Not among
 /// them: a function that looks up a name, with which alone an address of the network could be
 /// found, and nothing from a networking library.
-const OF_THE_LOCAL_ENDPOINT: [&str; 8] = [
+const OF_THE_LOCAL_ENDPOINT: [&str; 9] = [
     "accept",
     "accept4",
     "bind",
@@ -668,6 +680,7 @@ const OF_THE_LOCAL_ENDPOINT: [&str; 8] = [
     "getsockopt",
     "listen",
     "send",
+    "setsockopt",
     "socket",
 ];
 
@@ -711,7 +724,7 @@ fn nothing_of_the_network(imports: &Imports, with_the_endpoint: bool) -> Check {
         let endpoint = if of_the_endpoint == 0 {
             String::new()
         } else {
-            format!(", {of_the_endpoint} of the eight with which the local endpoint is served and reached")
+            format!(", {of_the_endpoint} of the nine with which the local endpoint is served and reached")
         };
         format!(
             "{between} of the four socket functions with which the standard library starts a program{endpoint}, and no other"
@@ -1100,7 +1113,7 @@ mod tests {
         for local in BETWEEN_A_PARENT_AND_ITS_CHILD {
             assert!(NETWORK_FUNCTIONS.contains(&local), "{local}");
         }
-        // The endpoint's eight are networking functions as well, beside the four and not among
+        // The endpoint's nine are networking functions as well, beside the four and not among
         // them, and none of them looks up a name.
         for of_the_endpoint in OF_THE_LOCAL_ENDPOINT {
             assert!(NETWORK_FUNCTIONS.contains(&of_the_endpoint), "{of_the_endpoint}");
@@ -1279,6 +1292,7 @@ mod tests {
         // The programs the audit builds itself are audited where cargo puts them.
         for refused in [
             "engine --at somewhere/packetloom-engine.exe",
+            "cli --at somewhere/packetloom-cli.exe",
             "storage-tests --at somewhere/storage.exe",
             "platform-tests --at somewhere/platform_services.exe",
             "desktop --at",
@@ -1620,10 +1634,10 @@ mod tests {
         let check = nothing_of_the_network(&importing(&[], &["crypt32.dll!CertOpenStore"]), false);
         assert_eq!(check.problems().len(), 1, "{:?}", check.problems());
 
-        // The program of the crate that holds the local endpoint may have the endpoint's eight
+        // The program of the crate that holds the local endpoint may have the endpoint's nine
         // functions from the C library beside the four, as on Linux (Phase 7), and nothing else:
-        // not a function that looks up a name, not one of the eight from a networking library,
-        // and not a socket function beyond the eight.
+        // not a function that looks up a name, not one of the nine from a networking library,
+        // and not a socket function beyond the nine.
         let endpoint = [
             "libc.so.6!accept4",
             "libc.so.6!bind",
@@ -1638,7 +1652,7 @@ mod tests {
         let check = nothing_of_the_network(&importing(&of_both, &[]), true);
         assert!(check.passed(), "{:?}", check.problems());
         assert!(
-            check.notes().iter().any(|note| note.contains("7 of the eight")),
+            check.notes().iter().any(|note| note.contains("7 of the nine")),
             "{:?}",
             check.notes()
         );
@@ -1648,8 +1662,9 @@ mod tests {
         for beyond in [
             "libc.so.6!getaddrinfo",
             "libc.so.6!gethostbyname",
-            "libc.so.6!setsockopt",
+            "libc.so.6!getpeername",
             "libc.so.6!sendto",
+            "libc.so.6!shutdown",
             "ws2_32.dll!connect",
             "ws2_32.dll!send",
         ] {
@@ -1667,19 +1682,22 @@ mod tests {
             endpoint.len()
         );
 
-        // The two programs that are held to this, whatever their baselines say.
+        // The three programs that are held to this, whatever their baselines say.
         let reaching = importing(&["ws2_32.dll!connect"], &["crypt32.dll!CertOpenStore"]);
-        assert_eq!(WITHOUT_A_NETWORK, ["storage-tests", "platform-tests"]);
+        assert_eq!(WITHOUT_A_NETWORK, ["storage-tests", "platform-tests", "cli"]);
         for program in WITHOUT_A_NETWORK {
             let checks = refusals(program, "windows", &reaching);
             assert_eq!(checks.len(), 2, "{program}");
             assert!(checks[0].passed(), "{program}: sockets are no HTTP stack");
             assert_eq!(checks[1].problems().len(), 2, "{program}");
         }
-        // And the endpoint's functions pass in the one of them that holds the endpoint.
-        assert_eq!(WITH_THE_LOCAL_ENDPOINT, "platform-tests");
+        // And the endpoint's functions pass in the two of them that hold the endpoint.
+        assert_eq!(WITH_THE_LOCAL_ENDPOINT, ["platform-tests", "cli"]);
         let serving = importing(&of_both, &[]);
-        assert!(refusals("platform-tests", "linux", &serving)[1].passed());
+        for program in WITH_THE_LOCAL_ENDPOINT {
+            assert!(WITHOUT_A_NETWORK.contains(program), "{program}");
+            assert!(refusals(program, "linux", &serving)[1].passed(), "{program}");
+        }
         assert_eq!(
             refusals("storage-tests", "linux", &serving)[1].problems().len(),
             endpoint.len()
@@ -1847,9 +1865,9 @@ mod tests {
             }
             recorded.insert(name);
         }
-        // Four programs, on three systems each.
+        // Five programs, on three systems each.
         let mut expected = BTreeSet::new();
-        for program in ["storage-tests", "platform-tests", "desktop", "engine"] {
+        for program in ["storage-tests", "platform-tests", "desktop", "engine", "cli"] {
             for platform in ["windows-x86_64", "linux-x86_64", "macos-aarch64"] {
                 expected.insert(format!("{program}.{platform}.txt"));
             }

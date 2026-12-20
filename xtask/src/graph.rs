@@ -76,6 +76,11 @@ const INTERNAL_RULES: &[(&str, &[&str])] = &[
         "dlm-desktop",
         &["ipc-protocol", "platform-services", "service-host"],
     ),
+    // The command-line client (Phase 7, subphase 7C): the words of the protocol and the
+    // client's end of the endpoint, and nothing of the engine. Its tests serve an engine of
+    // their own, through service-host, as a development dependency and no other
+    // (TEST_ONLY_RULES).
+    ("dlm-cli", &["ipc-protocol", "platform-services"]),
     ("test-support", &[]),
     // The development tool reads the protocol, and since step 9 of Phase 5B the table of the
     // resource modes, for the declarations it generates for the interface; since Phase 7 it
@@ -89,8 +94,13 @@ const INTERNAL_RULES: &[(&str, &[&str])] = &[
 /// The helper crate for tests. Any crate may use it, as a development dependency only.
 const TEST_SUPPORT: &str = "test-support";
 
+/// First-party crates a crate may name for its tests alone, as a development dependency: the
+/// client's tests serve an engine of their own, as the shell's tests do; the program holds
+/// nothing of it.
+const TEST_ONLY_RULES: &[(&str, &[&str])] = &[("dlm-cli", &["service-host"])];
+
 /// Programs that are built from library crates alone, and are judged like one.
-const JUDGED_PROGRAMS: &[&str] = &["dlm-engine"];
+const JUDGED_PROGRAMS: &[&str] = &["dlm-engine", "dlm-cli"];
 
 /// The one library crate that holds the local endpoint (section 4, rule 7; docs/roadmap.md,
 /// D116): it alone may be built with tokio's `net`, for the named pipes of Windows and the Unix
@@ -373,6 +383,17 @@ fn internal_dependency_problem(
         return (!for_tests_only).then(|| {
             format!(
                 "{member} depends on {TEST_SUPPORT} outside its tests; it may only be a development dependency"
+            )
+        });
+    }
+    let for_tests = TEST_ONLY_RULES
+        .iter()
+        .find(|(name, _)| *name == member)
+        .is_some_and(|(_, crates)| crates.contains(&dependency));
+    if for_tests {
+        return (!for_tests_only).then(|| {
+            format!(
+                "{member} depends on {dependency} outside its tests; the rules allow it as a development dependency only"
             )
         });
     }

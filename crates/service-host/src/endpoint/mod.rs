@@ -27,8 +27,12 @@
 //!   nobody and nothing: no client connected and the download service with nothing to do
 //!   ([`crate::ServiceHost::idle`]), both at once for [`Policy::grace`] without a break, so
 //!   that a page loaded again finds its engine, and a download that ends with the next in
-//!   its line keeps it. However it ends, it ends in order: every download at work is ended
-//!   and queued again, the records are brought up to date and the database is closed.
+//!   its line keeps it. A client counts as connected from the moment its handshake went
+//!   through: one the engine refused, an engine of another protocol's shell for one, which
+//!   asks again every few seconds (docs/roadmap.md, D123), holds nothing and does not begin
+//!   the grace anew; nor does one that connected and never shook hands, which can ask for
+//!   nothing. However it ends, it ends in order: every download at work is ended and queued
+//!   again, the records are brought up to date and the database is closed.
 //!
 //! The acceptor runs on the runtime of whoever calls [`serve`], which has to drive the pipes
 //! or the sockets and the timers; the engine's own runtime is the engine's, as in the shell.
@@ -146,7 +150,8 @@ pub async fn serve(
 ) -> Result<Ended, ServeError> {
     let connector = host.connector();
     let mut ended = host.ended();
-    // How many sessions are connected, counted by the sessions themselves.
+    // How many clients are connected, counted by the sessions themselves from the handshake
+    // that went through to the session's end.
     let (count, connected) = watch::channel(0_usize);
     let count = Arc::new(count);
     let rate = Arc::new(Mutex::new(Bucket::new(BROWSER_BURST, BROWSER_PER_MINUTE)));
@@ -288,14 +293,10 @@ async fn accept_at(
                     Door::Main => connector.connect_but(Role::Browser),
                     Door::Browser => connector.connect_as(Role::Browser),
                 };
-                count.send_modify(|count| *count += 1);
                 let count = Arc::clone(&count);
                 let rate = rate.clone();
                 let ended = ended.clone();
-                tokio::spawn(async move {
-                    Session::new(client, connection, which, rate).serve(ended).await;
-                    count.send_modify(|count| *count = count.saturating_sub(1));
-                });
+                tokio::spawn(Session::new(client, connection, which, rate, count).serve(ended));
             }
             Err(error) => {
                 // A process that is not the user's was refused, or the system failed the wait:
@@ -371,9 +372,14 @@ struct Session {
     which: Door,
     /// The rate of the door, for the browser's door.
     rate: Option<Arc<Mutex<Bucket>>>,
-    in_flight: JoinSet<ResponseEnvelope>,
+    /// The answers that are waited for, each marked as the handshake's or another's.
+    in_flight: JoinSet<(bool, ResponseEnvelope)>,
     /// `false` once the client takes nothing any more.
     writes: bool,
+    /// The count of connected clients, which this session joins when its handshake goes
+    /// through and leaves when it ends.
+    count: Arc<watch::Sender<usize>>,
+    counted: bool,
 }
 
 impl Session {
@@ -382,6 +388,7 @@ impl Session {
         connection: Connection,
         which: Door,
         rate: Option<Arc<Mutex<Bucket>>>,
+        count: Arc<watch::Sender<usize>>,
     ) -> Self {
         Self {
             client,
@@ -390,6 +397,8 @@ impl Session {
             rate,
             in_flight: JoinSet::new(),
             writes: true,
+            count,
+            counted: false,
         }
     }
 
@@ -425,8 +434,8 @@ impl Session {
                 // The guard the watch hands out is let go of before anything waits.
                 said = has_ended(&mut ended) => break said,
                 Some(answered) = self.in_flight.join_next(), if !self.in_flight.is_empty() => {
-                    if let Ok(response) = answered {
-                        self.write(&bytes_of_an_answer(&response)).await;
+                    if let Ok(answer) = answered {
+                        self.answer(answer).await;
                     }
                 }
                 Some(event) = events.recv() => self.write_event(&event).await,
@@ -462,13 +471,26 @@ impl Session {
             }
         }
         while let Some(answered) = self.in_flight.join_next().await {
-            if let Ok(response) = answered {
-                self.write(&bytes_of_an_answer(&response)).await;
+            if let Ok(answer) = answered {
+                self.answer(answer).await;
             }
         }
         while let Ok(event) = events.try_recv() {
             self.write_event(&event).await;
         }
+        if self.counted {
+            self.count.send_modify(|count| *count = count.saturating_sub(1));
+        }
+    }
+
+    /// Writes one answer to the client. The answer that takes the handshake makes the client
+    /// a connected one, for the count the engine's lifetime is held to.
+    async fn answer(&mut self, (is_hello, response): (bool, ResponseEnvelope)) {
+        if is_hello && response.ok && !self.counted {
+            self.counted = true;
+            self.count.send_modify(|count| *count += 1);
+        }
+        self.write(&bytes_of_an_answer(&response)).await;
     }
 
     /// Takes one frame: a request is handed to the engine at once, so that the engine has the
@@ -499,8 +521,10 @@ impl Session {
                         return false;
                     }
                 }
+                let is_hello = request.method == method::ENGINE_HELLO;
                 let sent = self.client.send(request);
-                self.in_flight.spawn(sent.answer());
+                self.in_flight
+                    .spawn(async move { (is_hello, sent.answer().await) });
             }
             Err(response) => self.write(&bytes_of_an_answer(&response)).await,
         }

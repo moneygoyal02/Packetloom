@@ -21,6 +21,9 @@ $script:ShellFolder = Join-Path $script:RepositoryRoot "apps\desktop\src-tauri"
 $script:ProgramName = "packetloom"
 # The engine process the program starts beside itself (Phase 7): the same folder, this name.
 $script:EngineName = "packetloom-engine"
+# The command-line client (Phase 7, subphase 7C): the same folder, this name. It reaches the
+# engine of a run at the endpoint named for the run's folder, as the program does.
+$script:CliName = "packetloom-cli"
 $script:WebViewProcessName = "msedgewebview2.exe"
 $script:MainWindowClass = "Tauri Window"
 
@@ -196,6 +199,54 @@ function Get-ProgramPath {
         throw "The engine has not been built beside the program ($engine). Run: pnpm build"
     }
     return $path
+}
+
+# The command-line client, built beside the program by `pnpm build`.
+function Get-CliPath {
+    $path = Join-Path $script:RepositoryRoot "target\release\$script:CliName.exe"
+    if (-not (Test-Path -LiteralPath $path)) {
+        throw "The command-line client has not been built beside the program ($path). Run: pnpm build"
+    }
+    return $path
+}
+
+# Runs the command-line client against the engine of this script's run (or of the run below
+# `Below`), and returns what it said: the exit code, the lines of its output, the lines of its
+# errors, and the output read as JSON where it was asked for JSON. The client starts no engine.
+function Invoke-Cli {
+    param(
+        [Parameter(Mandatory)][string[]]$Arguments,
+        [ValidatePattern('^[a-z0-9-]*$')][string]$Below = ""
+    )
+    $folders = Get-RunFolders
+    if ($Below) {
+        $folders = Join-Path $folders $Below
+    }
+    $outFile = [IO.Path]::GetTempFileName()
+    $errFile = [IO.Path]::GetTempFileName()
+    try {
+        $line = (@(@("--folders", $folders) + $Arguments | ForEach-Object { ConvertTo-QuotedArgument $_ })) -join " "
+        $process = Start-Process -FilePath (Get-CliPath) -ArgumentList $line -NoNewWindow -Wait -PassThru `
+            -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+        $out = @(Get-Content -LiteralPath $outFile -Encoding UTF8)
+        $err = @(Get-Content -LiteralPath $errFile -Encoding UTF8)
+        $json = $null
+        if ($Arguments -contains "--json" -and $out.Count -gt 0) {
+            try {
+                $json = ($out -join "`n") | ConvertFrom-Json
+            } catch {
+                $json = $null
+            }
+        }
+        return [pscustomobject]@{
+            ExitCode = $process.ExitCode
+            Lines    = $out
+            Errors   = $err
+            Json     = $json
+        }
+    } finally {
+        Remove-Item -LiteralPath $outFile, $errFile -ErrorAction SilentlyContinue
+    }
 }
 
 function Get-RunningPrograms {

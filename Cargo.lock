@@ -848,6 +848,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "dlm-cli"
+version = "0.1.0"
+dependencies = [
+ "ipc-protocol",
+ "platform-services",
+ "serde",
+ "serde_json",
+ "service-host",
+ "test-support",
+ "tokio",
+]
+
+[[package]]
 name = "dlm-desktop"
 version = "0.1.0"
 dependencies = [

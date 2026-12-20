@@ -638,6 +638,20 @@ try {
     Add-Check $checks "the groups beside the list count the downloads as the engine does" (
         $groupsShown.Count -eq $groups.Count) "$($groupsShown -join '; ')"
 
+    # --- The command-line client, against the engine of this run (Phase 7, subphase 7C) --------
+    # The client reaches the engine the program started beside itself, at the endpoint named for
+    # the folder of this run, shakes hands with the role cli, and counts what the window counts.
+    $cliStatus = Invoke-Cli -Arguments @("status", "--json")
+    $cliSaid = "exit $($cliStatus.ExitCode); $(@($cliStatus.Lines + $cliStatus.Errors) -join ' | ')"
+    Add-Check $checks "the command-line client reaches the engine of this run at its endpoint, with the role cli, and the engine says its protocol and its folders" (
+        $cliStatus.ExitCode -eq 0 -and $null -ne $cliStatus.Json -and
+        [int]$cliStatus.Json.hello.protocol -eq 1 -and "$($cliStatus.Json.hello.role)" -eq "cli" -and
+        "$($cliStatus.Json.info.paths.data_dir)".StartsWith((Get-RunFolders))) $cliSaid
+    $cliPaused = Invoke-Cli -Arguments @("list", "--state", "paused", "--length", "0", "--json")
+    Add-Check $checks "the client counts the paused downloads as the groups beside the list do" (
+        $cliPaused.ExitCode -eq 0 -and $null -ne $cliPaused.Json -and [int]$cliPaused.Json.matching -eq 96) (
+        "exit $($cliPaused.ExitCode); $(@($cliPaused.Lines + $cliPaused.Errors) -join ' | ')")
+
     # --- Seen, minimised, and seen again -------------------------------------------------------
     # The moments are kept, and laid beside the program's delivery report when it has ended.
     $seenFrom = Get-UnixMilliseconds

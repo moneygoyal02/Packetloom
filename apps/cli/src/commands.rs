@@ -1,0 +1,344 @@
+//! What each command asks the engine, and how the answer is written.
+
+use std::io::BufRead;
+
+use ipc_protocol::{
+    AddBatchParams, AddBatchResult, AddParams, BatchItem, DownloadSummary, EngineInfo, IdsParams, IdsResult,
+    ListResult, QueuesResult, RemoveParams, ShutdownParams, ShutdownResult, limits, method,
+};
+use serde_json::{Value, json};
+
+use crate::arguments::{Addresses, Command, DownloadsAction, QueuesAction};
+use crate::session::Session;
+use crate::text::{Table, count, size};
+use crate::{Answer, EXIT_OK, EXIT_REFUSED, Failure};
+
+/// Reads what the command needs of the standard input: the addresses of `add -`, one a line,
+/// lines of nothing passed over. Every other command reads nothing.
+pub(crate) fn read_input(command: Command, input: &mut dyn BufRead) -> Result<Command, Failure> {
+    let Command::Add {
+        addresses: Addresses::FromInput,
+        options,
+    } = command
+    else {
+        return Ok(command);
+    };
+    let mut addresses = Vec::new();
+    for line in input.lines() {
+        let line =
+            line.map_err(|error| Failure::Mistake(format!("the standard input could not be read: {error}")))?;
+        let address = line.trim();
+        if address.is_empty() {
+            continue;
+        }
+        if addresses.len() == limits::MANY {
+            return Err(Failure::Mistake(format!(
+                "add takes at most {} addresses at once",
+                count(limits::MANY as u64)
+            )));
+        }
+        addresses.push(address.to_owned());
+    }
+    if addresses.is_empty() {
+        return Err(Failure::Mistake("the standard input held no address".to_owned()));
+    }
+    Ok(Command::Add {
+        addresses: Addresses::Given(addresses),
+        options,
+    })
+}
+
+/// Carries one command out over a session whose handshake went through.
+pub(crate) async fn carry_out(session: &mut Session, command: Command) -> Result<Answer, Failure> {
+    match command {
+        Command::Help | Command::Version => Err(Failure::Mistake("nothing to ask".to_owned())),
+        Command::Status => status(session).await,
+        Command::List(params) => {
+            let params = encode(&params)?;
+            let result = session.ask(method::DOWNLOADS_LIST, params).await?;
+            let list: ListResult = decode(&result)?;
+            Ok(Answer::plain(list_text(&list), result))
+        }
+        Command::Add { addresses, options } => add(session, addresses, options).await,
+        Command::Downloads { action, ids } => {
+            let method_name = match action {
+                DownloadsAction::Start => method::DOWNLOADS_START,
+                DownloadsAction::Pause => method::DOWNLOADS_PAUSE,
+                DownloadsAction::Resume => method::DOWNLOADS_RESUME,
+                DownloadsAction::Stop => method::DOWNLOADS_STOP,
+            };
+            let result = session.ask(method_name, encode(&IdsParams { ids })?).await?;
+            ids_answer(result, "download")
+        }
+        Command::Remove { ids, delete_file } => {
+            let params = encode(&RemoveParams { ids, delete_file })?;
+            let result = session.ask(method::DOWNLOADS_REMOVE, params).await?;
+            ids_answer(result, "download")
+        }
+        Command::SettingsGet => {
+            let result = session.ask(method::SETTINGS_GET, Value::Null).await?;
+            Ok(Answer::plain(pretty(&result), result))
+        }
+        Command::SettingsSet(patch) => {
+            let result = session.ask(method::SETTINGS_SET, patch).await?;
+            Ok(Answer::plain(pretty(&result), result))
+        }
+        Command::QueuesList => {
+            let result = session.ask(method::QUEUES_LIST, Value::Null).await?;
+            let queues: QueuesResult = decode(&result)?;
+            Ok(Answer::plain(queues_text(&queues), result))
+        }
+        Command::Queues { action, ids } => {
+            let method_name = match action {
+                QueuesAction::Start => method::QUEUES_START,
+                QueuesAction::Stop => method::QUEUES_STOP,
+            };
+            let result = session.ask(method_name, encode(&IdsParams { ids })?).await?;
+            ids_answer(result, "queue")
+        }
+        Command::Shutdown(mode) => {
+            let result = session
+                .ask(method::ENGINE_SHUTDOWN, encode(&ShutdownParams { mode })?)
+                .await?;
+            let taken: ShutdownResult = decode(&result)?;
+            let text = match taken.mode {
+                ipc_protocol::ShutdownMode::PauseAll => {
+                    "the engine ends in order now: what is at work is queued again for its next start\n"
+                }
+                ipc_protocol::ShutdownMode::WhenIdle => "the engine ends in order once nothing is at work\n",
+            };
+            Ok(Answer::plain(text.to_owned(), result))
+        }
+        Command::Request { method, params } => {
+            let result = session.ask(&method, params).await?;
+            Ok(Answer::plain(pretty(&result), result))
+        }
+    }
+}
+
+impl Answer {
+    fn plain(text: String, json: Value) -> Self {
+        Self {
+            text,
+            json,
+            exit: EXIT_OK,
+        }
+    }
+}
+
+fn encode<T: serde::Serialize>(params: &T) -> Result<Value, Failure> {
+    serde_json::to_value(params)
+        .map_err(|error| Failure::Mistake(format!("the request could not be encoded: {error}")))
+}
+
+fn decode<T: serde::de::DeserializeOwned>(result: &Value) -> Result<T, Failure> {
+    serde_json::from_value(result.clone()).map_err(|error| {
+        Failure::Refused(ipc_protocol::ErrorBody::new(
+            ipc_protocol::ErrorCode::Internal,
+            format!("the engine's answer could not be read: {error}"),
+        ))
+    })
+}
+
+/// A JSON value for a person: indented, with a line break at its end.
+fn pretty(value: &Value) -> String {
+    let mut text = serde_json::to_string_pretty(value).unwrap_or_default();
+    text.push('\n');
+    text
+}
+
+/// `status`: what the handshake answered, and `engine.info`.
+async fn status(session: &mut Session) -> Result<Answer, Failure> {
+    let result = session.ask(method::ENGINE_INFO, Value::Null).await?;
+    let info: EngineInfo = decode(&result)?;
+    let hello = session
+        .hello()
+        .cloned()
+        .ok_or_else(|| Failure::Mistake("the handshake was not made".to_owned()))?;
+    let mode = info.mode.map_or_else(
+        || "none (this engine runs no downloads)".to_owned(),
+        |mode| mode.to_string(),
+    );
+    let limit = info
+        .speed_limit
+        .map_or_else(|| "none".to_owned(), |limit| format!("{} a second", size(limit)));
+    let capabilities: Vec<String> = hello
+        .capabilities
+        .iter()
+        .map(|capability| {
+            serde_json::to_value(capability)
+                .ok()
+                .and_then(|value| value.as_str().map(str::to_owned))
+                .unwrap_or_default()
+        })
+        .collect();
+    let mut text = format!(
+        "Engine: version {}, protocol {}; mode {mode}; limit {limit}\n",
+        hello.engine_version, hello.protocol
+    );
+    text.push_str(&format!("Capabilities: {}\n", capabilities.join(", ")));
+    text.push_str(&format!("Data folder: {}\n", info.paths.data_dir));
+    text.push_str(&format!("Database: {}\n", info.paths.database_file));
+    text.push_str(&format!("Logs: {}\n", info.paths.logs_dir));
+    if let Some(moved) = &info.database_moved_aside {
+        text.push_str(&format!(
+            "The database of the run before was moved aside: {moved}\n"
+        ));
+    }
+    Ok(Answer::plain(
+        text,
+        json!({ "hello": encode(&hello)?, "info": result }),
+    ))
+}
+
+/// `add`: one address is one request, several are a batch. The batch is answered address by
+/// address; the exit code is a refusal only when every address was refused.
+async fn add(
+    session: &mut Session,
+    addresses: Addresses,
+    options: ipc_protocol::AddOptions,
+) -> Result<Answer, Failure> {
+    let Addresses::Given(urls) = addresses else {
+        return Err(Failure::Mistake("the addresses were not read".to_owned()));
+    };
+    let options = Some(options);
+    if urls.len() == 1 {
+        let url = urls.into_iter().next().unwrap_or_default();
+        let params = encode(&AddParams { url, options })?;
+        let result = session.ask(method::DOWNLOADS_ADD, params).await?;
+        let added: DownloadSummary = decode(&result)?;
+        return Ok(Answer::plain(
+            format!("added  {}\n", summary_line(&added)),
+            result,
+        ));
+    }
+    let params = encode(&AddBatchParams {
+        urls: urls.clone(),
+        options,
+        check_only: None,
+    })?;
+    let result = session.ask(method::DOWNLOADS_ADD_BATCH, params).await?;
+    let batch: AddBatchResult = decode(&result)?;
+    let mut text = String::new();
+    let mut added = 0;
+    for (item, url) in batch.items.iter().zip(&urls) {
+        match item {
+            BatchItem::Added { download } => {
+                added += 1;
+                text.push_str(&format!("added    {}\n", summary_line(download)));
+            }
+            BatchItem::Accepted => text.push_str(&format!("accepted {url}\n")),
+            BatchItem::Refused { error } => {
+                text.push_str(&format!("refused  {url}: {} ({})\n", error.message, error.code));
+            }
+        }
+    }
+    let exit = if added == 0 && !batch.items.is_empty() {
+        EXIT_REFUSED
+    } else {
+        EXIT_OK
+    };
+    Ok(Answer {
+        text,
+        json: result,
+        exit,
+    })
+}
+
+/// One download as a line: its number, its state and its name.
+fn summary_line(download: &DownloadSummary) -> String {
+    format!(
+        "{}  {}  {}",
+        download.id,
+        download.state,
+        download.file_name.as_deref().unwrap_or(&download.url)
+    )
+}
+
+/// The answer to a command for many: what was accepted and what was refused, each by its
+/// number. A refusal of every one is a refusal.
+fn ids_answer(result: Value, noun: &str) -> Result<Answer, Failure> {
+    let outcome: IdsResult = decode(&result)?;
+    let mut text = String::new();
+    if !outcome.accepted.is_empty() {
+        let numbers: Vec<String> = outcome.accepted.iter().map(u64::to_string).collect();
+        let plural = if outcome.accepted.len() == 1 { "" } else { "s" };
+        text.push_str(&format!(
+            "accepted {} {noun}{plural}: {}\n",
+            outcome.accepted.len(),
+            numbers.join(", ")
+        ));
+    }
+    for refused in &outcome.refused {
+        text.push_str(&format!(
+            "refused {noun} {}: {} ({})\n",
+            refused.id, refused.error.message, refused.error.code
+        ));
+    }
+    let exit = if outcome.accepted.is_empty() && !outcome.refused.is_empty() {
+        EXIT_REFUSED
+    } else {
+        EXIT_OK
+    };
+    Ok(Answer {
+        text,
+        json: result,
+        exit,
+    })
+}
+
+fn list_text(list: &ListResult) -> String {
+    let mut table = Table::new(vec![
+        ("id", true),
+        ("state", false),
+        ("done", true),
+        ("size", true),
+        ("name", false),
+    ]);
+    for row in &list.rows {
+        table.row(vec![
+            row.id.to_string(),
+            row.state.to_string(),
+            size(row.downloaded_size),
+            row.total_size.map_or_else(|| "-".to_owned(), size),
+            row.file_name.clone().unwrap_or_else(|| row.url.clone()),
+        ]);
+    }
+    let mut text = if list.rows.is_empty() {
+        String::new()
+    } else {
+        table.render()
+    };
+    text.push_str(&format!(
+        "{} of {} matching\n",
+        count(list.rows.len() as u64),
+        count(list.matching)
+    ));
+    text
+}
+
+fn queues_text(queues: &QueuesResult) -> String {
+    let mut table = Table::new(vec![
+        ("id", true),
+        ("name", false),
+        ("state", false),
+        ("enabled", false),
+        ("at once", true),
+        ("waiting", true),
+        ("active", true),
+        ("all", true),
+    ]);
+    for queue in &queues.queues {
+        table.row(vec![
+            queue.id.to_string(),
+            queue.name.clone(),
+            if queue.running { "running" } else { "idle" }.to_owned(),
+            if queue.enabled { "yes" } else { "no" }.to_owned(),
+            queue.max_active.to_string(),
+            count(queue.counts.waiting),
+            count(queue.counts.active),
+            count(queue.counts.all),
+        ]);
+    }
+    table.render()
+}
