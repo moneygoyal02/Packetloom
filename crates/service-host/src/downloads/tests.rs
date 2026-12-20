@@ -272,6 +272,17 @@ async fn the_numbers_of_the_downloads_are_made_only_while_a_session_asks_for_the
     );
     assert!(numbers_of(&told).is_empty(), "{told:?}");
     assert_file_is(&bench.downloads().join("first.bin"), content);
+    // The event that says the download is complete is written before the service hears that
+    // its task has ended and takes it out of the downloads at work. A session that began to
+    // ask for the numbers in between would be told the last numbers of the first download
+    // beside those of the second, as it is told the numbers of every download at work when
+    // it begins to ask (`want_numbers`): the sixty-eighth run of the workflow saw that on
+    // Windows. The service has nothing to do once the end is taken in; that is waited for.
+    let mut idle = bench.idle.clone();
+    tokio::time::timeout(PATIENCE, idle.wait_for(|idle| *idle))
+        .await
+        .expect("the service has nothing to do once the first download is complete")
+        .expect("the service says whether it has nothing to do");
 
     // A session asks: the numbers are read at the rate of the mode, four times a second.
     assert!(bench.to_service.send(ToService::NumbersWanted(true)).is_ok());

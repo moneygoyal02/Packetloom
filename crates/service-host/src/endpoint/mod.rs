@@ -21,7 +21,8 @@
 //!   and until one of them is answered no further frame is read; answers and events are
 //!   written as they come; a frame that is no request is answered with `bad_request`; a
 //!   client that does not read what it is sent is not read from either, and loses events
-//!   as every client that does not keep up does (`events.lost`).
+//!   as every client that does not keep up does (`events.lost`). A client that has not
+//!   shaken hands within [`HANDSHAKE`] of its connection is let go of ([`Policy::handshake`]).
 //! - **The engine ends** when a client with the role `ui` or `cli` asks it to
 //!   (`engine.shutdown`), when the signals of the session end it, and by itself when it has
 //!   nobody and nothing: no client connected and the download service with nothing to do
@@ -94,13 +95,20 @@ impl Doors {
     }
 }
 
-/// How the engine's lifetime is decided while it serves.
+/// How long a client has from its connection to a handshake that goes through. One that has
+/// not shaken hands by then is let go of: it can ask for nothing, and holds no socket and no
+/// task of the engine beyond this (D124).
+pub const HANDSHAKE: Duration = Duration::from_secs(10);
+
+/// How the engine's lifetime is decided while it serves, and how long it waits for a client.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Policy {
     /// How long nobody and nothing has to last before the engine ends by itself.
     pub grace: Duration,
     /// Whether the engine ends by itself at all. A test that wants the engine to stay says no.
     pub ends_when_idle: bool,
+    /// How long a client has to shake hands.
+    pub handshake: Duration,
 }
 
 impl Default for Policy {
@@ -108,6 +116,7 @@ impl Default for Policy {
         Self {
             grace: GRACE,
             ends_when_idle: true,
+            handshake: HANDSHAKE,
         }
     }
 }
@@ -165,6 +174,7 @@ pub async fn serve(
         Arc::clone(&count),
         None,
         ended.clone(),
+        policy.handshake,
     ));
     doors.spawn(accept_at(
         browser,
@@ -173,6 +183,7 @@ pub async fn serve(
         Arc::clone(&count),
         Some(rate),
         ended.clone(),
+        policy.handshake,
     ));
 
     let mut how = None;
@@ -283,6 +294,7 @@ async fn accept_at(
     count: Arc<watch::Sender<usize>>,
     rate: Option<Arc<Mutex<Bucket>>>,
     ended: watch::Receiver<bool>,
+    handshake: Duration,
 ) {
     loop {
         match door.accept().await {
@@ -296,7 +308,7 @@ async fn accept_at(
                 let count = Arc::clone(&count);
                 let rate = rate.clone();
                 let ended = ended.clone();
-                tokio::spawn(Session::new(client, connection, which, rate, count).serve(ended));
+                tokio::spawn(Session::new(client, connection, which, rate, count).serve(ended, handshake));
             }
             Err(error) => {
                 // A process that is not the user's was refused, or the system failed the wait:
@@ -402,8 +414,9 @@ impl Session {
         }
     }
 
-    /// Serves until the client goes, the engine ends, or the client is refused.
-    async fn serve(mut self, mut ended: watch::Receiver<bool>) {
+    /// Serves until the client goes, the engine ends, the client is refused, or the client has
+    /// not shaken hands within `handshake`.
+    async fn serve(mut self, mut ended: watch::Receiver<bool>, handshake: Duration) {
         let (hand_over, mut frames) = mpsc::channel(FRAMES_AHEAD);
         let reader = {
             let connection = Arc::clone(&self.connection);
@@ -427,12 +440,25 @@ impl Session {
         // A session has one stream of events. This one was made for this session.
         let (_nobody, silence) = mpsc::channel(1);
         let mut events = self.client.take_events().unwrap_or(silence);
+        // A client that has not shaken hands by then is let go of: one that says nothing, or
+        // one the engine refused and that stays, would otherwise hold its socket and this task
+        // for as long as it liked, without counting as connected.
+        let no_handshake = tokio::time::sleep(handshake);
+        tokio::pin!(no_handshake);
         let engine_ended = loop {
             let reads = self.writes && self.in_flight.len() < MAX_IN_FLIGHT;
             tokio::select! {
                 biased;
                 // The guard the watch hands out is let go of before anything waits.
                 said = has_ended(&mut ended) => break said,
+                () = &mut no_handshake, if !self.counted => {
+                    tracing::warn!(
+                        door = self.which.name(),
+                        seconds = handshake.as_secs(),
+                        "a client did not shake hands in time: its session is ended"
+                    );
+                    break false;
+                }
                 Some(answered) = self.in_flight.join_next(), if !self.in_flight.is_empty() => {
                     if let Ok(answer) = answered {
                         self.answer(answer).await;

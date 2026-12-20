@@ -313,6 +313,7 @@ fn the_engine_ends_by_itself_when_nobody_is_connected_and_nothing_is_to_be_done_
     let policy = Policy {
         grace: Duration::from_millis(600),
         ends_when_idle: true,
+        ..Policy::default()
     };
     let began = Instant::now();
     let mut served = Served::start(folder.path(), policy);
@@ -375,6 +376,58 @@ fn the_engine_ends_by_itself_when_nobody_is_connected_and_nothing_is_to_be_done_
         "{waited:?}, {refused_count} refused"
     );
     assert!(began.elapsed() < Duration::from_secs(30), "{:?}", began.elapsed());
+}
+
+#[test]
+fn a_client_that_does_not_shake_hands_in_time_is_let_go_of_and_one_that_does_is_kept() {
+    let folder = test_support::scratch_dir();
+    let policy = Policy {
+        grace: Duration::from_secs(60),
+        ends_when_idle: false,
+        handshake: Duration::from_millis(400),
+    };
+    let mut served = Served::start(folder.path(), policy);
+    let names = served.names.clone();
+    let runtime = client_runtime();
+    runtime.block_on(async {
+        // A client that connects and says nothing holds its session for the patience of the
+        // handshake and no longer: a session that cannot ask for anything is not kept open.
+        let silent = connect_to(&names.main).await;
+        let mut gone = silent.gone();
+        let let_go = tokio::time::timeout(Duration::from_secs(5), gone.wait_for(|gone| *gone)).await;
+        assert!(let_go.is_ok(), "the silent client was not let go of");
+        assert!(silent.is_gone());
+        assert_eq!(
+            error_code(&hello_as(&silent, "ui").await),
+            ErrorCode::EngineUnavailable
+        );
+        // The same for one the engine refused that stays: a handshake of another protocol is
+        // no handshake.
+        let refused = connect_to(&names.main).await;
+        let of_another_protocol =
+            json!({ "protocols": [999], "client": { "role": "ui", "name": "test", "version": "0" } });
+        assert_eq!(
+            error_code(&call(&refused, 1, method::ENGINE_HELLO, of_another_protocol).await),
+            ErrorCode::ProtocolUnsupported
+        );
+        let mut gone = refused.gone();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), gone.wait_for(|gone| *gone))
+                .await
+                .is_ok(),
+            "the refused client was not let go of"
+        );
+        // One that shook hands in time is kept beyond the patience, however quiet it is.
+        let client = connect_to(&names.main).await;
+        assert!(hello_as(&client, "ui").await.ok);
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        assert!(!client.is_gone());
+        assert!(call(&client, 2, method::ENGINE_INFO, Value::Null).await.ok);
+        drop(client);
+    });
+    drop(runtime);
+    served.signal();
+    assert_eq!(served.ended(), Ended::Signalled);
 }
 
 #[test]

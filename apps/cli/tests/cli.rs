@@ -44,6 +44,7 @@ impl Served {
             let policy = Policy {
                 grace: Duration::from_secs(60),
                 ends_when_idle: false,
+                ..Policy::default()
             };
             let how = runtime.block_on(async {
                 let doors = Doors::bind(&names).unwrap();

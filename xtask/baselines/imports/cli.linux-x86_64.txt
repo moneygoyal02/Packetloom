@@ -16,7 +16,6 @@
 # between this file and a built program fails `cargo xtask audit-binary cli`.
 
 [libraries]
-ld-linux-x86-64.so.2
 libc.so.6
 libgcc_s.so.1
 

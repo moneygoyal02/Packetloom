@@ -296,6 +296,7 @@ pub(crate) mod testing {
                 let policy = Policy {
                     grace: Duration::from_secs(60),
                     ends_when_idle: false,
+                    ..Policy::default()
                 };
                 let _how = runtime.block_on(async {
                     let doors = Doors::bind(&door_names).expect("the doors of the test are bound");

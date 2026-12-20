@@ -343,6 +343,7 @@ mod tests {
         let policy = Policy {
             grace: Duration::from_millis(300),
             ends_when_idle: true,
+            ..Policy::default()
         };
         let began = Instant::now();
         assert_eq!(run_on(layout, Vec::new(), policy), EXIT_COMPLETED);
