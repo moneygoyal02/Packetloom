@@ -45,13 +45,13 @@ pub async fn engine_request<R: Runtime>(window: WebviewWindow<R>, request: Value
 
 /// Starts delivering the engine's events for this window on `channel`.
 #[tauri::command]
-pub fn engine_subscribe<R: Runtime>(
+pub async fn engine_subscribe<R: Runtime>(
     window: WebviewWindow<R>,
     channel: Channel<EventEnvelope>,
 ) -> Result<(), String> {
     let state = window.state::<ShellState>();
     let sink = Box::new(move |event| channel.send(event).is_ok());
-    if state.bridge.subscribe(window.label(), sink) {
+    if state.bridge.subscribe(window.label(), sink).await {
         Ok(())
     } else {
         Err("the engine is not running".to_owned())
@@ -181,7 +181,7 @@ pub async fn shell_open<R: Runtime>(
     }
     let state = window.state::<ShellState>();
     let _guard = state.folder_dialog.begin().ok_or("Another dialog is in use.")?;
-    let client = state.bridge.connect().ok_or("The engine is unavailable.")?;
+    let client = state.bridge.connect().await.ok_or("The engine is unavailable.")?;
     handshake(&client).await.ok_or("The engine did not answer.")?;
     let params = serde_json::json!({"id":download_id,"history":0});
     let value = ask(&client, 2, method::DOWNLOADS_GET, &params)
@@ -284,26 +284,23 @@ mod tests {
             Self::started_with(test_support::scratch_dir(), &Launch::default())
         }
 
-        /// A program with the download engine inside, as the built one has it, on a data folder
+        /// A program with the download engine beside it, as the built one has it since Phase 7:
+        /// an engine of the test's own, served at doors of the test's own, on the folders
         /// below the folder of the test. Its engine goes directly to its sources, whatever
         /// proxy the machine of the test is set to.
         fn with_the_engine() -> Self {
             let folder = test_support::scratch_dir();
-            let own = platform_services::paths::layout_below(folder.path());
-            let mut config = service_host::HostConfig::new(own);
-            // The folder of a test is no cloud folder, wherever the repository lies.
-            config.cloud_sync_roots.clear();
-            config.worker_threads = 2;
-            let engine = service_host::ServiceHost::start(config).unwrap();
+            let engine = crate::engine::testing::TestEngine::start(folder.path());
             let app = mock_builder()
                 .invoke_handler(handler())
                 .manage(ShellState::new(
-                    Some(engine),
+                    Some(engine.link()),
                     &Launch::default(),
                     Clock::start(),
                     None,
                     Some(folder.path().join("webview")),
                 ))
+                .manage(engine)
                 .build(shell::context())
                 .unwrap();
             let program = Self { app, folder };
@@ -315,8 +312,8 @@ mod tests {
         /// What the engine answers to one request, in a session of the test's own.
         fn asked(&self, method_name: &str, params: &Value) -> Value {
             let state = self.app.state::<ShellState>();
-            let client = state.bridge.connect().unwrap();
             tauri::async_runtime::block_on(async {
+                let client = state.bridge.connect().await.unwrap();
                 handshake(&client).await.unwrap();
                 ask(&client, 2, method_name, params).await.unwrap()
             })

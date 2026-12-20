@@ -6168,6 +6168,7 @@ fn settings_at_first() -> Settings {
                 entries: 10_000,
             },
             snapshots: true,
+            background: false,
             speed_limit: None,
         }),
         interface: None,
@@ -6222,7 +6223,8 @@ fn the_settings_of_the_engine_are_said_changed_and_kept_for_the_next_run() {
                 "max_active_downloads": 2,
                 "max_connections_per_download": 4,
                 "history": { "days": 7, "entries": 500 },
-                "snapshots": false
+                "snapshots": false,
+                "background": true
             }
         });
         let changed: Settings = session.ok(method::SETTINGS_SET, patch).await;
@@ -6249,6 +6251,7 @@ fn the_settings_of_the_engine_are_said_changed_and_kept_for_the_next_run() {
                     entries: 500,
                 },
                 snapshots: false,
+                background: true,
                 speed_limit: None,
             }),
             interface: None,

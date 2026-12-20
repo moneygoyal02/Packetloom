@@ -20,8 +20,14 @@ pub struct LogGuard {
 /// Starts logging to `logs_dir` for the whole process. Call once, from the program that hosts the
 /// engine.
 pub fn init(logs_dir: &Path) -> io::Result<LogGuard> {
+    init_as(logs_dir, LOG_FILE_NAME)
+}
+
+/// [`init`], with the log under `file_name` in that folder: for a program that keeps its log
+/// beside another program's, in the same folder (the engine process, Phase 7).
+pub fn init_as(logs_dir: &Path, file_name: &str) -> io::Result<LogGuard> {
     std::fs::create_dir_all(logs_dir)?;
-    let file = RotatingFile::open(logs_dir.join(LOG_FILE_NAME), MAX_FILE_BYTES, MAX_FILES)?;
+    let file = RotatingFile::open(logs_dir.join(file_name), MAX_FILE_BYTES, MAX_FILES)?;
     let (writer, worker) = tracing_appender::non_blocking(file);
 
     let subscriber = tracing_subscriber::fmt()

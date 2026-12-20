@@ -25,6 +25,10 @@ serde_json = { workspace = true }
 service-host = { workspace = true }
 tauri = { workspace = true }
 tauri-plugin-single-instance = { workspace = true }
+# The waits of the shell's own: a moment before it reaches for an engine that went, and the
+# word that it was reached again (src/engine.rs). The runtime is Tauri's; these two features
+# of tokio are among the ones it is built with in any case (xtask/baselines/shell-network-libraries.txt).
+tokio = { workspace = true, features = ["sync", "time"] }
 tracing = { workspace = true }
 
 [dev-dependencies]

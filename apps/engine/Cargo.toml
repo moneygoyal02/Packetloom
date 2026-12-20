@@ -26,15 +26,21 @@ measurement = ["download-engine/testing", "tokio/rt-multi-thread"]
 
 [dependencies]
 download-engine = { workspace = true }
-platform-services = { workspace = true }
+# The names of the product, for the endpoint of `run` (crates/ipc-protocol/src/brand.rs).
+ipc-protocol = { workspace = true }
+# `signals`: the signals of the session, which end the engine process in order (Phase 7). This
+# program alone asks for them.
+platform-services = { workspace = true, features = ["signals"] }
 serde_json = { workspace = true }
 # The piece that joins the engine's records to the database of a data folder. Until Phase 5A
 # it was a file of this program; it lives in `service-host` since, and the harness reaches the
 # database through it and no longer names `storage` (`cargo xtask check-architecture`).
 service-host = { workspace = true }
-# `signal` is for Ctrl+C, which ends the downloads of a run in order. Only this program may ask
-# for it (xtask/baselines/library-dependencies.txt).
+# `signal` is for Ctrl+C, which ends the downloads of a run in order, and for the signals of the
+# session that end the engine process the same way. Only this program may ask for it
+# (xtask/baselines/library-dependencies.txt).
 tokio = { workspace = true, features = ["macros", "rt", "signal", "sync", "time"] }
+tracing = { workspace = true }
 
 [dev-dependencies]
 test-support = { workspace = true }

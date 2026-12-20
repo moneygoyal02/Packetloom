@@ -13,7 +13,7 @@ use std::path::Path;
 
 use ipc_protocol::{DownloadCounts, ListResult, Queue, QueuesResult, Settings, method};
 use serde_json::{Value, json};
-use service_host::InProcessClient;
+use service_host::endpoint::RemoteClient;
 use tauri::menu::{CheckMenuItemBuilder, Menu, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Runtime};
@@ -37,6 +37,9 @@ const SETTINGS: &str = "settings";
 /// A queue is started or stopped: the word, a dash and the number of the queue.
 const QUEUE_START: &str = "queue-start-";
 const QUEUE_STOP: &str = "queue-stop-";
+/// Stops the engine, while it is one that keeps downloading after a quit (docs/roadmap.md,
+/// D117): otherwise the quit is the stop, and the menu has no such entry.
+const STOP_ENGINE: &str = "stop-engine";
 
 // The text the shell itself displays: the menu of the tray, the summary on its icon (`summary`)
 // and the question before a program is opened (`picker`). It moves to the translation files
@@ -54,6 +57,7 @@ const QUEUES_LABEL: &str = "Queues";
 const SETTINGS_LABEL: &str = "Settings…";
 const START_LABEL: &str = "Start";
 const STOP_LABEL: &str = "Stop";
+const STOP_ENGINE_LABEL: &str = "Stop engine";
 
 /// The most queues the menu names, each with its words and its command; "Settings…" stands for
 /// the rest (docs/phase-6-plan.md, section 4.8).
@@ -97,6 +101,8 @@ struct QueueEntry {
 struct MenuContents {
     limit: Limit,
     queues: Vec<QueueEntry>,
+    /// Whether the engine keeps downloading after a quit, and so can be stopped from here.
+    stoppable: bool,
 }
 
 impl MenuContents {
@@ -105,6 +111,7 @@ impl MenuContents {
         Self {
             limit: Limit::NotServed,
             queues: Vec::new(),
+            stoppable: false,
         }
     }
 
@@ -140,7 +147,14 @@ impl MenuContents {
                 active: queue.counts.active,
             })
             .collect();
-        Self { limit, queues }
+        let stoppable = settings
+            .and_then(|settings| settings.engine.as_ref())
+            .is_some_and(|engine| engine.background);
+        Self {
+            limit,
+            queues,
+            stoppable,
+        }
     }
 }
 
@@ -221,13 +235,16 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>, contents: &MenuContents) -> tauri:
         let queues = queues.build()?;
         menu = menu.item(&queues);
     }
-    menu.separator()
+    menu = menu
+        .separator()
         .text(ECONOMY, ECONOMY_LABEL)
         .text(BALANCED, BALANCED_LABEL)
         .text(PERFORMANCE, PERFORMANCE_LABEL)
-        .separator()
-        .text(QUIT, QUIT_LABEL)
-        .build()
+        .separator();
+    if contents.stoppable {
+        menu = menu.text(STOP_ENGINE, STOP_ENGINE_LABEL);
+    }
+    menu.text(QUIT, QUIT_LABEL).build()
 }
 
 /// Adds the tray icon: the mark in white on a dark taskbar and in midnight navy on a light one,
@@ -245,6 +262,7 @@ pub fn create<R: Runtime>(app: &AppHandle<R>, tooltip: &str, scratch: Option<&Pa
         .on_menu_event(|app, event| match event.id().as_ref() {
             SHOW | SETTINGS => window::show(app),
             QUIT => shell::request_quit(app),
+            STOP_ENGINE => shell::stop_engine(app),
             // Done one after another by `commands`, beside the thread of the windows. A menu
             // that is clicked faster than the engine answers is not queued without end.
             action => {
@@ -291,20 +309,20 @@ pub fn active(counts: DownloadCounts) -> u64 {
 
 /// Asks the engine how many downloads are in each state, as request number `id` of a session
 /// that has shaken hands. `None` where the engine did not answer.
-pub async fn counts(client: &InProcessClient, id: u64) -> Option<DownloadCounts> {
+pub async fn counts(client: &RemoteClient, id: u64) -> Option<DownloadCounts> {
     serde_json::from_value(ask(client, id, method::DOWNLOADS_COUNTS, &Value::Null).await?).ok()
 }
 
 /// Asks the engine for its queues, each with its counts. `None` where it did not answer, or
 /// serves none.
-async fn queues(client: &InProcessClient, id: u64) -> Option<Vec<Queue>> {
+async fn queues(client: &RemoteClient, id: u64) -> Option<Vec<Queue>> {
     let answer: QueuesResult =
         serde_json::from_value(ask(client, id, method::QUEUES_LIST, &Value::Null).await?).ok()?;
     Some(answer.queues)
 }
 
 /// Asks the engine for the settings. `None` where it did not answer.
-async fn settings(client: &InProcessClient, id: u64) -> Option<Settings> {
+async fn settings(client: &RemoteClient, id: u64) -> Option<Settings> {
     serde_json::from_value(ask(client, id, method::SETTINGS_GET, &Value::Null).await?).ok()
 }
 
@@ -334,8 +352,17 @@ pub fn watch<R: Runtime>(app: &AppHandle<R>) -> tauri::async_runtime::Sender<()>
         let mut last = None;
         let mut shown = MenuContents::nothing_read();
         while changes.recv().await.is_some() {
-            let Some(client) = app.state::<ShellState>().bridge.connect() else {
-                break;
+            // An engine that is not running is not started for the tray's sake: what it
+            // shows stays as it was until the engine is back.
+            let client = {
+                let state = app.state::<ShellState>();
+                if !state.bridge.engine_is_running() {
+                    continue;
+                }
+                state.bridge.connect().await
+            };
+            let Some(client) = client else {
+                continue;
             };
             if handshake(&client).await.is_some() {
                 if let Some(count) = counts(&client, 2).await {
@@ -382,8 +409,12 @@ pub fn commands<R: Runtime>(app: &AppHandle<R>, mut input: tauri::async_runtime:
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         while let Some(command) = input.recv().await {
-            let Some(client) = app.state::<ShellState>().bridge.connect() else {
-                break;
+            let Some(client) = app.state::<ShellState>().bridge.connect().await else {
+                tracing::warn!(
+                    command,
+                    "the engine could not be reached for a command of the tray"
+                );
+                continue;
             };
             if dispatch(&client, &command).await.is_none() {
                 tracing::warn!("tray command could not be completed");
@@ -402,7 +433,7 @@ pub fn commands<R: Runtime>(app: &AppHandle<R>, mut input: tauri::async_runtime:
 /// engine, and to resume everything, those that are paused: one that was stopped stays
 /// stopped. The list is read from its end in portions, twice, and no request names more than a
 /// thousand downloads.
-async fn dispatch(client: &InProcessClient, command: &str) -> Option<()> {
+async fn dispatch(client: &RemoteClient, command: &str) -> Option<()> {
     handshake(client).await?;
     if let Some(queue) = command.strip_prefix(QUEUE_START) {
         let id: u64 = queue.parse().ok()?;
@@ -503,31 +534,23 @@ mod tests {
     use super::*;
     #[test]
     fn tray_commands_use_the_engine_without_a_page() {
-        use platform_services::{AppIdentity, paths};
-        use service_host::{HostConfig, ServiceHost};
+        use crate::engine::testing::TestEngine;
         let folder = test_support::scratch_dir();
         let root = folder.path();
-        let paths = paths::layout_xdg(
-            &root.join("data"),
-            &root.join("state"),
-            &root.join("cache"),
-            &AppIdentity::new("test.app").expect("test identity"),
-        );
-        let mut config = HostConfig::new(paths);
-        config.cloud_sync_roots.clear();
-        config.worker_threads = 2;
-        let engine = ServiceHost::start(config).expect("service");
+        let mut engine = TestEngine::start(root);
+        let link = engine.link();
         tauri::async_runtime::block_on(async {
-            let reader = engine.connect();
+            let session = || async { link.session().await.expect("the engine of the test answers") };
+            let reader = session().await;
             handshake(&reader).await.expect("hello");
             for mode in ["economy", "performance", "balanced"] {
-                dispatch(&engine.connect(), mode).await.expect("change mode");
+                dispatch(&session().await, mode).await.expect("change mode");
                 let settings = ask(&reader, 2, method::SETTINGS_GET, &Value::Null)
                     .await
                     .expect("settings");
                 assert_eq!(settings["engine"]["mode"], mode);
             }
-            assert!(dispatch(&engine.connect(), "unknown").await.is_none());
+            assert!(dispatch(&session().await, "unknown").await.is_none());
             let server = test_support::TestServer::start(|_| {
                 test_support::Reply::empty(404).delayed(std::time::Duration::from_secs(15))
             });
@@ -548,9 +571,9 @@ mod tests {
                 .expect("open lookup");
             let detail: ipc_protocol::DownloadDetail = serde_json::from_value(record).expect("detail");
             assert_eq!(detail.download.id, id);
-            dispatch(&engine.connect(), "resume").await.expect("resume");
+            dispatch(&session().await, "resume").await.expect("resume");
             assert_eq!(counts(&reader, 6).await.expect("resumed").paused, 0);
-            dispatch(&engine.connect(), "pause").await.expect("pause");
+            dispatch(&session().await, "pause").await.expect("pause");
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
             let mut serial = 7;
             loop {
@@ -572,7 +595,7 @@ mod tests {
                 .await
                 .expect("a queue");
             let night = night["id"].as_u64().expect("the queue's number");
-            dispatch(&engine.connect(), &format!("{QUEUE_STOP}{night}"))
+            dispatch(&session().await, &format!("{QUEUE_STOP}{night}"))
                 .await
                 .expect("stop the queue");
             serial += 1;
@@ -585,15 +608,15 @@ mod tests {
                     .running
             };
             assert!(!of_night(&listed));
-            dispatch(&engine.connect(), &format!("{QUEUE_START}{night}"))
+            dispatch(&session().await, &format!("{QUEUE_START}{night}"))
                 .await
                 .expect("start the queue");
             serial += 1;
             assert!(of_night(&queues(&reader, serial).await.expect("the queues")));
-            assert!(dispatch(&engine.connect(), "queue-start-none").await.is_none());
+            assert!(dispatch(&session().await, "queue-start-none").await.is_none());
 
             // With no limit ever turned on, "Speed limit" has nothing to do.
-            assert!(dispatch(&engine.connect(), LIMIT).await.is_none());
+            assert!(dispatch(&session().await, LIMIT).await.is_none());
             serial += 1;
             ask(
                 &reader,
@@ -603,7 +626,7 @@ mod tests {
             )
             .await
             .expect("a limit");
-            dispatch(&engine.connect(), LIMIT).await.expect("the limit off");
+            dispatch(&session().await, LIMIT).await.expect("the limit off");
             serial += 1;
             let after = settings(&reader, serial).await.expect("settings");
             assert_eq!(after.engine.as_ref().and_then(|engine| engine.speed_limit), None);
@@ -618,7 +641,7 @@ mod tests {
                 MenuContents::of(Some(&after), None).limit,
                 Limit::None { last: Some(2097152) }
             );
-            dispatch(&engine.connect(), LIMIT)
+            dispatch(&session().await, LIMIT)
                 .await
                 .expect("the limit on again");
             serial += 1;
@@ -628,7 +651,9 @@ mod tests {
                 Some(2097152)
             );
             assert_eq!(MenuContents::of(Some(&again), None).limit, Limit::Own(2097152));
+            drop(reader);
         });
+        engine.end();
     }
 
     #[test]
@@ -643,6 +668,7 @@ mod tests {
             max_connections_per_download: None,
             history: HistoryRetention::default(),
             snapshots: true,
+            background: false,
             speed_limit: None,
         };
         let mut settings = Settings {
@@ -729,9 +755,15 @@ mod tests {
         ] {
             assert!(is_a_command(word), "{word}");
         }
-        for word in [SHOW, QUIT, SETTINGS, "queue", ""] {
+        for word in [SHOW, QUIT, SETTINGS, STOP_ENGINE, "queue", ""] {
             assert!(!is_a_command(word), "{word}");
         }
+        // "Stop engine" is in the menu only while the engine keeps downloading after a quit:
+        // otherwise the quit is the stop (D117).
+        assert!(!contents.stoppable);
+        settings.engine.as_mut().expect("engine").background = true;
+        assert!(MenuContents::of(Some(&settings), Some(&listed)).stoppable);
+        assert!(!MenuContents::nothing_read().stoppable);
     }
 
     #[test]

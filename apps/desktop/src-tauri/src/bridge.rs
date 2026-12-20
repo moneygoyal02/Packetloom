@@ -2,57 +2,75 @@
 //!
 //! The interface has exactly two ways to reach the engine: a request that is answered with a
 //! response, and a stream on which the engine's events arrive. Both carry the envelopes of
-//! `ipc-protocol` unchanged, so the engine cannot tell this bridge from the local socket that takes
-//! its place in Phase 7.
+//! `ipc-protocol` unchanged. Since Phase 7 the engine is a process of its own, and behind the
+//! bridge every session is a connection to its endpoint (`crate::engine`); the page cannot
+//! tell, and nothing of what it sends or receives changed with the way.
 //!
 //! Each window has its own session with the engine. A session ends when its window is closed or its
 //! page is loaded again, so a reloaded page starts from a clean handshake and holds no
-//! subscription that the previous page made.
+//! subscription that the previous page made. A session whose connection ended under the page,
+//! because the engine went, is replaced by a new one at the page's next request: the page then
+//! has to shake hands again, which it is told by the engine's answer.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use ipc_protocol::{ErrorBody, EventEnvelope, RequestEnvelope, ResponseEnvelope};
-use serde_json::Value;
-use service_host::{EngineClient, InProcessClient, ServiceHost};
+use ipc_protocol::{ErrorBody, EventEnvelope, RequestEnvelope, ResponseEnvelope, ShutdownMode, method};
+use serde_json::{Value, json};
+use service_host::EngineClient;
+use service_host::endpoint::RemoteClient;
 
 use crate::diagnostics::Deliveries;
+use crate::engine::EngineLink;
+use crate::shell::{ask, handshake};
 
 /// Receives one event for the interface. Returns `false` when it could not be delivered.
 pub type EventSink = Box<dyn Fn(EventEnvelope) -> bool + Send + Sync>;
 
 struct Session {
-    client: InProcessClient,
+    client: RemoteClient,
     /// Where this session's events go. Shared with the task that reads them from the engine.
     sink: Arc<Mutex<Option<EventSink>>>,
 }
 
 pub struct Bridge {
-    /// `None` when the engine could not start, and after it has been shut down.
-    engine: Mutex<Option<ServiceHost>>,
+    /// `None` when this run has no folders, and so no engine.
+    link: Option<Arc<EngineLink>>,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     /// The count of what is handed to the windows, in a run that was asked for it.
     deliveries: Arc<Deliveries>,
+    /// Whether the quit leaves the engine at work (docs/roadmap.md, D117): the user said so,
+    /// with the setting `engine.background` on.
+    keep_the_engine: AtomicBool,
 }
 
 impl Bridge {
     /// `deliveries` is told of every event that is handed to a window, or cannot be handed over.
     /// It counts them in a run that was asked to, and in every other run it does nothing.
-    pub fn new(engine: Option<ServiceHost>, deliveries: Arc<Deliveries>) -> Self {
+    pub fn new(link: Option<EngineLink>, deliveries: Arc<Deliveries>) -> Self {
         Self {
-            engine: Mutex::new(engine),
+            link: link.map(Arc::new),
             sessions: Mutex::new(HashMap::new()),
             deliveries,
+            keep_the_engine: AtomicBool::new(false),
         }
     }
 
-    pub fn engine_is_running(&self) -> bool {
-        lock(&self.engine).is_some()
+    /// The link to the engine, where this run has one.
+    pub fn link(&self) -> Option<&Arc<EngineLink>> {
+        self.link.as_ref()
     }
 
-    /// Opens a session for the shell's own use.
-    pub fn connect(&self) -> Option<InProcessClient> {
-        lock(&self.engine).as_ref().map(ServiceHost::connect)
+    /// Whether the engine answered the last time it was reached for.
+    pub fn engine_is_running(&self) -> bool {
+        self.link.as_ref().is_some_and(|link| link.is_reachable())
+    }
+
+    /// Opens a session for the shell's own use: a connection to the engine's endpoint, with the
+    /// engine started first where nothing serves there (`crate::engine`).
+    pub async fn connect(&self) -> Option<RemoteClient> {
+        self.link.as_ref()?.session().await
     }
 
     /// Carries one request envelope from a window to the engine and returns the response envelope.
@@ -67,7 +85,7 @@ impl Bridge {
                 id,
                 ErrorBody::bad_request(format!("the request is not a valid envelope: {error}")),
             ),
-            Ok(envelope) => match self.session(window) {
+            Ok(envelope) => match self.session(window).await {
                 Some(session) => session.client.request(envelope).await,
                 None => ResponseEnvelope::failure(envelope.id, ErrorBody::engine_unavailable()),
             },
@@ -76,9 +94,9 @@ impl Bridge {
     }
 
     /// Starts sending the engine's events for a window to `sink`, replacing any earlier sink of the
-    /// same session. Returns `false` when the engine is not running.
-    pub fn subscribe(&self, window: &str, sink: EventSink) -> bool {
-        let Some(session) = self.session(window) else {
+    /// same session. Returns `false` when the engine cannot be reached.
+    pub async fn subscribe(&self, window: &str, sink: EventSink) -> bool {
+        let Some(session) = self.session(window).await else {
             return false;
         };
         *lock(&session.sink) = Some(sink);
@@ -116,28 +134,96 @@ impl Bridge {
         lock(&self.sessions).remove(window).is_some()
     }
 
-    /// Stops the engine and waits until it has closed its database.
+    /// Says that the quit is to leave the engine at work: the user chose so, with the setting
+    /// `engine.background` on (D117).
+    pub fn keep_the_engine(&self) {
+        self.keep_the_engine.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether the quit leaves the engine at work.
+    pub fn keeps_the_engine(&self) -> bool {
+        self.keep_the_engine.load(Ordering::SeqCst)
+    }
+
+    /// Ends the sessions of the windows and, unless the quit leaves the engine at work, asks
+    /// the engine to shut down in order and waits until it has: every download at work is
+    /// ended in order and queued again, the records are brought up to date and the database is
+    /// closed, as `engine.shutdown` with `pause_all` does it. An engine that is not running is
+    /// asked nothing.
     ///
     /// This blocks, so it is called from the main thread when the program exits, never from a task.
     pub fn shut_down(&self) {
         lock(&self.sessions).clear();
-        let engine = lock(&self.engine).take();
-        if let Some(engine) = engine {
-            engine.shutdown();
+        let Some(link) = &self.link else {
+            return;
+        };
+        if self.keeps_the_engine() {
+            tracing::info!("the program quits and leaves the engine at work");
+            return;
+        }
+        if !link.is_reachable() {
+            return;
+        }
+        let asked = tauri::async_runtime::block_on(async {
+            let client = link.session().await?;
+            handshake(&client).await?;
+            ask(
+                &client,
+                2,
+                method::ENGINE_SHUTDOWN,
+                &json!({ "mode": ShutdownMode::PauseAll }),
+            )
+            .await
+        });
+        if asked.is_some() {
+            tracing::info!(
+                process = link.started_process(),
+                "the engine was asked to shut down, and the program waits for it"
+            );
+            link.wait_for_the_end();
         }
     }
 
-    /// The session of a window, opened on first use.
-    fn session(&self, window: &str) -> Option<Arc<Session>> {
-        let mut sessions = lock(&self.sessions);
-        if let Some(session) = sessions.get(window) {
+    /// Asks the engine to shut down in order without waiting for it, for the tray's "Stop
+    /// engine" (D117): the user ends its work now, and whatever needs the engine next starts
+    /// it again. `false` where the engine could not be asked.
+    pub async fn stop_the_engine(&self) -> bool {
+        let Some(link) = &self.link else {
+            return false;
+        };
+        let Some(client) = link.session().await else {
+            return false;
+        };
+        if handshake(&client).await.is_none() {
+            return false;
+        }
+        link.stopped_by_the_user();
+        ask(
+            &client,
+            2,
+            method::ENGINE_SHUTDOWN,
+            &json!({ "mode": ShutdownMode::PauseAll }),
+        )
+        .await
+        .is_some()
+    }
+
+    /// The session of a window, opened on first use, and opened anew when the one it had ended
+    /// under it.
+    async fn session(&self, window: &str) -> Option<Arc<Session>> {
+        if let Some(session) = lock(&self.sessions).get(window)
+            && !session.client.is_gone()
+        {
             return Some(Arc::clone(session));
         }
-        let client = self.connect()?;
+        let client = self.connect().await?;
         let session = Arc::new(Session {
             client,
             sink: Arc::new(Mutex::new(None)),
         });
+        let mut sessions = lock(&self.sessions);
+        // Two requests of a page that came at once each opened a session: the second to be
+        // put in place is the page's, and the first ends with its client.
         sessions.insert(window.to_owned(), Arc::clone(&session));
         Some(session)
     }
@@ -168,30 +254,22 @@ mod tests {
     use std::time::Duration;
 
     use ipc_protocol::{ErrorCode, PROTOCOL_VERSION, event, method};
-    use platform_services::{AppIdentity, paths};
     use serde_json::json;
-    use service_host::HostConfig;
 
     use super::*;
     use crate::diagnostics::Clock;
+    use crate::engine::testing::TestEngine;
 
     /// A bridge as an ordinary run has it: nothing is counted of what it hands over.
-    fn plain_bridge(engine: Option<ServiceHost>) -> Bridge {
-        Bridge::new(engine, Arc::new(Deliveries::new(Clock::start(), None)))
+    fn plain_bridge(link: Option<EngineLink>) -> Bridge {
+        Bridge::new(link, Arc::new(Deliveries::new(Clock::start(), None)))
     }
 
-    fn engine_in(folder: &Path) -> ServiceHost {
-        let identity = AppIdentity::new("test.app").unwrap();
-        let folders = paths::layout_xdg(
-            &folder.join("data"),
-            &folder.join("state"),
-            &folder.join("cache"),
-            &identity,
-        );
-        let mut config = HostConfig::new(folders);
-        config.cloud_sync_roots.clear();
-        config.worker_threads = 2;
-        ServiceHost::start(config).unwrap()
+    /// An engine of the test's own, served at doors of its own, and a bridge that reaches it.
+    fn bridge_with_an_engine(folder: &Path) -> (TestEngine, Bridge) {
+        let engine = TestEngine::start(folder);
+        let bridge = plain_bridge(Some(engine.link()));
+        (engine, bridge)
     }
 
     fn call(bridge: &Bridge, window: &str, id: u64, method_name: &str, params: Value) -> Value {
@@ -215,7 +293,10 @@ mod tests {
     /// Subscribes a window and returns the receiving end of its events.
     fn events_of(bridge: &Bridge, window: &str) -> mpsc::Receiver<EventEnvelope> {
         let (sender, receiver) = mpsc::channel();
-        assert!(bridge.subscribe(window, Box::new(move |event| sender.send(event).is_ok())));
+        let subscribed = tauri::async_runtime::block_on(
+            bridge.subscribe(window, Box::new(move |event| sender.send(event).is_ok())),
+        );
+        assert!(subscribed);
         let subscribed = call(
             bridge,
             window,
@@ -230,12 +311,13 @@ mod tests {
     #[test]
     fn requests_reach_the_engine_and_answers_come_back_unchanged() {
         let folder = test_support::scratch_dir();
-        let bridge = plain_bridge(Some(engine_in(folder.path())));
+        let (_engine, bridge) = bridge_with_an_engine(folder.path());
 
         let greeting = hello(&bridge, "main");
         assert_eq!(greeting["ok"], true, "{greeting}");
         assert_eq!(greeting["id"], 1);
         assert_eq!(greeting["result"]["protocol"], 1);
+        assert!(bridge.engine_is_running());
 
         let changed = call(
             &bridge,
@@ -253,25 +335,46 @@ mod tests {
             json!({ "theme": "dark", "close_button": "tray" })
         );
         bridge.shut_down();
+        assert!(!bridge.engine_is_running());
     }
 
     #[test]
     fn without_an_engine_every_request_is_answered_with_engine_unavailable() {
         let bridge = plain_bridge(None);
+        assert!(bridge.link().is_none());
         assert!(!bridge.engine_is_running());
 
         let response = hello(&bridge, "main");
         assert_eq!(code_of(&response), ErrorCode::EngineUnavailable);
         assert_eq!(response["id"], 1);
         assert_eq!(response["error"]["retryable"], true);
-        assert!(!bridge.subscribe("main", Box::new(|_| true)));
-        assert!(bridge.connect().is_none());
+        let subscribed = tauri::async_runtime::block_on(bridge.subscribe("main", Box::new(|_| true)));
+        assert!(!subscribed);
+        assert!(tauri::async_runtime::block_on(bridge.connect()).is_none());
+        // A quit with no engine asks nothing and waits for nothing.
+        bridge.shut_down();
+    }
+
+    #[test]
+    fn with_an_engine_that_is_gone_every_request_is_answered_with_engine_unavailable() {
+        let folder = test_support::scratch_dir();
+        let (mut engine, bridge) = bridge_with_an_engine(folder.path());
+        assert_eq!(hello(&bridge, "main")["ok"], true);
+        engine.end();
+
+        // The session the window had ended with the engine; a new one cannot be opened, since
+        // this bridge may start nothing.
+        let response = call(&bridge, "main", 2, method::SETTINGS_GET, Value::Null);
+        assert_eq!(code_of(&response), ErrorCode::EngineUnavailable);
+        assert_eq!(response["id"], 2);
+        assert!(!bridge.engine_is_running());
+        bridge.shut_down();
     }
 
     #[test]
     fn a_request_that_is_not_an_envelope_is_refused_with_its_id() {
         let folder = test_support::scratch_dir();
-        let bridge = plain_bridge(Some(engine_in(folder.path())));
+        let (_engine, bridge) = bridge_with_an_engine(folder.path());
 
         let run = |request: Value| tauri::async_runtime::block_on(bridge.request("main", request));
         let unknown_field = run(json!({ "v": 1, "id": 5, "method": "engine.info", "extra": true }));
@@ -287,7 +390,7 @@ mod tests {
     #[test]
     fn each_window_has_its_own_session() {
         let folder = test_support::scratch_dir();
-        let bridge = plain_bridge(Some(engine_in(folder.path())));
+        let (_engine, bridge) = bridge_with_an_engine(folder.path());
 
         assert_eq!(hello(&bridge, "main")["ok"], true);
         // Another window has not shaken hands, whatever the first one did.
@@ -299,7 +402,7 @@ mod tests {
     #[test]
     fn a_reloaded_page_starts_from_a_clean_handshake() {
         let folder = test_support::scratch_dir();
-        let bridge = plain_bridge(Some(engine_in(folder.path())));
+        let (_engine, bridge) = bridge_with_an_engine(folder.path());
         assert_eq!(hello(&bridge, "main")["ok"], true);
         assert_eq!(
             call(&bridge, "main", 2, method::SETTINGS_GET, Value::Null)["ok"],
@@ -321,7 +424,7 @@ mod tests {
     #[test]
     fn events_reach_the_window_that_subscribed_and_stop_when_its_session_ends() {
         let folder = test_support::scratch_dir();
-        let bridge = plain_bridge(Some(engine_in(folder.path())));
+        let (_engine, bridge) = bridge_with_an_engine(folder.path());
         assert_eq!(hello(&bridge, "main")["ok"], true);
         assert_eq!(hello(&bridge, "other")["ok"], true);
         let events = events_of(&bridge, "main");
@@ -371,7 +474,8 @@ mod tests {
         let folder = test_support::scratch_dir();
         let path = folder.path().join("delivery.json");
         let deliveries = Arc::new(Deliveries::new(Clock::start(), Some(path.clone())));
-        let bridge = Bridge::new(Some(engine_in(folder.path())), Arc::clone(&deliveries));
+        let engine = TestEngine::start(folder.path());
+        let bridge = Bridge::new(Some(engine.link()), Arc::clone(&deliveries));
         assert_eq!(hello(&bridge, "main")["ok"], true);
         assert_eq!(hello(&bridge, "other")["ok"], true);
         let events = events_of(&bridge, "main");
@@ -390,7 +494,9 @@ mod tests {
         assert_eq!(report["seconds"].as_array().unwrap().len(), 1);
 
         // The page is loaded again and asks once more; this time the window takes nothing.
-        assert!(bridge.subscribe("main", Box::new(|_| false)));
+        assert!(tauri::async_runtime::block_on(
+            bridge.subscribe("main", Box::new(|_| false))
+        ));
         let patch = json!({ "general": { "close_button": "tray" } });
         assert_eq!(
             call(&bridge, "other", 10, method::SETTINGS_SET, patch)["ok"],
@@ -407,6 +513,7 @@ mod tests {
         // What could not be handed over is in no second.
         assert_eq!(report["seconds"].as_array().unwrap().len(), 1);
         bridge.shut_down();
+        drop(engine);
     }
 
     #[test]
@@ -416,7 +523,9 @@ mod tests {
         let deliveries = Arc::new(Deliveries::new(Clock::start(), Some(path.clone())));
         let bridge = Bridge::new(None, Arc::clone(&deliveries));
 
-        assert!(!bridge.subscribe("main", Box::new(|_| true)));
+        assert!(!tauri::async_runtime::block_on(
+            bridge.subscribe("main", Box::new(|_| true))
+        ));
 
         deliveries.write();
         let report: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -427,12 +536,28 @@ mod tests {
     #[test]
     fn after_shutdown_requests_are_answered_instead_of_hanging() {
         let folder = test_support::scratch_dir();
-        let bridge = plain_bridge(Some(engine_in(folder.path())));
+        let (_engine, bridge) = bridge_with_an_engine(folder.path());
         assert_eq!(hello(&bridge, "main")["ok"], true);
 
         bridge.shut_down();
 
         assert!(!bridge.engine_is_running());
         assert_eq!(code_of(&hello(&bridge, "main")), ErrorCode::EngineUnavailable);
+    }
+
+    #[test]
+    fn the_quit_ends_the_engine_unless_it_is_to_keep_downloading() {
+        let folder = test_support::scratch_dir();
+        let (mut engine, bridge) = bridge_with_an_engine(folder.path());
+        assert_eq!(hello(&bridge, "main")["ok"], true);
+        bridge.keep_the_engine();
+        assert!(bridge.keeps_the_engine());
+        bridge.shut_down();
+        // The engine is still there for another client.
+        let link = engine.link();
+        tauri::async_runtime::block_on(async {
+            assert!(link.session().await.is_some());
+        });
+        engine.end();
     }
 }

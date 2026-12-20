@@ -10,10 +10,18 @@ export interface QuitQuestion {
   active: number | null;
   /** Whether there is a tray icon to stay in. */
   tray: boolean;
+  /**
+   * Whether the engine can be left at work: the setting "keep downloading after the program is
+   * quit" is on (Phase 7). The shell refuses the answer `keep` otherwise.
+   */
+  background: boolean;
 }
 
-/** The answers to it: to quit, to close the window and stay in the tray, or to go back. */
-export type QuitAnswer = "quit" | "tray" | "cancel";
+/**
+ * The answers to it: to quit, to close the window and stay in the tray, to go back, or to quit
+ * and leave the engine at work.
+ */
+export type QuitAnswer = "quit" | "tray" | "cancel" | "keep";
 
 /**
  * Has the system open the completed file of a download, or the folder a download is in. The

@@ -19,22 +19,41 @@ thiserror = { workspace = true }
 # which the desktop program was built without for as long as it was built without the download
 # engine. Since that step every program has the engine, and the feature is gone.
 zeroize = { workspace = true }
+# The local endpoint (src/endpoint.rs; docs/architecture.md, section 4, rule 7; docs/roadmap.md,
+# D116): the named pipes of Windows and the Unix sockets of Linux and macOS, as tokio drives
+# them. `net` is a feature no other library crate asks of tokio, and this is the one crate that
+# may (xtask/baselines/library-dependencies.txt, [platform-services]): the sockets it also brings
+# are refused by the lint everywhere but in network-manager (clippy.toml).
+tokio = { workspace = true, features = ["net", "time"] }
 
-# Ten calls to Windows that have no safe form in Rust's standard library (docs/roadmap.md, D26,
-# D41, D50 and D81): what a volume can do, marking a file sparse, free space, the processor time
-# of this process, the memory of the system, one value of the user's settings in the registry,
-# where the system's proxy setting is kept, the three with which Windows seals a key for the
-# user, opens it again, and takes back the memory it handed out, and the one that hands a
-# completed download or its folder to the system to be opened. They are made in src/windows.rs
-# and nowhere else. An eleventh call, or a feature beyond these, needs a new decision of the
-# owner. `Win32_UI_Shell` holds the tenth call; `Win32_UI_WindowsAndMessaging` is there because
-# that call is declared with a type of it, and nothing of it is called.
+[features]
+# The signals of the session that end the engine process in order (src/signals.rs; Phase 7):
+# tokio's `signal`, and `macros` to wait on several of them at once. Asked for by the engine
+# program alone: the desktop shell waits for no signal, and its runtime is built without them
+# (xtask/baselines/shell-network-libraries.txt).
+signals = ["tokio/signal", "tokio/macros"]
+
+# Seventeen calls to Windows that have no safe form in Rust's standard library (docs/roadmap.md,
+# D26, D41, D50, D81 and D116): what a volume can do, marking a file sparse, free space, the
+# processor time of this process, the memory of the system, one value of the user's settings in
+# the registry, where the system's proxy setting is kept, the three with which Windows seals a
+# key for the user, opens it again, and takes back the memory it handed out, the one that hands a
+# completed download or its folder to the system to be opened, and the seven of the local
+# endpoint (Phase 7): the security descriptor of the pipes from its text, the user of this
+# process and of the process at the other end of a pipe, and the handles those take. They are
+# made in src/windows.rs and nowhere else. A further call, or a feature beyond these, needs a new
+# decision of the owner. `Win32_UI_Shell` holds the tenth call; `Win32_UI_WindowsAndMessaging` is
+# there because that call is declared with a type of it, and nothing of it is called;
+# `Win32_Security`, `Win32_Security_Authorization` and `Win32_System_Pipes` hold the seven.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
     "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
+    "Win32_System_Pipes",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
@@ -44,6 +63,8 @@ windows-sys = { workspace = true, features = [
 
 [dev-dependencies]
 test-support = { workspace = true }
+# The runtime of the tests of the endpoint: a development dependency, in no program.
+tokio = { workspace = true, features = ["rt", "macros"] }
 
 # This crate does not take its lints from the workspace, and it is the only one that does not. The
 # tables below are the workspace's with one difference: `unsafe` code is denied here, not

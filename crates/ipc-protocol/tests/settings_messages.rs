@@ -58,6 +58,7 @@ fn first_settings() -> EngineSettings {
         max_connections_per_download: None,
         history: HistoryRetention::default(),
         snapshots: true,
+        background: false,
         speed_limit: None,
     }
 }
@@ -65,7 +66,7 @@ fn first_settings() -> EngineSettings {
 const FIRST: &str = concat!(
     r#"{"general":{"theme":"system","close_button":"tray"},"engine":{"mode":"balanced","#,
     r#""proxy":{"kind":"system"},"changed_source":"start_over","history":{"days":30,"entries":10000},"#,
-    r#""snapshots":true}}"#
+    r#""snapshots":true,"background":false}}"#
 );
 
 const EVERYTHING: &str = concat!(
@@ -73,7 +74,7 @@ const EVERYTHING: &str = concat!(
     r#""download_folder":"D:\\Downloads","proxy":{"kind":"named","address":"http://proxy.example:3128","#,
     r#""exceptions":"localhost, .example.org","credentials_stored":true},"changed_source":"ask","#,
     r#""max_active_downloads":2,"max_connections_per_download":4,"history":{"days":7,"entries":500},"#,
-    r#""snapshots":false}}"#
+    r#""snapshots":false,"background":true}}"#
 );
 
 #[test]
@@ -108,6 +109,7 @@ fn the_settings_of_the_engine_have_the_documented_shape() {
                 entries: 500,
             },
             snapshots: false,
+            background: true,
             speed_limit: None,
         }),
         interface: None,
@@ -164,6 +166,7 @@ fn what_the_settings_say_of_a_proxy_has_no_place_for_a_user_or_a_password() {
     assert_eq!(
         fields,
         [
+            "background",
             "changed_source",
             "download_folder",
             "history",
@@ -203,7 +206,7 @@ fn a_patch_for_the_engine_says_what_is_to_change_and_nothing_else() {
     assert!(patch_of(json!({ "general": {}, "engine": {} })).is_empty());
 
     // Each field by itself.
-    let one_by_one: [(Value, EngineSettingsPatch); 9] = [
+    let one_by_one: [(Value, EngineSettingsPatch); 10] = [
         (
             json!({ "mode": "performance" }),
             EngineSettingsPatch {
@@ -264,6 +267,13 @@ fn a_patch_for_the_engine_says_what_is_to_change_and_nothing_else() {
             },
         ),
         (
+            json!({ "background": true }),
+            EngineSettingsPatch {
+                background: Some(true),
+                ..EngineSettingsPatch::default()
+            },
+        ),
+        (
             json!({ "clear": ["download_folder"] }),
             EngineSettingsPatch {
                 clear: Some(vec![SettingsClear::DownloadFolder]),
@@ -284,7 +294,8 @@ fn a_patch_for_the_engine_says_what_is_to_change_and_nothing_else() {
         r#"{"general":{"theme":"light"},"engine":{"mode":"economy","download_folder":"/home/me/Downloads","#,
         r#""proxy":{"kind":"named","address":"https://proxy.example:8443","exceptions":"localhost, 10.0.0.0/8","#,
         r#""credentials":{"user":"me","password":"secret"}},"changed_source":"ask","max_active_downloads":1,"#,
-        r#""max_connections_per_download":16,"history":{"days":3650,"entries":0},"snapshots":true}}"#
+        r#""max_connections_per_download":16,"history":{"days":3650,"entries":0},"snapshots":true,"#,
+        r#""background":true}}"#
     );
     let patch: SettingsPatch = read_and_written(everything);
     assert!(patch.validate().is_ok());
@@ -309,6 +320,7 @@ fn a_patch_for_the_engine_says_what_is_to_change_and_nothing_else() {
         })
     );
     assert_eq!(engine.snapshots, Some(true));
+    assert_eq!(engine.background, Some(true));
 }
 
 #[test]
@@ -397,10 +409,15 @@ fn what_a_patch_for_the_engine_cannot_say_is_refused() {
     assert!(refused(json!({ "clear": "download_folder" })).starts_with("invalid parameters"));
     assert!(refused(json!({ "max_active_downloads": -1 })).starts_with("invalid parameters"));
     assert!(refused(json!({ "max_active_downloads": 1.5 })).starts_with("invalid parameters"));
-    // Whether snapshots are made is yes or no, and no other word.
+    // Whether snapshots are made is yes or no, and no other word; the same for whether the
+    // engine keeps downloading after the program is quit.
     for no_answer in [json!("daily"), json!(1), json!({ "keep": 3 })] {
         assert!(
             refused(json!({ "snapshots": no_answer })).starts_with("invalid parameters: invalid type"),
+            "{no_answer}"
+        );
+        assert!(
+            refused(json!({ "background": no_answer })).starts_with("invalid parameters: invalid type"),
             "{no_answer}"
         );
     }
@@ -720,9 +737,9 @@ fn what_the_interface_remembers_has_the_documented_shape() {
         in_force: None,
     };
     let text = FIRST.replacen(
-        r#""snapshots":true}}"#,
+        r#""snapshots":true,"background":false}}"#,
         concat!(
-            r#""snapshots":true},"interface":{"columns":[{"id":"name","width":320,"shown":true},"#,
+            r#""snapshots":true,"background":false},"interface":{"columns":[{"id":"name","width":320,"shown":true},"#,
             r#"{"id":"size","width":96,"shown":true},{"id":"time_left","width":80,"shown":false}],"#,
             r#""sort":"completed","order":"descending","limit_last":2097152,"groups":false}}"#
         ),

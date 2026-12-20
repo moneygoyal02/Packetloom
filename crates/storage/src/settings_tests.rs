@@ -40,6 +40,7 @@ fn told_nothing() -> Settings {
             max_connections_per_download: None,
             history: HistoryRetention::default(),
             snapshots: true,
+            background: false,
             speed_limit: None,
         }),
         interface: None,
@@ -129,6 +130,7 @@ async fn the_settings_of_the_engine_are_what_is_stored_and_for_the_rest_what_hol
                 entries: 500,
             }),
             snapshots: Some(false),
+            background: Some(true),
             clear: None,
             speed_limit: None,
         }),
@@ -159,6 +161,7 @@ async fn the_settings_of_the_engine_are_what_is_stored_and_for_the_rest_what_hol
                 entries: 500,
             },
             snapshots: false,
+            background: true,
             speed_limit: None,
         }),
         interface: None,
@@ -170,6 +173,7 @@ async fn the_settings_of_the_engine_are_what_is_stored_and_for_the_rest_what_hol
     assert_eq!(
         rows(&path),
         [
+            ("engine.background", "true"),
             ("engine.changed_source", r#""ask""#),
             ("engine.download_folder", r#""D:\\Downloads""#),
             ("engine.history", r#"{"days":7,"entries":500}"#),
@@ -204,6 +208,7 @@ async fn the_settings_of_the_engine_are_what_is_stored_and_for_the_rest_what_hol
             max_connections_per_download: Some(1),
             history: HistoryRetention { days: 1, entries: 1 },
             snapshots: true,
+            background: false,
             speed_limit: None,
         }),
         interface: None,
@@ -264,6 +269,7 @@ async fn the_settings_of_the_engine_are_what_is_stored_and_for_the_rest_what_hol
     assert_eq!(
         keys,
         [
+            "engine.background",
             "engine.changed_source",
             "engine.history",
             "engine.mode",
@@ -402,6 +408,7 @@ async fn a_row_that_cannot_be_read_or_is_outside_its_range_is_what_holds_by_defa
         ("engine.max_connections_per_download", "17"),
         ("engine.history", r#"{"days":0,"entries":5}"#),
         ("engine.snapshots", r#""daily""#),
+        ("engine.background", r#""later""#),
         // A key of a build to come.
         ("engine.something_new", r#"{"of":"tomorrow"}"#),
     ] {
@@ -425,8 +432,10 @@ async fn a_row_that_cannot_be_read_or_is_outside_its_range_is_what_holds_by_defa
         ("engine.max_connections_per_download", "0"),
         ("engine.history", r#"{"days":30,"entries":1000001}"#),
         ("engine.changed_source", "null"),
-        // Whether snapshots are made is yes or no: a number is neither.
+        // Whether snapshots are made is yes or no: a number is neither. The same for whether
+        // the engine keeps downloading after the program is quit.
         ("engine.snapshots", "0"),
+        ("engine.background", "1"),
     ] {
         write_row(&path, key, value);
     }
@@ -440,6 +449,7 @@ async fn a_row_that_cannot_be_read_or_is_outside_its_range_is_what_holds_by_defa
         ("engine.max_connections_per_download", "16"),
         ("engine.history", r#"{"days":3650,"entries":0}"#),
         ("engine.snapshots", "false"),
+        ("engine.background", "true"),
     ] {
         write_row(&path, key, value);
     }
@@ -449,7 +459,8 @@ async fn a_row_that_cannot_be_read_or_is_outside_its_range_is_what_holds_by_defa
             read.max_active_downloads,
             read.max_connections_per_download,
             read.history,
-            read.snapshots
+            read.snapshots,
+            read.background
         ),
         (
             Some(5),
@@ -458,7 +469,8 @@ async fn a_row_that_cannot_be_read_or_is_outside_its_range_is_what_holds_by_defa
                 days: 3650,
                 entries: 0
             },
-            false
+            false,
+            true
         )
     );
 

@@ -861,6 +861,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-single-instance",
  "test-support",
+ "tokio",
  "tracing",
 ]
 
@@ -869,11 +870,13 @@ name = "dlm-engine"
 version = "0.1.0"
 dependencies = [
  "download-engine",
+ "ipc-protocol",
  "platform-services",
  "serde_json",
  "service-host",
  "test-support",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -2821,6 +2824,7 @@ dependencies = [
  "serde_json",
  "test-support",
  "thiserror 2.0.21",
+ "tokio",
  "windows-sys 0.101.0",
  "zeroize",
 ]
@@ -5372,9 +5376,11 @@ version = "0.1.0"
 dependencies = [
  "ipc-protocol",
  "object",
+ "platform-services",
  "resource-manager",
  "serde",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]

@@ -1,7 +1,12 @@
-//! Round H of the kill loop: the service (docs/phase-5a-plan.md, section 7).
+//! Round H of the kill loop: the service (docs/phase-5a-plan.md, section 7); and round I, the
+//! engine process (docs/phase-7-plan.md, section 4.3), which is the same round over the engine's
+//! endpoint.
 //!
 //! `packetloom-engine serve` is started on a data folder and given four downloads in the engine's
-//! protocol, each from a test server of its own. A service that is told nothing is in the
+//! protocol, each from a test server of its own. In round I it is `packetloom-engine run
+//! --folders`, the engine process the desktop program starts beside itself, reached at the
+//! endpoint named for the run's folder, as the program reaches it; the loop stands where the
+//! shell stands, and what it asks and checks is what round H asks and checks. A service that is told nothing is in the
 //! Balanced mode: three of the four are at work and the fourth waits for a place. The service is
 //! ended by force, by the operating system and without a word, at a moment a seeded generator
 //! picks: mostly some seconds into a run; one time in eight as soon as it has said what it has
@@ -69,6 +74,9 @@ use super::{
     Server, files_below, names_in, open_within, sampling, sent_within, time_of_the_last,
 };
 use crate::process::{self, Running};
+
+/// How long the loop waits for the endpoint of an engine process it has just started.
+const ENDPOINT_PATIENCE: Duration = Duration::from_secs(10);
 
 /// How many downloads are on record at once.
 const DOWNLOADS: u64 = 4;
@@ -167,21 +175,142 @@ fn rows_of(list: &Value) -> Result<BTreeMap<u64, Row>, String> {
     Ok(by_id)
 }
 
-/// `packetloom-engine serve` as a running program, and the loop as its client.
+/// The way the loop speaks to the service: the two streams of lines of `serve` (round H), or
+/// the endpoint of the engine process (round I).
+enum Way {
+    Lines,
+    Endpoint(Pipe),
+}
+
+/// One connection to the main door of the engine process, as the loop uses it: frames are
+/// written and read on a thread of its own, and come and go as lines do with `serve`. Dropping
+/// it closes the connection, and the engine ends the session.
+struct Pipe {
+    to_write: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
+    from_read: std::sync::mpsc::Receiver<String>,
+}
+
+impl Pipe {
+    /// Connects to the main door of the engine of the run that keeps to `root`, trying again
+    /// for a while: the engine was started a moment ago.
+    fn connect(root: &Path) -> Result<Self, String> {
+        let names = platform_services::endpoint::endpoint_names(
+            ipc_protocol::brand::IDENTIFIER,
+            Some(&platform_services::endpoint::run_suffix(root)),
+        )
+        .map_err(|error| format!("the endpoint could not be named: {error}"))?;
+        let (to_write, mut writes) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+        let (reads, from_read) = std::sync::mpsc::channel::<String>();
+        let (connected, is_connected) = std::sync::mpsc::channel::<Result<(), String>>();
+        std::thread::spawn(move || {
+            let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+                Ok(runtime) => runtime,
+                Err(error) => {
+                    let _ = connected.send(Err(format!(
+                        "the runtime of the pipe could not be started: {error}"
+                    )));
+                    return;
+                }
+            };
+            runtime.block_on(async move {
+                let until = Instant::now() + ENDPOINT_PATIENCE;
+                let connection = loop {
+                    match platform_services::endpoint::connect(&names.main).await {
+                        Ok(connection) => break std::sync::Arc::new(connection),
+                        Err(error) => {
+                            if Instant::now() >= until {
+                                let _ = connected.send(Err(format!(
+                                    "the endpoint {} did not answer within {} s: {error}",
+                                    names.main,
+                                    ENDPOINT_PATIENCE.as_secs()
+                                )));
+                                return;
+                            }
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                        }
+                    }
+                };
+                let _ = connected.send(Ok(()));
+                let reader = {
+                    let connection = std::sync::Arc::clone(&connection);
+                    tokio::spawn(async move {
+                        while let Ok(Some(frame)) = connection.read_frame().await {
+                            if reads.send(String::from_utf8_lossy(&frame).into_owned()).is_err() {
+                                break;
+                            }
+                        }
+                    })
+                };
+                // The writes come from the loop's thread, in order. When the loop lets go of
+                // the pipe, the writes end, and the connection with them.
+                while let Some(frame) = writes.recv().await {
+                    if connection.write_frame(&frame).await.is_err() {
+                        break;
+                    }
+                }
+                reader.abort();
+            });
+        });
+        is_connected
+            .recv_timeout(ENDPOINT_PATIENCE + Duration::from_secs(1))
+            .map_err(|_| "the pipe's thread did not say whether it connected".to_owned())??;
+        Ok(Self { to_write, from_read })
+    }
+
+    fn say(&self, line: &str) -> Result<(), String> {
+        self.to_write
+            .send(line.as_bytes().to_vec())
+            .map_err(|_| format!("the engine could not be told `{line}`: the pipe is closed"))
+    }
+
+    fn line(&self, patience: Duration) -> Option<String> {
+        self.from_read.recv_timeout(patience).ok()
+    }
+}
+
+/// `packetloom-engine serve` or `packetloom-engine run` as a running program, and the loop as
+/// its client.
 struct Service {
     running: Running,
+    way: Way,
     asked: u64,
     /// What the service said without being asked, and the loop has not looked at yet.
     events: VecDeque<Value>,
 }
 
 impl Service {
-    /// Starts the service on `data` and shakes hands with it.
-    fn start(program: &Path, repository: &Path, data: &Path) -> Result<Self, String> {
-        let arguments = vec!["serve".to_owned(), "--data-dir".to_owned(), text(data)?];
-        let running = process::start(program, &arguments, &[], repository, true)?;
+    /// Starts the service on the folders of a set and shakes hands with it: `serve` on the
+    /// data folder over its lines, or `run` on the root of the set over its endpoint.
+    fn start(program: &Path, repository: &Path, folders: &Folders, endpoint: bool) -> Result<Self, String> {
+        let (arguments, with_input) = if endpoint {
+            (
+                vec!["run".to_owned(), "--folders".to_owned(), text(&folders.root())?],
+                false,
+            )
+        } else {
+            (
+                vec!["serve".to_owned(), "--data-dir".to_owned(), text(&folders.data)?],
+                true,
+            )
+        };
+        let mut running = process::start(program, &arguments, &[], repository, with_input)?;
+        let way = if endpoint {
+            match Pipe::connect(&folders.root()) {
+                Ok(pipe) => Way::Endpoint(pipe),
+                Err(error) => {
+                    let code = running.end_by_force()?;
+                    return Err(format!(
+                        "the engine process could not be reached: {error} (exit code {code:?}; in error: {:?})",
+                        running.errors()
+                    ));
+                }
+            }
+        } else {
+            Way::Lines
+        };
         let mut service = Self {
             running,
+            way,
             asked: 0,
             events: VecDeque::new(),
         };
@@ -195,6 +324,40 @@ impl Service {
         Ok(service)
     }
 
+    /// Tells the service one line of the protocol, by the way it is spoken to.
+    fn say(&mut self, line: &str) -> Result<(), String> {
+        match &self.way {
+            Way::Lines => self.running.say(line),
+            Way::Endpoint(pipe) => pipe.say(line),
+        }
+    }
+
+    /// The next line the service said, if one comes within `patience`.
+    fn line(&mut self, patience: Duration) -> Option<String> {
+        match &self.way {
+            Way::Lines => self.running.line(patience),
+            Way::Endpoint(pipe) => pipe.line(patience),
+        }
+    }
+
+    /// Asks the service to end in order, as the shell does when it quits: by ending its input
+    /// (`serve`), or with `engine.shutdown` (`run`). Returns when it is told, not when it has.
+    fn end_in_order(&mut self) -> Result<(), String> {
+        match &self.way {
+            Way::Lines => {
+                self.running.end_input();
+                Ok(())
+            }
+            Way::Endpoint(_) => {
+                let answer = self.ask("engine.shutdown", json!({ "mode": "pause_all" }))?;
+                if answer["mode"] != "pause_all" {
+                    return Err(format!("the engine did not take the shutdown: {answer}"));
+                }
+                Ok(())
+            }
+        }
+    }
+
     /// Sends one request and returns its result. What the service says meanwhile without being
     /// asked is kept.
     fn ask(&mut self, method: &str, params: Value) -> Result<Value, String> {
@@ -204,10 +367,10 @@ impl Service {
         if !params.is_null() {
             request["params"] = params;
         }
-        self.running.say(&request.to_string())?;
+        self.say(&request.to_string())?;
         let until = Instant::now() + ANSWER_PATIENCE;
         loop {
-            let Some(line) = self.running.line(Duration::from_millis(50)) else {
+            let Some(line) = self.line(Duration::from_millis(50)) else {
                 if let Some(code) = self.running.ended()? {
                     return Err(format!(
                         "the service ended by itself with exit code {code} before it answered {method} (in error: {:?})",
@@ -991,7 +1154,12 @@ impl Set<'_> {
         let part = self.part;
         let began_ms = now_ms();
         let started = Instant::now();
-        let mut service = Service::start(&looping.programs.plain, looping.repository, &self.folders.data)?;
+        let mut service = Service::start(
+            &looping.programs.plain,
+            looping.repository,
+            &self.folders,
+            self.part.endpoint,
+        )?;
         if self.run == 1 {
             self.add(&mut service)?;
         }
@@ -1209,19 +1377,19 @@ impl Set<'_> {
             }
             schedule_ended = true;
         }
-        service.running.end_input();
+        service.end_in_order()?;
         match service.running.wait(Duration::from_secs(60))? {
             Some(0) => {}
             Some(code) => {
                 return Err(format!(
-                    "{place}: the service ended with exit code {code} when its input ended (in error: {:?})",
+                    "{place}: the service ended with exit code {code} when it was asked to end (in error: {:?})",
                     service.running.errors()
                 ));
             }
             None => {
                 service.running.end_by_force()?;
                 return Err(format!(
-                    "{place}: the service did not end within 60 s of the end of its input"
+                    "{place}: the service did not end within 60 s of being asked to"
                 ));
             }
         }
@@ -1402,7 +1570,7 @@ impl Set<'_> {
                 self.folders.data.display()
             ));
         }
-        looping.found_the_database_open += found_open(&self.folders.data);
+        looping.found_the_database_open += found_open(&self.folders);
         let mut line = format!(
             "  {:<3} set {:>2}: {DOWNLOADS} files, {bytes:>10} bytes, {:>2} runs, {made:>2} kills of the service that cost \
              {cost:>10} bytes; sent twice: {repeated:>10} bytes",
@@ -1426,10 +1594,15 @@ impl Set<'_> {
     }
 }
 
-/// How many starts of the service in `data` found that the run before had not closed the
-/// database, by what its log says.
-fn found_open(data: &Path) -> u64 {
-    let Ok(entries) = std::fs::read_dir(data.join("logs")) else {
+/// How many starts of the service found that the run before had not closed the database, by
+/// what its log says: in `logs` below the data folder for `serve`, and beside it for `run`.
+fn found_open(folders: &Folders) -> u64 {
+    let logs = if folders.data.join("logs").is_dir() {
+        folders.data.join("logs")
+    } else {
+        folders.root().join("logs")
+    };
+    let Ok(entries) = std::fs::read_dir(logs) else {
         return 0;
     };
     entries

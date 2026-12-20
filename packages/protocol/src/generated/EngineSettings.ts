@@ -47,6 +47,13 @@ history: HistoryRetention,
  */
 snapshots: boolean,
 /**
+ * Whether the engine keeps downloading after the desktop program is quit (Phase 7;
+ * docs/roadmap.md, D117): the quit then offers to leave the engine at work, and the
+ * engine ends by itself when it has nothing more to do. Off, the quit ends the engine
+ * with the program, and what was at work goes on at the next start.
+ */
+background: boolean,
+/**
  * The most bytes a second every download takes together (docs/roadmap.md, D99). Left
  * out: no limit. A schedule can hold another in its place for a while (`in_force`).
  */

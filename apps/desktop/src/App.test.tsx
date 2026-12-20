@@ -139,7 +139,7 @@ describe("App", () => {
   it("reports the download engine: that it is there, its mode, and whether sign-ins are kept", async () => {
     const panel = await openDiagnostics(new FakeEngine());
 
-    expect(valueOf(panel, "Download engine")).toBe("Part of this program");
+    expect(valueOf(panel, "Download engine")).toBe("A program of its own, running beside this one");
     expect(valueOf(panel, "Resource mode")).toBe("Balanced");
     expect(valueOf(panel, "Sign-ins of downloads")).toBe(
       "Stored on this computer, sealed for your user account",
@@ -172,7 +172,7 @@ describe("App", () => {
     const panel = await openDiagnostics(engine);
 
     expect(valueOf(panel, "Capabilities")).toBe("settings");
-    expect(valueOf(panel, "Download engine")).toBe("Not part of this program");
+    expect(valueOf(panel, "Download engine")).toBe("Runs no downloads");
     // What such an engine leaves out is left out here: no mode and no word on sign-ins.
     expect(valueOf(panel, "Resource mode")).toBeNull();
     expect(valueOf(panel, "Sign-ins of downloads")).toBeNull();

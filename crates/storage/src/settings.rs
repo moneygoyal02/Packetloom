@@ -34,6 +34,8 @@ const KEY_MAX_ACTIVE_DOWNLOADS: &str = "engine.max_active_downloads";
 const KEY_MAX_CONNECTIONS_PER_DOWNLOAD: &str = "engine.max_connections_per_download";
 const KEY_HISTORY: &str = "engine.history";
 const KEY_SNAPSHOTS: &str = "engine.snapshots";
+// Phase 7 (docs/roadmap.md, D117): whether the engine keeps downloading after the program is quit.
+const KEY_BACKGROUND: &str = "engine.background";
 // Phase 6 (docs/roadmap.md, D99): the limit on bytes a second for everything.
 const KEY_SPEED_LIMIT: &str = "engine.speed_limit";
 const KEY_INTERFACE_COLUMNS: &str = "interface.columns";
@@ -177,6 +179,7 @@ fn read_of_the_engine(key: &str, value: &str, engine: &mut EngineSettings) {
             history.validate().is_ok()
         }),
         KEY_SNAPSHOTS => read_into(key, value, &mut engine.snapshots),
+        KEY_BACKGROUND => read_into(key, value, &mut engine.background),
         KEY_SPEED_LIMIT => read_within(key, value, &mut engine.speed_limit, |limit| {
             limit.is_none_or(|limit| (limits::SPEED_LIMIT_LEAST..=limits::SPEED_LIMIT_MOST).contains(&limit))
         }),
@@ -312,6 +315,9 @@ fn of_the_engine<'a>(
     }
     if let Some(snapshots) = engine.snapshots {
         changes.push((KEY_SNAPSHOTS, Some(serde_json::to_string(&snapshots)?)));
+    }
+    if let Some(background) = engine.background {
+        changes.push((KEY_BACKGROUND, Some(serde_json::to_string(&background)?)));
     }
     if let Some(limit) = engine.speed_limit {
         changes.push((KEY_SPEED_LIMIT, Some(serde_json::to_string(&limit)?)));

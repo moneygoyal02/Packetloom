@@ -9,11 +9,14 @@
 //!
 //! `serve` is another thing: the download service of the desktop program on a data folder,
 //! speaking the engine's protocol on standard input and output (`serve.rs`). There a decision
-//! is answered, as every request is, in the protocol.
+//! is answered, as every request is, in the protocol. And `run` is that service as the engine
+//! process of the desktop program, on the program's own folders and at the local endpoint
+//! (`running.rs`; Phase 7): the program the shell starts beside itself.
 
 mod arguments;
 mod output;
 mod run;
+mod running;
 mod serve;
 #[cfg(feature = "measurement")]
 mod timings;
@@ -57,6 +60,11 @@ fn main() -> ExitCode {
         // carries its lines to and fro and waits for it to end.
         Command::Serve { data_dir } => {
             return ExitCode::from(serve::serve(data_dir, std::io::stdin(), std::io::stdout()));
+        }
+        // The engine process of the desktop program: the same service, at the local endpoint
+        // (Phase 7). This thread drives the endpoint and waits for the service to end.
+        Command::Run { folders } => {
+            return ExitCode::from(running::run(folders.as_deref()));
         }
         Command::Download(_) | Command::Resume(_) | Command::List { .. } | Command::Inspect { .. } => {}
     }

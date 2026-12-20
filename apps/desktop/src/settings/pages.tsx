@@ -176,6 +176,21 @@ export function GeneralPage({
           onChange({ general: { close_button: closeButton } });
         }}
       />
+      {settings.engine !== undefined && (
+        <div>
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={settings.engine.background}
+              onChange={(event) => {
+                onChange({ engine: { background: event.target.checked } });
+              }}
+            />
+            {words.background}
+          </label>
+          <p className="ml-6 text-xs text-content-muted">{words.backgroundNote}</p>
+        </div>
+      )}
     </section>
   );
 }

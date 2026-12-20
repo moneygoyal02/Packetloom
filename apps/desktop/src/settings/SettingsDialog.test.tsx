@@ -147,6 +147,24 @@ describe("the settings", () => {
     ).toEqual([{ general: { theme: "dark" } }, { general: { close_button: "quit" } }]);
   });
 
+  it("switch whether the engine keeps downloading after the program is quit", async () => {
+    const { engine, user } = await renderDialog();
+    const keeps = page().getByRole("checkbox", {
+      name: "Keep downloading after the program is quit",
+    });
+    expect(keeps).not.toBeChecked();
+
+    await user.click(keeps);
+
+    await waitFor(() => {
+      expect(engine.settings.engine?.background).toBe(true);
+    });
+    expect(keeps).toBeChecked();
+    expect(
+      engine.requests.filter((request) => request.method === "settings.set").map((r) => r.params),
+    ).toEqual([{ engine: { background: true } }]);
+  });
+
   it("show a choice the engine refused as it was, and say why", async () => {
     const { engine, user } = await renderDialog();
     engine.failNext("settings.set", "internal", "internal error (reference 000001)");

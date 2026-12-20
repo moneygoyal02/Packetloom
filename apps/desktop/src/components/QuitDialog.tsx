@@ -57,6 +57,11 @@ export function QuitDialog({ question, answer, dismiss }: Props) {
             {words.stay}
           </button>
         )}
+        {question.background && (
+          <button className="rounded border border-line px-2 py-1" onClick={() => choose("keep")}>
+            {words.keep}
+          </button>
+        )}
         <button
           className="rounded border border-danger px-2 py-1 text-danger"
           onClick={() => choose("quit")}

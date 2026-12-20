@@ -60,9 +60,16 @@ const INTERNAL_RULES: &[(&str, &[&str])] = &[
     ),
     // The harness runs the engine. From Phase 4C to 4D it held the join itself; now it reaches
     // the database through the service host and no longer names storage. No desktop framework.
+    // Since Phase 7 it names the protocol as well, for the names of the product that the
+    // engine process serves its endpoint under.
     (
         "dlm-engine",
-        &["platform-services", "download-engine", "service-host"],
+        &[
+            "ipc-protocol",
+            "platform-services",
+            "download-engine",
+            "service-host",
+        ],
     ),
     // The shell reaches storage only through the engine's front door.
     (
@@ -71,8 +78,12 @@ const INTERNAL_RULES: &[(&str, &[&str])] = &[
     ),
     ("test-support", &[]),
     // The development tool reads the protocol, and since step 9 of Phase 5B the table of the
-    // resource modes, for the declarations it generates for the interface.
-    ("xtask", &["ipc-protocol", "resource-manager"]),
+    // resource modes, for the declarations it generates for the interface; since Phase 7 it
+    // reaches the endpoint of the engine process, for round I of the kill loop.
+    (
+        "xtask",
+        &["ipc-protocol", "resource-manager", "platform-services"],
+    ),
 ];
 
 /// The helper crate for tests. Any crate may use it, as a development dependency only.
@@ -80,6 +91,17 @@ const TEST_SUPPORT: &str = "test-support";
 
 /// Programs that are built from library crates alone, and are judged like one.
 const JUDGED_PROGRAMS: &[&str] = &["dlm-engine"];
+
+/// The one library crate that holds the local endpoint (section 4, rule 7; docs/roadmap.md,
+/// D116): it alone may be built with tokio's `net`, for the named pipes of Windows and the Unix
+/// sockets of the other systems, and with the two crates that feature brings and that could
+/// open a socket, which the lint refuses it (clippy.toml). What it may be built from beyond the
+/// general section is reviewed in a section of its own, as the harness's is.
+const ENDPOINT_CRATE: &str = "platform-services";
+
+/// The crates that have a section of their own in the reviewed list: the programs that are
+/// judged like a library crate, and the one library crate with the endpoint.
+const OWN_SECTIONS: &[&str] = &["dlm-engine", ENDPOINT_CRATE];
 
 /// Members with a program that are development tools and never shipped.
 const DEVELOPMENT_TOOLS: &[&str] = &["xtask"];
@@ -371,14 +393,14 @@ struct Reviewed<'list> {
     /// Crates only `network-manager` may be built from, and the features it may use of crates that
     /// the general section pins more tightly.
     network: BTreeMap<&'list str, &'list listfile::Entry>,
-    /// The same for a program that is judged like a library crate: what only it may be built
-    /// from, in a section under its own name. No library crate is covered by such a section.
+    /// The same for a program that is judged like a library crate, and for the one library crate
+    /// with the endpoint: what only it may be built from, in a section under its own name.
     programs: BTreeMap<&'list str, BTreeMap<&'list str, &'list listfile::Entry>>,
 }
 
 impl<'list> Reviewed<'list> {
     fn read(entries: &'list [listfile::Entry]) -> Self {
-        let programs = JUDGED_PROGRAMS
+        let programs = OWN_SECTIONS
             .iter()
             .map(|program| (*program, listfile::section(entries, program)))
             .filter(|(_, section)| !section.is_empty())
@@ -438,7 +460,7 @@ pub fn reviewed_dependencies(workspace: &Workspace) -> Result<Check, String> {
     for entry in &entries {
         if entry.section != "crates"
             && entry.section != NETWORK_CRATE
-            && !JUDGED_PROGRAMS.contains(&entry.section.as_str())
+            && !OWN_SECTIONS.contains(&entry.section.as_str())
         {
             check.problem(format!(
                 "{REVIEWED_LIST}: unknown section [{}] (entry {})",
@@ -453,6 +475,11 @@ pub fn reviewed_dependencies(workspace: &Workspace) -> Result<Check, String> {
     let judged: Vec<&Member<'_>> = members.iter().filter(|member| is_judged(member)).collect();
     let network_graph = if first_party.contains(NETWORK_CRATE) {
         Some(resolved_graph(workspace, NETWORK_CRATE, "all", true)?)
+    } else {
+        None
+    };
+    let endpoint_graph = if first_party.contains(ENDPOINT_CRATE) {
+        Some(resolved_graph(workspace, ENDPOINT_CRATE, "all", true)?)
     } else {
         None
     };
@@ -471,6 +498,7 @@ pub fn reviewed_dependencies(workspace: &Workspace) -> Result<Check, String> {
             member.name(),
             &graph,
             network_graph.as_ref(),
+            endpoint_graph.as_ref(),
             &reviewed,
             &first_party,
             &mut seen,
@@ -533,6 +561,17 @@ pub fn reviewed_dependencies(workspace: &Workspace) -> Result<Check, String> {
             network_capable.join(", ")
         ));
     }
+    if let Some(section) = reviewed.programs.get(ENDPOINT_CRATE) {
+        let for_the_pipes: Vec<&str> = section
+            .keys()
+            .copied()
+            .filter(|name| matches_any(name, NETWORK_CAPABLE))
+            .collect();
+        check.note(format!(
+            "and in {ENDPOINT_CRATE}, for the local endpoint's pipes, by its own section: {}",
+            for_the_pipes.join(", ")
+        ));
+    }
     Ok(check)
 }
 
@@ -547,6 +586,7 @@ fn library_problems(
     crate_name: &str,
     graph: &Graph,
     network_graph: Option<&Graph>,
+    endpoint_graph: Option<&Graph>,
     reviewed: &Reviewed<'_>,
     first_party: &BTreeSet<&str>,
     seen: &mut Seen,
@@ -554,9 +594,16 @@ fn library_problems(
     let mut problems = Vec::new();
     let is_network_crate = crate_name == NETWORK_CRATE;
     // A crate that is built on network-manager contains everything network-manager does. Those
-    // crates are network-manager's to answer for; this crate answers for the rest.
+    // crates are network-manager's to answer for; this crate answers for the rest. The same
+    // holds for the endpoint crate: what tokio's `net` brings into every crate built on it is
+    // answered for in its own section, once.
     let through_network_crate = if !is_network_crate && graph.contains_key(NETWORK_CRATE) {
         network_graph
+    } else {
+        None
+    };
+    let through_endpoint_crate = if crate_name != ENDPOINT_CRATE && graph.contains_key(ENDPOINT_CRATE) {
+        endpoint_graph
     } else {
         None
     };
@@ -568,7 +615,18 @@ fn library_problems(
         if through_network_crate.is_some_and(|network| network.contains_key(name)) {
             continue;
         }
-        if matches_any(name, NETWORK_CAPABLE) && !is_network_crate {
+        if through_endpoint_crate.is_some_and(|endpoint| endpoint.contains_key(name)) {
+            continue;
+        }
+        // A library that could open a connection is refused everywhere but in the network crate,
+        // and in the endpoint crate where its own section lists the library with its reason: the
+        // event loop and the socket crate that tokio's `net` brings for the pipes.
+        let listed_for_the_endpoint = crate_name == ENDPOINT_CRATE
+            && reviewed
+                .programs
+                .get(crate_name)
+                .is_some_and(|section| section.contains_key(name.as_str()));
+        if matches_any(name, NETWORK_CAPABLE) && !is_network_crate && !listed_for_the_endpoint {
             problems.push(format!(
                 "{name} can open network connections and is pulled in by {crate_name}; only {NETWORK_CRATE} may use such a library"
             ));
@@ -1341,6 +1399,7 @@ signal-hook-registry
             crate_name,
             graph,
             Some(network),
+            None,
             &reviewed(&entries),
             &first_party,
             &mut seen,
@@ -1367,6 +1426,7 @@ signal-hook-registry
             "network-manager",
             &network,
             Some(&network),
+            None,
             &reviewed(&entries),
             &first_party,
             &mut seen,
@@ -1410,6 +1470,112 @@ signal-hook-registry
         );
         assert!(
             problems.contains("ureq is not on the reviewed list"),
+            "{problems}"
+        );
+    }
+
+    const REVIEWED_WITH_THE_ENDPOINT: &str = "\
+[crates]
+serde
+tokio = rt, sync
+windows-sys = Win32_Foundation
+[network-manager]
+reqwest
+tokio = net, rt, sync
+[platform-services]
+tokio = mio, net, rt, socket2, sync
+mio
+socket2
+windows-sys = Win32_Foundation, Win32_System_Pipes
+";
+
+    fn endpoint_graph() -> Graph {
+        graph_of(&[
+            ("platform-services", &[]),
+            ("tokio", &["mio", "net", "rt", "socket2", "sync"]),
+            ("mio", &[]),
+            ("socket2", &[]),
+            ("serde", &[]),
+            ("windows-sys", &["Win32_Foundation", "Win32_System_Pipes"]),
+        ])
+    }
+
+    #[test]
+    fn the_endpoint_crate_answers_for_the_pipes_in_its_own_section() {
+        let entries = lists(REVIEWED_WITH_THE_ENDPOINT);
+        let first_party: BTreeSet<&str> = ["platform-services", "network-manager", "storage"].into();
+        let endpoint = endpoint_graph();
+        let mut seen = Seen::default();
+        let problems = library_problems(
+            "platform-services",
+            &endpoint,
+            Some(&network_graph()),
+            Some(&endpoint),
+            &reviewed(&entries),
+            &first_party,
+            &mut seen,
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+        // The event loop and the socket crate are listed there, with the runtime's `net`.
+        assert!(
+            seen.programs
+                .contains(&("platform-services".to_owned(), "mio".to_owned()))
+        );
+        assert!(
+            seen.programs
+                .contains(&("platform-services".to_owned(), "socket2".to_owned()))
+        );
+        assert!(seen.general.contains("serde"));
+
+        // A crate built on the endpoint crate does not answer again for what the endpoint brings,
+        // but answers for a network library of its own.
+        let mut storage = endpoint.clone();
+        storage.insert("storage".to_owned(), BTreeSet::new());
+        storage.remove("platform-services");
+        storage.insert("platform-services".to_owned(), BTreeSet::new());
+        let mut seen = Seen::default();
+        let problems = library_problems(
+            "storage",
+            &storage,
+            Some(&network_graph()),
+            Some(&endpoint),
+            &reviewed(&entries),
+            &first_party,
+            &mut seen,
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+        storage.insert("ureq".to_owned(), BTreeSet::new());
+        let problems = library_problems(
+            "storage",
+            &storage,
+            Some(&network_graph()),
+            Some(&endpoint),
+            &reviewed(&entries),
+            &first_party,
+            &mut seen,
+        )
+        .join("\n");
+        assert!(
+            problems.contains("ureq can open network connections and is pulled in by storage"),
+            "{problems}"
+        );
+
+        // Without the line in its own section, the endpoint crate is refused the event loop like
+        // any other library crate.
+        let without: Vec<listfile::Entry> = lists(REVIEWED);
+        let mut seen = Seen::default();
+        let problems = library_problems(
+            "platform-services",
+            &endpoint,
+            Some(&network_graph()),
+            Some(&endpoint),
+            &reviewed(&without),
+            &first_party,
+            &mut seen,
+        )
+        .join("\n");
+        assert!(
+            problems.contains("mio can open network connections and is pulled in by platform-services"),
             "{problems}"
         );
     }
@@ -1538,6 +1704,7 @@ signal-hook-registry
             "dlm-engine",
             &harness,
             Some(&network),
+            None,
             &reviewed(&entries),
             &first_party,
             &mut seen,

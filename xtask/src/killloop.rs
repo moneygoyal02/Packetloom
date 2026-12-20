@@ -28,6 +28,9 @@
 //! ended by force there is `packetloom-engine serve`, the download service of the desktop program, with
 //! four downloads on record and at most three of them at work. It is told what to do in the
 //! engine's protocol, and after every kill it is asked, in the protocol, what it has on record.
+//! Round I is the same round over the engine's endpoint (Phase 7; docs/phase-7-plan.md, section
+//! 4.3): what is ended by force is `packetloom-engine run --folders`, the engine process the
+//! desktop program starts beside itself, reached at the endpoint named for the run's folder.
 //!
 //! A program that is ended by force loses nothing the system has already taken from it, so this
 //! loop cannot show that a record waits for the sync of what it describes. The power-cut model
@@ -49,7 +52,7 @@ const USAGE: &str = "\
 usage: cargo xtask kill-loop [--rounds <letters>] [--kills <n>] [--seed <n>] [--skip-build]
                              [--second-volume <folder>] [--results <file>]
 
---rounds <letters>        the rounds to run, as in `--rounds ACE`. All eight without it: A to H
+--rounds <letters>        the rounds to run, as in `--rounds ACE`. All nine without it: A to I
 --kills <n>               this many kills in each part of a round, in place of the number of the
                           plan: for a short run
 --seed <n>                the seed of the generator that picks the moments and the sizes. 4 without
@@ -163,6 +166,9 @@ struct Part {
     /// then those of each of the four: the sizes of the files, what the server gives each
     /// connection, and the most connections one download may have.
     service: bool,
+    /// With `service`: the service is the engine process, `packetloom-engine run --folders`,
+    /// reached at its endpoint as the desktop program reaches it (round I, Phase 7).
+    endpoint: bool,
 }
 
 impl Part {
@@ -233,6 +239,7 @@ const PARTS: &[Part] = &[
         ceiling: 1,
         proxy: None,
         service: false,
+        endpoint: false,
     },
     Part {
         name: "B",
@@ -253,6 +260,7 @@ const PARTS: &[Part] = &[
         ceiling: 16,
         proxy: None,
         service: false,
+        endpoint: false,
     },
     Part {
         name: "C",
@@ -273,6 +281,7 @@ const PARTS: &[Part] = &[
         ceiling: 4,
         proxy: None,
         service: false,
+        endpoint: false,
     },
     Part {
         name: "D",
@@ -293,6 +302,7 @@ const PARTS: &[Part] = &[
         ceiling: 4,
         proxy: None,
         service: false,
+        endpoint: false,
     },
     Part {
         name: "E1",
@@ -313,6 +323,7 @@ const PARTS: &[Part] = &[
         ceiling: 8,
         proxy: None,
         service: false,
+        endpoint: false,
     },
     Part {
         name: "E2",
@@ -333,6 +344,7 @@ const PARTS: &[Part] = &[
         ceiling: 8,
         proxy: None,
         service: false,
+        endpoint: false,
     },
     Part {
         name: "F1",
@@ -353,6 +365,7 @@ const PARTS: &[Part] = &[
         ceiling: 8,
         proxy: None,
         service: false,
+        endpoint: false,
     },
     Part {
         name: "F2",
@@ -373,6 +386,7 @@ const PARTS: &[Part] = &[
         ceiling: 8,
         proxy: None,
         service: false,
+        endpoint: false,
     },
     Part {
         name: "G1",
@@ -394,6 +408,7 @@ const PARTS: &[Part] = &[
         ceiling: 4,
         proxy: Some(Through::HttpWithAccount),
         service: false,
+        endpoint: false,
     },
     Part {
         name: "G2",
@@ -414,6 +429,7 @@ const PARTS: &[Part] = &[
         ceiling: 4,
         proxy: Some(Through::Socks5),
         service: false,
+        endpoint: false,
     },
     Part {
         name: "H",
@@ -441,6 +457,35 @@ const PARTS: &[Part] = &[
         ceiling: 8,
         proxy: None,
         service: true,
+        endpoint: false,
+    },
+    Part {
+        name: "I",
+        what: "the engine process at its endpoint (Phase 7): the service of round H, reached as the desktop program reaches it",
+        measurement: false,
+        kills: 16,
+        // Not through one checkpoint of the product, or through one, or through two: a run
+        // that is ended before its first checkpoint loses everything it fetched, and is within
+        // what the engine promises.
+        after: (0.2, 30.0),
+        when: When::AfterATime,
+        place: Place::Here,
+        server: &["--validators", "strong"],
+        download: &[],
+        both: &[],
+        tls: false,
+        digest: false,
+        // Small files and large ones: a small one is complete before the others, and its place
+        // goes to the one that waited while they are still at work.
+        megabytes: (16, 128),
+        per_connection: 512 * KIB,
+        // The interval of the Balanced mode, which a service that is told nothing is in
+        // (crates/resource-manager/src/modes.rs).
+        interval: Duration::from_secs(10),
+        ceiling: 8,
+        proxy: None,
+        service: true,
+        endpoint: true,
     },
 ];
 
@@ -457,7 +502,7 @@ struct Request {
 
 fn parse(arguments: &[String]) -> Result<Request, String> {
     let mut request = Request {
-        rounds: vec!['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'],
+        rounds: vec!['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I'],
         kills: None,
         seed: 4,
         skip_build: false,
@@ -470,7 +515,7 @@ fn parse(arguments: &[String]) -> Result<Request, String> {
         match argument.as_str() {
             "--rounds" => {
                 let letters: Vec<char> = value()?.to_ascii_uppercase().chars().collect();
-                if letters.is_empty() || letters.iter().any(|letter| !('A'..='H').contains(letter)) {
+                if letters.is_empty() || letters.iter().any(|letter| !('A'..='I').contains(letter)) {
                     return Err(USAGE.to_owned());
                 }
                 request.rounds = letters;
@@ -1251,6 +1296,14 @@ impl Folders {
                 .map_err(|error| format!("{} could not be made: {error}", folder.display()))?;
         }
         Ok(())
+    }
+
+    /// The folder the data folder lies in: what a run of the engine process keeps to, with its
+    /// data, its logs and its cache below it, as the desktop program lays a run out (round I).
+    fn root(&self) -> PathBuf {
+        self.data
+            .parent()
+            .map_or_else(|| self.data.clone(), Path::to_path_buf)
     }
 }
 
@@ -2136,28 +2189,51 @@ mod tests {
         assert_eq!(kills_of('G'..='G'), 40);
         assert_eq!(kills_of('H'..='H'), 40);
         assert_eq!(kills_of('A'..='H'), 320);
-        // No part without a proxy is outside those: the six rounds of Phase 4C and round H.
+        // The round of Phase 7, of the engine process at its endpoint: a short one, since what
+        // it ends by force is the service of round H behind another way in.
+        assert_eq!(kills_of('I'..='I'), 16);
+        assert_eq!(kills_of('A'..='I'), 336);
+        // No part without a proxy is outside those: the six rounds of Phase 4C, round H and round I.
         let without_a_proxy: usize = PARTS
             .iter()
             .filter(|part| part.proxy.is_none())
             .map(|part| part.kills)
             .sum();
-        assert_eq!(without_a_proxy, 240 + 40);
-        // Eight rounds, three of them in two parts. Round G is the round of Phase 4D, round H
-        // the round of Phase 5A.
+        assert_eq!(without_a_proxy, 240 + 40 + 16);
+        // Nine rounds, three of them in two parts. Round G is the round of Phase 4D, round H
+        // the round of Phase 5A, round I the round of Phase 7.
         let rounds: Vec<char> = PARTS
             .iter()
             .map(|part| part.name.chars().next().unwrap_or('?'))
             .collect();
-        assert_eq!(rounds, ['A', 'B', 'C', 'D', 'E', 'E', 'F', 'F', 'G', 'G', 'H']);
-        // One part is the service's, and it is one of the plain build: a service is told its
-        // connections by nobody.
-        let of_the_service: Vec<(&str, bool, Duration, u64)> = PARTS
+        assert_eq!(
+            rounds,
+            ['A', 'B', 'C', 'D', 'E', 'E', 'F', 'F', 'G', 'G', 'H', 'I']
+        );
+        // Two parts are the service's, and they are of the plain build: a service is told its
+        // connections by nobody. The second is the engine process at its endpoint.
+        let of_the_service: Vec<(&str, bool, bool, Duration, u64)> = PARTS
             .iter()
             .filter(|part| part.service)
-            .map(|part| (part.name, part.measurement, part.interval, part.ceiling))
+            .map(|part| {
+                (
+                    part.name,
+                    part.endpoint,
+                    part.measurement,
+                    part.interval,
+                    part.ceiling,
+                )
+            })
             .collect();
-        assert_eq!(of_the_service, [("H", false, Duration::from_secs(10), 8)]);
+        assert_eq!(
+            of_the_service,
+            [
+                ("H", false, false, Duration::from_secs(10), 8),
+                ("I", true, false, Duration::from_secs(10), 8),
+            ]
+        );
+        // The endpoint is the service's way in and no other part's.
+        assert!(PARTS.iter().all(|part| part.service || !part.endpoint));
         // The rounds whose file cannot be told by a strong tag compare when they take it up.
         let comparing: Vec<(&str, u64)> = PARTS
             .iter()
@@ -2199,7 +2275,7 @@ mod tests {
         assert_eq!(
             parse(&[]).unwrap(),
             Request {
-                rounds: vec!['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'],
+                rounds: vec!['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I'],
                 kills: None,
                 seed: 4,
                 skip_build: false,
@@ -2220,9 +2296,11 @@ mod tests {
         assert_eq!(request.results, Some(PathBuf::from("out.txt")));
         assert_eq!(parse(&words("--rounds g")).unwrap().rounds, ['G']);
         assert_eq!(parse(&words("--rounds gh")).unwrap().rounds, ['G', 'H']);
+        assert_eq!(parse(&words("--rounds i")).unwrap().rounds, ['I']);
+        assert!(parse(&words("--rounds j")).is_err());
         for mistake in [
             "--rounds",
-            "--rounds I",
+            "--rounds J",
             "--kills 0",
             "--kills few",
             "--seed x",

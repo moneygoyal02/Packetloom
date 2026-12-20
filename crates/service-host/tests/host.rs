@@ -129,6 +129,7 @@ fn settings_at_first() -> Settings {
             entries: 10_000,
         },
         snapshots: true,
+        background: false,
         speed_limit: None,
     };
     Settings {

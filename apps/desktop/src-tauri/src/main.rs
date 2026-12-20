@@ -1,8 +1,10 @@
 //! The desktop shell: one window, a tray icon, and the bridge that carries the interface's requests
 //! to the engine. It holds no download logic.
 //!
-//! In Phases 3 to 6 the engine runs inside this program. From Phase 7 it runs in a process of its
-//! own and this program becomes one of its clients; only `bridge` changes then.
+//! In Phases 3 to 6 the engine ran inside this program. Since Phase 7 it runs in a process of its
+//! own, `packetloom-engine run`, which this program starts beside itself and reaches at the local
+//! endpoint (`engine`); this program is one of its clients, and `bridge` carries the
+//! interface's requests over that way.
 
 // A release build is a windowed program, so that no console window opens beside it.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -11,6 +13,7 @@ mod arguments;
 mod bridge;
 mod commands;
 mod diagnostics;
+mod engine;
 mod folders;
 mod picker;
 mod platform;

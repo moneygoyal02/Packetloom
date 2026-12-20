@@ -390,6 +390,7 @@ export const results = {
       changed_source: "start_over",
       history: { days: 30, entries: 10000 },
       snapshots: true,
+      background: false,
     },
   } satisfies Result<"settings.get">,
   settingsWithEverything: {
@@ -409,6 +410,7 @@ export const results = {
       max_connections_per_download: 4,
       history: { days: 7, entries: 500 },
       snapshots: false,
+      background: true,
     },
   } satisfies Result<"settings.set">,
   settingsWithoutAProxy: {
@@ -419,6 +421,7 @@ export const results = {
       changed_source: "start_over",
       history: { days: 3650, entries: 0 },
       snapshots: true,
+      background: false,
     },
   } satisfies Result<"settings.set">,
   // What the interface remembers is said where it remembers something, each part by itself.
@@ -430,6 +433,7 @@ export const results = {
       changed_source: "start_over",
       history: { days: 30, entries: 10000 },
       snapshots: true,
+      background: false,
     },
     interface: {
       columns: [
@@ -520,6 +524,7 @@ export type OnTheWire = [
   Taken<Takes<SettingsToSet, { engine: { history: { days: number; entries: number } } }>>,
   Taken<Takes<SettingsToSet, { engine: { clear: ["proxy_credentials"] } }>>,
   Taken<Takes<SettingsToSet, { engine: { snapshots: boolean } }>>,
+  Taken<Takes<SettingsToSet, { engine: { background: boolean } }>>,
   Taken<Takes<Counts, typeof results.counts>>,
   Taken<Takes<Detail, typeof results.get>>,
   Taken<Takes<Info, typeof results.infoWithTheFolderForDownloads>>,

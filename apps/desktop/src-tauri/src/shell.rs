@@ -2,7 +2,10 @@
 //!
 //! Three things the user can do are kept apart here: closing the window, quitting the program and
 //! stopping the engine. Closing the window ends the window. Whether the program goes on without it
-//! is the user's "close button" setting. The engine stops only when the program quits.
+//! is the user's "close button" setting. The engine is a process of its own since Phase 7
+//! (`crate::engine`): it stops when the program quits, unless the user has the program leave
+//! it at work (the setting `engine.background` and the third answer of the quit's question;
+//! docs/roadmap.md, D117), and the tray can stop it while the program runs.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -16,16 +19,23 @@ use ipc_protocol::{
 use platform_services::AppPaths;
 use serde::Serialize;
 use serde_json::Value;
+use service_host::EngineClient;
+use service_host::endpoint::RemoteClient;
 use service_host::logging::{self, LogGuard};
-use service_host::{EngineClient, HostConfig, InProcessClient, ServiceHost};
 use tauri::{App, AppHandle, Manager, RunEvent, Runtime, WindowEvent};
 
 use crate::arguments::{Action, Launch, REFUSED_EXIT_CODE};
 use crate::bridge::Bridge;
 use crate::diagnostics::{Clock, Deliveries, IsolationTest, Moment, Timeline};
-use crate::folders::{self, RunFolders};
+use crate::engine::EngineLink;
+use crate::folders;
 use crate::picker::OneDialog;
 use crate::{commands, tray, window};
+
+/// How long the shell waits before it reaches for an engine that went without being asked to,
+/// and how many times it tries before it leaves the engine to whoever needs it next.
+const RECONNECT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+const RECONNECT_TRIES: u32 = 5;
 
 pub struct ShellState {
     pub bridge: Bridge,
@@ -39,6 +49,9 @@ pub struct ShellState {
     webview_folder: Option<PathBuf>,
     /// The settings the shell itself acts on, as the engine last reported them.
     preferences: Mutex<GeneralSettings>,
+    /// Whether the engine keeps downloading after the program is quit, as the engine last
+    /// reported the setting `engine.background` (docs/roadmap.md, D117).
+    background: AtomicBool,
     tray_is_present: AtomicBool,
     quitting: AtomicBool,
     checking: AtomicBool,
@@ -54,7 +67,7 @@ pub struct ShellState {
 
 impl ShellState {
     pub fn new(
-        engine: Option<ServiceHost>,
+        engine: Option<EngineLink>,
         launch: &Launch,
         clock: Clock,
         log_guard: Option<LogGuard>,
@@ -70,6 +83,7 @@ impl ShellState {
             deliveries,
             webview_folder,
             preferences: Mutex::new(GeneralSettings::default()),
+            background: AtomicBool::new(false),
             tray_is_present: AtomicBool::new(false),
             quitting: AtomicBool::new(false),
             checking: AtomicBool::new(false),
@@ -94,8 +108,16 @@ impl ShellState {
         }
     }
 
-    fn remember(&self, preferences: GeneralSettings) {
-        *lock(&self.preferences) = preferences;
+    fn remember(&self, settings: &Settings) {
+        *lock(&self.preferences) = settings.general;
+        let background = settings.engine.as_ref().is_some_and(|engine| engine.background);
+        self.background.store(background, Ordering::SeqCst);
+    }
+
+    /// Whether the engine keeps downloading after the program is quit, by the settings as the
+    /// engine last reported them.
+    pub fn engine_keeps_downloading(&self) -> bool {
+        self.background.load(Ordering::SeqCst)
     }
 
     fn stays_in_tray(&self) -> bool {
@@ -182,14 +204,15 @@ fn start<R: Runtime>(app: &mut App<R>, launch: &Launch, clock: Clock) {
         tracing::info!("this run was given a folder and keeps everything it writes below it");
     }
     let scratch = folders.as_ref().map(|folders| folders.own.cache_dir.clone());
-    let webview_folder = folders.as_ref().map(RunFolders::webview);
-    // If the engine cannot start, the window still opens and says so.
-    let engine = folders.and_then(start_engine);
+    let webview_folder = folders.as_ref().map(folders::RunFolders::webview);
+    // The engine is a process beside this one, on the same folders (`crate::engine`): the link
+    // names its endpoint by the folder of the run, as the engine does. If the engine cannot be
+    // reached, the window still opens and says so.
+    let engine = folders
+        .as_ref()
+        .and_then(|_| link_to_the_engine(launch.folders.as_deref()));
 
     let state = ShellState::new(engine, launch, clock, log_guard, webview_folder);
-    if state.bridge.engine_is_running() {
-        state.timeline.mark(Moment::EngineReady);
-    }
     app.manage(state);
     let state = handle.state::<ShellState>();
 
@@ -200,8 +223,24 @@ fn start<R: Runtime>(app: &mut App<R>, launch: &Launch, clock: Clock) {
     if let Some(receiver) = lock(&state.action_queue).take() {
         tray::commands(&handle, receiver);
     }
-    follow_settings(&handle);
+    if follow_settings(&handle) {
+        state.timeline.mark(Moment::EngineReady);
+    }
     window::show(&handle);
+}
+
+/// The link to the engine of this run, which names the endpoint by the folder the run keeps to.
+fn link_to_the_engine(folders: Option<&Path>) -> Option<EngineLink> {
+    match EngineLink::for_run(folders) {
+        Ok(link) => {
+            tracing::info!(endpoint = %link.names().main, "the engine is reached at its endpoint");
+            Some(link)
+        }
+        Err(error) => {
+            tracing::error!(%error, "the engine's endpoint could not be named");
+            None
+        }
+    }
 }
 
 fn start_logging(folders: &AppPaths) -> Option<LogGuard> {
@@ -214,99 +253,180 @@ fn start_logging(folders: &AppPaths) -> Option<LogGuard> {
     }
 }
 
-fn start_engine(folders: RunFolders) -> Option<ServiceHost> {
-    let mut config = HostConfig::new(folders.own);
-    // The folder for what the user downloads, as this run has it: the one the system names, in
-    // an ordinary run. The program the user looks at hands it to the engine to be said back to
-    // the interface, which proposes it (docs/phase-5b-plan.md, section 4.5). The engine puts
-    // nothing there unless the user names the folder for a download or in the settings.
-    config.downloads_dir = folders.downloads;
-    match ServiceHost::start(config) {
-        Ok(engine) => Some(engine),
-        Err(error) => {
-            tracing::error!(%error, "the engine could not start");
-            None
-        }
-    }
-}
-
 /// Reads the settings the shell itself acts on, and keeps following them; and follows the
 /// schedules, for the one thing of theirs that is the shell's to do: a window that ended with
 /// nothing left and says the program quits (`quit_app`; docs/api.md, section 1.15).
 ///
 /// The shell is a client of the engine like any other: it shakes hands, subscribes and reads. The
-/// first read happens before the window exists, so that the window opens in the right theme.
-fn follow_settings<R: Runtime>(app: &AppHandle<R>) {
+/// first read happens before the window exists, so that the window opens in the right theme;
+/// returns whether the engine answered it. Since Phase 7 the engine is a process of its own, and
+/// a session can end under the shell: when the engine goes without being asked to, the shell
+/// reaches for it again, starting it anew where nothing serves, and loads the page of the
+/// window again, which begins from a clean handshake (`crate::engine`). An engine the user
+/// stopped from the tray is not started again by itself: the shell waits until something that
+/// needs the engine has started it, and takes its following up then.
+fn follow_settings<R: Runtime>(app: &AppHandle<R>) -> bool {
     let state = app.state::<ShellState>();
-    let Some(client) = state.bridge.connect() else {
-        return;
+    let first = tauri::async_runtime::block_on(async {
+        let client = state.bridge.connect().await?;
+        let settings = subscribe_and_read(&client).await;
+        Some((client, settings))
+    });
+    let Some((client, settings)) = first else {
+        tracing::warn!("the engine could not be reached: the shell uses the default settings");
+        return false;
     };
-    match tauri::async_runtime::block_on(subscribe_and_read(&client)) {
-        Some(settings) => state.remember(settings.general),
+    match settings {
+        Some(settings) => state.remember(&settings),
         None => tracing::warn!("the shell could not read the settings and uses the defaults"),
     }
     let updates = tray::watch(app);
     let _initial = updates.try_send(());
-    let Some(mut events) = client.take_events() else {
-        return;
-    };
 
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        // The session lasts as long as this task. The task ends when the engine stops, because the
-        // engine then closes the stream.
-        let session = client;
-        // The numbers of this session's requests: three were made before this task began.
-        let mut asked = 3;
-        while let Some(announcement) = events.recv().await {
-            // The tray's summary follows the downloads, and its menu the queues and the
-            // settings (Phase 6, subphase 6F).
-            if matches!(
-                announcement.event.as_str(),
-                event::DOWNLOAD_ADDED
-                    | event::DOWNLOAD_UPDATED
-                    | event::DOWNLOAD_REMOVED
-                    | event::QUEUE_ADDED
-                    | event::QUEUE_UPDATED
-                    | event::QUEUE_REMOVED
-                    | event::SETTINGS_CHANGED
-                    | event::EVENTS_LOST
-            ) {
-                let _pending = updates.try_send(());
-            }
-            if announcement.event == event::SCHEDULE_FIRED {
-                match serde_json::from_value::<ScheduleFired>(announcement.data) {
-                    Ok(fired) => quit_if_a_schedule_says_so(&app, &fired),
-                    Err(error) => tracing::warn!(%error, "a schedule event could not be read"),
-                }
-                continue;
-            }
-            let settings = match announcement.event.as_str() {
-                event::SETTINGS_CHANGED => match serde_json::from_value::<Settings>(announcement.data) {
-                    Ok(settings) => Some(settings),
-                    Err(error) => {
-                        tracing::warn!(%error, "a settings event could not be read");
-                        None
+        let mut session = Some(client);
+        let mut lost_in_a_row = 0;
+        loop {
+            let client = match session.take() {
+                Some(client) => client,
+                None => match reconnect(&app, lost_in_a_row).await {
+                    Some(client) => {
+                        lost_in_a_row = 0;
+                        client
+                    }
+                    None => {
+                        lost_in_a_row += 1;
+                        if lost_in_a_row >= RECONNECT_TRIES {
+                            tracing::warn!(
+                                "the engine could not be reached again; whatever needs it next starts it"
+                            );
+                            lost_in_a_row = 0;
+                            wait_until_reached_again(&app).await;
+                        } else {
+                            tokio::time::sleep(RECONNECT_WAIT).await;
+                        }
+                        continue;
                     }
                 },
-                // The shell did not read its events as fast as they came, and some were
-                // dropped: what it holds of the settings may be out of date, so it reads them
-                // again (docs/api.md, section 1.7).
-                event::EVENTS_LOST => {
-                    asked += 1;
-                    ask(&session, asked, method::SETTINGS_GET, &Value::Null)
-                        .await
-                        .and_then(|settings| serde_json::from_value::<Settings>(settings).ok())
-                }
-                _ => None,
             };
-            if let Some(settings) = settings {
-                let state = app.state::<ShellState>();
-                state.remember(settings.general);
-                app.set_theme(state.native_theme());
+            follow(&app, &client, &updates).await;
+            drop(client);
+            let state = app.state::<ShellState>();
+            if state.quitting.load(Ordering::SeqCst) {
+                break;
+            }
+            // The session ended without a quit: the engine is gone, or was stopped from the
+            // tray. The windows are told what they hold is stale once the engine is back.
+            if let Some(link) = state.bridge.link() {
+                if link.is_stopped_by_the_user() {
+                    tracing::info!("the engine was stopped; the shell waits for whatever starts it again");
+                    wait_until_reached_again(&app).await;
+                } else {
+                    link.lost();
+                    tracing::warn!("the session with the engine ended; the shell reaches for it again");
+                    tokio::time::sleep(RECONNECT_WAIT).await;
+                }
             }
         }
     });
+    true
+}
+
+/// Follows the settings and the schedules on one session, until it ends.
+async fn follow<R: Runtime>(
+    app: &AppHandle<R>,
+    client: &RemoteClient,
+    updates: &tauri::async_runtime::Sender<()>,
+) {
+    let Some(mut events) = client.take_events() else {
+        return;
+    };
+    // The numbers of this session's requests: three were made before this task began.
+    let mut asked = 3;
+    while let Some(announcement) = events.recv().await {
+        // The tray's summary follows the downloads, and its menu the queues and the
+        // settings (Phase 6, subphase 6F).
+        if matches!(
+            announcement.event.as_str(),
+            event::DOWNLOAD_ADDED
+                | event::DOWNLOAD_UPDATED
+                | event::DOWNLOAD_REMOVED
+                | event::QUEUE_ADDED
+                | event::QUEUE_UPDATED
+                | event::QUEUE_REMOVED
+                | event::SETTINGS_CHANGED
+                | event::EVENTS_LOST
+        ) {
+            let _pending = updates.try_send(());
+        }
+        if announcement.event == event::SCHEDULE_FIRED {
+            match serde_json::from_value::<ScheduleFired>(announcement.data) {
+                Ok(fired) => quit_if_a_schedule_says_so(app, &fired),
+                Err(error) => tracing::warn!(%error, "a schedule event could not be read"),
+            }
+            continue;
+        }
+        let settings = match announcement.event.as_str() {
+            event::SETTINGS_CHANGED => match serde_json::from_value::<Settings>(announcement.data) {
+                Ok(settings) => Some(settings),
+                Err(error) => {
+                    tracing::warn!(%error, "a settings event could not be read");
+                    None
+                }
+            },
+            // The shell did not read its events as fast as they came, and some were
+            // dropped: what it holds of the settings may be out of date, so it reads them
+            // again (docs/api.md, section 1.7).
+            event::EVENTS_LOST => {
+                asked += 1;
+                ask(client, asked, method::SETTINGS_GET, &Value::Null)
+                    .await
+                    .and_then(|settings| serde_json::from_value::<Settings>(settings).ok())
+            }
+            _ => None,
+        };
+        if let Some(settings) = settings {
+            let state = app.state::<ShellState>();
+            state.remember(&settings);
+            app.set_theme(state.native_theme());
+        }
+    }
+}
+
+/// Reaches for the engine again after its session ended: opens a session, subscribes and
+/// reads as at the start, and has the windows load their pages again, since what they hold
+/// is of an engine that is gone. `None` where the engine could not be reached.
+async fn reconnect<R: Runtime>(app: &AppHandle<R>, tried_before: u32) -> Option<RemoteClient> {
+    let state = app.state::<ShellState>();
+    let client = state.bridge.connect().await?;
+    let settings = subscribe_and_read(&client).await?;
+    state.remember(&settings);
+    tracing::info!(tried_before, "the engine is reached again");
+    let _ = app.run_on_main_thread({
+        let app = app.clone();
+        move || {
+            app.set_theme(app.state::<ShellState>().native_theme());
+            for window in app.webview_windows().values() {
+                if let Err(error) = window.reload() {
+                    tracing::warn!(%error, "a window's page could not be loaded again");
+                }
+            }
+        }
+    });
+    Some(client)
+}
+
+/// Waits until a session with the engine is opened by whatever needs it: the shell reaches for
+/// it itself afterwards, and loads the pages of the windows again.
+async fn wait_until_reached_again<R: Runtime>(app: &AppHandle<R>) {
+    let link = app.state::<ShellState>().bridge.link().cloned();
+    let Some(link) = link else {
+        return std::future::pending().await;
+    };
+    while !link.is_reachable() {
+        link.reached_again().await;
+    }
 }
 
 /// A schedule's window ended with nothing left for its queues to do, and the schedule says what
@@ -327,7 +447,7 @@ fn quit_if_a_schedule_says_so<R: Runtime>(app: &AppHandle<R>, fired: &ScheduleFi
     quit(app);
 }
 
-async fn subscribe_and_read(client: &InProcessClient) -> Option<Settings> {
+async fn subscribe_and_read(client: &RemoteClient) -> Option<Settings> {
     handshake(client).await?;
     let topics = TopicsParams {
         topics: vec![Topic::Settings, Topic::Downloads, Topic::Queues],
@@ -337,7 +457,7 @@ async fn subscribe_and_read(client: &InProcessClient) -> Option<Settings> {
     serde_json::from_value(settings).ok()
 }
 
-pub(crate) async fn handshake(client: &InProcessClient) -> Option<Value> {
+pub(crate) async fn handshake(client: &RemoteClient) -> Option<Value> {
     let hello = HelloParams {
         protocols: vec![PROTOCOL_VERSION],
         client: ClientInfo {
@@ -350,7 +470,7 @@ pub(crate) async fn handshake(client: &InProcessClient) -> Option<Value> {
 }
 
 pub(crate) async fn ask<P: Serialize>(
-    client: &InProcessClient,
+    client: &RemoteClient,
     id: u64,
     method_name: &str,
     params: &P,
@@ -405,21 +525,25 @@ fn show_later<R: Runtime>(app: &AppHandle<R>) {
 }
 
 /// What the page is asked before the program quits with downloads at work: under which number
-/// the question stands, how many downloads are at work where the engine could say, and whether
-/// there is a tray to stay in.
+/// the question stands, how many downloads are at work where the engine could say, whether
+/// there is a tray to stay in, and whether the engine can be left at work (the setting
+/// `engine.background`; docs/roadmap.md, D117).
 #[derive(Clone, Copy, Serialize)]
 pub struct Question {
     ticket: u64,
     active: Option<u64>,
     tray: bool,
+    background: bool,
 }
 
-#[derive(Clone, Copy, serde::Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Decision {
     Quit,
     Tray,
     Cancel,
+    /// Quit, and leave the engine at work: offered when `engine.background` is on.
+    Keep,
 }
 
 #[derive(Default)]
@@ -437,6 +561,9 @@ impl Questions {
             .ok_or("This question is no longer current.")?;
         if matches!(answer, Decision::Tray) && !question.tray {
             return Err("There is no tray icon.".to_owned());
+        }
+        if matches!(answer, Decision::Keep) && !question.background {
+            return Err("The engine does not keep downloading after the program is quit.".to_owned());
         }
         self.waiting = None;
         Ok(())
@@ -486,6 +613,10 @@ pub fn answer_quit<R: Runtime>(
     lock(&state.questions).take(ticket, answer)?;
     match answer {
         Decision::Quit => quit(window.app_handle()),
+        Decision::Keep => {
+            state.bridge.keep_the_engine();
+            quit(window.app_handle());
+        }
         Decision::Tray => {
             // This answer is heard inside the WebView's own call to the shell. The window, and
             // the WebView with it, is closed when that call has returned, and not inside it.
@@ -509,12 +640,18 @@ pub fn request_quit<R: Runtime>(app: &AppHandle<R>) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let state = app.state::<ShellState>();
-        let client = state.bridge.connect();
-        let active = if let Some(client) = client {
-            if handshake(&client).await.is_some() {
-                tray::counts(&client, 2).await.map(tray::active)
-            } else {
-                None
+        // An engine that is not running is not started for the question: with no engine
+        // reached, nothing is at work.
+        let active = if state.bridge.engine_is_running() {
+            match state.bridge.connect().await {
+                Some(client) => {
+                    if handshake(&client).await.is_some() {
+                        tray::counts(&client, 2).await.map(tray::active)
+                    } else {
+                        None
+                    }
+                }
+                None => Some(0),
             }
         } else {
             Some(0)
@@ -530,6 +667,7 @@ pub fn request_quit<R: Runtime>(app: &AppHandle<R>) {
                 ticket: questions.next,
                 active,
                 tray: state.tray_is_present.load(Ordering::SeqCst),
+                background: state.engine_keeps_downloading(),
             };
             questions.waiting = Some(question);
             (questions.channel.clone(), question)
@@ -540,6 +678,21 @@ pub fn request_quit<R: Runtime>(app: &AppHandle<R>) {
         }
         let handle = app.clone();
         let _shown = app.run_on_main_thread(move || window::show(&handle));
+    });
+}
+
+/// Stops the engine from the tray (D117): it is asked to shut down in order, and whatever needs
+/// it next starts it again. Offered only while the engine keeps downloading after a quit, since
+/// otherwise the quit is the stop.
+pub fn stop_engine<R: Runtime>(app: &AppHandle<R>) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<ShellState>();
+        if state.bridge.stop_the_engine().await {
+            tracing::info!("the engine was asked to stop from the tray");
+        } else {
+            tracing::warn!("the engine could not be asked to stop from the tray");
+        }
     });
 }
 
@@ -659,11 +812,23 @@ mod tests {
             ticket: 2,
             active: Some(1),
             tray: false,
+            background: false,
         });
         assert!(questions.take(1, Decision::Quit).is_err());
         assert!(questions.take(2, Decision::Tray).is_err());
+        // The engine is not left at work unless the setting says it may be.
+        assert!(questions.take(2, Decision::Keep).is_err());
         assert!(questions.take(2, Decision::Cancel).is_ok());
         assert!(questions.take(2, Decision::Quit).is_err());
+
+        questions.waiting = Some(Question {
+            ticket: 3,
+            active: Some(1),
+            tray: true,
+            background: true,
+        });
+        assert!(questions.take(3, Decision::Keep).is_ok());
+        assert!(questions.take(3, Decision::Keep).is_err());
     }
 
     #[test]

@@ -9,7 +9,7 @@ use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 
 use crate::client::InProcessClient;
-use crate::router::{self, RouterContext, RouterMessage};
+use crate::router::{self, RoleRule, RouterContext, RouterMessage};
 
 /// Events waiting for one client. A client that falls this far behind loses events instead of
 /// making the engine hold them without limit.
@@ -100,14 +100,60 @@ pub enum HostError {
 pub struct ServiceHost {
     runtime: Option<Runtime>,
     router: mpsc::UnboundedSender<RouterMessage>,
-    next_session: AtomicU64,
+    next_session: Arc<AtomicU64>,
     downloads: Downloads,
+}
+
+/// The way to open sessions with the engine without holding the host: what the endpoint's
+/// tasks hold ([`crate::endpoint`]). A connector of a host that has been shut down opens
+/// sessions whose every request is answered as by an engine that is not running.
+#[derive(Clone)]
+pub(crate) struct Connector {
+    router: mpsc::UnboundedSender<RouterMessage>,
+    next_session: Arc<AtomicU64>,
+}
+
+impl Connector {
+    /// Opens a new session, with the role its client asks for.
+    pub(crate) fn connect(&self) -> InProcessClient {
+        self.session(RoleRule::AsAsked)
+    }
+
+    /// Opens a new session that can have one role only ([`ServiceHost::connect_as`]).
+    pub(crate) fn connect_as(&self, role: ipc_protocol::Role) -> InProcessClient {
+        self.session(RoleRule::Only(role))
+    }
+
+    /// Opens a new session that can have any role but `role`: for a way in that is not the one
+    /// that gives it (the main door of the endpoint, which does not give `browser`).
+    pub(crate) fn connect_but(&self, role: ipc_protocol::Role) -> InProcessClient {
+        self.session(RoleRule::Not(role))
+    }
+
+    /// Asks the engine to end in order ([`ServiceHost::end_in_order`]).
+    pub(crate) fn end_in_order(&self) {
+        let _ = self.router.send(RouterMessage::EndInOrder);
+    }
+
+    fn session(&self, rule: RoleRule) -> InProcessClient {
+        let session = self.next_session.fetch_add(1, Ordering::Relaxed);
+        let (events, receiver) = mpsc::channel(EVENT_QUEUE_CAPACITY);
+        // If the router has already stopped, the client's first request reports that.
+        let _ = self.router.send(RouterMessage::Connect {
+            session,
+            events,
+            rule,
+        });
+        InProcessClient::new(session, self.router.clone(), receiver)
+    }
 }
 
 /// What the host holds of the download engine.
 struct Downloads {
     /// Turns true when the download service has ended and the database is closed.
     ended: tokio::sync::watch::Receiver<bool>,
+    /// Whether the download service has nothing to do ([`ServiceHost::idle`]).
+    idle: tokio::sync::watch::Receiver<bool>,
     /// Held for as long as the host lives, and let go of after everything else: the system lets
     /// go of it when the program ends, in whatever way it ends.
     _lock: platform_services::FolderLock,
@@ -140,11 +186,13 @@ impl ServiceHost {
 
         let (router, inbox) = mpsc::unbounded_channel();
 
-        let (service, ended) = {
+        let (service, ended, idle) = {
             let (requests, asked) = mpsc::unbounded_channel();
             let (say_ended, ended) = tokio::sync::watch::channel(false);
             // Said by the service when it has read its settings, before it serves anything.
             let (say_mode, mode) = tokio::sync::watch::channel(None);
+            // Said by the service whenever it comes to have nothing to do, or something again.
+            let (say_idle, idle) = tokio::sync::watch::channel(false);
             // Before anything is served: the key, if one is kept, is the database's from here
             // on, and whoever asks about the engine is told whether credentials are kept.
             let secrets = crate::downloads::Secrets::begin(config.keeper, &database);
@@ -161,6 +209,7 @@ impl ServiceHost {
                 secrets,
                 ended: say_ended,
                 mode: say_mode,
+                idle: say_idle,
                 // The schedules read the system's clock and its zone.
                 wall: Arc::new(crate::schedules::SystemWall),
             };
@@ -171,7 +220,7 @@ impl ServiceHost {
                 credentials_kept,
                 mode,
             };
-            (service, ended)
+            (service, ended, idle)
         };
 
         let context = RouterContext {
@@ -189,33 +238,33 @@ impl ServiceHost {
         Ok(Self {
             runtime: Some(runtime),
             router,
-            next_session: AtomicU64::new(1),
-            downloads: Downloads { ended, _lock: lock },
+            next_session: Arc::new(AtomicU64::new(1)),
+            downloads: Downloads {
+                ended,
+                idle,
+                _lock: lock,
+            },
         })
     }
 
     /// Opens a new session with the engine. It has the role its client asks for.
     pub fn connect(&self) -> InProcessClient {
-        self.session(None)
+        self.connector().connect()
     }
 
     /// Opens a new session that can have one role only: its client asks for that role, or is
     /// refused. For a way to the engine that says who is at its other end
-    /// ([`crate::lines`]).
+    /// ([`crate::lines`], and the browser's door of [`crate::endpoint`]).
     pub(crate) fn connect_as(&self, role: ipc_protocol::Role) -> InProcessClient {
-        self.session(Some(role))
+        self.connector().connect_as(role)
     }
 
-    fn session(&self, only: Option<ipc_protocol::Role>) -> InProcessClient {
-        let session = self.next_session.fetch_add(1, Ordering::Relaxed);
-        let (events, receiver) = mpsc::channel(EVENT_QUEUE_CAPACITY);
-        // If the router has already stopped, the client's first request reports that.
-        let _ = self.router.send(RouterMessage::Connect {
-            session,
-            events,
-            only,
-        });
-        InProcessClient::new(session, self.router.clone(), receiver)
+    /// The way to open sessions without holding the host.
+    pub(crate) fn connector(&self) -> Connector {
+        Connector {
+            router: self.router.clone(),
+            next_session: Arc::clone(&self.next_session),
+        }
     }
 
     /// Asks the engine to end in order and returns at once: every download at work is ended in
@@ -235,6 +284,15 @@ impl ServiceHost {
     /// turns true. From then on every request is answered as by an engine that is not running.
     pub fn ended(&self) -> tokio::sync::watch::Receiver<bool> {
         self.downloads.ended.clone()
+    }
+
+    /// Whether the download service has nothing to do: no download at work, nobody waiting
+    /// for a place in a line that gives one, no final numbers to say, and no schedule enabled
+    /// that could put something to work. `false` until the service has sorted the records of
+    /// the run before. The engine process ends by itself when this is `true` and no client is
+    /// connected, after a grace (Phase 7; docs/roadmap.md, D117; [`crate::endpoint`]).
+    pub fn idle(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.downloads.idle.clone()
     }
 
     /// Stops the engine in order: no new work, the database closed cleanly, then the runtime.

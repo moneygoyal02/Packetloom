@@ -334,6 +334,7 @@ export class FakeEngine implements Transport {
       changed_source: "start_over",
       history: { days: 30, entries: 10000 },
       snapshots: true,
+      background: false,
     },
   };
   /**
@@ -828,6 +829,9 @@ export class FakeEngine implements Transport {
       }
       if (asked.snapshots !== undefined) {
         engine.snapshots = asked.snapshots;
+      }
+      if (asked.background !== undefined) {
+        engine.background = asked.background;
       }
       if (asked.proxy !== undefined) {
         engine.proxy = this.proxyOf(asked.proxy, engine.proxy);

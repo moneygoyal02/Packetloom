@@ -2,10 +2,12 @@
 //!
 //! [`ServiceHost`] owns the engine's own runtime and the local database, and answers the commands
 //! defined in `ipc-protocol`. Clients talk to it through [`EngineClient`]. Its implementation is
-//! [`InProcessClient`], an in-memory channel used by the desktop shell and by tests. [`lines`]
+//! [`InProcessClient`], an in-memory channel used by the tests and by the ways below. [`lines`]
 //! carries the same envelopes over two streams of lines, for the program that started the
-//! engine and for nobody else (`dlm-engine serve`). From Phase 7 a further way carries them over
-//! a named pipe or Unix socket, and nothing above or below this boundary changes.
+//! engine and for nobody else (`packetloom-engine serve`). [`endpoint`] carries them over the
+//! local endpoint of Phase 7, a named pipe or a Unix socket, for the desktop shell, the
+//! command-line client and the browser's bridge, and holds the client's end of it
+//! ([`endpoint::RemoteClient`]); nothing above or below this boundary changes with the way.
 //!
 //! This crate has no knowledge of any user interface and must not depend on one.
 //!
@@ -19,6 +21,7 @@
 
 mod client;
 mod downloads;
+pub mod endpoint;
 mod host;
 pub mod keeping;
 pub mod lines;

@@ -328,7 +328,8 @@ const CONTENT_PROBES: &[ContentProbe] = &[
     },
 ];
 
-/// The approved calls, each in a block of its own, and the one approved read, as a source text.
+/// The approved calls, each in a block of its own, the one approved read and the one approved entry
+/// into Tokio, as a source text.
 fn the_approved_calls() -> String {
     let mut text: String = UNSAFE_CALLS
         .iter()
@@ -341,6 +342,9 @@ fn the_approved_calls() -> String {
         .collect();
     text.push_str(
         "fn taken_over() {\n    let bytes = unsafe { std::slice::from_raw_parts_mut(address, length) };\n}\n",
+    );
+    text.push_str(
+        "fn create_pipe_server() {\n    let server = unsafe { options.create_with_security_attributes_raw(name, pointer) };\n}\n",
     );
     text
 }

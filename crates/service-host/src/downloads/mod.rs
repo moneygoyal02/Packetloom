@@ -100,6 +100,12 @@ pub(crate) struct Setup {
     /// is in force: when it has read its settings, before it serves anything, and whenever
     /// either is changed.
     pub(crate) mode: watch::Sender<Option<Told>>,
+    /// Where the service says whether it has nothing to do (Phase 7; docs/roadmap.md, D117):
+    /// no download at work, nobody waiting for a place in a line that gives one, no final
+    /// numbers to say, and no schedule enabled. The engine process ends by itself when that
+    /// is so and no client is connected. `false` until the service has sorted the records of
+    /// the run before.
+    pub(crate) idle: watch::Sender<bool>,
     /// The clock on the wall and the zone of the machine, as the schedules read them.
     pub(crate) wall: Arc<dyn Wall>,
 }
@@ -310,6 +316,8 @@ struct Service {
     ending: Option<Ending>,
     /// Told when the service has ended and the database is closed.
     say_ended: watch::Sender<bool>,
+    /// Told whether the service has nothing to do ([`Setup::idle`]).
+    say_idle: watch::Sender<bool>,
     /// Sorting the records of the run before failed: nothing can be started on them.
     broken: Option<ErrorBody>,
 }
@@ -328,6 +336,7 @@ pub(crate) async fn run(
         secrets,
         ended: say_ended,
         mode: say_mode,
+        idle: say_idle,
         wall,
     } = setup;
     let faults = Faults::default();
@@ -370,10 +379,12 @@ pub(crate) async fn run(
         secrets,
         ending: None,
         say_ended,
+        say_idle,
         broken: None,
     };
     service.start_up().await;
     service.snapshot_at_a_start();
+    service.say_whether_idle();
     let mut numbers = numbers_timer(service.mode);
     let mut made_numbers = false;
 
@@ -435,6 +446,7 @@ pub(crate) async fn run(
         if service.mode != mode {
             numbers = numbers_timer(service.mode);
         }
+        service.say_whether_idle();
     }
     service.end(inbox).await;
 }
@@ -502,11 +514,27 @@ impl Service {
             Some(Ending::Now) => true,
             // A download that waits for its queue, which is idle, waits for nothing the engine
             // does: it is not at work and will not be.
-            Some(Ending::WhenIdle) => {
-                self.active.is_empty() && self.queues.nobody_asks() && self.batch.finals.is_empty()
-            }
+            Some(Ending::WhenIdle) => self.has_nothing_at_work(),
             None => false,
         }
+    }
+
+    /// Whether nothing is at work and nothing waits for the engine to do something: no
+    /// download has a place, nobody asks for one in a line that gives places, and no final
+    /// numbers wait to be said.
+    fn has_nothing_at_work(&self) -> bool {
+        self.active.is_empty() && self.queues.nobody_asks() && self.batch.finals.is_empty()
+    }
+
+    /// Says whether the service has nothing to do, where that changed ([`Setup::idle`]): nothing
+    /// at work, and no schedule enabled that could put something to work.
+    fn say_whether_idle(&self) {
+        let idle = self.has_nothing_at_work() && self.schedules.sleep_for().is_none();
+        self.say_idle.send_if_modified(|was| {
+            let changed = *was != idle;
+            *was = idle;
+            changed
+        });
     }
 
     /// What a start does before anything is served: the engine is given the credentials that

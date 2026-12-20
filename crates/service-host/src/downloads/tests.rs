@@ -93,6 +93,8 @@ pub(super) struct Bench {
     /// What the service says of the mode and the limit in force, for whoever answers
     /// `engine.info`.
     pub(super) told: watch::Receiver<Option<Told>>,
+    /// What the service says of having nothing to do (Phase 7, D117).
+    pub(super) idle: watch::Receiver<bool>,
     requests: u64,
 }
 
@@ -113,6 +115,7 @@ impl Bench {
         let (to_service, inbox) = mpsc::unbounded_channel();
         let (say_ended, ended) = watch::channel(false);
         let (say_mode, told) = watch::channel(None);
+        let (say_idle, idle) = watch::channel(false);
         let config = EngineConfig {
             proxy: ProxySetting::Direct,
             // The engine has fresh numbers whenever the service reads them.
@@ -127,6 +130,7 @@ impl Bench {
             database: Arc::new(database),
             ended: say_ended,
             mode: say_mode,
+            idle: say_idle,
             wall,
         };
         tokio::spawn(run(setup, router, inbox));
@@ -136,6 +140,7 @@ impl Bench {
             from_service,
             ended,
             told,
+            idle,
             requests: 0,
         }
     }

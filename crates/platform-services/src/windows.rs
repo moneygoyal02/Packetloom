@@ -1,9 +1,10 @@
-//! The ten calls to Windows that have no safe form in Rust's standard library, and the one
-//! read of what two of them hand out (docs/roadmap.md, decisions D26, D41, D50, D65 and D81).
+//! The seventeen calls to Windows that have no safe form in Rust's standard library, the one
+//! read of what two of them hand out, and the one entry into Tokio that takes raw security
+//! attributes (docs/roadmap.md, decisions D26, D41, D50, D65, D81 and D116).
 //!
 //! This is the only file of the project that contains `unsafe` code. The compiler refuses it in
 //! every other crate, and in every other file of this one; `cargo xtask check-architecture` checks
-//! that this file is the only one that allows it, and that the calls made here are these ten:
+//! that this file is the only one that allows it, and that the calls made here are these:
 //!
 //! | Call | For |
 //! |---|---|
@@ -12,22 +13,29 @@
 //! | `GetDiskFreeSpaceExW` | The free space of a volume, before a file is given its length |
 //! | `GetProcessTimes` | The processor time this process has used |
 //! | `GlobalMemoryStatusEx` | How much memory the system has, and how much of it is free |
-//! | `RegGetValueW` | One value of the user's settings in the registry: the system's proxy setting is kept there (D41) |
+//! | `RegGetValueW` | One value of the user's settings in the registry: the system's proxy setting is kept there (D41), and the theme of the taskbar (D121) |
 //! | `CryptProtectData` | Sealing the key of the stored credentials for the user who runs the program (D50) |
 //! | `CryptUnprotectData` | Opening that key again |
-//! | `LocalFree` | Giving back the memory in which the two calls above hand out their result |
+//! | `LocalFree` | Giving back the memory in which the two calls above, and the one below that makes a descriptor, hand out their result |
 //! | `ShellExecuteW` | Handing a completed download, or the folder of one, to the system to be opened (D81) |
+//! | `ConvertStringSecurityDescriptorToSecurityDescriptorW` | The security descriptor of the local endpoint's pipes, from its text: the user who runs the program, and nobody else (D116; `security.md` §6) |
+//! | `OpenProcessToken` | The token of this process, or of the process at the other end of a pipe, for the user it belongs to |
+//! | `GetTokenInformation` | The user of that token |
+//! | `OpenProcess` | The process at the other end of a pipe, with the right to ask whose it is and no other |
+//! | `CloseHandle` | Giving back the handles the two calls above hand out |
+//! | `GetNamedPipeClientProcessId` | The process that connected to a pipe this program serves |
+//! | `GetNamedPipeServerProcessId` | The process that serves a pipe this program connected to |
 //!
 //! Each is behind a function that is safe to call, with the reason written at the call. None of
 //! them opens a connection or reads the content of a file, and none writes a setting of the
-//! system. Nine of them start nothing. The tenth is there to start something: the system opens
-//! what it is handed with the program it has for it, and a file that is a program is run. It
-//! is handed one path, which `opening` has checked a moment before, with the verb `open` and
-//! with no arguments, and it is reached through `opening` alone. An eleventh call, or `unsafe`
+//! system. All but one start nothing. `ShellExecuteW` is there to start something: the system
+//! opens what it is handed with the program it has for it, and a file that is a program is run.
+//! It is handed one path, which `opening` has checked a moment before, with the verb `open` and
+//! with no arguments, and it is reached through `opening` alone. A further call, or `unsafe`
 //! code in a second file, needs a new decision of the owner.
 //!
 //! The form of the `unsafe` blocks is fixed, so that a program can check it: each block is one of
-//! the ten calls and nothing else, each call is made in one place, and its arguments are names,
+//! the calls and nothing else, each call is made in one place, and its arguments are names,
 //! borrows and numbers that were prepared in safe code before it. Nothing is computed, called or
 //! dereferenced inside a block.
 //!
@@ -38,6 +46,12 @@
 //! copies the bytes and wipes the system's copy, and the memory is given back. The check holds
 //! the file to that one read in that one form: a second read, another function, or an argument
 //! that is computed fails it.
+//!
+//! **One block is of a third form, and there is one of it** (D116). Tokio creates the server end
+//! of a named pipe, and takes the security attributes of the pipe as a raw pointer in the one
+//! entry of its that is `unsafe`: `create_with_security_attributes_raw(name, attributes)`,
+//! whose two arguments are names, in `create_pipe_server`. The attributes point to a descriptor
+//! this file made a moment before and holds for as long as the pipe is being created.
 #![allow(unsafe_code)]
 
 use std::fs::File;
@@ -47,16 +61,26 @@ use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{FILETIME, HANDLE, HLOCAL, LocalFree};
+use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
+use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HLOCAL, LocalFree};
+use windows_sys::Win32::Security::Authorization::{
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
 use windows_sys::Win32::Security::Cryptography::{
     CRYPT_INTEGER_BLOB, CRYPTPROTECT_PROMPTSTRUCT, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData,
     CryptUnprotectData,
 };
+use windows_sys::Win32::Security::{
+    GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TokenUser,
+};
 use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetVolumeInformationByHandleW};
 use windows_sys::Win32::System::IO::{DeviceIoControl, OVERLAPPED};
+use windows_sys::Win32::System::Pipes::{GetNamedPipeClientProcessId, GetNamedPipeServerProcessId};
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_ANY, RegGetValueW};
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-use windows_sys::Win32::System::Threading::GetProcessTimes;
+use windows_sys::Win32::System::Threading::{
+    GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -426,13 +450,21 @@ fn taken_over(handed_out: CRYPT_INTEGER_BLOB) -> Zeroizing<Vec<u8>> {
     let bytes = unsafe { std::slice::from_raw_parts_mut(address, length) };
     let copy = Zeroizing::new(bytes.to_vec());
     bytes.zeroize();
-    let memory: HLOCAL = address.cast();
-    // SAFETY: the memory was allocated by the system for the output of the call, which says
-    // that it is given back with this function. It is given back once, here, and no reference
-    // into it is left. If the function fails there is nothing to be done about it: the bytes
-    // have been wiped.
-    let _ = unsafe { LocalFree(memory) };
+    give_back(address.cast());
     copy
+}
+
+/// Gives memory the system allocated for the output of a call back to the system: the two
+/// data-protection calls and the one that makes a descriptor hand out their result that way.
+///
+/// What makes it sound is what this function is given: the address a call that succeeded has
+/// just handed out, once, with no reference into the memory left. If the function fails there
+/// is nothing to be done about it.
+fn give_back(memory: HLOCAL) {
+    // SAFETY: the memory was allocated by the system for the output of a call, which says that
+    // it is given back with this function. It is given back once, here, by the one caller that
+    // held it, and no reference into it is left.
+    let _ = unsafe { LocalFree(memory) };
 }
 
 /// Hands a file or a folder to the system to be opened, as a double click on it does: with the
@@ -461,6 +493,221 @@ pub(crate) fn open_item(item: &Path) -> io::Result<()> {
     Ok(())
 }
 
+// ---------------------------------------------------------------------------------------------
+// The local endpoint (Phase 7; docs/roadmap.md, D116; docs/security.md, section 6)
+// ---------------------------------------------------------------------------------------------
+
+/// The room the user of a token is given at first: a SID of the longest form fits in it.
+const TOKEN_USER_ROOM: usize = 256;
+
+/// The user who runs this process, as the bytes of their SID in the form Windows keeps it.
+pub(crate) fn user_sid() -> io::Result<Vec<u8>> {
+    let token = process_token(THIS_PROCESS)?;
+    token_user(token.0)
+}
+
+/// The user of the process with the number `process_id`, as the bytes of their SID. The process
+/// is opened with the right to be asked whose it is, and no other.
+pub(crate) fn user_sid_of_process(process_id: u32) -> io::Result<Vec<u8>> {
+    // SAFETY: the function takes a right, a flag and a number, and hands out a handle or null.
+    // The number names a process; whether it is still that process is what the token says.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id) };
+    if handle.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let process = Owned(handle);
+    let token = process_token(process.0)?;
+    token_user(token.0)
+}
+
+/// A handle this program was handed out and must give back.
+struct Owned(HANDLE);
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        let handle = self.0;
+        // SAFETY: the handle was handed out by a call that succeeded, is given back once, here,
+        // and is not used afterwards. If the function fails there is nothing to be done.
+        let _ = unsafe { CloseHandle(handle) };
+    }
+}
+
+/// The token of `process`, for the user it belongs to.
+fn process_token(process: HANDLE) -> io::Result<Owned> {
+    let mut token: HANDLE = std::ptr::null_mut();
+    // SAFETY: the process handle is valid for the call (the pseudo handle of this process, or
+    // one `OpenProcess` handed out a moment ago and that is still held). The output points to a
+    // local that lives across the call.
+    let succeeded = unsafe { OpenProcessToken(process, TOKEN_QUERY, &raw mut token) };
+    if succeeded == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(Owned(token))
+}
+
+/// The user of `token`, as the bytes of their SID.
+///
+/// Windows writes a `TOKEN_USER` into the buffer it is given: a pointer to the SID, which lies
+/// in the same buffer after the structure, and the attributes. The pointer's value is read from
+/// the buffer's first bytes as a number, in safe code, and the SID's bytes are copied from where
+/// it points, by the SID's own count of its parts.
+fn token_user(token: HANDLE) -> io::Result<Vec<u8>> {
+    let mut buffer = vec![0_u8; TOKEN_USER_ROOM];
+    let mut needed = 0_u32;
+    let room = u32::try_from(buffer.len()).unwrap_or(u32::MAX);
+    let data: *mut core::ffi::c_void = buffer.as_mut_ptr().cast();
+    // SAFETY: the token handle is one `OpenProcessToken` handed out and that is still held. The
+    // buffer lives across the call, with its true length given, so no more is written than it
+    // has room for; the count of bytes needed points to a local.
+    let succeeded = unsafe { GetTokenInformation(token, TokenUser, data, room, &raw mut needed) };
+    if succeeded == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    sid_in_token_user(&buffer, needed as usize)
+}
+
+/// The SID out of the bytes of a `TOKEN_USER` structure, as Windows wrote them into `buffer`:
+/// `written` bytes of it hold the structure and, after it, the SID the structure points to.
+fn sid_in_token_user(buffer: &[u8], written: usize) -> io::Result<Vec<u8>> {
+    let pointer_size = size_of::<usize>();
+    let written = written.min(buffer.len());
+    let unreadable = || {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the user of a token could not be read",
+        )
+    };
+    let pointer_bytes = buffer.get(..pointer_size).ok_or_else(unreadable)?;
+    let mut pointer = [0_u8; size_of::<usize>()];
+    pointer.copy_from_slice(pointer_bytes);
+    let address = usize::from_ne_bytes(pointer);
+    let base = buffer.as_ptr() as usize;
+    let offset = address.checked_sub(base).ok_or_else(unreadable)?;
+    let sid = buffer.get(offset..written).ok_or_else(unreadable)?;
+    let length = sid_length(sid).ok_or_else(unreadable)?;
+    Ok(sid[..length].to_vec())
+}
+
+/// The length of a SID from its own first bytes: the revision, the count of its parts, the six
+/// bytes of its authority, and four bytes for each part. `None` where the bytes are no SID.
+fn sid_length(sid: &[u8]) -> Option<usize> {
+    let parts = usize::from(*sid.get(1)?);
+    let length = 8 + 4 * parts;
+    (sid.first() == Some(&1) && parts <= 15 && sid.len() >= length).then_some(length)
+}
+
+/// A SID as text, in the form Windows writes it: `S-1-5-21-...`, the authority as a number and
+/// each part as a number. The form is documented, and is the one every tool of Windows shows.
+pub(crate) fn sid_text(sid: &[u8]) -> Option<String> {
+    let length = sid_length(sid)?;
+    let sid = &sid[..length];
+    let mut authority = 0_u64;
+    for byte in &sid[2..8] {
+        authority = (authority << 8) | u64::from(*byte);
+    }
+    let mut text = format!("S-{}-{authority}", sid[0]);
+    for part in sid[8..].as_chunks::<4>().0 {
+        let number = u32::from_le_bytes(*part);
+        text.push('-');
+        text.push_str(&number.to_string());
+    }
+    Some(text)
+}
+
+/// The number of the process that connected to the pipe whose server end is `pipe`.
+pub(crate) fn pipe_client_process(pipe: std::os::windows::io::RawHandle) -> io::Result<u32> {
+    let mut process_id = 0_u32;
+    let handle: HANDLE = pipe.cast();
+    // SAFETY: the handle is that of a pipe this program serves, borrowed for the call; the
+    // output points to a local that lives across it.
+    let succeeded = unsafe { GetNamedPipeClientProcessId(handle, &raw mut process_id) };
+    if succeeded == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(process_id)
+}
+
+/// The number of the process that serves the pipe whose client end is `pipe`.
+pub(crate) fn pipe_server_process(pipe: std::os::windows::io::RawHandle) -> io::Result<u32> {
+    let mut process_id = 0_u32;
+    let handle: HANDLE = pipe.cast();
+    // SAFETY: the handle is that of a pipe this program connected to, borrowed for the call;
+    // the output points to a local that lives across it.
+    let succeeded = unsafe { GetNamedPipeServerProcessId(handle, &raw mut process_id) };
+    if succeeded == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(process_id)
+}
+
+/// A security descriptor the system made from its text, held until it is given back. It is
+/// kept as the address of the system's memory, a number, so that the door that holds it can be
+/// served from any thread: the memory is the system's and is read by the system alone.
+pub(crate) struct Descriptor {
+    address: usize,
+}
+
+impl Descriptor {
+    fn memory(&self) -> PSECURITY_DESCRIPTOR {
+        std::ptr::with_exposed_provenance_mut(self.address)
+    }
+}
+
+impl Drop for Descriptor {
+    fn drop(&mut self) {
+        give_back(self.memory().cast());
+    }
+}
+
+/// A security descriptor that grants the user with the SID `sid` everything and grants nobody
+/// else anything, with the list protected from what the object's container might add
+/// (`D:P(A;;GA;;;<sid>)` in the language of `sddl.h`).
+pub(crate) fn descriptor_for_one_user(sid: &[u8]) -> io::Result<Descriptor> {
+    let sid =
+        sid_text(sid).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the SID is not one"))?;
+    let text = wide(std::ffi::OsStr::new(&format!("D:P(A;;GA;;;{sid})")))?;
+    let string = text.as_ptr();
+    let mut memory: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    let mut size = 0_u32;
+    // SAFETY: the text is a string of 16-bit units that ends in a zero and lives across the
+    // call. The two outputs point to locals that live across it; the memory handed out is held
+    // by the `Descriptor` and given back with `LocalFree`, as the function documents.
+    let succeeded = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            string,
+            SDDL_REVISION_1,
+            &raw mut memory,
+            &raw mut size,
+        )
+    };
+    if succeeded == 0 || memory.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(Descriptor {
+        address: memory.expose_provenance(),
+    })
+}
+
+/// Creates the server end of the named pipe `name` with `options`, under `descriptor`: the one
+/// entry of Tokio that takes raw security attributes (D116).
+pub(crate) fn create_pipe_server(
+    options: &ServerOptions,
+    name: &str,
+    descriptor: &Descriptor,
+) -> io::Result<NamedPipeServer> {
+    let mut attributes = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor.memory(),
+        bInheritHandle: 0,
+    };
+    let pointer: *mut core::ffi::c_void = (&raw mut attributes).cast();
+    // SAFETY: the attributes are a local that lives across the call, with the structure's own
+    // size written into it; their descriptor is held by `descriptor`, which the caller holds for
+    // the whole call, and the handle is not inherited. Tokio documents that the pointer is used
+    // for the creation only.
+    unsafe { options.create_with_security_attributes_raw(name, pointer) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -478,6 +725,64 @@ mod tests {
             dwHighDateTime: 1,
         };
         assert_eq!(span_of(high), Duration::from_nanos(429_496_729_600));
+    }
+
+    #[test]
+    fn a_sid_is_written_as_windows_writes_it() {
+        // The local system: S-1-5-18. The revision, one part, the authority 5, the part 18.
+        let system = [1_u8, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0];
+        assert_eq!(sid_text(&system).as_deref(), Some("S-1-5-18"));
+        // A domain user: S-1-5-21-a-b-c-1001, with the parts as little-endian numbers.
+        let mut user = vec![1_u8, 5, 0, 0, 0, 0, 0, 5];
+        for part in [21_u32, 3_000_000_000, 7, 123_456, 1001] {
+            user.extend_from_slice(&part.to_le_bytes());
+        }
+        assert_eq!(
+            sid_text(&user).as_deref(),
+            Some("S-1-5-21-3000000000-7-123456-1001")
+        );
+        // A SID with the wrong revision, or too few bytes for its parts, is none.
+        assert_eq!(sid_text(&[2, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0]), None);
+        assert_eq!(sid_text(&[1, 2, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0]), None);
+        assert_eq!(sid_text(&[]), None);
+    }
+
+    #[test]
+    fn the_sid_of_a_token_user_is_found_where_the_structure_points() {
+        // A buffer as Windows fills it: the pointer to the SID first, the attributes, the SID
+        // itself after the structure.
+        let mut buffer = vec![0_u8; 64];
+        let sid = [1_u8, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0];
+        let at = 16;
+        buffer[at..at + sid.len()].copy_from_slice(&sid);
+        let address = buffer.as_ptr() as usize + at;
+        buffer[..size_of::<usize>()].copy_from_slice(&address.to_ne_bytes());
+        assert_eq!(sid_in_token_user(&buffer, at + sid.len()).unwrap(), sid);
+        // A pointer outside the buffer, or a count of bytes that ends before the SID, is refused.
+        let outside = (buffer.as_ptr() as usize).wrapping_sub(1);
+        buffer[..size_of::<usize>()].copy_from_slice(&outside.to_ne_bytes());
+        assert!(sid_in_token_user(&buffer, 64).is_err());
+        buffer[..size_of::<usize>()].copy_from_slice(&address.to_ne_bytes());
+        assert!(sid_in_token_user(&buffer, at + 4).is_err());
+    }
+
+    #[test]
+    fn the_user_of_this_process_is_read_from_its_token_and_from_its_number_alike() {
+        let own = user_sid().unwrap();
+        let text = sid_text(&own).unwrap();
+        assert!(text.starts_with("S-1-5-"), "{text}");
+        let by_number = user_sid_of_process(std::process::id()).unwrap();
+        assert_eq!(own, by_number);
+        // A process that is not there cannot be opened.
+        assert!(user_sid_of_process(u32::MAX - 1).is_err());
+    }
+
+    #[test]
+    fn a_descriptor_for_one_user_is_made_from_the_users_sid() {
+        let own = user_sid().unwrap();
+        let descriptor = descriptor_for_one_user(&own).unwrap();
+        assert!(!descriptor.memory().is_null());
+        assert!(descriptor_for_one_user(&[9, 9, 9]).is_err());
     }
 
     #[test]

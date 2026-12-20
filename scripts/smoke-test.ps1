@@ -176,8 +176,8 @@ try {
     # limits since 6C). The check holds the first two and the form of the rest.
     $capabilities = @($said | Where-Object { $_ -match '^settings, downloads(, [a-z]+)*$' })
     Add-Check $checks "diagnostics list the downloads among what the engine can do" ($capabilities.Count -eq 1) "$($capabilities -join ' | ')"
-    Add-Check $checks "diagnostics report the download engine as part of the program" (
-        ($said -contains "Download engine") -and ($said -contains "Part of this program"))
+    Add-Check $checks "diagnostics report the download engine as a program of its own beside this one" (
+        ($said -contains "Download engine") -and ($said -contains "A program of its own, running beside this one"))
     Add-Check $checks "diagnostics report the mode the engine is in" (
         ($said -contains "Resource mode") -and ($said -contains "Balanced"))
     Add-Check $checks "diagnostics say that sign-ins of downloads are kept sealed on this system" (
@@ -249,7 +249,7 @@ try {
         Add-Check $checks "it exits with code 0" ($program.ExitCode -eq 0) "exit code $($program.ExitCode)"
     }
     $nothingLeft = Wait-Until -TimeoutMilliseconds 5000 -IntervalMilliseconds 200 -Condition {
-        @(Get-RunningPrograms).Count -eq 0 -and @(Get-WebViewProcesses).Count -eq 0
+        @(Get-RunningPrograms).Count -eq 0 -and @(Get-RunningEngines).Count -eq 0 -and @(Get-WebViewProcesses).Count -eq 0
     }
     Add-Check $checks "no process is left behind" ([bool]$nothingLeft)
 
@@ -277,7 +277,7 @@ try {
     Add-Check $checks "--quit ends the program within $($quitWithin / 1000) s" $quit "$($watch.ElapsedMilliseconds) ms"
     Add-Check $checks "the quit request and the program both exit with code 0" ($quit -and $requestCode -eq 0 -and $program.ExitCode -eq 0)
     $nothingLeft = Wait-Until -TimeoutMilliseconds 5000 -IntervalMilliseconds 200 -Condition {
-        @(Get-RunningPrograms).Count -eq 0 -and @(Get-WebViewProcesses).Count -eq 0
+        @(Get-RunningPrograms).Count -eq 0 -and @(Get-RunningEngines).Count -eq 0 -and @(Get-WebViewProcesses).Count -eq 0
     }
     Add-Check $checks "no child process is left" ([bool]$nothingLeft)
     Add-Check $checks "the database was closed cleanly: no write-ahead log remains" (-not (Test-Path -LiteralPath "$databaseFile-wal"))

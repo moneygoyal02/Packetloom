@@ -1,0 +1,351 @@
+//! `packetloom-engine run`: the engine of the desktop program as a process of its own, the
+//! download service on the program's own folders, served at the local endpoint (Phase 7,
+//! subphase 7B; docs/phase-7-plan.md, section 4.3; docs/api.md, section 1.2; docs/roadmap.md,
+//! D116 and D117).
+//!
+//! What `serve` does on two streams of lines for the program that started it, this does at the
+//! endpoint for every program of the user's: the shell, the command-line client and the
+//! browser's bridge. Its folders are the desktop program's, laid out by the same rule, so that
+//! the shell and the engine it starts agree on them without a word: with `--folders`, as a
+//! run of the tests is given it, everything below that folder, and the endpoint named for it;
+//! without, the folders the system keeps for the application, and the user's endpoint. Its
+//! log is `logs/engine.log`, beside the shell's own.
+//!
+//! It holds the lock of the data folder for as long as it lives: a second engine on the same
+//! folder ends at once, as does one whose endpoint is served already. It ends in order when a
+//! client asks it to, when a signal of the session says so, and by itself when nobody is
+//! connected and nothing is to be done ([`service_host::endpoint`]).
+
+use std::path::{Path, PathBuf};
+
+use ipc_protocol::brand;
+use platform_services::endpoint::{EndpointNames, endpoint_names, run_suffix};
+use platform_services::{AppIdentity, AppPaths, cloud, paths};
+use service_host::endpoint::{self, Doors, Policy};
+use service_host::{HostConfig, ServiceHost, logging};
+
+use crate::run::{EXIT_COMPLETED, EXIT_FAILED};
+
+/// The file of the engine's log in the folder of the logs, beside the shell's.
+const LOG_FILE_NAME: &str = "engine.log";
+
+/// The folder for downloads below a folder that a run was given, as the desktop program lays
+/// it out (`apps/desktop/src-tauri/src/folders.rs`).
+const DOWNLOADS_BELOW_A_GIVEN_FOLDER: &str = "downloads";
+
+/// The folders of one engine process, and the names of its doors.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Layout {
+    pub paths: AppPaths,
+    /// The folder the interface proposes for downloads, said in `engine.info`.
+    pub downloads: Option<PathBuf>,
+    pub names: EndpointNames,
+}
+
+/// The layout of a run that keeps to `folders`, or of an ordinary run of the user's, exactly
+/// as the desktop program lays its own out.
+///
+/// # Errors
+///
+/// If the system names no folders for the user, or the endpoint cannot be named.
+pub fn layout(folders: Option<&Path>) -> Result<Layout, String> {
+    match folders {
+        Some(root) => {
+            // Named in full: the engine says where its folders are, and a folder that a cloud
+            // client synchronises is told by its whole path. The suffix of the endpoint is of
+            // the folder as it was given, which is how the shell names it too.
+            let names = endpoint_names(brand::IDENTIFIER, Some(&run_suffix(root)))
+                .map_err(|error| format!("the endpoint could not be named: {error}"))?;
+            let root = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
+            Ok(Layout {
+                paths: paths::layout_below(&root),
+                downloads: Some(root.join(DOWNLOADS_BELOW_A_GIVEN_FOLDER)),
+                names,
+            })
+        }
+        None => {
+            let identity = AppIdentity::new(brand::IDENTIFIER)
+                .map_err(|error| format!("the application identifier is not usable: {error}"))?;
+            let paths = AppPaths::resolve(&identity)
+                .map_err(|error| format!("the application folders could not be found: {error}"))?;
+            let names = endpoint_names(brand::IDENTIFIER, None)
+                .map_err(|error| format!("the endpoint could not be named: {error}"))?;
+            Ok(Layout {
+                paths,
+                downloads: platform_services::user_downloads_dir(),
+                names,
+            })
+        }
+    }
+}
+
+/// Runs the engine process on the folders of `folders`, or of the user, until it ends.
+/// Returns the exit code of the program.
+///
+/// It blocks the thread that calls it, which must not be one of a runtime: the service has its
+/// own, and the endpoint is driven on one of this function's.
+pub fn run(folders: Option<&Path>) -> u8 {
+    let layout = match layout(folders) {
+        Ok(layout) => layout,
+        Err(why) => {
+            eprintln!("packetloom-engine: {why}");
+            return EXIT_FAILED;
+        }
+    };
+    run_on(layout, cloud::cloud_sync_roots(), Policy::default())
+}
+
+/// [`run`] on a layout, told which folders a cloud client synchronises and how its lifetime
+/// is decided.
+pub fn run_on(layout: Layout, cloud_sync_roots: Vec<PathBuf>, policy: Policy) -> u8 {
+    let Layout {
+        paths,
+        downloads,
+        names,
+    } = layout;
+    // Asked here as well as by the host, which asks before it makes anything: the log is begun
+    // before the host is, and nothing is to be made in a folder that is refused.
+    if cloud::is_inside_any(&paths.data_dir, &cloud_sync_roots) {
+        eprintln!(
+            "packetloom-engine: {}",
+            service_host::HostError::DataFolderIsSynchronised(paths.data_dir)
+        );
+        return EXIT_FAILED;
+    }
+    // The log of the engine, beside the shell's and under a name of its own: two programs do
+    // not write one file. It is begun first, so that it holds what the start finds. Where it
+    // cannot be begun, the engine runs without.
+    let _log = match logging::init_as(&paths.logs_dir, LOG_FILE_NAME) {
+        Ok(log) => Some(log),
+        Err(error) => {
+            eprintln!("packetloom-engine: the log could not be begun: {error}");
+            None
+        }
+    };
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        process = std::process::id(),
+        "the engine process starts"
+    );
+    let mut config = HostConfig::new(paths);
+    config.cloud_sync_roots = cloud_sync_roots;
+    config.downloads_dir = downloads;
+    let host = match ServiceHost::start(config) {
+        Ok(host) => host,
+        Err(error) => {
+            // Another engine holds the folder, or the folder or its database cannot be used.
+            tracing::error!(%error, "the engine could not start");
+            eprintln!("packetloom-engine: the service could not be started: {error}");
+            return EXIT_FAILED;
+        }
+    };
+    // The endpoint is driven on a runtime of this thread's: one thread serves the doors, and
+    // what is heavy is the engine's own runtime's.
+    let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            tracing::error!(%error, "the runtime of the endpoint could not be started");
+            eprintln!("packetloom-engine: the runtime could not be started: {error}");
+            host.shutdown();
+            return EXIT_FAILED;
+        }
+    };
+    let served = runtime.block_on(async {
+        let doors = match Doors::bind(&names) {
+            Ok(doors) => doors,
+            Err(error) => {
+                tracing::error!(%error, "the endpoint could not be bound");
+                eprintln!("packetloom-engine: the endpoint could not be bound: {error}");
+                return None;
+            }
+        };
+        tracing::info!("the engine serves at its endpoint");
+        Some(endpoint::serve(&host, doors, policy, platform_services::signals::session_ends()).await)
+    });
+    drop(runtime);
+    // The engine has ended, or could not serve. This ends its runtime, and lets go of the
+    // data folder.
+    host.shutdown();
+    match served {
+        Some(Ok(how)) => {
+            tracing::info!(?how, "the engine process ends");
+            EXIT_COMPLETED
+        }
+        Some(Err(error)) => {
+            tracing::error!(%error, "the engine process ends");
+            eprintln!("packetloom-engine: {error}");
+            EXIT_FAILED
+        }
+        None => EXIT_FAILED,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use ipc_protocol::{RequestEnvelope, method};
+    use serde_json::{Value, json};
+    use service_host::EngineClient;
+    use service_host::endpoint::RemoteClient;
+    use test_support::scratch_dir;
+
+    use super::*;
+
+    #[test]
+    fn a_run_that_is_given_a_folder_lays_everything_out_below_it_as_the_desktop_program_does() {
+        let scratch = scratch_dir();
+        let root = scratch.path().join("a run");
+        let layout = layout(Some(&root)).unwrap();
+        assert_eq!(layout.paths, paths::layout_below(&root));
+        assert_eq!(layout.downloads, Some(root.join("downloads")));
+        assert!(layout.paths.logs_dir.starts_with(&root));
+        // The endpoint is the run's own, by the folder as it was given.
+        let expected = endpoint_names(brand::IDENTIFIER, Some(&run_suffix(&root))).unwrap();
+        assert_eq!(layout.names, expected);
+        assert_ne!(layout.names, endpoint_names(brand::IDENTIFIER, None).unwrap());
+        // Naming the folders makes none of them.
+        assert!(!root.exists());
+    }
+
+    #[test]
+    fn an_ordinary_run_has_the_folders_of_the_user_and_the_users_endpoint() {
+        let layout = layout(None).unwrap();
+        let identity = AppIdentity::new(brand::IDENTIFIER).unwrap();
+        assert_eq!(layout.paths, AppPaths::resolve(&identity).unwrap());
+        assert_eq!(layout.downloads, platform_services::user_downloads_dir());
+        assert_eq!(layout.names, endpoint_names(brand::IDENTIFIER, None).unwrap());
+    }
+
+    /// A layout of a test's own, with the doors named apart from any engine of the user: the
+    /// identifier of the tests and the suffix of a folder that is this test's alone.
+    fn test_layout(root: &Path) -> Layout {
+        let mut layout = layout(Some(root)).unwrap();
+        layout.names = endpoint_names("test.packetloom.run", Some(&run_suffix(root))).unwrap();
+        layout
+    }
+
+    fn client_runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    }
+
+    async fn connect_to(name: &str) -> RemoteClient {
+        let patience = Instant::now() + Duration::from_secs(20);
+        loop {
+            match RemoteClient::connect(name).await {
+                Ok(client) => return client,
+                Err(error) => {
+                    assert!(Instant::now() < patience, "{name}: {error}");
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
+        }
+    }
+
+    async fn call(client: &RemoteClient, id: u64, method_name: &str, params: Value) -> Value {
+        let response = client
+            .request(RequestEnvelope::new(id, method_name, params))
+            .await;
+        serde_json::to_value(response).unwrap()
+    }
+
+    #[test]
+    fn the_engine_process_serves_its_endpoint_and_ends_in_order_when_asked_to() {
+        let scratch = scratch_dir();
+        let root = scratch.path().join("run");
+        let layout = test_layout(&root);
+        let names = layout.names.clone();
+        let paths = layout.paths.clone();
+        let running = std::thread::spawn(move || run_on(layout, Vec::new(), Policy::default()));
+
+        let runtime = client_runtime();
+        runtime.block_on(async {
+            let client = connect_to(&names.main).await;
+            let hello =
+                json!({ "protocols": [1], "client": { "role": "ui", "name": "test", "version": "0" } });
+            assert_eq!(call(&client, 1, method::ENGINE_HELLO, hello).await["ok"], true);
+            let info = call(&client, 2, method::ENGINE_INFO, Value::Null).await;
+            assert_eq!(info["ok"], true, "{info}");
+            assert_eq!(
+                info["result"]["paths"]["data_dir"],
+                paths.data_dir.to_str().unwrap()
+            );
+            assert_eq!(
+                info["result"]["paths"]["logs_dir"],
+                paths.logs_dir.to_str().unwrap()
+            );
+            assert_eq!(
+                info["result"]["paths"]["downloads_dir"],
+                root.join("downloads").to_str().unwrap()
+            );
+            let shut = call(
+                &client,
+                3,
+                method::ENGINE_SHUTDOWN,
+                json!({ "mode": "pause_all" }),
+            )
+            .await;
+            assert_eq!(shut["ok"], true, "{shut}");
+        });
+        drop(runtime);
+        assert_eq!(running.join().unwrap(), EXIT_COMPLETED);
+
+        // The log is the engine's own, beside where the shell's would be, under a name of its
+        // own. A process has one log: the test that begins it first in this process has it,
+        // and only that one can read what it says (the end-to-end script reads the file of a
+        // real run).
+        assert!(!paths.logs_dir.join("dlm.log").exists());
+        let log = std::fs::read_to_string(paths.logs_dir.join(LOG_FILE_NAME)).unwrap();
+        if !log.is_empty() {
+            assert!(log.contains("the engine process starts"), "{log}");
+            assert!(log.contains("the engine serves at its endpoint"), "{log}");
+            assert!(log.contains("the engine process ends"), "{log}");
+        }
+        // The database is there and was closed: the lock is free.
+        assert!(paths.database_file().is_file());
+        drop(platform_services::FolderLock::acquire(&paths.data_dir).unwrap());
+    }
+
+    #[test]
+    fn a_folder_that_another_engine_holds_ends_the_process_at_once_with_one() {
+        let scratch = scratch_dir();
+        let root = scratch.path().join("held");
+        let layout = test_layout(&root);
+        std::fs::create_dir_all(&layout.paths.data_dir).unwrap();
+        let held = platform_services::FolderLock::acquire(&layout.paths.data_dir).unwrap();
+        let began = Instant::now();
+        assert_eq!(run_on(layout, Vec::new(), Policy::default()), EXIT_FAILED);
+        assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
+        drop(held);
+    }
+
+    #[test]
+    fn a_folder_that_a_cloud_client_synchronises_is_refused_and_nothing_is_made_in_it() {
+        let scratch = scratch_dir();
+        let synchronised = scratch.path().join("Cloud");
+        std::fs::create_dir_all(&synchronised).unwrap();
+        let layout = test_layout(&synchronised.join("run"));
+        assert_eq!(
+            run_on(layout, vec![synchronised.clone()], Policy::default()),
+            EXIT_FAILED
+        );
+        assert_eq!(std::fs::read_dir(&synchronised).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn the_engine_process_ends_by_itself_with_nobody_and_nothing() {
+        let scratch = scratch_dir();
+        let root = scratch.path().join("idle");
+        let layout = test_layout(&root);
+        let policy = Policy {
+            grace: Duration::from_millis(300),
+            ends_when_idle: true,
+        };
+        let began = Instant::now();
+        assert_eq!(run_on(layout, Vec::new(), policy), EXIT_COMPLETED);
+        assert!(began.elapsed() < Duration::from_secs(30), "{:?}", began.elapsed());
+    }
+}

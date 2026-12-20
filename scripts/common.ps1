@@ -19,6 +19,8 @@ Add-Type -AssemblyName UIAutomationTypes
 $script:RepositoryRoot = Split-Path -Parent $PSScriptRoot
 $script:ShellFolder = Join-Path $script:RepositoryRoot "apps\desktop\src-tauri"
 $script:ProgramName = "packetloom"
+# The engine process the program starts beside itself (Phase 7): the same folder, this name.
+$script:EngineName = "packetloom-engine"
 $script:WebViewProcessName = "msedgewebview2.exe"
 $script:MainWindowClass = "Tauri Window"
 
@@ -185,7 +187,13 @@ function ConvertTo-QuotedArgument {
 function Get-ProgramPath {
     $path = Join-Path $script:RepositoryRoot "target\release\$script:ProgramName.exe"
     if (-not (Test-Path -LiteralPath $path)) {
-        throw "The program has not been built. Run: pnpm --filter @dlm/desktop tauri build --no-bundle"
+        throw "The program has not been built. Run: pnpm build"
+    }
+    # The program starts its engine from beside its own executable (Phase 7): a build of the
+    # one without the other would open a window that says the engine is unavailable.
+    $engine = Join-Path (Split-Path -Parent $path) "$script:EngineName.exe"
+    if (-not (Test-Path -LiteralPath $engine)) {
+        throw "The engine has not been built beside the program ($engine). Run: pnpm build"
     }
     return $path
 }
@@ -194,10 +202,19 @@ function Get-RunningPrograms {
     return @(Get-Process -Name $script:ProgramName -ErrorAction SilentlyContinue)
 }
 
+# The engine processes that are running: the program starts one beside itself, and ends it when
+# it quits, unless the user has it keep downloading (Phase 7).
+function Get-RunningEngines {
+    return @(Get-Process -Name $script:EngineName -ErrorAction SilentlyContinue)
+}
+
 function Assert-ProgramNotRunning {
     if (@(Get-RunningPrograms).Count -gt 0) {
         throw "$script:ProgramName is already running. Quit it first (tray menu, or: $script:ProgramName.exe --quit)."
     }
+    # An engine of the user's own may be running without the program, by the user's choice; one
+    # of a run of these scripts never is, since every run keeps to a folder of its own and its
+    # engine to an endpoint named for that folder. Nothing is done about either here.
 }
 
 # Builds of the program that were looked at, and whether they know the argument `--folders`.
@@ -2105,6 +2122,39 @@ function Stop-ProgramQuietly {
     if (-not $gone) {
         Write-Warning "$script:ProgramName is still running."
     }
+    # The engine of a run that was given a folder ends with the program, which asks it to. One
+    # that is still there after that was left behind by a run that failed: it is asked to end
+    # by force, so that the next run does not find its folder held.
+    $engines = @(Get-RunningEngines | Where-Object { Test-EngineOfTheseRuns -Process $_ })
+    if ($engines.Count -gt 0) {
+        Write-Warning "$($engines.Count) engine(s) of this script's runs are still running and are ended by force."
+        foreach ($engine in $engines) {
+            try {
+                Stop-Process -Id $engine.Id -Force -ErrorAction Stop
+            } catch {
+                Write-Warning "The engine $($engine.Id) could not be ended: $_"
+            }
+        }
+    }
+}
+
+# Whether an engine process is one of this script's runs: started with `--folders` on a folder
+# below the folder of the script's runs. One of the user's own names no folder, and is not
+# touched by any script.
+function Test-EngineOfTheseRuns {
+    param([Parameter(Mandatory)]$Process)
+    if (-not $script:RunFolders) {
+        return $false
+    }
+    try {
+        $line = (Get-CimInstance Win32_Process -Filter "ProcessId = $($Process.Id)" -ErrorAction Stop).CommandLine
+    } catch {
+        return $false
+    }
+    if (-not $line) {
+        return $false
+    }
+    return $line.Contains("--folders") -and $line.ToLowerInvariant().Contains($script:RunFolders.ToLowerInvariant())
 }
 
 # --- What a run that failed can say about the program -----------------------------------------------
@@ -2156,6 +2206,42 @@ function Get-WindowOutline {
     return $lines.ToArray()
 }
 
+# The lines of the logs in a folder of logs: the program's (`dlm.log`) and, since Phase 7, the
+# engine's beside it (`engine.log`), as one list in the order of their moments. A line of the
+# engine's is marked `[engine]` after its moment, so that a reader knows which program said it.
+# With -Tail only the last that many lines of each file are read.
+function Get-ProgramLogLines {
+    param(
+        [Parameter(Mandatory)][string]$Folder,
+        [int]$Tail = 0
+    )
+    $lines = New-Object System.Collections.Generic.List[object]
+    foreach ($entry in @(@{ File = "dlm.log"; Mark = "" }, @{ File = "engine.log"; Mark = " [engine]" })) {
+        $file = Join-Path $Folder $entry.File
+        if (-not (Test-Path -LiteralPath $file)) {
+            continue
+        }
+        if ($Tail -gt 0) {
+            $read = @(Get-Content -LiteralPath $file -Tail $Tail -Encoding UTF8)
+        } else {
+            $read = @(Get-Content -LiteralPath $file -Encoding UTF8)
+        }
+        $index = 0
+        foreach ($line in $read) {
+            $parts = "$line" -split "\s+", 2
+            $text = "$line"
+            if ($entry.Mark -and $parts.Count -eq 2) {
+                $text = "$($parts[0])$($entry.Mark)  $($parts[1])"
+            }
+            $lines.Add([pscustomobject]@{ Moment = $parts[0]; Index = $index; Text = $text })
+            $index += 1
+        }
+    }
+    # The moments are written in one form, which sorts as text; within one moment the order of
+    # the file holds.
+    return @($lines | Sort-Object -Property Moment, Index | ForEach-Object { $_.Text })
+}
+
 # The lines the program wrote to its own log since a moment, the newest last. The log says when
 # the engine was ready, when the window existed, when the page had loaded and when the interface
 # had connected, and it names what went wrong on the program's side.
@@ -2181,8 +2267,10 @@ function Get-ProgramLogSince {
     $styles = [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal
     $kept = New-Object System.Collections.Generic.List[string]
     # The program writes its log as UTF-8 without a mark, which Windows PowerShell does not
-    # take for granted.
-    foreach ($line in @(Get-Content -LiteralPath $file -Tail 400 -Encoding UTF8)) {
+    # take for granted. Since Phase 7 the engine is a process of its own with a log of its own
+    # beside the program's (`engine.log`); the lines of both are read, in the order of their
+    # moments, each line marked with the program it came from.
+    foreach ($line in @(Get-ProgramLogLines -Folder (Join-Path $ofTheRun "logs") -Tail 400)) {
         # Every line begins with the moment it was written, in universal time.
         $moment = [DateTime]::MinValue
         $first = ("$line" -split "\s+", 2)[0]

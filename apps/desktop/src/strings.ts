@@ -97,6 +97,8 @@ export const strings = {
     stay: "Stay in tray",
     cancel: "Go back",
     quit: "Quit and resume next time",
+    // Phase 7 (docs/roadmap.md, D117): offered while the engine keeps downloading after a quit.
+    keep: "Quit and keep downloading",
   },
   opening: {
     file: "Open file",
@@ -620,6 +622,10 @@ export const strings = {
       tray: "Keep running in the tray",
       quit: "Quit the application",
     },
+    // Phase 7 (docs/roadmap.md, D117): the engine is a program of its own, and can outlive this one.
+    background: "Keep downloading after the program is quit",
+    backgroundNote:
+      "Quitting then offers to leave the engine at work. It ends by itself when it has nothing more to do, and the tray's menu can stop it.",
     close: "Close",
     save: "Save",
     saving: "Saving…",
@@ -867,8 +873,9 @@ export const strings = {
     capabilities: "Capabilities",
     noCapabilities: "None",
     downloadEngine: "Download engine",
-    downloadEnginePresent: "Part of this program",
-    downloadEngineAbsent: "Not part of this program",
+    // Since Phase 7 the engine is a program of its own, which this one starts beside itself.
+    downloadEnginePresent: "A program of its own, running beside this one",
+    downloadEngineAbsent: "Runs no downloads",
     mode: "Resource mode",
     modes: {
       economy: "Economy",

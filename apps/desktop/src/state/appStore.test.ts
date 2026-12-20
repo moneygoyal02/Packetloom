@@ -82,6 +82,7 @@ describe("app store", () => {
       changed_source: "start_over",
       history: { days: 30, entries: 10000 },
       snapshots: true,
+      background: false,
     });
   });
 

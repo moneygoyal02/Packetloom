@@ -1218,18 +1218,18 @@ try {
     Add-Check $checks "--quit ends the program within $($quitWithin / 1000) s, with exit code 0" (
         $quit -and $requestCode -eq 0 -and $program.ExitCode -eq 0) "$($watch.ElapsedMilliseconds) ms"
     $nothingLeft = Wait-Until -TimeoutMilliseconds 5000 -IntervalMilliseconds 200 -Condition {
-        @(Get-RunningPrograms).Count -eq 0 -and @(Get-WebViewProcesses).Count -eq 0
+        @(Get-RunningPrograms).Count -eq 0 -and @(Get-RunningEngines).Count -eq 0 -and @(Get-WebViewProcesses).Count -eq 0
     }
     Add-Check $checks "no process is left behind" ([bool]$nothingLeft)
 
     # --- What the program wrote down about the run ---------------------------------------------
-    # The log is read when the program has ended: its last lines reach the file then.
+    # The log is read when the program has ended: its last lines reach the file then. Since
+    # Phase 7 the engine is a process beside the program, with a log of its own in the same
+    # folder (`engine.log`); the lines of both are read as one list (Get-ProgramLogLines).
     $logFile = Join-Path $folders "logs\dlm.log"
     $logLines = @()
     if (Test-Path -LiteralPath $logFile) {
-        # The program writes its log as UTF-8 without a mark, which Windows PowerShell does not
-        # take for granted.
-        $logLines = @(Get-Content -LiteralPath $logFile -Encoding UTF8)
+        $logLines = @(Get-ProgramLogLines -Folder (Join-Path $folders "logs"))
     }
     $keptTo = @($logLines | Where-Object { $_ -like "*this run was given a folder*" })
     Add-Check $checks "the program's log is in the folder of this run, and says that the run was given one" (
@@ -1639,7 +1639,7 @@ try {
     $requestCode = Request-ProgramQuit
     $quit = $program.WaitForExit($quitWithin)
     $nothingLeft = Wait-Until -TimeoutMilliseconds 5000 -IntervalMilliseconds 200 -Condition {
-        @(Get-RunningPrograms).Count -eq 0 -and @(Get-WebViewProcesses).Count -eq 0
+        @(Get-RunningPrograms).Count -eq 0 -and @(Get-RunningEngines).Count -eq 0 -and @(Get-WebViewProcesses).Count -eq 0
     }
     Add-Check $checks "--quit ends the second run within $($quitWithin / 1000) s, with exit code 0, and no process is left behind" (
         $quit -and $requestCode -eq 0 -and $program.ExitCode -eq 0 -and [bool]$nothingLeft) "$($watch.ElapsedMilliseconds) ms"
@@ -1988,7 +1988,7 @@ try {
     $requestCode = Request-ProgramQuit
     $quit = $program.WaitForExit($quitWithin)
     $nothingLeft = Wait-Until -TimeoutMilliseconds 5000 -IntervalMilliseconds 200 -Condition {
-        @(Get-RunningPrograms).Count -eq 0 -and @(Get-WebViewProcesses).Count -eq 0
+        @(Get-RunningPrograms).Count -eq 0 -and @(Get-RunningEngines).Count -eq 0 -and @(Get-WebViewProcesses).Count -eq 0
     }
     Add-Check $checks "--quit ends the third run within $($quitWithin / 1000) s, with exit code 0, and no process is left behind" (
         $quit -and $requestCode -eq 0 -and $program.ExitCode -eq 0 -and [bool]$nothingLeft) "$($watch.ElapsedMilliseconds) ms"

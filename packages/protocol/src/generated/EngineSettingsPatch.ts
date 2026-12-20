@@ -36,6 +36,11 @@ max_connections_per_download?: number, history?: HistoryRetention,
  */
 snapshots?: boolean,
 /**
+ * Whether the engine keeps downloading after the desktop program is quit. It holds at
+ * once, for the next quit.
+ */
+background?: boolean,
+/**
  * Bytes a second for everything, at least 8 KiB. It holds at once, for the next piece
  * every download takes.
  */

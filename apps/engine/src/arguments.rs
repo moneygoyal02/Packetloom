@@ -16,6 +16,7 @@
 //! packetloom-engine inspect <url> [--events text|json] [--proxy <address>|system|none]
 //!                           [--proxy-bypass <list>]
 //! packetloom-engine serve --data-dir <folder>
+//! packetloom-engine run [--folders <folder>]
 //! ```
 //!
 //! A build for measurements reads six more options of `download` and of `resume`, which a plain
@@ -35,6 +36,7 @@ Usage:
   packetloom-engine list --data-dir <folder> [--events text|json]
   packetloom-engine inspect <url> [--events text|json] [--proxy ...] [--proxy-bypass ...]
   packetloom-engine serve --data-dir <folder>
+  packetloom-engine run [--folders <folder>]
   packetloom-engine --help | --version
 
 Options of `download`:
@@ -116,6 +118,25 @@ Options of `resume`:
   the next start takes up what was at work then, too. Its settings are those on record in the
   folder, and are changed with `settings.set`: it has no option for them. It ends with 0 when
   it ended in order, and with 1 when it could not start or could not write its answers.
+
+`run`:
+  The engine of the desktop program, as a process of its own (docs/api.md, section 1.2): the
+  download service on the program's own folders, served at the local endpoint, which belongs
+  to the user who runs it and to nobody else. The desktop program starts it beside itself
+  when no engine answers there, and the command-line client and the browser's bridge reach
+  it the same way. It listens on nothing but that endpoint, and connects for the downloads it
+  is given and for nothing else.
+  --folders <folder>       Keep to this folder, as the desktop program does when it is given
+                           the same: its database, its log and its cache below it, and the
+                           endpoint named for it, so that such a run never meets the user's
+                           own. Without it the folders are the user's, where the system
+                           keeps an application's own files.
+  It ends in order when a client with the role `ui` or `cli` asks it to (`engine.shutdown`),
+  when the session ends, and by itself when nobody is connected and it has nothing to do:
+  no download at work, none waiting for a place, no schedule enabled, for ten seconds. Its
+  log is `logs/engine.log` beside the desktop program's own. It ends with 0 when it ended in
+  order, and with 1 when it could not start: another engine holds the folder or the endpoint,
+  the folder is inside one that a cloud client synchronises, or the system refused something.
 
 Exit codes:
   0  completed (or skipped, by the policy the user chose)
@@ -246,6 +267,13 @@ pub enum Command {
     Serve {
         data_dir: PathBuf,
     },
+    /// The engine process of the desktop program: the download service on the program's own
+    /// folders, served at the local endpoint (docs/phase-7-plan.md, section 4.3).
+    Run {
+        /// The folder a run keeps to, where it was given one: the desktop program's
+        /// `--folders`, handed on.
+        folders: Option<PathBuf>,
+    },
     Help,
     Version,
 }
@@ -283,6 +311,7 @@ pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Command, Usa
         "list" => parse_list(words),
         "inspect" => parse_inspect(words),
         "serve" => parse_serve(words),
+        "run" => parse_run(words),
         other => usage(format!("`{other}` is not a command")),
     }
 }
@@ -637,6 +666,22 @@ fn parse_serve(words: impl Iterator<Item = String>) -> Result<Command, UsageErro
     let data_dir = the_data_dir(&mut found)?;
     found.nothing_left()?;
     Ok(Command::Serve { data_dir })
+}
+
+/// `run` takes the folder of a run that keeps to one, and nothing else: its folders are the
+/// desktop program's, and what it is to do it is told in the protocol.
+fn parse_run(words: impl Iterator<Item = String>) -> Result<Command, UsageError> {
+    let mut found = gather(words, &[])?;
+    if let Some(extra) = found.positional.first() {
+        return usage(format!("`{extra}`: `run` takes options only"));
+    }
+    let folders = match found.take("folders")? {
+        Some(folder) if folder.is_empty() => return usage("`--folders` needs a folder"),
+        Some(folder) => Some(PathBuf::from(folder)),
+        None => None,
+    };
+    found.nothing_left()?;
+    Ok(Command::Run { folders })
 }
 
 /// The certificate authorities named with `--trust-root`, each as the hexadecimal digits of its
@@ -1366,6 +1411,49 @@ mod tests {
                 message.contains("is not an option of this command"),
                 "{option}: {message}"
             );
+        }
+    }
+
+    #[test]
+    fn run_takes_the_folder_of_a_run_or_nothing() {
+        assert_eq!(parse(words("run")), Ok(Command::Run { folders: None }));
+        for line in ["run --folders a-run", "run --folders=a-run"] {
+            assert_eq!(
+                parse(words(line)),
+                Ok(Command::Run {
+                    folders: Some(PathBuf::from("a-run"))
+                })
+            );
+        }
+        assert!(mistake("run data").contains("options only"));
+        assert!(mistake("run --folders a --folders b").contains("more than once"));
+        assert!(mistake("run --folders=").contains("needs a folder"));
+        // Its folders are the desktop program's: it has no `--data-dir`, and no option of a
+        // run of the harness.
+        for option in [
+            "--data-dir d",
+            "--events json",
+            "--mode economy",
+            "--proxy none",
+            "--threads 4",
+        ] {
+            let message = mistake(&format!("run {option}"));
+            assert!(
+                message.contains("is not an option of this command"),
+                "{option}: {message}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_usage_text_says_what_run_is() {
+        for said in [
+            "packetloom-engine run [--folders <folder>]",
+            "served at the local endpoint",
+            "logs/engine.log",
+            "by itself when nobody is connected",
+        ] {
+            assert!(USAGE.contains(said), "{said}");
         }
     }
 

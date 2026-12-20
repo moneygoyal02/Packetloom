@@ -30,6 +30,9 @@
 //!   one is due (docs/database.md, section 8). A change holds from the next start on: nothing
 //!   is made and nothing is removed while the engine runs, and a setting that says "none"
 //!   leaves the snapshots that are there where they are.
+//! - **Whether the engine keeps downloading after the program is quit** (Phase 7; docs/roadmap.md,
+//!   D117) is the shell's to act on, at the quit: the engine stores it and says it, and does
+//!   nothing else with it. It holds at once, for the next quit.
 
 use std::time::Duration;
 
@@ -106,6 +109,7 @@ pub(super) fn told_nothing(config: &EngineConfig) -> EngineSettings {
         }),
         history: HistoryRetention::default(),
         snapshots: true,
+        background: false,
         speed_limit: None,
     }
 }
@@ -624,6 +628,7 @@ mod tests {
                     entries: 10_000
                 },
                 snapshots: true,
+                background: false,
                 speed_limit: None,
             }
         );

@@ -44,10 +44,9 @@ pub(crate) enum RouterMessage {
     Connect {
         session: SessionId,
         events: mpsc::Sender<EventEnvelope>,
-        /// The one role this session can have, where the way it came by says which: whoever
-        /// comes through `serve` of the harness is its caller, and has the role `cli`
-        /// ([`crate::lines`]). `None` for a session that has the role it asks for.
-        only: Option<Role>,
+        /// Which roles this session can have, where the way it came by says something of it
+        /// ([`RoleRule`]).
+        rule: RoleRule,
     },
     Request {
         session: SessionId,
@@ -76,6 +75,41 @@ pub(crate) enum RouterMessage {
     Shutdown {
         done: std::sync::mpsc::Sender<()>,
     },
+}
+
+/// Which roles a session may ask for in its handshake, by the way it came in (docs/api.md,
+/// section 1.5; docs/roadmap.md, D75): whoever comes through `serve` of the harness is its
+/// caller, and has the role `cli` ([`crate::lines`]); whoever comes through the browser's
+/// door of the endpoint is the bridge, and has the role `browser`; whoever comes through the
+/// main door is the shell or the command-line client, and is refused `browser`
+/// ([`crate::endpoint`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RoleRule {
+    /// The role it asks for.
+    AsAsked,
+    /// This role and no other.
+    Only(Role),
+    /// Any role but this one.
+    Not(Role),
+}
+
+impl RoleRule {
+    /// Why `role` cannot be had by this way in, where it cannot.
+    fn refuses(self, role: Role) -> Option<String> {
+        match self {
+            Self::AsAsked => None,
+            Self::Only(only) if role == only => None,
+            Self::Only(only) => Some(format!(
+                "client.role must be {} on this connection",
+                word_of(only)
+            )),
+            Self::Not(not) if role == not => Some(format!(
+                "client.role cannot be {} on this connection",
+                word_of(not)
+            )),
+            Self::Not(_) => None,
+        }
+    }
 }
 
 pub(crate) struct RouterContext {
@@ -157,8 +191,8 @@ const CAPABILITIES: &[Capability] = &[
 struct Session {
     /// Set by a successful `engine.hello`.
     role: Option<Role>,
-    /// The one role the session can ask for, where the way it came by says which.
-    only: Option<Role>,
+    /// Which roles the session can ask for, by the way it came in.
+    rule: RoleRule,
     topics: BTreeSet<Topic>,
     events: mpsc::Sender<EventEnvelope>,
     /// How many events were dropped for this session since its queue was last found full.
@@ -168,10 +202,10 @@ struct Session {
 }
 
 impl Session {
-    fn new(only: Option<Role>, events: mpsc::Sender<EventEnvelope>) -> Self {
+    fn new(rule: RoleRule, events: mpsc::Sender<EventEnvelope>) -> Self {
         Self {
             role: None,
-            only,
+            rule,
             topics: BTreeSet::new(),
             events,
             lost: 0,
@@ -264,9 +298,9 @@ pub(crate) async fn run(mut inbox: mpsc::UnboundedReceiver<RouterMessage>, conte
             RouterMessage::Connect {
                 session,
                 events,
-                only,
+                rule,
             } => {
-                router.sessions.insert(session, Session::new(only, events));
+                router.sessions.insert(session, Session::new(rule, events));
             }
             RouterMessage::Request {
                 session,
@@ -499,14 +533,10 @@ impl Router {
         let protocol = negotiate(&hello.protocols).ok_or_else(ErrorBody::protocol_unsupported)?;
         let role = hello.client.role;
         // A session whose role is given by the way it came asks for that role or is refused:
-        // it gets no other by asking, and none without saying which it takes itself for.
-        if let Some(only) = session.only
-            && role != only
-        {
-            return Err(ErrorBody::bad_request(format!(
-                "client.role must be {} on this connection",
-                word_of(only)
-            )));
+        // it gets no other by asking, and none without saying which it takes itself for. One
+        // whose way in gives a role it did not come by is refused that one.
+        if let Some(why) = session.rule.refuses(role) {
+            return Err(ErrorBody::bad_request(why));
         }
         session.role = Some(role);
         tracing::info!(session = session_id, ?role, client = %hello.client.name, "client connected");
@@ -782,17 +812,17 @@ mod tests {
     /// A session that has completed its handshake, and where its events arrive.
     fn session(router: &mut Router, id: SessionId) -> mpsc::Receiver<EventEnvelope> {
         let (events, received) = mpsc::channel(QUEUE);
-        let mut shaken = Session::new(None, events);
+        let mut shaken = Session::new(RoleRule::AsAsked, events);
         shaken.role = Some(Role::Ui);
         router.sessions.insert(id, shaken);
         received
     }
 
-    /// A session that has not shaken hands yet, and the one role it can ask for, if the way it
-    /// came by says which.
-    fn newcomer(router: &mut Router, id: SessionId, only: Option<Role>) -> mpsc::Receiver<EventEnvelope> {
+    /// A session that has not shaken hands yet, and which roles it can ask for, by the way it
+    /// came by.
+    fn newcomer(router: &mut Router, id: SessionId, rule: RoleRule) -> mpsc::Receiver<EventEnvelope> {
         let (events, received) = mpsc::channel(QUEUE);
-        router.sessions.insert(id, Session::new(only, events));
+        router.sessions.insert(id, Session::new(rule, events));
         received
     }
 
@@ -811,7 +841,7 @@ mod tests {
     async fn a_session_whose_way_gives_it_a_role_gets_that_role_and_no_other() {
         let mut bench = bench();
         let router = &mut bench.router;
-        let _events = newcomer(router, 1, Some(Role::Cli));
+        let _events = newcomer(router, 1, RoleRule::Only(Role::Cli));
 
         // Another role is refused, whichever it is, and the session has none afterwards: it
         // may ask again.
@@ -828,11 +858,29 @@ mod tests {
 
         // A session whose way says nothing has the role it asks for, as before.
         for (id, asked) in [(2, Role::Ui), (3, Role::Cli), (4, Role::Browser)] {
-            let _events = newcomer(router, id, None);
+            let _events = newcomer(router, id, RoleRule::AsAsked);
             let taken: HelloResult =
                 serde_json::from_value(router.hello(id, hello_as(asked)).unwrap()).unwrap();
             assert_eq!(taken.role, asked);
         }
+
+        // A session whose way is not the one that gives a role is refused that role, and has
+        // either other for the asking (the main door of the endpoint, Phase 7).
+        let _events = newcomer(router, 5, RoleRule::Not(Role::Browser));
+        let refused = router.hello(5, hello_as(Role::Browser)).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::BadRequest);
+        assert_eq!(
+            refused.message,
+            "client.role cannot be browser on this connection"
+        );
+        assert_eq!(router.sessions[&5].role, None);
+        let taken: HelloResult =
+            serde_json::from_value(router.hello(5, hello_as(Role::Ui)).unwrap()).unwrap();
+        assert_eq!(taken.role, Role::Ui);
+        let _events = newcomer(router, 6, RoleRule::Not(Role::Browser));
+        let taken: HelloResult =
+            serde_json::from_value(router.hello(6, hello_as(Role::Cli)).unwrap()).unwrap();
+        assert_eq!(taken.role, Role::Cli);
     }
 
     #[tokio::test]

@@ -769,3 +769,62 @@ async fn what_a_schedule_cannot_be_given_is_refused_and_a_queue_that_goes_takes_
     assert!(bench.schedules().await.is_empty());
     bench.end().await;
 }
+
+/// Phase 7 (docs/roadmap.md, D117): the service says whether it has nothing to do, for the engine
+/// process that ends by itself when nobody is connected. A schedule that is enabled is something
+/// to do, and so is a download at work; a paused one is not.
+#[tokio::test]
+async fn the_service_says_whether_it_has_nothing_to_do() {
+    let wall = TestWall::at("Europe/Berlin", "2026-03-10T09:00");
+    let mut bench = Bench::start_in(fresh_folder(), wall);
+    let mut idle = bench.idle.clone();
+    // Nothing on record: nothing to do, once the records of the run before are sorted.
+    tokio::time::timeout(Duration::from_secs(10), idle.wait_for(|idle| *idle))
+        .await
+        .expect("the service says it has nothing to do")
+        .unwrap();
+
+    // A schedule that is enabled keeps the engine: it may put something to work.
+    let night = bench.create_queue("Night", false).await;
+    let schedule = bench
+        .create_schedule(daily("Tonight", "23:00", Some("23:30"), vec![night]))
+        .await;
+    tokio::time::timeout(Duration::from_secs(10), idle.wait_for(|idle| !*idle))
+        .await
+        .expect("a schedule is something to do")
+        .unwrap();
+    bench
+        .update_schedule(UpdateScheduleParams {
+            enabled: Some(false),
+            ..UpdateScheduleParams::of(schedule.id)
+        })
+        .await;
+    tokio::time::timeout(Duration::from_secs(10), idle.wait_for(|idle| *idle))
+        .await
+        .expect("a schedule that is disabled is nothing to do")
+        .unwrap();
+
+    // A download that waits in a queue that is idle is nothing the engine does; one at work is.
+    let server = slow_server(Content::new(5, 2 * MIB));
+    let waiting = bench.add_into(server.url("/night.bin"), night).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(*idle.borrow(), "a download in an idle queue is nothing to do");
+    let answer = bench
+        .ask(Command::QueuesStart(ipc_protocol::IdsParams { ids: vec![night] }))
+        .await;
+    assert!(answer.ok, "{answer:?}");
+    tokio::time::timeout(Duration::from_secs(10), idle.wait_for(|idle| !*idle))
+        .await
+        .expect("a download at work is something to do")
+        .unwrap();
+    let answer = bench
+        .ask(Command::DownloadsPause(ipc_protocol::IdsParams {
+            ids: vec![waiting],
+        }))
+        .await;
+    assert!(answer.ok, "{answer:?}");
+    tokio::time::timeout(Duration::from_secs(10), idle.wait_for(|idle| *idle))
+        .await
+        .expect("a download that is paused is nothing to do")
+        .unwrap();
+}

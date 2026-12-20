@@ -117,6 +117,11 @@ pub struct EngineSettings {
     /// Whether a start of the engine makes a snapshot of its database, at most once a day
     /// (docs/database.md, section 8). The three newest are kept, beside the database.
     pub snapshots: bool,
+    /// Whether the engine keeps downloading after the desktop program is quit (Phase 7;
+    /// docs/roadmap.md, D117): the quit then offers to leave the engine at work, and the
+    /// engine ends by itself when it has nothing more to do. Off, the quit ends the engine
+    /// with the program, and what was at work goes on at the next start.
+    pub background: bool,
     /// The most bytes a second every download takes together (docs/roadmap.md, D99). Left
     /// out: no limit. A schedule can hold another in its place for a while (`in_force`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -407,6 +412,10 @@ pub struct EngineSettingsPatch {
     /// start: nothing is made, and nothing is removed, while the engine runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshots: Option<bool>,
+    /// Whether the engine keeps downloading after the desktop program is quit. It holds at
+    /// once, for the next quit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<bool>,
     /// Bytes a second for everything, at least 8 KiB. It holds at once, for the next piece
     /// every download takes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -660,6 +669,7 @@ impl EngineSettingsPatch {
             && self.max_connections_per_download.is_none()
             && self.history.is_none()
             && self.snapshots.is_none()
+            && self.background.is_none()
             && self.speed_limit.is_none()
             && self.clear.as_ref().is_none_or(Vec::is_empty)
     }
