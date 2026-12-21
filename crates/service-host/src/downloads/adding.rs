@@ -22,6 +22,7 @@ use ipc_protocol::{
     ProbeResult, Role, limits,
 };
 use serde_json::Value;
+use storage::{DownloadPatch, DownloadRow, Durability};
 
 use super::categories::Sorted;
 use super::checksums::Listed;
@@ -105,6 +106,10 @@ struct Given {
     /// somebody added, who is there to be asked; `rename` for one a browser hands over, which
     /// is what the browser itself would have done with a name that is taken.
     conflict_otherwise: ConflictPolicy,
+    /// Whether the download may reach the machine itself and the local network without the
+    /// question a download that was handed over is otherwise asked: the user's rule for the
+    /// browser's captures (`browser.rules.local_network`), and `false` for every other.
+    private_allowed: bool,
     referrer: Option<String>,
     size_cap: Option<u64>,
     max_connections: Option<usize>,
@@ -168,6 +173,7 @@ impl Given {
             name_as_written: options.file_name.clone(),
             conflict: options.conflict_policy,
             conflict_otherwise: ConflictPolicy::Ask,
+            private_allowed: false,
             paused: options.starts_paused(),
             again: options.adds_again(),
             referrer: options.referrer,
@@ -258,13 +264,43 @@ impl Given {
             size_cap: self.size_cap,
             max_connections: self.max_connections,
             speed_limit: self.speed_limit,
-            // A download that is added has been allowed nothing yet.
-            private_allowed: false,
+            // A download that is added has been allowed nothing yet, but for one a browser
+            // hands over under the user's rule for the local network.
+            private_allowed: self.private_allowed,
         })
     }
 }
 
 impl Service {
+    /// Writes into the records of downloads that were added a moment ago that they may reach
+    /// the machine itself and the local network: the user's rule for the browser's captures
+    /// stands for the answer each would otherwise wait for. Written before any of them is
+    /// given a place; a record that misses it, because the engine ended between the two
+    /// writes, asks the user as it would have without the rule.
+    async fn allowed_the_local_network(
+        &mut self,
+        added: Vec<DownloadRow>,
+    ) -> Result<Vec<DownloadRow>, ErrorBody> {
+        let allowed = added
+            .iter()
+            .map(|row| (row.id, DownloadPatch::new().private_allowed(true)))
+            .collect();
+        let written = self
+            .database
+            .update_downloads(allowed, Durability::Full)
+            .await
+            .map_err(|error| {
+                self.faults
+                    .internal("allowing the local network to a capture", &error)
+            })?;
+        // Each row as it is now; one that is gone meanwhile, as it was.
+        Ok(added
+            .into_iter()
+            .zip(written)
+            .map(|(before, now)| now.unwrap_or(before))
+            .collect())
+    }
+
     /// Where a download goes that names no folder of its own, if the settings name one.
     fn folder_of_the_settings(&self) -> Option<&str> {
         self.settings.now.download_folder.as_deref()
@@ -349,6 +385,10 @@ impl Service {
         let mut given = Given::read(Role::Browser, params.options, self.folder_of_the_settings())?;
         given.browser = Some(browser);
         given.conflict_otherwise = ConflictPolicy::Rename;
+        // The user's word for the local network, given once for the downloads the browser
+        // itself began: without it such a capture ends with the question, which nobody can
+        // answer in the second a capture has, and stays with the browser.
+        given.private_allowed = self.settings.browser.rules.local_network;
         self.add_one(params.url, given).await
     }
 
@@ -566,6 +606,11 @@ impl Service {
                 .add_downloads_with_credentials(new, stored)
                 .await
                 .map_err(|error| self.faults.internal("putting downloads on record", &error))?
+        };
+        let added = if given.private_allowed {
+            self.allowed_the_local_network(added).await?
+        } else {
+            added
         };
 
         for (row, credentials) in added.iter().zip(credentials) {

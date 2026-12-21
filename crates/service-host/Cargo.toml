@@ -30,7 +30,7 @@ license.workspace = true
 # as it would reach a server of the public network (src/host.rs, `HostConfig::hooks`). No
 # program is built with it (xtask/src/graph.rs, TEST_ONLY_FEATURES).
 [features]
-testing = ["download-engine/testing"]
+testing = ["download-engine/testing", "platform-services/testing"]
 
 [dependencies]
 download-engine = { workspace = true }

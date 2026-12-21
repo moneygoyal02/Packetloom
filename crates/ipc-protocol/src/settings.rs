@@ -66,7 +66,8 @@ impl Default for BrowserSettings {
 }
 
 /// The rules of capture (docs/phase-7-plan.md, section 4.7): which kinds of file, from which
-/// size, from which sites not, and whether from a private window.
+/// size, from which sites not, whether from a private window, and whether from the local
+/// network.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, optional_fields))]
 #[serde(deny_unknown_fields)]
@@ -86,6 +87,13 @@ pub struct BrowserRules {
     /// Whether downloads of a private window are captured. Left out: they are not (D121).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub private_windows: bool,
+    /// Whether a download from the machine itself or from the local network is captured
+    /// (Phase 7, subphase 7F; docs/roadmap.md, D127). Left out: it is not, and stays with the
+    /// browser. A download that is handed over reaches such an address only on the user's
+    /// word, which nobody can give in the second a capture has; with this rule the user has
+    /// given it for every download the browser itself began.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_network: bool,
 }
 
 impl BrowserRules {

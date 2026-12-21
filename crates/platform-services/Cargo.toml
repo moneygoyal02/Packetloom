@@ -32,15 +32,23 @@ tokio = { workspace = true, features = ["net", "time"] }
 # program alone: the desktop shell waits for no signal, and its runtime is built without them
 # (xtask/baselines/shell-network-libraries.txt).
 signals = ["tokio/signal", "tokio/macros"]
+# Places of a test's own for the registration with the browsers (src/browsers.rs, `testing`):
+# folders of the test's, and on Windows a key of the test's own in the user's hive, which is
+# removed with the test. For the tests of the crates above this one; no program is built with
+# it (xtask/src/graph.rs, TEST_ONLY_FEATURES).
+testing = []
 
-# Seventeen calls to Windows that have no safe form in Rust's standard library (docs/roadmap.md,
-# D26, D41, D50, D81 and D116): what a volume can do, marking a file sparse, free space, the
+# Nineteen calls to Windows that have no safe form in Rust's standard library (docs/roadmap.md,
+# D26, D41, D50, D81, D116 and D128): what a volume can do, marking a file sparse, free space, the
 # processor time of this process, the memory of the system, one value of the user's settings in
 # the registry, where the system's proxy setting is kept, the three with which Windows seals a
 # key for the user, opens it again, and takes back the memory it handed out, the one that hands a
 # completed download or its folder to the system to be opened, and the seven of the local
 # endpoint (Phase 7): the security descriptor of the pipes from its text, the user of this
-# process and of the process at the other end of a pipe, and the handles those take. They are
+# process and of the process at the other end of a pipe, and the handles those take; and the two
+# of the registration with the browsers (subphase 7F), which write and remove, below the user's
+# own hive of the registry, the one value that tells a browser where the host manifest is
+# (`Win32_System_Registry`, with the call that reads). They are
 # made in src/windows.rs and nowhere else. A further call, or a feature beyond these, needs a new
 # decision of the owner. `Win32_UI_Shell` holds the tenth call; `Win32_UI_WindowsAndMessaging` is
 # there because that call is declared with a type of it, and nothing of it is called;

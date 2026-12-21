@@ -2,7 +2,8 @@
 
 /**
  * The rules of capture (docs/phase-7-plan.md, section 4.7): which kinds of file, from which
- * size, from which sites not, and whether from a private window.
+ * size, from which sites not, whether from a private window, and whether from the local
+ * network.
  */
 export type BrowserRules = {
 /**
@@ -23,4 +24,12 @@ excluded_sites: Array<string>,
 /**
  * Whether downloads of a private window are captured. Left out: they are not (D121).
  */
-private_windows: boolean, };
+private_windows: boolean,
+/**
+ * Whether a download from the machine itself or from the local network is captured
+ * (Phase 7, subphase 7F; docs/roadmap.md, D127). Left out: it is not, and stays with the
+ * browser. A download that is handed over reaches such an address only on the user's
+ * word, which nobody can give in the second a capture has; with this rule the user has
+ * given it for every download the browser itself began.
+ */
+local_network: boolean, };

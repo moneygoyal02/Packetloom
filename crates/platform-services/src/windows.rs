@@ -1,6 +1,6 @@
-//! The seventeen calls to Windows that have no safe form in Rust's standard library, the one
+//! The nineteen calls to Windows that have no safe form in Rust's standard library, the one
 //! read of what two of them hand out, and the one entry into Tokio that takes raw security
-//! attributes (docs/roadmap.md, decisions D26, D41, D50, D65, D81 and D116).
+//! attributes (docs/roadmap.md, decisions D26, D41, D50, D65, D81, D116 and D128).
 //!
 //! This is the only file of the project that contains `unsafe` code. The compiler refuses it in
 //! every other crate, and in every other file of this one; `cargo xtask check-architecture` checks
@@ -13,7 +13,9 @@
 //! | `GetDiskFreeSpaceExW` | The free space of a volume, before a file is given its length |
 //! | `GetProcessTimes` | The processor time this process has used |
 //! | `GlobalMemoryStatusEx` | How much memory the system has, and how much of it is free |
-//! | `RegGetValueW` | One value of the user's settings in the registry: the system's proxy setting is kept there (D41), and the theme of the taskbar (D121) |
+//! | `RegGetValueW` | One value of the user's settings in the registry: the system's proxy setting is kept there (D41), the theme of the taskbar (D121), and the host manifest a browser of the user's is told of (D128) |
+//! | `RegSetKeyValueW` | Writing the one value that tells a browser of the user's where the host manifest of this program is (D128): a text, the unnamed value of a key in the user's own hive, which is made if it is not there |
+//! | `RegDeleteKeyExW` | Removing that key again, and no key that has keys below it (D128) |
 //! | `CryptProtectData` | Sealing the key of the stored credentials for the user who runs the program (D50) |
 //! | `CryptUnprotectData` | Opening that key again |
 //! | `LocalFree` | Giving back the memory in which the two calls above, and the one below that makes a descriptor, hand out their result |
@@ -27,8 +29,11 @@
 //! | `GetNamedPipeServerProcessId` | The process that serves a pipe this program connected to |
 //!
 //! Each is behind a function that is safe to call, with the reason written at the call. None of
-//! them opens a connection or reads the content of a file, and none writes a setting of the
-//! system. All but one start nothing. `ShellExecuteW` is there to start something: the system
+//! them opens a connection or reads the content of a file. None writes a setting of the system:
+//! the two that write the registry write below `HKEY_CURRENT_USER`, the hive of the user who
+//! runs the program, which is the one root this file names; they take a key by its path from
+//! that root and hold no key open, so that there is no key to open, to close or to lose (the
+//! owner's note on Decision C of Phase 7, `phase-7-plan.md` §16). All but one start nothing. `ShellExecuteW` is there to start something: the system
 //! opens what it is handed with the program it has for it, and a file that is a program is run.
 //! It is handed one path, which `opening` has checked a moment before, with the verb `open` and
 //! with no arguments, and it is reached through `opening` alone. A further call, or `unsafe`
@@ -76,7 +81,9 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetVolumeInformationByHandleW};
 use windows_sys::Win32::System::IO::{DeviceIoControl, OVERLAPPED};
 use windows_sys::Win32::System::Pipes::{GetNamedPipeClientProcessId, GetNamedPipeServerProcessId};
-use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_ANY, RegGetValueW};
+use windows_sys::Win32::System::Registry::{
+    HKEY_CURRENT_USER, REG_SZ, RRF_RT_ANY, RegDeleteKeyExW, RegGetValueW, RegSetKeyValueW,
+};
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -97,11 +104,15 @@ const NAME_LENGTH: usize = 261;
 /// It is what `GetCurrentProcess` returns, a constant that needs no call and is never closed.
 const THIS_PROCESS: HANDLE = std::ptr::without_provenance_mut(usize::MAX);
 
-/// What `RegGetValueW` answers that is told apart here (`winerror.h`): the value was read; the
-/// key or the value is not there; the value is larger than the room it was given.
+/// What the calls of the registry answer that is told apart here (`winerror.h`): the value was
+/// read, written or the key removed; the key or the value is not there; the value is larger
+/// than the room it was given.
 const ERROR_SUCCESS: u32 = 0;
 const ERROR_FILE_NOT_FOUND: u32 = 2;
 const ERROR_MORE_DATA: u32 = 234;
+
+/// The longest text that is written to the registry here: a path, with room to spare.
+const LONGEST_TEXT_WRITTEN: usize = 4 * 1024;
 
 /// The room a value is given at first, and the largest value that is read at all. The values
 /// that are asked for are a number, three short texts and a few dozen bytes.
@@ -288,6 +299,65 @@ fn user_registry_value_in(key: &str, name: &str, room: usize) -> io::Result<Opti
                 ));
             }
         }
+    }
+}
+
+/// Writes the unnamed value of a key of the user who runs this process, as a text. The key is
+/// made if it is not there, with the keys above it.
+///
+/// The key is named from the root of the user's own hive, `HKEY_CURRENT_USER`, the one root
+/// this file names: nothing of the machine's settings and nothing of another user's can be
+/// written through this function. One value of one key is written, no key is left open, and
+/// nothing but the registry of this machine is touched. The one caller is `browsers`, which
+/// writes where a browser of the user's finds the host manifest of this program.
+pub(crate) fn set_user_registry_text(key: &str, text: &str) -> io::Result<()> {
+    let key = wide(key.as_ref())?;
+    let value = wide(text.as_ref())?;
+    if value.len() > LONGEST_TEXT_WRITTEN {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the text is longer than any that is written to the registry here",
+        ));
+    }
+    // The length in bytes, the zero at the end included, as a text value is to be given.
+    let length = u32::try_from(value.len() * 2).unwrap_or(u32::MAX);
+    let key_text = key.as_ptr();
+    let unnamed: *const u16 = std::ptr::null();
+    let data: *const core::ffi::c_void = value.as_ptr().cast();
+    // SAFETY: the key of the current user is a constant that is always open and never closed.
+    // The name of the key is a string of 16-bit units that ends in a zero and lives across the
+    // call; the name of the value is null, which is the unnamed value of the key. The data
+    // pointer leads to a buffer of exactly `length` bytes that lives across the call and ends
+    // in a zero unit, as the kind `REG_SZ` says it does, and the function only reads it.
+    let outcome = unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, key_text, unnamed, REG_SZ, data, length) };
+    match outcome {
+        ERROR_SUCCESS => Ok(()),
+        other => Err(io::Error::from_raw_os_error(
+            i32::try_from(other).unwrap_or(i32::MAX),
+        )),
+    }
+}
+
+/// Removes a key of the user who runs this process, with its values. `false` if the key was
+/// not there. A key that has keys below it is not removed, and that is an error: the system
+/// refuses it, so that a name that is wrong can remove no tree.
+///
+/// As with the writing above, the key is named from `HKEY_CURRENT_USER` and from nowhere else,
+/// and no key is left open.
+pub(crate) fn delete_user_registry_key(key: &str) -> io::Result<bool> {
+    let key = wide(key.as_ref())?;
+    let key_text = key.as_ptr();
+    // SAFETY: the key of the current user is a constant that is always open and never closed.
+    // The name of the key is a string of 16-bit units that ends in a zero and lives across the
+    // call. The two numbers are the view of the registry, for which zero is this program's
+    // own, and a field that is reserved and must be zero.
+    let outcome = unsafe { RegDeleteKeyExW(HKEY_CURRENT_USER, key_text, 0, 0) };
+    match outcome {
+        ERROR_SUCCESS => Ok(true),
+        ERROR_FILE_NOT_FOUND => Ok(false),
+        other => Err(io::Error::from_raw_os_error(
+            i32::try_from(other).unwrap_or(i32::MAX),
+        )),
     }
 }
 
@@ -849,6 +919,66 @@ mod tests {
             user_registry_value("Environment", "TE\0MP").unwrap_err().kind(),
             io::ErrorKind::InvalidInput
         );
+    }
+
+    #[test]
+    fn a_text_is_written_below_the_users_own_hive_read_back_and_its_key_removed_again() {
+        // A key of these tests' own, of this run: nothing of anybody's is written over.
+        let above = format!(
+            "Software\\in.moneygoyal.packetloom.tests\\windows-{}-{:x}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let key = format!("{above}\\NativeMessagingHosts\\a.host");
+        assert_eq!(user_registry_value(&key, "").unwrap(), None);
+
+        // The key is made with the keys above it, and its unnamed value is the text.
+        let text = "C:\\a folder\\with ünïcödé\\manifest.json";
+        set_user_registry_text(&key, text).unwrap();
+        let (kind, bytes) = user_registry_value(&key, "").unwrap().unwrap();
+        assert_eq!(kind, REG_SZ);
+        assert_eq!(text_of(&bytes), text);
+        // Written again, it is written over.
+        set_user_registry_text(&key, "another").unwrap();
+        let (_, bytes) = user_registry_value(&key, "").unwrap().unwrap();
+        assert_eq!(text_of(&bytes), "another");
+
+        // A key that has a key below it is not removed; the lowest is, and then those above it,
+        // each once.
+        let hosts = format!("{above}\\NativeMessagingHosts");
+        assert!(delete_user_registry_key(&hosts).is_err());
+        assert_eq!(
+            user_registry_value(&key, "").unwrap().map(|(kind, _)| kind),
+            Some(REG_SZ)
+        );
+        assert!(delete_user_registry_key(&key).unwrap());
+        assert!(!delete_user_registry_key(&key).unwrap());
+        assert_eq!(user_registry_value(&key, "").unwrap(), None);
+        assert!(delete_user_registry_key(&hosts).unwrap());
+        assert!(delete_user_registry_key(&above).unwrap());
+        assert!(!delete_user_registry_key(&above).unwrap());
+        // The key all tests share goes with the last of them: while another test has a key
+        // below it, the system refuses, and that test removes it.
+        let _ = delete_user_registry_key("Software\\in.moneygoyal.packetloom.tests");
+
+        // What cannot be a name, or is no path that is written here, is refused before Windows
+        // is asked.
+        assert_eq!(
+            set_user_registry_text("Software\\a\0b", "text")
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            set_user_registry_text(&key, &"x".repeat(LONGEST_TEXT_WRITTEN))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(user_registry_value(&key, "").unwrap(), None);
     }
 
     /// Bytes that stand for a key in these tests.

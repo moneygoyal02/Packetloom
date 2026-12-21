@@ -6,6 +6,8 @@ import type { AddUrlsParams } from "./generated/AddUrlsParams";
 import type { AddUrlsResult } from "./generated/AddUrlsResult";
 import type { AttentionRequired } from "./generated/AttentionRequired";
 import type { BridgeStatus } from "./generated/BridgeStatus";
+import type { BrowserParams } from "./generated/BrowserParams";
+import type { BrowsersResult } from "./generated/BrowsersResult";
 import type { CaptureParams } from "./generated/CaptureParams";
 import type { CaptureResult } from "./generated/CaptureResult";
 import type { CategoriesResult } from "./generated/CategoriesResult";
@@ -197,6 +199,9 @@ export interface MethodMap {
   "bridge.capture": { params: CaptureParams; result: CaptureResult };
   "bridge.add_urls": { params: AddUrlsParams; result: AddUrlsResult };
   "bridge.status": { params: null; result: BridgeStatus };
+  "browsers.list": { params: null; result: BrowsersResult };
+  "browsers.register": { params: BrowserParams; result: BrowsersResult };
+  "browsers.unregister": { params: BrowserParams; result: BrowsersResult };
 }
 
 /** Payload of every event the engine can send. */

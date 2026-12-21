@@ -11671,6 +11671,66 @@ fn a_capture_that_finds_no_place_free_is_left_to_the_browser_and_one_whose_name_
     host.shutdown();
 }
 
+/// The rule of the user for the local network (docs/roadmap.md, D127): an engine as the
+/// programs are built, for which the tests' server is on the machine itself.
+#[test]
+fn a_capture_from_the_local_network_is_left_to_the_browser_until_the_users_rule_takes_it() {
+    let content = Content::new(9706, 2 * SPAN);
+    let server = server(content);
+    let lab = Lab::new();
+    let host = lab.start();
+
+    run(async {
+        let mut ui = Session::connect(&host, &["downloads"]).await;
+        let _: Settings = ui
+            .ok(
+                method::SETTINGS_SET,
+                json!({ "engine": { "download_folder": lab.folder() } }),
+            )
+            .await;
+        let bridge = Bridge::connect(&host).await;
+        let item = an_archive(&server.url("/local/archive.zip"), content.len());
+
+        // A download that was handed over reaches the machine itself only on the user's word.
+        // Nobody can give it in the second a capture has: the server is not asked, the browser
+        // keeps its download, and nothing of it stays.
+        let (left, took) = bridge.capture(item.clone()).await;
+        assert_eq!(
+            (left.accepted, left.reason, left.download_id),
+            (false, Some(CaptureRefusal::AddressRefused), None)
+        );
+        let message = left.message.unwrap_or_default();
+        assert!(message.contains("without a word of the user"), "{message}");
+        assert!(took < CAPTURE_ANSWERED_WITHIN, "{took:?}");
+        let heard = ui
+            .until("the record to go", |heard| matches!(heard, Heard::Removed(_)))
+            .await;
+        assert_eq!(heard.len(), 1, "{heard:#?}");
+        assert!(server.requests().is_empty());
+        assert_eq!(lab.files(), Vec::<String>::new());
+
+        // The user's rule gives the word once, for the downloads the browser itself began: the
+        // same capture is taken, and the file is the server's.
+        let set: Settings = ui
+            .ok(
+                method::SETTINGS_SET,
+                json!({ "browser": { "rules": { "local_network": true } } }),
+            )
+            .await;
+        assert!(set.browser.unwrap().rules.local_network);
+        let (taken, _) = bridge.capture(item).await;
+        assert!(taken.accepted, "{taken:?}");
+        let id = taken.download_id.unwrap();
+        ui.until_state(id, DownloadState::Completed).await;
+        assert_file_is(&lab.downloads().join("archive.zip"), content);
+        // No question was asked of anybody on the way.
+        let on_record = ui.list().await;
+        assert_eq!(on_record.len(), 1);
+        assert_eq!(on_record[0].attention, None);
+    });
+    host.shutdown();
+}
+
 #[test]
 fn an_engine_that_ends_while_a_capture_waits_leaves_the_download_to_the_browser_and_nothing_on_record() {
     let content = Content::new(9705, 2 * SPAN);

@@ -733,6 +733,8 @@ fn valid_parameters(name: &str) -> Value {
             "item": { "url": "https://files.example/a.zip", "incognito": false }
         }),
         method::BRIDGE_ADD_URLS => json!({ "browser": "firefox", "urls": ["https://files.example/a.zip"] }),
+        // Subphase 7F: the registration with the browsers.
+        method::BROWSERS_REGISTER | method::BROWSERS_UNREGISTER => json!({ "browser": "brave" }),
         _ => Value::Null,
     }
 }
@@ -819,7 +821,11 @@ fn the_tables_name_every_method_and_every_event_once() {
             // Phase 7, subphase 7D (docs/phase-7-plan.md, section 4.7).
             "bridge.capture",
             "bridge.add_urls",
-            "bridge.status"
+            "bridge.status",
+            // Phase 7, subphase 7F (docs/phase-7-plan.md, section 16).
+            "browsers.list",
+            "browsers.register",
+            "browsers.unregister"
         ]
     );
     // Section 1.7, with the topic each event is sent under.

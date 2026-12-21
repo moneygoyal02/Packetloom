@@ -28,9 +28,9 @@ pub use adding::{
     FetchChecksumParams, ProbeParams, ProbeResult,
 };
 pub use bridge::{
-    AddUrlsParams, AddUrlsResult, BridgeStatus, BrowserName, CaptureItem, CaptureParams, CaptureRefusal,
-    CaptureResult, DownloadOrigin, MIME_BYTES, URL_BYTES, UrlsOffered, address as browser_address,
-    file_name as browser_file_name,
+    AddUrlsParams, AddUrlsResult, BridgeStatus, BrowserName, BrowserParams, BrowserRegistration,
+    BrowsersResult, CaptureItem, CaptureParams, CaptureRefusal, CaptureResult, DownloadOrigin, MIME_BYTES,
+    URL_BYTES, UrlsOffered, address as browser_address, file_name as browser_file_name,
 };
 pub use categories::{
     CategoriesResult, Category, CategoryClear, CreateCategoryParams, NAME_RULE_FIELDS, UpdateCategoryParams,

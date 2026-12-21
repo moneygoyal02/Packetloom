@@ -254,6 +254,65 @@ pub struct BridgeStatus {
     pub rules: crate::BrowserRules,
 }
 
+/// The browser of `browsers.register` and `browsers.unregister` (Phase 7, subphase 7F;
+/// docs/api.md, section 1.20): one of the four the application registers its bridge with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(deny_unknown_fields)]
+pub struct BrowserParams {
+    pub browser: BrowserName,
+}
+
+impl BrowserParams {
+    /// # Errors
+    ///
+    /// `bad_request` for `other`: a browser the application does not know by name has no
+    /// place where the application could register with it.
+    pub fn validate(&self) -> Result<(), ErrorBody> {
+        if self.browser == BrowserName::Other {
+            return Err(ErrorBody::bad_request(
+                "browser must be one of chrome, edge, brave and firefox: the application registers with no other",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// How one browser stands to the application's bridge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, optional_fields))]
+pub struct BrowserRegistration {
+    pub browser: BrowserName,
+    /// A sign of the browser was found for the user who runs the engine: its program, or its
+    /// folder of the user's data.
+    pub installed: bool,
+    /// The browser is told of the bridge of this copy of the application: an extension that
+    /// asks for it is given it.
+    pub registered: bool,
+    /// The browser is told of a bridge, and not of this one: another copy of the application
+    /// registered itself, or this one was moved. What the browser is told of, as a path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other: Option<String>,
+}
+
+/// The answer to `browsers.list`, `browsers.register` and `browsers.unregister`: the four
+/// browsers as they stand after the request, and what this copy of the application registers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, optional_fields))]
+pub struct BrowsersResult {
+    pub browsers: Vec<BrowserRegistration>,
+    /// The program the browsers are told to start, by its path. Left out by an engine that
+    /// registers nothing: one that was started without a bridge beside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bridge: Option<String>,
+    /// Whether that program is there.
+    pub bridge_found: bool,
+    /// The folder that holds the unpacked packages of the extension, where this copy of the
+    /// application has them beside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extensions: Option<String>,
+}
+
 /// The event `browser.urls_offered`, for the role `ui`: the links of `bridge.add_urls`, for
 /// the window's dialog of many addresses.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -293,6 +352,57 @@ mod tests {
             size: None,
             incognito: false,
         }
+    }
+
+    #[test]
+    fn the_words_of_the_registration_are_as_the_page_reads_them() {
+        // One of the four browsers, and no other.
+        for name in ["chrome", "edge", "brave", "firefox"] {
+            let params: BrowserParams =
+                serde_json::from_value(serde_json::json!({ "browser": name })).unwrap();
+            assert!(params.validate().is_ok(), "{name}");
+        }
+        let other: BrowserParams = serde_json::from_value(serde_json::json!({ "browser": "other" })).unwrap();
+        assert!(other.validate().is_err());
+        assert!(serde_json::from_value::<BrowserParams>(serde_json::json!({ "browser": "opera" })).is_err());
+        assert!(
+            serde_json::from_value::<BrowserParams>(serde_json::json!({ "browser": "edge", "more": 1 }))
+                .is_err()
+        );
+
+        // What is not known is left out, and read as not there.
+        let stand = BrowsersResult {
+            browsers: vec![
+                BrowserRegistration {
+                    browser: BrowserName::Edge,
+                    installed: true,
+                    registered: true,
+                    other: None,
+                },
+                BrowserRegistration {
+                    browser: BrowserName::Brave,
+                    installed: true,
+                    registered: false,
+                    other: Some("C:\\elsewhere\\brave.json".to_owned()),
+                },
+            ],
+            bridge: Some("C:\\Programs\\packetloom-bridge.exe".to_owned()),
+            bridge_found: true,
+            extensions: None,
+        };
+        let wire = serde_json::to_value(&stand).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({
+                "browsers": [
+                    { "browser": "edge", "installed": true, "registered": true },
+                    { "browser": "brave", "installed": true, "registered": false, "other": "C:\\elsewhere\\brave.json" }
+                ],
+                "bridge": "C:\\Programs\\packetloom-bridge.exe",
+                "bridge_found": true
+            })
+        );
+        assert_eq!(serde_json::from_value::<BrowsersResult>(wire).unwrap(), stand);
     }
 
     #[test]

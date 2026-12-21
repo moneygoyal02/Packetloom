@@ -1130,7 +1130,10 @@ impl Service {
             | Command::EngineInfo
             | Command::EventsSubscribe(_)
             | Command::EventsUnsubscribe(_)
-            | Command::BridgeAddUrls(_)) => {
+            | Command::BridgeAddUrls(_)
+            | Command::BrowsersList
+            | Command::BrowsersRegister(_)
+            | Command::BrowsersUnregister(_)) => {
                 respond.answer(Err(ErrorBody::unsupported(other.method())));
             }
         }

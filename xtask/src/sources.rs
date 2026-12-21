@@ -143,7 +143,7 @@ const EXCEPTIONS: &[Exception] = &[
     Exception {
         path: UNSAFE_FILE,
         lint: "unsafe_code",
-        reason: "the one file with `unsafe` code: seventeen calls to Windows that have no safe form, each behind a safe function, the one read of what two of them hand out, and the one entry into Tokio that takes raw security attributes (docs/roadmap.md, D26, D41, D50, D65, D81 and D116)",
+        reason: "the one file with `unsafe` code: nineteen calls to Windows that have no safe form, each behind a safe function, the one read of what two of them hand out, and the one entry into Tokio that takes raw security attributes (docs/roadmap.md, D26, D41, D50, D65, D81 and D116)",
     },
     Exception {
         path: "crates/platform-services/src/processes.rs",
@@ -390,8 +390,11 @@ pub const UNSAFE_CRATE_MANIFEST: &str = "crates/platform-services/Cargo.toml";
 /// hand out their result; the one of D81, which hands a completed download or its folder to the
 /// system to be opened; and the seven of D116, for the local endpoint of Phase 7: the security
 /// descriptor of its pipes from its text, the user of this process and of the process at the
-/// other end of a pipe, and the handles those take. A further call needs a decision of the
-/// owner, and then a line here.
+/// other end of a pipe, and the handles those take; and the two of D128, for the registration
+/// with the browsers: the one that writes where a browser of the user's finds the host manifest,
+/// below the user's own hive of the registry, and the one that removes that key again (the
+/// reading is the call of D41). A further call needs a decision of the owner, and then a line
+/// here.
 pub const UNSAFE_CALLS: &[&str] = &[
     "GetVolumeInformationByHandleW",
     "DeviceIoControl",
@@ -410,6 +413,8 @@ pub const UNSAFE_CALLS: &[&str] = &[
     "CloseHandle",
     "GetNamedPipeClientProcessId",
     "GetNamedPipeServerProcessId",
+    "RegSetKeyValueW",
+    "RegDeleteKeyExW",
 ];
 
 /// The one block of that file that is not a call to Windows (docs/roadmap.md, D65): the read of
@@ -436,7 +441,7 @@ enum Approved {
 
 pub fn unsafe_code(workspace: &Workspace) -> Check {
     let mut check = Check::new(
-        "`unsafe` code is in one file, which makes the seventeen approved calls, the one approved read and the one approved entry into Tokio, and nothing else",
+        "`unsafe` code is in one file, which makes the nineteen approved calls, the one approved read and the one approved entry into Tokio, and nothing else",
     );
     let mut sources: Vec<(&str, String)> = Vec::new();
     for path in workspace.files_ending_with(&[".rs"]) {
@@ -1688,9 +1693,9 @@ mod tests {
                 "fn f() {{\n    let _ = unsafe {{\n        {call}(\n            handle,\n            &raw mut output,\n        )\n    }};\n}}\n"
             )
         };
-        // The list is the seventeen calls the owner approved, by name (D26, D41, D50, D81 and
-        // D116): a call that is added here without a decision changes this number.
-        assert_eq!(UNSAFE_CALLS.len(), 17);
+        // The list is the nineteen calls the owner approved, by name (D26, D41, D50, D81, D116
+        // and D128): a call that is added here without a decision changes this number.
+        assert_eq!(UNSAFE_CALLS.len(), 19);
         let calls: String = UNSAFE_CALLS.iter().map(|call| block(call)).collect();
         let approved = format!("{calls}{THE_READ}{THE_CREATE}");
         assert!(unsafe_code_problems([(UNSAFE_FILE, approved.as_str())]).is_empty());

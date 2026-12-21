@@ -19,8 +19,10 @@
 use std::path::{Path, PathBuf};
 
 use ipc_protocol::brand;
+use platform_services::browsers::{Host, Places, Registrar};
 use platform_services::endpoint::{EndpointNames, endpoint_names, run_suffix};
 use platform_services::{AppIdentity, AppPaths, cloud, paths};
+use service_host::browsers::Browsers;
 use service_host::endpoint::{self, Doors, Policy};
 use service_host::{HostConfig, ServiceHost, logging};
 
@@ -79,6 +81,42 @@ pub fn layout(folders: Option<&Path>) -> Result<Layout, String> {
     }
 }
 
+/// The folder of the application's data in which the host manifests of the browsers are kept
+/// on Windows (docs/phase-7-plan.md, section 4.9).
+const MANIFESTS_FOLDER: &str = "browsers";
+
+/// The folder beside the programs that holds the unpacked packages of the extension, where a
+/// copy of the application has them.
+const EXTENSIONS_FOLDER: &str = "extensions";
+
+/// What an engine whose program is `program` registers with the browsers of the user, on
+/// request (Phase 7, subphase 7F): the bridge beside it, for the extension the bridge itself
+/// was built for and for no other, with its manifests below `data_dir`. Whether the bridge is
+/// there is asked when a registration is: an engine that has none beside it says so.
+pub fn browsers_beside(program: &Path, data_dir: &Path) -> Option<Browsers> {
+    let folder = program.parent()?;
+    let bridge = folder.join(format!(
+        "{}{}",
+        brand::BRIDGE_PROGRAM,
+        std::env::consts::EXE_SUFFIX
+    ));
+    let host = Host {
+        name: brand::HOST_NAME.to_owned(),
+        description: format!(
+            "{}: takes the downloads a browser hands over",
+            brand::PRODUCT_NAME
+        ),
+        program: bridge,
+        chromium_origins: vec![brand::EXTENSION_ORIGIN_CHROMIUM.to_owned()],
+        firefox_ids: vec![brand::EXTENSION_ID_FIREFOX.to_owned()],
+    };
+    let registrar = Registrar::new(host, Places::of_the_user(data_dir.join(MANIFESTS_FOLDER))).ok()?;
+    Some(Browsers {
+        registrar,
+        extensions: Some(folder.join(EXTENSIONS_FOLDER)).filter(|folder| folder.is_dir()),
+    })
+}
+
 /// Runs the engine process on the folders of `folders`, or of the user, until it ends.
 /// Returns the exit code of the program.
 ///
@@ -130,6 +168,9 @@ pub fn run_on(layout: Layout, cloud_sync_roots: Vec<PathBuf>, policy: Policy) ->
     let mut config = HostConfig::new(paths);
     config.cloud_sync_roots = cloud_sync_roots;
     config.downloads_dir = downloads;
+    config.browsers = std::env::current_exe()
+        .ok()
+        .and_then(|program| browsers_beside(&program, &config.paths.data_dir));
     let host = match ServiceHost::start(config) {
         Ok(host) => host,
         Err(error) => {

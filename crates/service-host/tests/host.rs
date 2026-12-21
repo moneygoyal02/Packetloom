@@ -8,14 +8,17 @@ use std::path::Path;
 use std::time::Duration;
 
 use ipc_protocol::{
-    AddUrlsResult, BridgeStatus, BrowserName, BrowserRules, BrowserSettings, Capability, CaptureRefusal,
-    CaptureResult, ChangedSource, DownloadSummary, EngineInfo, EngineSettings, ErrorCode, EventEnvelope,
-    GeneralSettings, HelloResult, HistoryRetention, ListResult, MAX_SAFE_INTEGER, METHODS, ProxyChoice,
-    RequestEnvelope, ResourceMode, ResponseEnvelope, Settings, Theme, Topic, TopicsResult, UrlsOffered,
-    method,
+    AddUrlsResult, BridgeStatus, BrowserName, BrowserRegistration, BrowserRules, BrowserSettings,
+    BrowsersResult, Capability, CaptureRefusal, CaptureResult, ChangedSource, DownloadSummary, EngineInfo,
+    EngineSettings, ErrorCode, EventEnvelope, GeneralSettings, HelloResult, HistoryRetention, ListResult,
+    MAX_SAFE_INTEGER, METHODS, ProxyChoice, RequestEnvelope, ResourceMode, ResponseEnvelope, Settings, Theme,
+    Topic, TopicsResult, UrlsOffered, method,
 };
+use platform_services::browsers::testing::TestPlaces;
+use platform_services::browsers::{Browser, Host, Registrar};
 use platform_services::{AppIdentity, AppPaths, paths};
 use serde_json::{Value, json};
+use service_host::browsers::Browsers;
 use service_host::{EngineClient, HostConfig, HostError, InProcessClient, ServiceHost};
 use tokio::sync::mpsc;
 
@@ -267,6 +270,11 @@ const BEFORE_THE_DOWNLOADS: &[&str] = &[
     method::BRIDGE_CAPTURE,
     method::BRIDGE_ADD_URLS,
     method::BRIDGE_STATUS,
+    // The registration with the browsers (subphase 7F) is nothing of the downloads, and has a
+    // test of its own below.
+    method::BROWSERS_LIST,
+    method::BROWSERS_REGISTER,
+    method::BROWSERS_UNREGISTER,
 ];
 
 /// Parameters that each of the other methods of the protocol takes.
@@ -643,6 +651,197 @@ fn the_words_of_the_bridge_are_the_browsers_alone_and_a_capture_is_held_to_the_r
         }
         assert_eq!(on_record, [typed.id]);
         assert_eq!(std::fs::read_dir(&downloads).unwrap().count(), 0);
+    });
+    host.shutdown();
+}
+
+/// The registration of the bridge with the browsers (Phase 7, subphase 7F; docs/api.md,
+/// section 1.20): three words for the roles `ui` and `cli`, which say how the four browsers
+/// stand, tell one that is there where the bridge's manifest is, and take that back. The
+/// places are the test's own: folders of its own, and on Windows a key of its own in the
+/// user's hive, so that no browser of this machine is told anything.
+#[test]
+fn the_bridge_is_registered_with_a_browser_that_is_there_and_the_registration_is_removed_again() {
+    let folder = test_support::scratch_dir();
+    let of_the_browsers = [
+        method::BROWSERS_LIST,
+        method::BROWSERS_REGISTER,
+        method::BROWSERS_UNREGISTER,
+    ];
+    let parameters = |method_name: &str| match method_name {
+        method::BROWSERS_LIST => Value::Null,
+        _ => json!({ "browser": "edge" }),
+    };
+
+    // An engine that was given no bridge lists no browser, and registers nothing.
+    let host = start_in(&folder.path().join("without"));
+    let client = host.connect();
+    run(async {
+        assert!(hello_as(&client, "cli").await.ok);
+        let none: BrowsersResult = result_of(call(&client, 2, method::BROWSERS_LIST, Value::Null).await);
+        assert_eq!(
+            none,
+            BrowsersResult {
+                browsers: Vec::new(),
+                bridge: None,
+                bridge_found: false,
+                extensions: None
+            }
+        );
+        for method_name in [method::BROWSERS_REGISTER, method::BROWSERS_UNREGISTER] {
+            let refused = call(&client, 3, method_name, parameters(method_name)).await;
+            assert_eq!(error_code(&refused), ErrorCode::Conflict, "{method_name}");
+        }
+    });
+    host.shutdown();
+
+    // An engine with a bridge beside it, and the user's places as the test lays them out.
+    let places = TestPlaces::below(&folder.path().join("places"));
+    let bridge = folder.path().join("program").join("the-bridge");
+    std::fs::create_dir_all(bridge.parent().unwrap()).unwrap();
+    std::fs::write(&bridge, b"a program").unwrap();
+    let registrar = Registrar::new(
+        Host {
+            name: "in.example.tests".to_owned(),
+            description: "A test".to_owned(),
+            program: bridge.clone(),
+            chromium_origins: vec!["chrome-extension://abcdefghijklmnopabcdefghijklmnop/".to_owned()],
+            firefox_ids: vec!["tests@example.org".to_owned()],
+        },
+        places.places(),
+    )
+    .unwrap();
+    let mut config = config_in(&folder.path().join("with"));
+    config.browsers = Some(Browsers {
+        registrar,
+        extensions: Some(folder.path().join("extensions")),
+    });
+    let host = ServiceHost::start(config).unwrap();
+    let ui = host.connect();
+    let browser = host.connect();
+    let stands = |stand: &BrowsersResult| -> Vec<(BrowserName, bool, bool)> {
+        stand
+            .browsers
+            .iter()
+            .map(|one| (one.browser, one.installed, one.registered))
+            .collect()
+    };
+
+    run(async {
+        // The words are the window's and the command line's: the browser's role speaks none.
+        assert!(hello_as(&browser, "browser").await.ok);
+        for method_name in of_the_browsers {
+            let refused = call(&browser, 2, method_name, parameters(method_name)).await;
+            assert_eq!(error_code(&refused), ErrorCode::ForbiddenForRole, "{method_name}");
+        }
+        assert!(hello_as(&ui, "ui").await.ok);
+
+        // No browser is there: each is listed, none is registered, and none can be. What this
+        // copy of the application would register is said.
+        let stand: BrowsersResult = result_of(call(&ui, 2, method::BROWSERS_LIST, Value::Null).await);
+        assert_eq!(
+            stands(&stand),
+            [
+                (BrowserName::Chrome, false, false),
+                (BrowserName::Edge, false, false),
+                (BrowserName::Brave, false, false),
+                (BrowserName::Firefox, false, false),
+            ]
+        );
+        assert_eq!(stand.bridge.as_deref(), bridge.to_str());
+        assert!(stand.bridge_found);
+        assert_eq!(
+            stand.extensions.as_deref(),
+            folder.path().join("extensions").to_str()
+        );
+        let absent = call(&ui, 3, method::BROWSERS_REGISTER, json!({ "browser": "edge" })).await;
+        assert_eq!(error_code(&absent), ErrorCode::Conflict);
+        assert!(
+            absent
+                .error
+                .unwrap()
+                .message
+                .contains("was not found for this user"),
+            "the refusal names the reason"
+        );
+        // A browser the application does not know by name, and a request that names none.
+        for params in [
+            json!({ "browser": "other" }),
+            json!({}),
+            json!({ "browser": "edge", "more": 1 }),
+        ] {
+            let refused = call(&ui, 4, method::BROWSERS_REGISTER, params).await;
+            assert_eq!(error_code(&refused), ErrorCode::BadRequest);
+        }
+
+        // Edge and Firefox are there. Edge is registered: it alone, and a second time changes
+        // nothing.
+        places.put_there(Browser::Edge).unwrap();
+        places.put_there(Browser::Firefox).unwrap();
+        for request in 5..7 {
+            let stand: BrowsersResult = result_of(
+                call(
+                    &ui,
+                    request,
+                    method::BROWSERS_REGISTER,
+                    json!({ "browser": "edge" }),
+                )
+                .await,
+            );
+            assert_eq!(
+                stands(&stand),
+                [
+                    (BrowserName::Chrome, false, false),
+                    (BrowserName::Edge, true, true),
+                    (BrowserName::Brave, false, false),
+                    (BrowserName::Firefox, true, false),
+                ]
+            );
+            assert_eq!(
+                stand.browsers[1],
+                BrowserRegistration {
+                    browser: BrowserName::Edge,
+                    installed: true,
+                    registered: true,
+                    other: None
+                }
+            );
+        }
+        let listed: BrowsersResult = result_of(call(&ui, 7, method::BROWSERS_LIST, Value::Null).await);
+        assert!(listed.browsers[1].registered);
+
+        // Removed again: no browser is registered. Removing what was never registered, for a
+        // browser that is not there, is no failure.
+        for (request, name) in [(8, "edge"), (9, "chrome"), (10, "edge")] {
+            let stand: BrowsersResult = result_of(
+                call(
+                    &ui,
+                    request,
+                    method::BROWSERS_UNREGISTER,
+                    json!({ "browser": name }),
+                )
+                .await,
+            );
+            assert!(
+                stand.browsers.iter().all(|one| !one.registered),
+                "{name}: {stand:?}"
+            );
+        }
+
+        // Without the bridge beside the application there is nothing a browser could start:
+        // the list says so, and nothing is registered.
+        std::fs::remove_file(&bridge).unwrap();
+        let gone = call(
+            &ui,
+            11,
+            method::BROWSERS_REGISTER,
+            json!({ "browser": "firefox" }),
+        )
+        .await;
+        assert_eq!(error_code(&gone), ErrorCode::Conflict);
+        let stand: BrowsersResult = result_of(call(&ui, 12, method::BROWSERS_LIST, Value::Null).await);
+        assert!(!stand.bridge_found);
+        assert_eq!(stands(&stand)[3], (BrowserName::Firefox, true, false));
     });
     host.shutdown();
 }

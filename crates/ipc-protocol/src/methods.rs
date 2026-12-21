@@ -2,11 +2,12 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::{
-    AddBatchParams, AddParams, AddUrlsParams, CaptureParams, ComputeDigestParams, CreateCategoryParams,
-    CreateQueueParams, CreateScheduleParams, DeleteQueueParams, ErrorBody, FetchChecksumParams, GetParams,
-    HelloParams, IdParams, IdsParams, ListParams, ProbeParams, RefreshUrlParams, RemoveParams,
-    ReorderQueueParams, ResolveParams, Role, SetModeParams, SettingsPatch, ShutdownParams, TopicsParams,
-    UpdateCategoryParams, UpdateParams, UpdateQueueParams, UpdateScheduleParams,
+    AddBatchParams, AddParams, AddUrlsParams, BrowserParams, CaptureParams, ComputeDigestParams,
+    CreateCategoryParams, CreateQueueParams, CreateScheduleParams, DeleteQueueParams, ErrorBody,
+    FetchChecksumParams, GetParams, HelloParams, IdParams, IdsParams, ListParams, ProbeParams,
+    RefreshUrlParams, RemoveParams, ReorderQueueParams, ResolveParams, Role, SetModeParams, SettingsPatch,
+    ShutdownParams, TopicsParams, UpdateCategoryParams, UpdateParams, UpdateQueueParams,
+    UpdateScheduleParams,
 };
 
 /// Method names as they appear on the wire.
@@ -55,6 +56,11 @@ pub mod method {
     pub const BRIDGE_CAPTURE: &str = "bridge.capture";
     pub const BRIDGE_ADD_URLS: &str = "bridge.add_urls";
     pub const BRIDGE_STATUS: &str = "bridge.status";
+    // Phase 7, subphase 7F (docs/phase-7-plan.md, sections 4.9 and 16): the registration of
+    // the bridge with the browsers of the user, for the page of the settings.
+    pub const BROWSERS_LIST: &str = "browsers.list";
+    pub const BROWSERS_REGISTER: &str = "browsers.register";
+    pub const BROWSERS_UNREGISTER: &str = "browsers.unregister";
 }
 
 /// One row of the method table: who may call a method, and the names of its parameter and result
@@ -178,6 +184,14 @@ pub const METHODS: &[MethodSpec] = &[
         result: "BridgeStatus",
         roles: BROWSER_ONLY,
     },
+    // Phase 7, subphase 7F: the registration with the browsers.
+    full_control(method::BROWSERS_LIST, None, "BrowsersResult"),
+    full_control(method::BROWSERS_REGISTER, Some("BrowserParams"), "BrowsersResult"),
+    full_control(
+        method::BROWSERS_UNREGISTER,
+        Some("BrowserParams"),
+        "BrowsersResult",
+    ),
 ];
 
 /// True when `role` may call `method_name`. Unknown methods are never allowed.
@@ -235,6 +249,9 @@ pub enum Command {
     BridgeCapture(CaptureParams),
     BridgeAddUrls(AddUrlsParams),
     BridgeStatus,
+    BrowsersList,
+    BrowsersRegister(BrowserParams),
+    BrowsersUnregister(BrowserParams),
 }
 
 impl Command {
@@ -298,6 +315,11 @@ impl Command {
             method::BRIDGE_CAPTURE => checked(params, CaptureParams::validate).map(Self::BridgeCapture),
             method::BRIDGE_ADD_URLS => checked(params, AddUrlsParams::validate).map(Self::BridgeAddUrls),
             method::BRIDGE_STATUS => no_parameters(params).map(|()| Self::BridgeStatus),
+            method::BROWSERS_LIST => no_parameters(params).map(|()| Self::BrowsersList),
+            method::BROWSERS_REGISTER => checked(params, BrowserParams::validate).map(Self::BrowsersRegister),
+            method::BROWSERS_UNREGISTER => {
+                checked(params, BrowserParams::validate).map(Self::BrowsersUnregister)
+            }
             other => Err(ErrorBody::unknown_method(other)),
         }
     }
@@ -346,6 +368,9 @@ impl Command {
             Self::BridgeCapture(_) => method::BRIDGE_CAPTURE,
             Self::BridgeAddUrls(_) => method::BRIDGE_ADD_URLS,
             Self::BridgeStatus => method::BRIDGE_STATUS,
+            Self::BrowsersList => method::BROWSERS_LIST,
+            Self::BrowsersRegister(_) => method::BROWSERS_REGISTER,
+            Self::BrowsersUnregister(_) => method::BROWSERS_UNREGISTER,
         }
     }
 }

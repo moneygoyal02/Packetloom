@@ -34,9 +34,10 @@ use ipc_protocol::{
 };
 use platform_services::AppPaths;
 use serde_json::Value;
-use storage::{Database, StorageError};
+use storage::Database;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::browsers::{Asked, NotDone};
 use crate::downloads::ToService;
 
 pub(crate) type SessionId = u64;
@@ -122,6 +123,9 @@ pub(crate) struct RouterContext {
     /// The folder the system names for the user's downloads, where whoever hosts the engine
     /// asked the system for it. `engine.info` says it, as a proposal for a client to show.
     pub downloads_dir: Option<std::path::PathBuf>,
+    /// What this engine registers with the browsers of the user, where its host gave it a
+    /// bridge to register ([`crate::browsers`]).
+    pub browsers: Option<crate::browsers::Browsers>,
     /// The way to this task's own inbox, for whoever waits on its behalf: held weakly, so that
     /// a task that waits for a client that never reads does not keep the inbox open.
     pub inbox: mpsc::WeakUnboundedSender<RouterMessage>,
@@ -270,6 +274,7 @@ struct Router {
     engine_version: String,
     paths: AppPaths,
     downloads_dir: Option<std::path::PathBuf>,
+    browsers: Option<crate::browsers::Browsers>,
     /// The way to this task's own inbox ([`RouterContext::inbox`]).
     inbox: mpsc::WeakUnboundedSender<RouterMessage>,
     sessions: HashMap<SessionId, Session>,
@@ -352,6 +357,7 @@ impl Router {
             engine_version: context.engine_version,
             paths: context.paths,
             downloads_dir: context.downloads_dir,
+            browsers: context.browsers,
             inbox: context.inbox,
             sessions: HashMap::new(),
             internal_errors: 0,
@@ -431,6 +437,16 @@ impl Router {
             // The links a browser offers go to the shell, which has a window for them, or
             // nowhere (Phase 7, subphase 7D; D118): the router knows who follows the browser.
             Command::BridgeAddUrls(params) => respond.answer(self.offer_urls(params)),
+            // The registration with the browsers (subphase 7F) is nothing of the downloads:
+            // a value in the user's hive of the registry and a small file, read and written
+            // here.
+            Command::BrowsersList => respond.answer(self.browsers(Asked::List)),
+            Command::BrowsersRegister(params) => {
+                respond.answer(self.browsers(Asked::Register(params.browser)));
+            }
+            Command::BrowsersUnregister(params) => {
+                respond.answer(self.browsers(Asked::Unregister(params.browser)));
+            }
             // The methods of the download service. Each is named here, so that a method that
             // is added to the protocol has to be given its place.
             of_the_service @ (Command::EngineSetMode(_)
@@ -474,6 +490,16 @@ impl Router {
             // service holds, and the status is those rules.
             | Command::BridgeCapture(_)
             | Command::BridgeStatus) => self.hand_over(of_the_service, role, respond),
+        }
+    }
+
+    /// `browsers.list`, `browsers.register` and `browsers.unregister`: how the four browsers
+    /// stand to the bridge of this copy of the application, after what was asked is done.
+    fn browsers(&mut self, asked: Asked) -> Result<Value, ErrorBody> {
+        match crate::browsers::answer(self.browsers.as_ref(), asked) {
+            Ok(stand) => encode(stand),
+            Err(NotDone::Refused(why)) => Err(why),
+            Err(NotDone::Failed(error)) => Err(self.internal("the registration with a browser", &error)),
         }
     }
 
@@ -754,7 +780,7 @@ impl Router {
     }
 
     /// Logs the real cause and gives the client only a reference to it.
-    fn internal(&mut self, operation: &str, error: &StorageError) -> ErrorBody {
+    fn internal(&mut self, operation: &str, error: &dyn std::fmt::Display) -> ErrorBody {
         self.internal_errors += 1;
         let reference = format!("{:06x}", self.internal_errors);
         tracing::error!(reference, operation, %error, "internal error");
@@ -829,6 +855,7 @@ mod tests {
                 cache_dir: folder.path().join("cache"),
             },
             downloads_dir: None,
+            browsers: None,
             inbox: to_the_inbox.downgrade(),
             service: Service {
                 requests,

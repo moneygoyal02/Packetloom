@@ -181,7 +181,7 @@ Protocol version 1 stays (`api.md` §3): new methods, events and optional fields
 | `engine.shutdown` | `ui`, `cli` | the end in order |
 | `browser.urls_offered` | event, `ui` | the links of `add_urls`, for the dialog |
 | `browser.rules` and `browser.enabled` | settings | the rules, with their limits (at most 64 types, 256 sites, each a name of at most 253 bytes) |
-| `browser.registered` | `engine.info` and `settings.get` | which browsers have a host manifest of ours, read by the page |
+| `browser.registered` | `engine.info` and `settings.get` | which browsers have a host manifest of ours, read by the page. As built in 7F: three words of their own, `browsers.list`, `browsers.register` and `browsers.unregister` (section 16) |
 
 ### 4.8 The extension
 
@@ -331,3 +331,25 @@ And a note for the documents: for an address that answers once, the browser and 
 **As built** (`crates/service-host/src/downloads/bridge.rs`; `api.md` §1.19; `security.md` §7; `roadmap.md`, D127 for what was settled on the way and what is put to the owner): the wait is 1,050 ms; the first valid answer of the transfer is judged, which the engine gives after it has followed redirects under its rules and before it reads the body; the download of a capture is withheld from every subscriber and from every list until it is taken, and stopped and removed with its partial file where it is not. The tests are the service's against a server (`tests/downloads.rs`), the front door's and the bridge's.
 
 **What follows for the rest of 7F:** the sixth run of the end-to-end script shows a capture that is taken and three that are left (a login, a page, a slow server) through a real browser; its server is on the machine itself, which a download that was handed over reaches only on the user's word, so the run needs the rule that lets the user's captures through to the local network (D127, put to the owner).
+
+## 16. Subphase 7F: the plan's note, as the owner asked for it (2026-12-21)
+
+The owner's Decision C asked that the registry calls of §4.9 be listed whole before they are built, or that `winreg` be used, and that the choice be recorded here; and the owner's reminder of 2026-12-21 that every write be below `HKEY_CURRENT_USER` and never the machine's hive.
+
+**The registry: three calls, of which two are new, and no handle.** The set the owner named was the creating, the opening, the querying, the setting, the deleting and the closing of a key. Windows has each of the three things a registration needs as one call that takes a root and the path of a key from it:
+
+| What | Call | Was it there |
+|---|---|---|
+| Read the value that tells a browser where the manifest is | `RegGetValueW` | Yes: the sixth call of `windows.rs`, since Phase 4D (D41) |
+| Write that value, and make its key | `RegSetKeyValueW` | New, the eighteenth |
+| Remove that key | `RegDeleteKeyExW` | New, the nineteenth |
+
+Each is given `HKEY_CURRENT_USER`, which is a constant and no handle, and a path: no key is created, opened or closed as a step of its own, so the three calls the owner's list had for that (`RegCreateKeyExW`, `RegOpenKeyExW`, `RegCloseKey`) are not needed, and there is no handle to lose or to hold. `RegSetKeyValueW` makes the key with the keys above it, as the creating would have; `RegDeleteKeyExW` removes no key that has keys below it, which is wanted. `winreg` was weighed and not taken: it would have been a new package for what two calls do, with `unsafe` code of its own outside the one file, and it opens keys by handle. The root is in the file and nowhere else: the functions that write take a path, not a root, so that no caller can name the machine's hive.
+
+**Where a registration is made.** In the engine, by three words of the protocol for the roles `ui` and `cli` (`browsers.list`, `browsers.register`, `browsers.unregister`; `api.md` §1.20), and not by the shell: the page asks the engine as it asks for everything else, the command-line client can do the same, and the shell's own program stays without a function that writes the registry. This is in place of the `browser.registered` of §4.7, which had the page read the registrations from `engine.info` and `settings.get`: a registration is the state of the system and no setting. The bridge that is registered is the one beside the engine's own program.
+
+**Detection without the registry.** Whether a browser is there is read from the folders: its program in one of the folders for programs, or its folder of the user's data. Nothing of the machine's hive is read, and nothing is registered for a browser that is not found, so that removing a registration can leave the hive as it was.
+
+**The local network** (D127, point 7): a rule of the user's, `browser.rules.local_network`, off unless turned on, on the Browsers page. Built under the recommendation, for the owner to confirm or to take out again.
+
+**The sixth run of the end-to-end script.** The registration is made and removed through the page, with the keys of the four browsers read before and after, and put back as they were if the user of the machine had any. The captures through a real browser use a host manifest of the run's own, written by the script, which names a copy of the bridge in the folder of the run with the file of a test run beside it and no shell (the owner's note on D125), so that the bridge reaches the engine of the run and `target\release` stays as it is built; the script turns the rule for the local network on, since its server is on the machine itself. Edge and Brave here, Edge and Firefox on the runners (Decision F). The runs that open a browser wait for the owner's word.

@@ -19,6 +19,7 @@
 //! baseline had been reviewed with the engine inside (docs/phase-5a-plan.md, section 5,
 //! step 11). Since that step every host has the engine.
 
+pub mod browsers;
 mod client;
 mod downloads;
 pub mod endpoint;

@@ -6,16 +6,17 @@
 //! tested on any of them.
 //!
 //! It is also the only crate that contains `unsafe` code, and it contains it in one file:
-//! `windows.rs`, with seventeen calls to Windows that have no safe form, one read of what two
+//! `windows.rs`, with nineteen calls to Windows that have no safe form, one read of what two
 //! of them hand out, and one entry into Tokio that takes raw security attributes (rule 10;
-//! docs/roadmap.md, D26, D41, D50, D65, D81 and D116). Everything else here, and everything
-//! outside, reaches those calls through the safe functions of [`volume`], [`system`],
-//! [`proxy`], [`keys`], [`opening`], [`theme`] and [`endpoint`].
+//! docs/roadmap.md, D26, D41, D50, D65, D81, D116 and D128). Everything else here, and
+//! everything outside, reaches those calls through the safe functions of [`volume`],
+//! [`system`], [`proxy`], [`keys`], [`opening`], [`theme`], [`endpoint`] and [`browsers`].
 //!
 //! And it is the one library crate that starts another program (rule 9): the engine process,
 //! beside the program that needs it ([`processes`]), and the system's own program for a
 //! completed download ([`opening`]).
 
+pub mod browsers;
 pub mod cloud;
 pub mod endpoint;
 pub mod files;

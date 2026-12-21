@@ -710,6 +710,7 @@ mod tests {
             min_size: Some(1024),
             excluded_sites: vec!["example.net".to_owned()],
             private_windows: false,
+            local_network: false,
         };
         let mut taken = item("https://example.org/file.ZIP");
         taken.size = Some(4096);

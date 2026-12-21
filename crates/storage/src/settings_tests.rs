@@ -1252,6 +1252,7 @@ async fn what_the_browser_is_held_to_is_stored_in_two_rows_and_read_where_the_de
         min_size: Some(1024),
         excluded_sites: vec!["example.net".to_owned()],
         private_windows: true,
+        local_network: true,
     };
     let written = database
         .update_settings_over(
@@ -1281,7 +1282,7 @@ async fn what_the_browser_is_held_to_is_stored_in_two_rows_and_read_where_the_de
             ("browser.enabled", "false"),
             (
                 "browser.rules",
-                r#"{"file_types":["zip","iso"],"min_size":1024,"excluded_sites":["example.net"],"private_windows":true}"#
+                r#"{"file_types":["zip","iso"],"min_size":1024,"excluded_sites":["example.net"],"private_windows":true,"local_network":true}"#
             ),
         ]
         .map(|(key, value)| (key.to_owned(), value.to_owned()))

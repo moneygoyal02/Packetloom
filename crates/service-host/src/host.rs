@@ -52,6 +52,11 @@ pub struct HostConfig {
     /// unless the host sets it: a host that serves no interface has nobody to propose it to,
     /// and asks the system for nothing of the user's.
     pub downloads_dir: Option<PathBuf>,
+    /// What this engine registers with the browsers of the user, on request (Phase 7,
+    /// subphase 7F; [`crate::browsers`]): the bridge beside the program that hosts the engine,
+    /// and the places of the user. `None` unless the host sets it: an engine that has no
+    /// bridge beside it registers nothing, and lists no browser.
+    pub browsers: Option<crate::browsers::Browsers>,
     /// The hooks of the engine's tests, with the feature `testing` of this crate, which no
     /// program is built with: a test that serves its files from the loopback interface says
     /// here that the address plays a public host (`download_engine::testing::public_loopback`).
@@ -73,6 +78,7 @@ impl HostConfig {
             engine: download_engine::EngineConfig::default(),
             keeper,
             downloads_dir: None,
+            browsers: None,
             #[cfg(feature = "testing")]
             hooks: download_engine::testing::Hooks::default(),
         }
@@ -254,6 +260,7 @@ impl ServiceHost {
             engine_version: config.engine_version,
             paths: config.paths,
             downloads_dir: config.downloads_dir,
+            browsers: config.browsers,
             // Whoever waits for room in the queue of a session says so here.
             inbox: router.downgrade(),
             service,
