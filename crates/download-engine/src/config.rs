@@ -288,6 +288,21 @@ pub mod testing {
     /// Sorts addresses into classes: in a test, says which loopback address plays a public host.
     pub type Classifier = Arc<dyn Fn(IpAddr) -> AddressClass + Send + Sync>;
 
+    /// The classifier of a test whose server listens on `127.0.0.1` and plays a host of the
+    /// public network: that address is public, and every other keeps the class it has. For the
+    /// tests of the crates above this one, which name no class of an address themselves: a
+    /// download a browser hands over is let through to a public host and to no other without
+    /// the user's word (docs/security.md, section 4).
+    pub fn public_loopback() -> Classifier {
+        Arc::new(|address| {
+            if address == IpAddr::V4(std::net::Ipv4Addr::LOCALHOST) {
+                AddressClass::Public
+            } else {
+                network_manager::classify(address)
+            }
+        })
+    }
+
     /// Says how many bytes may still be written to the volume that holds a folder, in place of
     /// the system, and as the system says it: `None` where nobody can tell. A test of a volume
     /// that is too full says so here. It then holds on every system, also on one that is not

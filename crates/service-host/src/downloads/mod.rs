@@ -303,6 +303,13 @@ struct Service {
     /// that is heard.
     report_end: mpsc::UnboundedSender<Ended>,
     ends: mpsc::UnboundedReceiver<Ended>,
+    /// The captures of the browser's bridge whose answer waits for the engine's first request,
+    /// and those that were left to the browser ([`bridge`]).
+    captures: bridge::Captures,
+    /// Where the task that follows the download of a capture says what its server first
+    /// answered, and where that is heard.
+    report_first: mpsc::UnboundedSender<(u64, bridge::First)>,
+    firsts: mpsc::UnboundedReceiver<(u64, bridge::First)>,
     batch: ProgressBatch,
     /// Downloads that were given a new address and have not asked it yet. Such a download asks
     /// before it gives up what it holds, if the file there is not shown to be the same one
@@ -357,6 +364,7 @@ pub(crate) async fn run(
         speed_limit: in_force.now.speed_limit,
     }));
     let (report_end, ends) = mpsc::unbounded_channel();
+    let (report_first, firsts) = mpsc::unbounded_channel();
     let mut service = Service {
         engine,
         database,
@@ -374,6 +382,9 @@ pub(crate) async fn run(
         changes,
         report_end,
         ends,
+        captures: bridge::Captures::default(),
+        report_first,
+        firsts,
         batch: ProgressBatch::default(),
         new_addresses: HashSet::new(),
         side_tasks: JoinSet::new(),
@@ -403,12 +414,24 @@ pub(crate) async fn run(
         // slices, while a schedule is enabled; none otherwise (docs/download-engine.md,
         // section 17).
         let slice = service.schedules.sleep_for();
+        // The wait of the captures: a timer only while a capture waits for its first answer.
+        let capture_due = service.captures.next_due();
         tokio::select! {
             // What was written comes first: a download that has ended is on record as ended
             // before its end is reported, and is told of in that order.
             biased;
             Some(change) = service.changes.recv() => service.written(change),
+            // What a server first answered comes before the end of its download: a file that
+            // is whole a moment after its first answer is judged by the answer.
+            Some((id, first)) = service.firsts.recv() => service.first_answer(id, first).await,
             Some(end) = service.ends.recv() => service.ended(end).await,
+            // Before the next request: a capture that is given up is given up on time, for
+            // the browser that waits on it, however many requests wait.
+            () = tokio::time::sleep_until(capture_due.unwrap_or_else(tokio::time::Instant::now)),
+                if capture_due.is_some() =>
+            {
+                service.captures_due().await;
+            }
             message = inbox.recv() => match message {
                 Some(ToService::Command { command, role, respond }) => {
                     service.command(*command, role, respond).await;
@@ -463,11 +486,15 @@ fn numbers_timer(mode: Mode) -> tokio::time::Interval {
 /// Follows one download at work: passes on what it is told, lets go of what it says, and
 /// reports its end. The handle of the download lives here; letting go of it would stop the
 /// download.
+///
+/// Where a capture waits on the download, `first` is where the first thing its server answers
+/// is said, once: the first valid answer, or the failure of the first attempt.
 async fn follow(
     id: u64,
     mut download: Download,
     mut told: mpsc::UnboundedReceiver<Tell>,
     report_end: mpsc::UnboundedSender<Ended>,
+    mut first: Option<mpsc::UnboundedSender<(u64, bridge::First)>>,
 ) {
     let mut listening = true;
     loop {
@@ -486,8 +513,22 @@ async fn follow(
             // What a download says on the way is in the log, and in its record where it
             // matters. Its states arrive as writes to its record.
             event = download.next_event() => {
-                if event.is_none() {
+                let Some(event) = event else {
                     break;
+                };
+                let said = match event {
+                    download_engine::Event::Started { total, media_type, .. } => {
+                        Some(bridge::First::Answered { total, media_type })
+                    }
+                    download_engine::Event::Retrying { failure, .. } => {
+                        Some(bridge::First::Failed(failure.detail))
+                    }
+                    _ => None,
+                };
+                if let Some(said) = said
+                    && let Some(first) = first.take()
+                {
+                    let _ = first.send((id, said));
                 }
             }
         }
@@ -676,7 +717,9 @@ impl Service {
             Ok(download) => {
                 let (tell, told) = mpsc::unbounded_channel();
                 let numbers = download.watch_progress();
-                tokio::spawn(follow(next.id, download, told, self.report_end.clone()));
+                // What its server first answers is told where a capture waits for it.
+                let first = self.captures.hears(next.id).then(|| self.report_first.clone());
+                tokio::spawn(follow(next.id, download, told, self.report_end.clone(), first));
                 self.queues.took_a_place(queue);
                 self.active.insert(
                     next.id,
@@ -700,8 +743,12 @@ impl Service {
         }
     }
 
-    /// Something was written of a download: the subscribers of `downloads` are told.
+    /// Something was written of a download: the subscribers of `downloads` are told, unless
+    /// it is the download of a capture nobody has been told of ([`Service::unless_withheld`]).
     fn written(&mut self, change: DownloadChange) {
+        let Some(change) = self.unless_withheld(change) else {
+            return;
+        };
         match change {
             DownloadChange::Added(row) => {
                 let summary = self.summary(&row);
@@ -756,6 +803,9 @@ impl Service {
 
     /// A download at work has ended: its place is free.
     async fn ended(&mut self, end: Ended) {
+        // A capture that still waited for its first answer is left to the browser, and its
+        // download marked to go as it comes to rest here.
+        self.capture_ended(&end).await;
         let Some(active) = self.active.remove(&end.id) else {
             return;
         };
@@ -765,7 +815,7 @@ impl Service {
             // queue, which takes it up again when it runs.
             self.put_back_at_the_head(end.id).await;
         }
-        if self.batch.wanted {
+        if self.batch.wanted && !self.captures.withholds(end.id) {
             // The last numbers of a download: its count, no speed and no connection.
             let last = *active.numbers.borrow();
             let last = (last.bytes, 0, 0);
@@ -906,6 +956,10 @@ impl Service {
     fn say_the_numbers(&mut self) {
         let mut rows = self.batch.take_rows();
         for (id, active) in &mut self.active {
+            // Nothing is told of the download of a capture that is not taken yet.
+            if self.captures.withholds(*id) {
+                continue;
+            }
             let now = *active.numbers.borrow();
             let numbers = (
                 now.bytes,
@@ -1067,11 +1121,9 @@ impl Service {
             // waits for a server, so it is answered beside this task.
             Command::DownloadsFetchChecksum(params) => self.fetch_checksum(role, params, respond),
             // The browser's bridge (Phase 7, subphase 7D): a capture is a download put on
-            // record by the rules, and the status is those rules.
-            Command::BridgeCapture(params) => {
-                let answer = self.capture(params).await;
-                respond.answer(answer);
-            }
+            // record by the rules, and the status is those rules. A capture that is put on
+            // record is answered later, by the engine's first request for it (subphase 7F).
+            Command::BridgeCapture(params) => self.capture(params, respond).await,
             Command::BridgeStatus => respond.answer(self.bridge_status()),
             // The router answers these itself: nothing of them is this task's to do.
             other @ (Command::EngineHello(_)
@@ -1119,6 +1171,9 @@ impl Service {
         // same: a preflight that waits for a server would hold the engine, and the engine the
         // database.
         self.side_tasks.shutdown().await;
+        // A capture that waits is answered by nobody any more: the browser keeps its download,
+        // and the engine's is taken off the record as it comes to rest below.
+        self.give_up_the_captures().await;
         self.engine.end_in_order().await;
 
         // Each download has put its end on record and reports it. What they wrote is told.

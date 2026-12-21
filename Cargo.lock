@@ -3598,6 +3598,7 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+ "service-host",
  "storage",
  "test-support",
  "thiserror 2.0.21",

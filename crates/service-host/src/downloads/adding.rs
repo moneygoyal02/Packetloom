@@ -99,8 +99,12 @@ struct Given {
     /// finds its own line in it (`checksums.rs`).
     listed: Option<Listed>,
     /// The policy the request names for a file of the same name; `None` for the category's,
-    /// and for `ask` where the category names none.
+    /// and for [`Given::conflict_otherwise`] where the category names none.
     conflict: Option<ConflictPolicy>,
+    /// The policy where neither the request nor the category names one: `ask` for a download
+    /// somebody added, who is there to be asked; `rename` for one a browser hands over, which
+    /// is what the browser itself would have done with a name that is taken.
+    conflict_otherwise: ConflictPolicy,
     referrer: Option<String>,
     size_cap: Option<u64>,
     max_connections: Option<usize>,
@@ -163,6 +167,7 @@ impl Given {
                 .transpose()?,
             name_as_written: options.file_name.clone(),
             conflict: options.conflict_policy,
+            conflict_otherwise: ConflictPolicy::Ask,
             paused: options.starts_paused(),
             again: options.adds_again(),
             referrer: options.referrer,
@@ -244,7 +249,10 @@ impl Given {
             destination,
             file_name: self.file_name.clone().or_else(|| sorted.file_name.clone()),
             reference: self.digest.map(Reference::of_the_user),
-            conflict: self.conflict.or(sorted.conflict).unwrap_or(ConflictPolicy::Ask),
+            conflict: self
+                .conflict
+                .or(sorted.conflict)
+                .unwrap_or(self.conflict_otherwise),
             origin: self.origin,
             referrer: self.referrer.clone(),
             size_cap: self.size_cap,
@@ -326,7 +334,13 @@ impl Service {
     }
 
     /// One download a browser hands over (`bridge.capture`, Phase 7, subphase 7D): added as
-    /// `downloads.add` adds one for the role `browser`, with the browser on its record.
+    /// `downloads.add` adds one for the role `browser`, with the browser on its record. Where
+    /// neither the request nor its category says what becomes of a file of the same name, the
+    /// download takes the next free name, as the browser would have: nobody is there to be
+    /// asked while the browser waits for its answer (docs/roadmap.md, D127).
+    ///
+    /// The download is on record when this returns, and its first answer is the capture's to
+    /// hear ([`super::bridge::Captures`]): nothing of it is told until the capture is taken.
     pub(super) async fn add_captured(
         &mut self,
         params: AddParams,
@@ -334,6 +348,7 @@ impl Service {
     ) -> Result<DownloadSummary, ErrorBody> {
         let mut given = Given::read(Role::Browser, params.options, self.folder_of_the_settings())?;
         given.browser = Some(browser);
+        given.conflict_otherwise = ConflictPolicy::Rename;
         self.add_one(params.url, given).await
     }
 
@@ -554,6 +569,11 @@ impl Service {
         };
 
         for (row, credentials) in added.iter().zip(credentials) {
+            if given.browser.is_some() {
+                // A browser handed it over: what its server first answers the engine is the
+                // capture's to hear, from the moment the download is given a place.
+                self.captures.expect(unsigned(row.id));
+            }
             if let Some(credentials) = credentials {
                 self.engine.keep_credentials(DownloadId::new(row.id), credentials);
             }

@@ -93,6 +93,11 @@ describe("the popup", () => {
     expect(lastInWords({ what: "capture", outcome: "no_answer_in_time" })).toBe(
       "The last download stayed with the browser, because Packetloom did not answer in time.",
     );
+    // A login the engine is not past, a page in place of the file, a server that is slow: the
+    // engine's own first request did not show the file, and the browser kept its download.
+    expect(lastInWords({ what: "capture", outcome: "address_refused" })).toBe(
+      "The last download stayed with the browser, because Packetloom could not get the file itself, or does not take that address.",
+    );
     expect(lastInWords({ what: "links", outcome: "accepted", count: 1, beyond: 0 })).toBe(
       "1 link was offered to Packetloom.",
     );

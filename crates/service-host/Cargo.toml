@@ -24,6 +24,14 @@ license.workspace = true
 # key that the system keeps for the user of this machine where it has a way to
 # (src/keeping.rs; docs/phase-5a-plan.md, section 4.6; docs/roadmap.md, D50).
 
+# The hooks of the download engine's tests, handed on to the tests of this crate and of the
+# programs that serve an engine of their own in their tests (the bridge): a loopback address
+# that plays a public host, so that a download a browser hands over reaches the tests' server
+# as it would reach a server of the public network (src/host.rs, `HostConfig::hooks`). No
+# program is built with it (xtask/src/graph.rs, TEST_ONLY_FEATURES).
+[features]
+testing = ["download-engine/testing"]
+
 [dependencies]
 download-engine = { workspace = true }
 ipc-protocol = { workspace = true }
@@ -41,6 +49,8 @@ tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
+# This crate itself, for its tests, with the hooks of the engine's tests switched on.
+service-host = { path = ".", features = ["testing"] }
 test-support = { workspace = true }
 tokio = { workspace = true, features = ["macros"] }
 

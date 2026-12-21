@@ -387,11 +387,16 @@ Under the owner's priorities the interface is built in two steps. Phase 3 delive
    minimum size, excluded sites, private windows.
 3. The extension sends "capture" to the bridge and waits briefly.
 4. The bridge validates the message and calls bridge.capture on the engine.
-5. Accepted      -> the extension cancels and erases the browser's download.
-   Anything else -> the browser's download continues untouched.
+5. The engine applies the rules again, puts the download on record and gives it
+   a place. Its answer waits, for at most 1,050 ms, for what the server says to
+   the engine's own first request, which is the first request of the transfer.
+6. Accepted      -> the first answer showed the file the browser described: the
+                    extension cancels and erases the browser's download.
+   Anything else -> the engine stops its download and takes it off the record;
+                    the browser's download continues untouched.
 ```
 
-The browser's download is cancelled only after the app has accepted it.
+The browser's download is cancelled only after the app has accepted it, and since subphase 7F the app accepts it only once its own first request has shown the file (`api.md` §1.19; `roadmap.md`, D126, point 11, and D127): a download behind a login the engine is not past, one a form's POST began, a page sent in place of the file and a server that does not answer within the wait all stay with the browser, and nothing of them stays with the engine, on its record or on the disk; its window was not told of them, and no list showed them meanwhile. The engine's 1,050 ms leave 450 ms of the extension's 1,500 for the browser to start the bridge and for the answer to travel.
 
 Other entry points: context-menu items for a link, a selection and "all links on this page" (using `activeTab` and `scripting` at the moment of the click), and a popup showing connection status with an on/off switch.
 
@@ -417,8 +422,9 @@ Optional, requested when the user enables the feature:
 
 ### 9.5 Limits
 
-- A link that works only once may already be used up by the browser's own request before hand-off.
-- `blob:` and `data:` URLs stay in the browser. As built (subphase 7E): how a download was asked for, a GET or a form's POST, is nothing a browser tells an extension that does not watch requests, which this one does not ask to do; a download started by a POST is offered like any other, and the engine's GET of its address gets what the server gives a GET. That, and a download behind a login, are the open point of D126 (`roadmap.md`).
+- A link that works only once may already be used up by the browser's own request before hand-off. The engine's first request is then refused, and the download stays with the browser, which has it (since 7F). Both have asked the address by then: the browser when the download began, the engine to find out whether it is given the file. The engine's question is the transfer itself, and no question is asked before it: one would have been a third request to an address that answers once (`roadmap.md`, D127).
+- `blob:` and `data:` URLs stay in the browser. As built (subphase 7E): how a download was asked for, a GET or a form's POST, is nothing a browser tells an extension that does not watch requests, which this one does not ask to do; a download started by a POST is offered like any other, and the engine's GET of its address gets what the server gives a GET. That, and a download behind a login, were the open point of D126 (`roadmap.md`); since 7F what the server gives the engine is held against what the browser described before the browser lets go (section 9.2), and what is another file, a page or a refusal stays with the browser.
+- What the engine cannot ask at once stays with the browser: a capture is answered within about a second, so a download for which no place is free (the ceiling of downloads at work is reached, its queue is stopped, a schedule holds it) or whose server is slower than that is left, and so is one whose address is of the machine itself or of the local network, which a download that was handed over reaches only on the user's word (`security.md` §4).
 - Browsers installed as Snap or Flatpak packages may be unable to start a native-messaging host.
 - Firefox is not installed on the development machine; Firefox work needs it.
 

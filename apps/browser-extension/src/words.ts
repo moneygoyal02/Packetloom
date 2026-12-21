@@ -17,7 +17,9 @@ const WHY_NOT: Readonly<Record<string, string>> = {
   capture_disabled: `capture is switched off in ${PRODUCT_NAME}`,
   private_window: "it came from a private window",
   excluded_by_rules: `the rules set in ${PRODUCT_NAME} leave it to the browser`,
-  address_refused: `${PRODUCT_NAME} does not take that address`,
+  // Since the engine answers a capture by its own first request (docs/api.md, section 1.19),
+  // this is also the word for a server that did not give the engine what it gave the browser.
+  address_refused: `${PRODUCT_NAME} could not get the file itself, or does not take that address`,
   already_on_record: `${PRODUCT_NAME} has that download already`,
   no_window: `the window of ${PRODUCT_NAME} is not open`,
   caller_refused: `this extension is not one ${PRODUCT_NAME} was built for`,

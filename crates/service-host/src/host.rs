@@ -52,6 +52,11 @@ pub struct HostConfig {
     /// unless the host sets it: a host that serves no interface has nobody to propose it to,
     /// and asks the system for nothing of the user's.
     pub downloads_dir: Option<PathBuf>,
+    /// The hooks of the engine's tests, with the feature `testing` of this crate, which no
+    /// program is built with: a test that serves its files from the loopback interface says
+    /// here that the address plays a public host (`download_engine::testing::public_loopback`).
+    #[cfg(feature = "testing")]
+    pub hooks: download_engine::testing::Hooks,
 }
 
 impl HostConfig {
@@ -68,7 +73,24 @@ impl HostConfig {
             engine: download_engine::EngineConfig::default(),
             keeper,
             downloads_dir: None,
+            #[cfg(feature = "testing")]
+            hooks: download_engine::testing::Hooks::default(),
         }
+    }
+}
+
+#[cfg(feature = "testing")]
+impl HostConfig {
+    /// For a test whose server listens on `127.0.0.1`: the engine takes that address for a
+    /// host of the public network, so that a download a browser hands over, which is let
+    /// through to the local network only on the user's word, reaches the test's server as it
+    /// would reach any server of the public one; and it goes there directly, whatever proxy
+    /// this machine is set to use.
+    #[must_use]
+    pub fn with_public_loopback(mut self) -> Self {
+        self.hooks.classifier = Some(download_engine::testing::public_loopback());
+        self.engine.proxy = download_engine::ProxySetting::Direct;
+        self
     }
 }
 
@@ -202,6 +224,10 @@ impl ServiceHost {
             // into the data folder.
             let mut environment = download_engine::Environment::system(Some(config.paths.partials_dir()));
             environment.cloud_roots.clone_from(&config.cloud_sync_roots);
+            #[cfg(feature = "testing")]
+            {
+                environment.hooks = config.hooks;
+            }
             let setup = crate::downloads::Setup {
                 config: config.engine,
                 environment,

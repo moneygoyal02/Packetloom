@@ -28,6 +28,7 @@ use platform_services::endpoint::{EndpointNames, Listener, endpoint_names, run_s
 use serde_json::{Value, json};
 use service_host::endpoint::{self, Doors, Ended, Policy};
 use service_host::{EngineClient, HostConfig, InProcessClient, ServiceHost};
+use test_support::{Content, FileResource, Reply, TestServer};
 use tokio::sync::oneshot;
 
 /// An engine served at doors of the test's own, on a thread of its own, as the engine process
@@ -59,12 +60,30 @@ impl Served {
         Self::at(folder, names)
     }
 
+    /// Served as [`Served::of_a_run`], by an engine that takes the loopback address of the
+    /// tests' server for a host of the public network: a capture is answered by the engine's
+    /// own first request, and a download that was handed over reaches an address of the
+    /// machine itself only on the user's word.
+    fn of_a_run_that_reaches_the_tests_server() -> Self {
+        let folder = test_support::scratch_dir();
+        let names = endpoint_names(brand::IDENTIFIER, Some(&run_suffix(folder.path()))).unwrap();
+        Self::with(folder, names, HostConfig::with_public_loopback)
+    }
+
     fn at(folder: test_support::TempDir, names: EndpointNames) -> Self {
+        Self::with(folder, names, |config| config)
+    }
+
+    fn with(
+        folder: test_support::TempDir,
+        names: EndpointNames,
+        adjusted: impl FnOnce(HostConfig) -> HostConfig,
+    ) -> Self {
         let own = platform_services::paths::layout_below(folder.path());
         let mut config = HostConfig::new(own);
         config.cloud_sync_roots.clear();
         config.worker_threads = 2;
-        let host = ServiceHost::start(config).unwrap();
+        let host = ServiceHost::start(adjusted(config)).unwrap();
         let ui = host.connect();
         let (send_signal, signal) = oneshot::channel::<()>();
         let (bound, is_bound) = mpsc::channel();
@@ -383,8 +402,16 @@ fn without_an_engine_every_message_says_the_application_is_not_running_and_nothi
 }
 
 #[test]
-fn a_capture_goes_on_record_with_the_browser_and_links_reach_the_window_that_follows_or_nobody() {
-    let served = Served::of_a_run();
+fn a_capture_is_taken_when_the_engine_is_given_the_file_and_left_when_not_and_links_reach_the_window() {
+    // The file the browser describes (`item`): 4,096 bytes. And the same address behind a
+    // login, which the browser is past and the engine is not.
+    let content = Content::new(7401, 4096);
+    let file = FileResource::new(content);
+    let server = TestServer::start(move |request| match request.path() {
+        "/login/report.pdf" => Reply::empty(401).with_header("WWW-Authenticate", "Basic realm=\"files\""),
+        _ => file.respond(request),
+    });
+    let served = Served::of_a_run_that_reaches_the_tests_server();
     let bridge = Bridge::of_the_run(&served);
     let folder = served.with_a_folder_for_downloads();
     let mut events = served.ui.take_events().unwrap();
@@ -393,9 +420,11 @@ fn a_capture_goes_on_record_with_the_browser_and_links_reach_the_window_that_fol
         json!({ "topics": ["downloads", "browser"] }),
     );
 
-    // The capture is put on record with the name the browser determined, the page as its
-    // referrer and the browser on its record.
-    let captured = bridge.run(&capture("c1", "edge", item("http://127.0.0.1:1/report.pdf")));
+    // The capture is taken once the engine's own first request has shown the file, and is put
+    // on record with the name the browser determined, the page as its referrer and the browser
+    // on its record.
+    let address = server.url("/files/report.pdf");
+    let captured = bridge.run(&capture("c1", "edge", item(&address)));
     let answer = captured.answer();
     assert_eq!(answer["ok"], true);
     assert_eq!(answer["accepted"], true, "{answer}");
@@ -412,10 +441,25 @@ fn a_capture_goes_on_record_with_the_browser_and_links_reach_the_window_that_fol
     assert_eq!(detail["referrer"], "https://example.org/downloads");
 
     // The same address again is on record already, and the download is named.
-    let again = bridge.run(&capture("c2", "edge", item("http://127.0.0.1:1/report.pdf")));
+    let again = bridge.run(&capture("c2", "edge", item(&address)));
     assert_eq!(again.answer()["accepted"], false);
     assert_eq!(again.answer()["reason"], "already_on_record");
     assert_eq!(again.answer()["download_id"], id);
+
+    // A download the engine is not given, as the browser was, is left to the browser with the
+    // engine's words, and nothing of it stays on record.
+    let behind_a_login = bridge.run(&capture("c5", "edge", item(&server.url("/login/report.pdf"))));
+    let answer = behind_a_login.answer();
+    assert_eq!(answer["ok"], true);
+    assert_eq!(answer["accepted"], false, "{answer}");
+    assert_eq!(answer["reason"], "address_refused");
+    assert_eq!(answer.get("download_id"), None, "{answer}");
+    assert!(
+        answer["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("without a word of the user")),
+        "{answer}"
+    );
 
     // A private window is left to the browser; and with capture off, everything.
     let mut private = item("http://127.0.0.1:1/private.pdf");
@@ -445,8 +489,17 @@ fn a_capture_goes_on_record_with_the_browser_and_links_reach_the_window_that_fol
     let nobody = bridge.run(&add_urls("a2", &["https://example.org/c.zip"]));
     assert_eq!(nobody.answer()["accepted"], false);
     assert_eq!(nobody.answer()["reason"], "no_window");
+    // The one download on record is the capture that was taken; its file is the server's, and
+    // the address behind the login was asked once.
     let list = served.result(method::DOWNLOADS_LIST, json!({ "length": 10 }));
-    assert_eq!(list["matching"], 1);
+    assert_eq!(list["matching"], 1, "{list}");
+    assert_eq!(list["rows"][0]["id"], id);
+    let login: Vec<_> = server
+        .requests()
+        .into_iter()
+        .filter(|request| request.path() == "/login/report.pdf")
+        .collect();
+    assert_eq!(login.len(), 1, "{login:#?}");
 }
 
 #[test]

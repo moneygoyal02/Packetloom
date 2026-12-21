@@ -19,16 +19,16 @@ use std::time::{Duration, Instant};
 
 use download_engine::{Hasher, ProxySetting, SpanLimits};
 use ipc_protocol::{
-    AddBatchResult, AnswerKind, AttentionKind, AttentionRequired, BatchItem, BrowserSettings, Capability,
-    CategoriesResult, Category, ChangedSource, ChecksumText, CloseButton, ColumnSetting, ComputedDigest,
-    ConflictPolicy, DatabaseMovedAside, Digest, DigestAlgorithm, DigestOrigin, DownloadCounts,
-    DownloadDetail, DownloadState, DownloadSummary, EngineInfo, EngineSettings, EngineSettingsPatch,
-    ErrorBody, ErrorCode, EventEnvelope, EventsLost, FilePart, FiredWhat, GeneralSettings, HelloResult,
-    HistoryEntry, HistoryKind, HistoryRetention, IdsResult, InForce, IntegrityLevel, InterfaceSettings,
-    ListColumn, ListOrder, ListResult, ListSort, ModeChanged, NoteKind, OnComplete, Priority, ProbeResult,
-    ProgressData, ProxyChoice, Queue, QueueCounts, QueuesResult, RangeSupport, RequestEnvelope, ResourceMode,
-    ResponseEnvelope, Schedule, ScheduleFired, SchedulesResult, Settings, SettingsPatch, ShutdownMode,
-    ShutdownResult, Theme, TopicsResult, method,
+    AddBatchResult, AnswerKind, AttentionKind, AttentionRequired, BatchItem, BrowserName, BrowserSettings,
+    Capability, CaptureRefusal, CaptureResult, CategoriesResult, Category, ChangedSource, ChecksumText,
+    CloseButton, ColumnSetting, ComputedDigest, ConflictPolicy, DatabaseMovedAside, Digest, DigestAlgorithm,
+    DigestOrigin, DownloadCounts, DownloadDetail, DownloadOrigin, DownloadState, DownloadSummary, EngineInfo,
+    EngineSettings, EngineSettingsPatch, ErrorBody, ErrorCode, EventEnvelope, EventsLost, FilePart,
+    FiredWhat, GeneralSettings, HelloResult, HistoryEntry, HistoryKind, HistoryRetention, IdsResult, InForce,
+    IntegrityLevel, InterfaceSettings, ListColumn, ListOrder, ListResult, ListSort, ModeChanged, NoteKind,
+    OnComplete, Priority, ProbeResult, ProgressData, ProxyChoice, Queue, QueueCounts, QueuesResult,
+    RangeSupport, RequestEnvelope, ResourceMode, ResponseEnvelope, Schedule, ScheduleFired, SchedulesResult,
+    Settings, SettingsPatch, ShutdownMode, ShutdownResult, Theme, TopicsResult, method,
 };
 use platform_services::keys::{KeptKey, KeyFile};
 use platform_services::{AppIdentity, AppPaths, LockError, paths};
@@ -11270,4 +11270,452 @@ fn a_download_is_sorted_into_its_category_when_it_is_added_and_takes_what_the_ca
         assert!(listed.categories.iter().all(|category| category.is_builtin));
     });
     host.shutdown();
+}
+
+// ---------------------------------------------------------------------------------------------
+// A capture of the browser's is answered by the engine's own first request (Phase 7, subphase
+// 7F; docs/roadmap.md, D126, point 11, and D127; docs/api.md, section 1.19)
+// ---------------------------------------------------------------------------------------------
+
+impl Lab {
+    /// A host for the captures of these tests: its engine takes the loopback address of the
+    /// tests' server for a host of the public network, since a download a browser hands over
+    /// is let through to the local network only on the user's word.
+    fn start_for_captures(&self) -> ServiceHost {
+        ServiceHost::start(self.config().with_public_loopback()).unwrap()
+    }
+
+    /// Every partial file anywhere in the folders of this test: beside a destination, or in
+    /// the application's own folder for them.
+    fn partial_files(&self) -> Vec<PathBuf> {
+        fn partial_in(folder: &Path, found: &mut Vec<PathBuf>) {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    partial_in(&path, found);
+                } else if path.extension().is_some_and(|extension| {
+                    extension == download_engine::PARTIAL_EXTENSION.trim_start_matches('.')
+                }) {
+                    found.push(path);
+                }
+            }
+        }
+        let mut found = Vec::new();
+        partial_in(self.folder.path(), &mut found);
+        found
+    }
+}
+
+impl Session {
+    /// Waits until as many downloads are on record as `count` says.
+    async fn until_on_record(&self, what: &str, count: usize) {
+        let deadline = Instant::now() + PATIENCE;
+        while self.list().await.len() != count {
+            assert!(Instant::now() < deadline, "waited in vain for {what}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+}
+
+/// A client that came in as the browser's bridge does, with the role `browser`.
+struct Bridge {
+    client: InProcessClient,
+    asked: Cell<u64>,
+}
+
+impl Bridge {
+    async fn connect(host: &ServiceHost) -> Self {
+        let bridge = Self {
+            client: host.connect(),
+            asked: Cell::new(0),
+        };
+        let hello = bridge
+            .call(
+                method::ENGINE_HELLO,
+                json!({ "protocols": [1], "client": { "role": "browser", "name": "test", "version": "0" } }),
+            )
+            .await;
+        assert!(hello.ok, "{hello:?}");
+        bridge
+    }
+
+    async fn call(&self, method_name: &str, params: Value) -> ResponseEnvelope {
+        let id = self.asked.get() + 1;
+        self.asked.set(id);
+        tokio::time::timeout(
+            PATIENCE,
+            self.client.request(RequestEnvelope::new(id, method_name, params)),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("{method_name} was not answered"))
+    }
+
+    /// Hands over one download as Edge would, and says what the engine answered and after how
+    /// long.
+    async fn capture(&self, item: Value) -> (CaptureResult, Duration) {
+        let asked = Instant::now();
+        let response = self
+            .call(method::BRIDGE_CAPTURE, json!({ "browser": "edge", "item": item }))
+            .await;
+        let took = asked.elapsed();
+        assert!(response.ok, "{response:?}");
+        (serde_json::from_value(response.result.unwrap()).unwrap(), took)
+    }
+}
+
+/// A download as the browser describes it: an archive of `size` bytes named `archive.zip`.
+fn an_archive(url: &str, size: u64) -> Value {
+    json!({
+        "url": url, "filename": "archive.zip", "mime": "application/zip", "size": size, "incognito": false
+    })
+}
+
+/// The longest a capture may take to be answered, with what a machine that is busy adds to the
+/// engine's own wait of 1,050 ms: still within the 1,500 ms the extension waits.
+const CAPTURE_ANSWERED_WITHIN: Duration = Duration::from_millis(1_450);
+
+#[test]
+fn a_capture_is_taken_once_the_engines_own_first_request_shows_the_file_and_is_told_of_only_then() {
+    let content = Content::new(9701, 3 * SPAN + 11);
+    let server = slow_server(content);
+    let lab = Lab::new();
+    let host = lab.start_for_captures();
+
+    run(async {
+        let mut ui = Session::connect(&host, &["downloads", "progress"]).await;
+        let _: Settings = ui
+            .ok(
+                method::SETTINGS_SET,
+                json!({ "engine": { "download_folder": lab.folder() } }),
+            )
+            .await;
+        let bridge = Bridge::connect(&host).await;
+        let url = server.url("/files/archive.zip");
+        let mut item = an_archive(&url, content.len());
+        item["referrer"] = json!(server.url("/files/"));
+
+        let (taken, took) = bridge.capture(item.clone()).await;
+        assert!(taken.accepted, "{taken:?}");
+        assert_eq!((taken.reason, taken.message), (None, None));
+        assert!(took < CAPTURE_ANSWERED_WITHIN, "{took:?}");
+        let id = taken.download_id.unwrap();
+
+        // The first thing anybody hears of the download is that it is there, and by then its
+        // server has answered: it is past its place in the line, with the name the browser
+        // determined and the browser on its record.
+        let first = ui.hear_within(PATIENCE).await.unwrap();
+        let Heard::Added(row) = &first else {
+            panic!("the first thing heard was {first:?}");
+        };
+        assert_eq!(row.id, id);
+        assert_ne!(row.state, DownloadState::Queued);
+        assert_eq!(row.file_name.as_deref(), Some("archive.zip"));
+        assert_eq!(row.folder, lab.folder());
+        assert_eq!(
+            row.origin,
+            Some(DownloadOrigin::Browser {
+                browser: Some(BrowserName::Edge)
+            })
+        );
+        // From there on it is a download as any other: to its end, and the file is the server's.
+        ui.until_state(id, DownloadState::Completed).await;
+        assert_file_is(&lab.downloads().join("archive.zip"), content);
+        assert_eq!(lab.files(), ["archive.zip"]);
+        assert_eq!(lab.partial_files(), Vec::<PathBuf>::new());
+        let detail = ui.get(id).await;
+        assert_eq!(detail.referrer.as_deref(), Some(server.url("/files/").as_str()));
+
+        // The first request was the transfer's own, and no request stood beside it: the file was
+        // asked for in its pieces, each once, the first of them from the first byte, and what
+        // the server states of a piece is the whole, which is what was held against the
+        // browser's size.
+        let requests = requests_for(&server, "/files/archive.zip");
+        assert_eq!(requests.len(), 4, "{requests:#?}");
+        assert!(requests.iter().all(|request| request.method == "GET"));
+        assert_eq!(requests[0].range(), Some((0, Some(SPAN - 1))));
+        assert!(server.account(content.len()).served_exactly_once);
+
+        // The same address again is on record, and named, without a word to its server.
+        let (again, _) = bridge.capture(item).await;
+        assert_eq!(
+            (again.accepted, again.reason, again.download_id),
+            (false, Some(CaptureRefusal::AlreadyOnRecord), Some(id))
+        );
+        assert_eq!(requests_for(&server, "/files/archive.zip").len(), 4);
+    });
+    host.shutdown();
+}
+
+#[test]
+fn a_capture_is_left_to_the_browser_when_its_server_does_not_give_the_engine_the_file_and_nothing_stays() {
+    let content = Content::new(9702, 2 * SPAN);
+    let file = FileResource::new(content);
+    let server = TestServer::start(move |request| match request.path() {
+        // Behind a login the engine has no session for.
+        "/login/archive.zip" => Reply::empty(401).with_header("WWW-Authenticate", "Basic realm=\"files\""),
+        "/forbidden/archive.zip" => Reply::empty(403),
+        "/gone/archive.zip" => Reply::empty(404),
+        // Started by a form's POST in the browser: a GET is not allowed.
+        "/posted/archive.zip" => Reply::empty(405).with_header("Allow", "POST"),
+        // The page of a single sign-on, sent as if all were well; and the way there.
+        "/sso/archive.zip" => Reply::web_page(200, "Sign in to go on"),
+        "/moved/archive.zip" => Reply::redirect(302, "/sso/archive.zip"),
+        _ => file.respond(request),
+    });
+    let lab = Lab::new();
+    let host = lab.start_for_captures();
+
+    run(async {
+        let mut ui = Session::connect(&host, &["downloads", "progress"]).await;
+        let _: Settings = ui
+            .ok(
+                method::SETTINGS_SET,
+                json!({ "engine": { "download_folder": lab.folder() } }),
+            )
+            .await;
+        let bridge = Bridge::connect(&host).await;
+
+        for (path, stated, says) in [
+            ("/login/archive.zip", content.len(), "without a word of the user"),
+            ("/forbidden/archive.zip", content.len(), "did not"),
+            ("/gone/archive.zip", content.len(), "did not"),
+            ("/posted/archive.zip", content.len(), "did not"),
+            ("/sso/archive.zip", content.len(), "with a page"),
+            ("/moved/archive.zip", content.len(), "with a page"),
+            // The file itself, of another size than the browser was given.
+            ("/other/archive.zip", content.len() + 1, "bytes"),
+        ] {
+            let (left, took) = bridge.capture(an_archive(&server.url(path), stated)).await;
+            assert_eq!(
+                (left.accepted, left.reason, left.download_id),
+                (false, Some(CaptureRefusal::AddressRefused), None),
+                "{path}: {left:?}"
+            );
+            let message = left.message.unwrap_or_default();
+            assert!(message.contains(says), "{path}: {message}");
+            assert!(took < CAPTURE_ANSWERED_WITHIN, "{path}: {took:?}");
+
+            // Nothing of it stays: no record, no file and no partial file. Nobody was told that
+            // a download came, nor a state or a number of it; the one word is that it is gone,
+            // for whoever read the record while it was there.
+            let heard = ui
+                .until(&format!("the record of {path} to go"), |heard| {
+                    matches!(heard, Heard::Removed(_))
+                })
+                .await;
+            assert_eq!(heard.len(), 1, "{path}: {heard:#?}");
+            assert!(ui.list().await.is_empty(), "{path}");
+            assert_eq!(lab.files(), Vec::<String>::new(), "{path}");
+            assert_eq!(lab.partial_files(), Vec::<PathBuf>::new(), "{path}");
+            let heard = ui.hear_for(Duration::from_millis(150)).await;
+            assert_eq!(heard, [], "{path}");
+            let counts: DownloadCounts = ui.ok(method::DOWNLOADS_COUNTS, Value::Null).await;
+            assert_eq!(counts.all, 0, "{path}");
+        }
+        // Each address was asked once by the engine, as the first request of a transfer, and
+        // never again: a capture that is left is not tried a second time. The page of the
+        // sign-on was asked for once for itself and once at the end of the way there.
+        for (path, asked) in [
+            ("/login/archive.zip", 1),
+            ("/forbidden/archive.zip", 1),
+            ("/gone/archive.zip", 1),
+            ("/posted/archive.zip", 1),
+            ("/moved/archive.zip", 1),
+            ("/sso/archive.zip", 2),
+        ] {
+            assert_eq!(requests_for(&server, path).len(), asked, "{path}");
+        }
+    });
+    host.shutdown();
+
+    // After a restart there is still nothing: what was left to the browser is nowhere on record.
+    let host = lab.start();
+    run(async {
+        let session = Session::connect(&host, &[]).await;
+        assert!(session.list().await.is_empty());
+    });
+    host.shutdown();
+}
+
+#[test]
+fn a_capture_whose_server_is_slower_than_the_wait_is_left_to_the_browser_in_time_and_taken_back() {
+    let content = Content::new(9703, 2 * SPAN);
+    let file = FileResource::new(content);
+    // The head of the answer comes after three seconds: long after the browser has gone on.
+    let server = TestServer::start(move |request| file.respond(request).delayed(Duration::from_secs(3)));
+    let lab = Lab::new();
+    let host = lab.start_for_captures();
+
+    run(async {
+        let mut ui = Session::connect(&host, &["downloads", "progress"]).await;
+        let _: Settings = ui
+            .ok(
+                method::SETTINGS_SET,
+                json!({ "engine": { "download_folder": lab.folder() } }),
+            )
+            .await;
+        let bridge = Bridge::connect(&host).await;
+
+        // While the capture waits, its download is on record, and a list that is read then
+        // leaves it out, as a look at it does: nobody has been told of it, and it may be gone
+        // a moment later.
+        let other = Session::connect(&host, &[]).await;
+        let ((left, took), meanwhile) = tokio::join!(
+            bridge.capture(an_archive(&server.url("/slow/archive.zip"), content.len())),
+            async {
+                eventually("the engine to ask the server", || {
+                    !requests_for(&server, "/slow/archive.zip").is_empty()
+                })
+                .await;
+                let counts: DownloadCounts = other.ok(method::DOWNLOADS_COUNTS, Value::Null).await;
+                let list: ListResult = other.ok(method::DOWNLOADS_LIST, json!({ "length": 50 })).await;
+                let looked = other.refused(method::DOWNLOADS_GET, json!({ "id": 1 })).await;
+                (counts.all, list.rows.len(), list.matching, looked.code)
+            }
+        );
+        assert_eq!(meanwhile, (1, 0, 0, ErrorCode::NotFound));
+        assert_eq!(
+            (left.accepted, left.reason),
+            (false, Some(CaptureRefusal::AddressRefused))
+        );
+        let message = left.message.unwrap_or_default();
+        assert!(
+            message.contains("did not answer the engine within 1050 ms"),
+            "{message}"
+        );
+        // Not before the wait, and in time for a browser that waits 1,500 ms.
+        assert!(took >= Duration::from_millis(1_000), "{took:?}");
+        assert!(took < CAPTURE_ANSWERED_WITHIN, "{took:?}");
+
+        // The download is stopped under its request and taken off the record; the answer that
+        // comes later is nobody's. The one word anybody hears is that it is gone.
+        ui.until_on_record("the record to go", 0).await;
+        tokio::time::sleep(Duration::from_millis(2_500)).await;
+        assert!(ui.list().await.is_empty());
+        assert_eq!(lab.files(), Vec::<String>::new());
+        assert_eq!(lab.partial_files(), Vec::<PathBuf>::new());
+        let told = ui.told_so_far();
+        assert!(matches!(told.as_slice(), [Heard::Removed(_)]), "{told:#?}");
+        assert_eq!(requests_for(&server, "/slow/archive.zip").len(), 1);
+    });
+    host.shutdown();
+}
+
+#[test]
+fn a_capture_that_finds_no_place_free_is_left_to_the_browser_and_one_whose_name_is_taken_takes_the_next() {
+    let content = Content::new(9704, 3 * SPAN);
+    let file = FileResource::new(content);
+    // A span a second for all connections together: a download holds its place for seconds,
+    // while the head of every answer comes at once.
+    let server = TestServer::start_with(
+        Options::new().limits(Limits::none().in_total(SPAN)),
+        move |request| file.respond(request),
+    );
+    let lab = Lab::new();
+    let host = lab.start_for_captures();
+
+    run(async {
+        let mut ui = Session::connect(&host, &["downloads"]).await;
+        let _: Settings = ui
+            .ok(
+                method::SETTINGS_SET,
+                json!({ "engine": { "download_folder": lab.folder(), "max_active_downloads": 1 } }),
+            )
+            .await;
+        let bridge = Bridge::connect(&host).await;
+
+        // One download is at work, and the settings allow one.
+        let typed = ui.add(&lab, &server.url("/typed/first.bin"), json!({})).await;
+        ui.until_state(typed.id, DownloadState::Downloading).await;
+        let (left, took) = bridge
+            .capture(an_archive(&server.url("/busy/archive.zip"), content.len()))
+            .await;
+        assert_eq!(
+            (left.accepted, left.reason),
+            (false, Some(CaptureRefusal::AddressRefused))
+        );
+        let message = left.message.unwrap_or_default();
+        assert!(message.contains("no place was free"), "{message}");
+        assert!(
+            took >= Duration::from_millis(1_000) && took < CAPTURE_ANSWERED_WITHIN,
+            "{took:?}"
+        );
+        // Its server was never asked, and nothing of it is on record.
+        ui.until_on_record("the record of the capture to go", 1).await;
+        assert_eq!(requests_for(&server, "/busy/archive.zip"), []);
+        ui.until_state(typed.id, DownloadState::Completed).await;
+        assert_eq!(lab.files(), ["first.bin"]);
+
+        // A place is free again. A file named as the capture's is there already: the capture
+        // takes the next free name, as the browser would have, and asks nobody.
+        std::fs::write(lab.downloads().join("archive.zip"), b"the user's own").unwrap();
+        let (taken, _) = bridge
+            .capture(an_archive(&server.url("/free/archive.zip"), content.len()))
+            .await;
+        assert!(taken.accepted, "{taken:?}");
+        let id = taken.download_id.unwrap();
+        let heard = ui.until_state(id, DownloadState::Completed).await;
+        assert!(
+            heard.iter().all(|heard| !matches!(heard, Heard::Attention(_))),
+            "{heard:#?}"
+        );
+        let row = last_row(&heard);
+        let name = row.file_name.unwrap();
+        assert_ne!(name, "archive.zip");
+        assert_file_is(&lab.downloads().join(&name), content);
+        assert_eq!(
+            std::fs::read(lab.downloads().join("archive.zip")).unwrap(),
+            b"the user's own"
+        );
+    });
+    host.shutdown();
+}
+
+#[test]
+fn an_engine_that_ends_while_a_capture_waits_leaves_the_download_to_the_browser_and_nothing_on_record() {
+    let content = Content::new(9705, 2 * SPAN);
+    let file = FileResource::new(content);
+    let server = TestServer::start(move |request| file.respond(request).delayed(Duration::from_secs(3)));
+    let lab = Lab::new();
+    let host = lab.start_for_captures();
+
+    run(async {
+        let ui = Session::connect(&host, &[]).await;
+        let _: Settings = ui
+            .ok(
+                method::SETTINGS_SET,
+                json!({ "engine": { "download_folder": lab.folder() } }),
+            )
+            .await;
+        let bridge = Bridge::connect(&host).await;
+        let item = an_archive(&server.url("/slow/archive.zip"), content.len());
+        // The capture waits for its server; the engine is told to end meanwhile.
+        let (answer, _) = tokio::join!(bridge.capture(item), async {
+            eventually("the engine to ask the server", || {
+                !requests_for(&server, "/slow/archive.zip").is_empty()
+            })
+            .await;
+            ui.call(method::ENGINE_SHUTDOWN, json!({ "mode": "pause_all" }))
+                .await
+        });
+        let (left, took) = answer;
+        assert_eq!(
+            (left.accepted, left.reason),
+            (false, Some(CaptureRefusal::AddressRefused))
+        );
+        assert!(took < CAPTURE_ANSWERED_WITHIN, "{took:?}");
+    });
+    host.shutdown();
+
+    assert_eq!(lab.files(), Vec::<String>::new());
+    assert_eq!(lab.partial_files(), Vec::<PathBuf>::new());
+    // The next engine finds no download to take up: the browser has it.
+    let host = lab.start_for_captures();
+    run(async {
+        let session = Session::connect(&host, &[]).await;
+        assert!(session.list().await.is_empty());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    });
+    host.shutdown();
+    assert_eq!(requests_for(&server, "/slow/archive.zip").len(), 1);
 }

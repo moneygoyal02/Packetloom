@@ -1041,21 +1041,30 @@ impl Service {
 
     /// `downloads.list`: a window of the downloads on record. It is read on the connection
     /// that cannot write, beside this task.
+    ///
+    /// The download of a capture that is not answered yet is left out: nobody has been told
+    /// of it, and it may be gone a moment later (`bridge.rs`).
     pub(super) fn list(&mut self, params: ListParams, respond: Responder) {
         let database = Arc::clone(&self.database);
         let faults = self.faults.clone();
         // Which queues hold their downloads back, as it is now: the rows are read beside.
         let held = self.queues.held_back();
+        let unheard = self.captures.unheard();
         self.beside(async move {
             let answer = match database.list_downloads(query_of(params)).await {
-                Ok(window) => encode(ListResult {
-                    rows: window
+                Ok(window) => {
+                    let rows: Vec<_> = window
                         .rows
                         .iter()
+                        .filter(|row| !unheard.contains(&unsigned(row.id)))
                         .map(|row| rows::summary(row, |queue, id| held.holds(queue, id)))
-                        .collect(),
-                    matching: window.matching,
-                }),
+                        .collect();
+                    let left_out = u64::try_from(window.rows.len() - rows.len()).unwrap_or(u64::MAX);
+                    encode(ListResult {
+                        rows,
+                        matching: window.matching.saturating_sub(left_out),
+                    })
+                }
                 Err(error) => Err(faults.internal("downloads.list", &error)),
             };
             // Let go of before the answer is given: whoever has the answer finds the
@@ -1085,6 +1094,11 @@ impl Service {
     /// `downloads.get`: everything that is on record of one download, with the newest entries
     /// of its history. Read beside this task, like a list.
     pub(super) fn get(&mut self, params: GetParams, respond: Responder) {
+        if self.captures.withholds(params.id) {
+            // The download of a capture that is not answered yet: nobody has been told of it.
+            respond.answer(Err(ErrorBody::not_found(params.id)));
+            return;
+        }
         let database = Arc::clone(&self.database);
         let faults = self.faults.clone();
         let held = self.queues.held_back();

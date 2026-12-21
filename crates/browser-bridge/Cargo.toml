@@ -31,7 +31,10 @@ tokio = { workspace = true, features = ["rt", "time"] }
 # The tests serve an engine of their own at doors of their own, as the client's tests do, and
 # run the bridge against it with messages on its input. A development dependency and no other:
 # the bridge itself holds nothing of the engine (xtask/src/graph.rs, the rules for tests).
-service-host = { workspace = true }
+# With the hooks of the engine's tests, for the one that plays a public host on the loopback
+# address: a capture is taken once the engine's own first request has shown the file, and the
+# tests' server is where it asks.
+service-host = { workspace = true, features = ["testing"] }
 test-support = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 

@@ -9,10 +9,10 @@ use std::time::Duration;
 
 use ipc_protocol::{
     AddUrlsResult, BridgeStatus, BrowserName, BrowserRules, BrowserSettings, Capability, CaptureRefusal,
-    CaptureResult, ChangedSource, DownloadDetail, DownloadOrigin, DownloadSummary, EngineInfo,
-    EngineSettings, ErrorCode, EventEnvelope, GeneralSettings, HelloResult, HistoryRetention, ListResult,
-    MAX_SAFE_INTEGER, METHODS, ProxyChoice, RequestEnvelope, ResourceMode, ResponseEnvelope, Settings, Theme,
-    Topic, TopicsResult, UrlsOffered, method,
+    CaptureResult, ChangedSource, DownloadSummary, EngineInfo, EngineSettings, ErrorCode, EventEnvelope,
+    GeneralSettings, HelloResult, HistoryRetention, ListResult, MAX_SAFE_INTEGER, METHODS, ProxyChoice,
+    RequestEnvelope, ResourceMode, ResponseEnvelope, Settings, Theme, Topic, TopicsResult, UrlsOffered,
+    method,
 };
 use platform_services::{AppIdentity, AppPaths, paths};
 use serde_json::{Value, json};
@@ -371,11 +371,13 @@ fn a_method_of_the_downloads_is_held_to_the_handshake_its_parameters_and_the_rol
     host.shutdown();
 }
 
-/// The words of the browser's bridge (Phase 7, subphase 7D; docs/phase-7-plan.md, section 4.7):
-/// the browser's alone, each judged for its parameters first; a capture put on record by the
-/// rules the user set, with the browser on its record, or refused with a word of the vocabulary;
-/// links offered to the window, or refused where no window follows; and the status, which is
-/// the rules.
+/// The words of the browser's bridge (Phase 7, subphases 7D and 7F; docs/phase-7-plan.md,
+/// section 4.7): the browser's alone, each judged for its parameters first; a capture held to
+/// the rules the user set and refused with a word of the vocabulary, and one that is past the
+/// rules left to the browser where the engine's own first request does not show the file, with
+/// nothing of it on record (the captures that are taken are in `tests/downloads.rs`); links
+/// offered to the window, or refused where no window follows; and the status, which is the
+/// rules.
 #[test]
 fn the_words_of_the_bridge_are_the_browsers_alone_and_a_capture_is_held_to_the_rules() {
     let folder = test_support::scratch_dir();
@@ -476,9 +478,12 @@ fn the_words_of_the_bridge_are_the_browsers_alone_and_a_capture_is_held_to_the_r
             "{nowhere:?}"
         );
 
-        // With a folder for downloads, a capture goes on record: paused by nothing, in the
-        // default queue, with the name the browser determined, the page as its referrer, and
-        // the browser on its record; and the subscribers hear of it as of any download.
+        // With a folder for downloads a capture is put on record and answered by the engine's
+        // own first request: `tests/downloads.rs` has the captures that are taken, with the
+        // name, the folder, the referrer and the browser on their record. This address is of
+        // the machine itself, which a download that was handed over reaches only on the user's
+        // word: the engine asks nobody, the browser keeps its download, and nothing of it
+        // stays on record or was told to anybody.
         let folder_text = downloads.to_string_lossy().into_owned();
         let patch = json!({ "engine": { "download_folder": folder_text } });
         assert!(call(&ui, 7, method::SETTINGS_SET, patch).await.ok);
@@ -493,7 +498,7 @@ fn the_words_of_the_bridge_are_the_browsers_alone_and_a_capture_is_held_to_the_r
             .await
             .ok
         );
-        let taken: CaptureResult = result_of(
+        let left: CaptureResult = result_of(
             call(
                 &browser,
                 9,
@@ -502,38 +507,19 @@ fn the_words_of_the_bridge_are_the_browsers_alone_and_a_capture_is_held_to_the_r
             )
             .await,
         );
-        assert!(taken.accepted, "{taken:?}");
-        let id = taken.download_id.unwrap();
-        let added = event_named(&mut events, "download.added").await.unwrap();
-        let row: DownloadSummary = serde_json::from_value(added.data).unwrap();
-        assert_eq!(row.id, id);
-        assert_eq!(row.file_name.as_deref(), Some("report.pdf"));
-        assert_eq!(row.folder, folder_text);
         assert_eq!(
-            row.origin,
-            Some(DownloadOrigin::Browser {
-                browser: Some(BrowserName::Edge)
-            })
+            (left.accepted, left.reason, left.download_id),
+            (false, Some(CaptureRefusal::AddressRefused), None)
         );
-        let detail: DownloadDetail =
-            result_of(call(&ui, 10, method::DOWNLOADS_GET, json!({ "id": id })).await);
-        assert_eq!(detail.referrer.as_deref(), Some("https://example.org/downloads"));
-        assert_eq!(detail.download.origin, row.origin);
+        assert!(
+            left.message
+                .as_deref()
+                .is_some_and(|message| message.contains("without a word of the user")),
+            "{left:?}"
+        );
 
-        // The same address again is on record already, and the download is named; one that
-        // the user added shows no origin.
-        let again: CaptureResult = result_of(
-            call(
-                &browser,
-                11,
-                method::BRIDGE_CAPTURE,
-                capture("http://127.0.0.1:1/report.pdf", false),
-            )
-            .await,
-        );
-        assert!(!again.accepted);
-        assert_eq!(again.reason, Some(CaptureRefusal::AlreadyOnRecord));
-        assert_eq!(again.download_id, Some(id));
+        // A download that the user added shows no origin, and is the first download anybody
+        // hears of: the capture that was left came and went unheard.
         let typed: DownloadSummary = result_of(
             call(
                 &ui,
@@ -544,7 +530,10 @@ fn the_words_of_the_bridge_are_the_browsers_alone_and_a_capture_is_held_to_the_r
             .await,
         );
         assert_eq!(typed.origin, None);
-        let _ = event_named(&mut events, "download.added").await;
+        let added = event_named(&mut events, "download.added").await.unwrap();
+        let row: DownloadSummary = serde_json::from_value(added.data).unwrap();
+        assert_eq!(row.id, typed.id);
+        assert_eq!(row.folder, folder_text);
 
         // A private window is left to the browser until the rules take it; a site that is
         // left out, a kind that is not captured and a file that is too small the same; and
@@ -578,10 +567,16 @@ fn the_words_of_the_bridge_are_the_browsers_alone_and_a_capture_is_held_to_the_r
         let other_kind = json!({ "browser": "chrome", "item": { "url": "https://example.org/tool.exe", "size": 100000, "incognito": false } });
         let refused: CaptureResult = result_of(call(&browser, 17, method::BRIDGE_CAPTURE, other_kind).await);
         assert_eq!(refused.reason, Some(CaptureRefusal::ExcludedByRules));
+        // What the rules take now, a private window among it, is past them: it is the engine
+        // that leaves this one, for its address, and no rule.
         let big_private = json!({ "browser": "chrome", "item": { "url": "http://127.0.0.1:1/big.pdf", "size": 100000, "incognito": true } });
-        let taken: CaptureResult = result_of(call(&browser, 18, method::BRIDGE_CAPTURE, big_private).await);
-        assert!(taken.accepted, "{taken:?}");
-        let _ = event_named(&mut events, "download.added").await;
+        let past_the_rules: CaptureResult =
+            result_of(call(&browser, 18, method::BRIDGE_CAPTURE, big_private).await);
+        assert_eq!(
+            (past_the_rules.accepted, past_the_rules.reason),
+            (false, Some(CaptureRefusal::AddressRefused)),
+            "{past_the_rules:?}"
+        );
         assert!(
             call(
                 &ui,
@@ -634,10 +629,20 @@ fn the_words_of_the_bridge_are_the_browsers_alone_and_a_capture_is_held_to_the_r
         let nobody: AddUrlsResult =
             result_of(call(&browser, 24, method::BRIDGE_ADD_URLS, links.clone()).await);
         assert_eq!(nobody.reason, Some(CaptureRefusal::NoWindow));
-        // Nothing of the links was put on record.
-        let list: ListResult =
-            result_of(call(&ui, 25, method::DOWNLOADS_LIST, json!({ "length": 50 })).await);
-        assert_eq!(list.matching, 3);
+        // Nothing of the links was put on record, and nothing of the captures that were left
+        // stays there: the download the user added is the only one.
+        let mut on_record = Vec::new();
+        for attempt in 0..200_u64 {
+            let list: ListResult =
+                result_of(call(&ui, 25 + attempt, method::DOWNLOADS_LIST, json!({ "length": 50 })).await);
+            on_record = list.rows.iter().map(|row| row.id).collect();
+            if on_record.len() == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(on_record, [typed.id]);
+        assert_eq!(std::fs::read_dir(&downloads).unwrap().count(), 0);
     });
     host.shutdown();
 }
