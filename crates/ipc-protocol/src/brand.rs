@@ -27,9 +27,20 @@ pub const CLI_PROGRAM: &str = "packetloom-cli";
 
 /// The id of the browser extension as Firefox knows it (`browser_specific_settings.gecko.id`
 /// of its manifest; docs/roadmap.md, D114), which Firefox passes to the bridge on its command
-/// line and the bridge holds the caller to (Phase 7, subphase 7D). The origins of the Chromium
-/// browsers are of the extension's key, which subphase 7E settles.
+/// line and the bridge holds the caller to (Phase 7, subphase 7D).
 pub const EXTENSION_ID_FIREFOX: &str = "packetloom@moneygoyal.in";
+
+/// The id of the browser extension in the Chromium browsers, Chrome, Edge and Brave: the hash
+/// of the public key in the `key` of its manifests (`apps/browser-extension/chrome` and
+/// `edge`; Phase 7, subphase 7E), which gives the extension the same id wherever it is loaded.
+/// The private key of the pair is the owner's and is in no file of this repository. A store
+/// that signs the extension with a key of its own gives it another id, which is added to the
+/// bridge's list when the owner publishes there (docs/api.md, section 2.4).
+pub const EXTENSION_ID_CHROMIUM: &str = "fgjcnmflifiimjdbalikfhmbafimdcbf";
+
+/// The origin of that extension, as a Chromium browser passes it to the bridge on its command
+/// line: the scheme, the id and a slash.
+pub const EXTENSION_ORIGIN_CHROMIUM: &str = "chrome-extension://fgjcnmflifiimjdbalikfhmbafimdcbf/";
 
 #[cfg(test)]
 mod tests {
@@ -80,6 +91,23 @@ mod tests {
             EXTENSION_ID_FIREFOX
                 .chars()
                 .all(|character| character.is_ascii_alphanumeric() || matches!(character, '@' | '.' | '-'))
+        );
+    }
+
+    /// The id of the Chromium browsers is 32 letters from `a` to `p`, the form in which they
+    /// write the hash of a key, and the origin is that id behind its scheme. That the id is the
+    /// hash of the key in the manifests is held by the extension's own tests.
+    #[test]
+    fn the_chromium_id_is_of_the_form_the_browsers_write_and_the_origin_is_made_of_it() {
+        assert_eq!(EXTENSION_ID_CHROMIUM.len(), 32);
+        assert!(
+            EXTENSION_ID_CHROMIUM
+                .bytes()
+                .all(|byte| (b'a'..=b'p').contains(&byte))
+        );
+        assert_eq!(
+            EXTENSION_ORIGIN_CHROMIUM,
+            format!("chrome-extension://{EXTENSION_ID_CHROMIUM}/")
         );
     }
 }

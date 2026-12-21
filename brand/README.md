@@ -18,8 +18,9 @@ middle thread, mint, carrying on below the weave and ending as the arrow of a do
   desktop program is made from it: `pnpm --filter @dlm/desktop exec tauri icon brand/packetloom-mark-1024.png --output <folder>`,
   of which the desktop files are copied into `apps/desktop/src-tauri/icons/` (the Android and iOS
   folders are not).
-- `extension-{16,32,48,128}.png`: the tile at the sizes a browser extension's manifest names
-  (used from Phase 7's subphase 7E).
+- `extension-{16,32,48,128}.png`: the tile at the sizes a browser extension's manifest names.
+  The extension's packages carry copies of them, `apps/browser-extension/public/icons/icon-<size>.png`
+  (subphase 7E): a file changed here is copied there.
 - `tray-{16,24,32}-{white,navy}.png`: the tray's form, the arrow with two threads across it, bold
   enough for 16 pixels: white for a dark taskbar, navy for a light one. The shell embeds the
   32-pixel forms as raw pixels (`apps/desktop/src-tauri/icons/tray-32-*.rgba`) and chooses by the

@@ -616,13 +616,19 @@ fn a_caller_the_bridge_was_not_built_for_is_refused_before_anything_is_read() {
         let errors = String::from_utf8(errors).unwrap();
         assert!(errors.contains("not built for"), "{errors}");
     }
-    // Firefox names the add-on after the manifest; and the id alone is enough.
+    // Firefox names the add-on after the manifest, and the id alone is enough; a Chromium
+    // browser names the origin of the extension's key, with the window's number behind it.
     for arguments in [
         vec![
             "/somewhere/native-messaging-hosts/in.moneygoyal.packetloom.json".to_owned(),
             caller::EXTENSION_ID_FIREFOX.to_owned(),
         ],
         vec![caller::EXTENSION_ID_FIREFOX.to_owned()],
+        vec![brand::EXTENSION_ORIGIN_CHROMIUM.to_owned()],
+        vec![
+            brand::EXTENSION_ORIGIN_CHROMIUM.to_owned(),
+            "--parent-window=1234".to_owned(),
+        ],
     ] {
         bridge.setup.arguments = arguments;
         assert_eq!(bridge.run(&ping("p2")).answer()["running"], true);

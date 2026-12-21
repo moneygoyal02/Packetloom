@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Packetloom</title>
+    <link rel="stylesheet" href="./src/popup.css" />
+  </head>
+  <body>
+    <main>
+      <h1>Packetloom</h1>
+      <p id="application" role="status">Asking Packetloom…</p>
+      <label class="switch">
+        <input id="capture" type="checkbox" />
+        <span>Send the downloads of this browser to Packetloom</span>
+      </label>
+      <p id="rules" hidden></p>
+      <p id="last" hidden></p>
+    </main>
+    <script type="module" src="./src/popup.ts"></script>
+  </body>
+</html>

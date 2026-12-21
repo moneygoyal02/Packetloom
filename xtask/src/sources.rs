@@ -633,7 +633,15 @@ fn approved_two_names(rest: &str, form: &str, approved: Approved) -> Result<Appr
 // Layer 1: interface code uses no network API
 // ---------------------------------------------------------------------------------------------
 
-const INTERFACE_ROOTS: &[&str] = &["apps/desktop/src/", "apps/desktop/index.html", "packages/"];
+/// The page of the desktop program, the protocol's declarations, and since Phase 7 (subphase 7E)
+/// the browser extension, which sends nothing anywhere but to the bridge.
+const INTERFACE_ROOTS: &[&str] = &[
+    "apps/desktop/src/",
+    "apps/desktop/index.html",
+    "apps/browser-extension/src/",
+    "apps/browser-extension/popup.html",
+    "packages/",
+];
 const INTERFACE_ENDINGS: &[&str] = &[".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".html", ".css"];
 
 /// The page isolation self-test has to call the network APIs to prove that they are blocked. It is

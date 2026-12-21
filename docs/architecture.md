@@ -374,7 +374,7 @@ Under the owner's priorities the interface is built in two steps. Phase 3 delive
 
 ### 9.1 Parts
 
-1. **Extension.** One TypeScript code base built into three packages with their own manifests. Manifest V3 everywhere: a service worker in Chrome and Edge, an event page in Firefox.
+1. **Extension.** One TypeScript code base built into three packages with their own manifests. Manifest V3 everywhere: a service worker in Chrome and Edge, an event page in Firefox (built in subphase 7E, `apps/browser-extension`; section 9.6).
 2. **Bridge.** `packetloom-bridge` (crate `browser-bridge`), a small executable started by the browser for each message. It validates input and talks to the engine with the restricted `browser` role (built in subphase 7D; `api.md` §2, `security.md` §7).
 3. **Registration.** Per-user native-messaging manifests written by the app (registry keys on Windows, JSON files on macOS and Linux) when the user enables integration for a browser, and removed when they disable it.
 
@@ -383,8 +383,8 @@ Under the owner's priorities the interface is built in two steps. Phase 3 delive
 ```text
 1. The browser starts a download and tells the extension
    (Chrome/Edge: downloads.onDeterminingFilename; Firefox: downloads.onCreated).
-2. The extension applies its rules: integration enabled, http(s) GET, file type and
-   minimum size, excluded sites.
+2. The extension applies its rules: integration enabled, http(s), file type and
+   minimum size, excluded sites, private windows.
 3. The extension sends "capture" to the bridge and waits briefly.
 4. The bridge validates the message and calls bridge.capture on the engine.
 5. Accepted      -> the extension cancels and erases the browser's download.
@@ -418,9 +418,24 @@ Optional, requested when the user enables the feature:
 ### 9.5 Limits
 
 - A link that works only once may already be used up by the browser's own request before hand-off.
-- Downloads started by a form POST, and `blob:` or `data:` URLs, stay in the browser.
+- `blob:` and `data:` URLs stay in the browser. As built (subphase 7E): how a download was asked for, a GET or a form's POST, is nothing a browser tells an extension that does not watch requests, which this one does not ask to do; a download started by a POST is offered like any other, and the engine's GET of its address gets what the server gives a GET. That, and a download behind a login, are the open point of D126 (`roadmap.md`).
 - Browsers installed as Snap or Flatpak packages may be unable to start a native-messaging host.
 - Firefox is not installed on the development machine; Firefox work needs it.
+
+### 9.6 The extension as built in subphase 7E
+
+`apps/browser-extension` (`phase-7-plan.md` §4.8; `roadmap.md`, D126; `api.md` §2 for the messages; `security.md` §7).
+
+- **One code base, three packages.** `pnpm --filter @dlm/browser-extension build` (and `pnpm build`) writes `dist/chrome`, `dist/edge` and `dist/firefox`: the manifest of the browser with the version of the package, `background.js`, the popup and the four icons, about 14 kB of script each. Brave loads the package of Chrome. No package of this project is new for it: the build is Vite's and the tests Vitest's, as the desktop page's; what the extension needs of the browsers' APIs it declares itself, in the one module that calls them.
+- **The browser behind an interface.** `src/browser/api.ts` says what the extension asks of a browser: a download that begins, one message to the bridge, the cancelling and the erasing of a download of the browser, two places of the browser's storage, three entries of its menu, and the links of the tab a menu was clicked in. `src/browser/real.ts` is the one module that calls the browser's APIs (`chrome.*` or `browser.*`, with promises in all four browsers); every other module takes the interface, and the tests put a browser of their own behind it, which records everything the extension does. There is no way in the interface to send anything anywhere but to the bridge.
+- **The capture** (`src/capture.ts`) is section 9.2, with what the plan's §4.11 adds: the browser's download is cancelled and taken out of the browser's list only for an answer `accepted: true` that names the download, belongs to this message and came within **1,500 ms**; after that wait the download is the browser's, and an answer that comes later is acted on by nobody. A download the browser has finished meanwhile is a file of the user's: neither it nor its entry is touched. In a Chromium browser the browser waits with the file while the name is determined, and is told to go on unless the download was taken; in Firefox the download runs meanwhile. What is not offered at all: anything while the popup's switch is off, an address that is not `http` or `https` or is longer than 16 KiB, a download the browser has finished or that the extension itself began, a download of a private window unless the application's rules take those, and what the application's rules leave to the browser. A field beyond a limit of the bridge (a name, a kind, a referrer) is left out of the message, and the engine asks the server.
+- **The rules are read at most once a minute**, and without a timer: a service worker is stopped between events and wakes for a download, so the status is read when a download finds what is known older than a minute, beside that download's capture and not before it (the capture does not wait for it, and is judged by the application alone), and whenever the popup is opened or its switch is moved. Downloads that begin together read it once. The plan's "once a minute" would have taken the permission `alarms`, which is not among the six.
+- **The menu** (`src/links.ts`): three entries, for a link, for a selection and for a page. A link is offered as it is; for the two others the links of the tab are read at the click by one function that runs in the page (`src/browser/page.ts`, under `activeTab` and `scripting`: it reads the addresses of the links, all or those the selection touches, and nothing else), in the tab's own frame. The addresses the bridge takes are offered once each, a thousand at the most, with the page they came from; the offer waits six seconds, since nothing of the browser waits on it. The entries work whatever the switch says: the user asked.
+- **The popup** asks the application each time it is opened, and says in plain words whether it runs, whether this browser is connected to it at all, whether capture is switched off in the application's own settings, and what became of the last download or the last links (`src/words.ts`).
+- **What is kept** (`src/state.ts`): the switch, in the storage that outlasts the browser; the status last read and the outcome of the last message, in the storage that is emptied when the browser ends. The outcome is `accepted` or a reason, and a count for links: no address, no name of a file and no page is kept anywhere.
+- **The id.** In Chrome, Edge and Brave the extension is `fgjcnmflifiimjdbalikfhmbafimdcbf`, the hash of the public key in the `key` of the two Chromium manifests, which gives the unpacked extension the same id on every machine; the bridge is built for that origin and for the add-on id of Firefox, `packetloom@moneygoyal.in` (`brand.rs`). The private key of the pair is the owner's and is in no file of this repository. A store that signs the extension with a key of its own gives it another id, which is added to the bridge's list when the owner publishes there.
+- **Nothing but the bridge** is held four times: by the lint of the package (no network API may be named in any file, and the browser's APIs in one), by `check-architecture` (the extension's sources are among the interface files it reads), by the build (a package in which a script names a network API is not written) and by the tests, which read the sources and assert every message the fake browser was handed.
+- **Tested** with Vitest against the fake browser (39 tests): the capture with its message whole, the wait to the millisecond and an answer that comes after it, every answer that is no taking, the switch, the limits before sending, a finished download, a private window, the rules and the status read once a minute; the menu's three entries, a thousand links and what became of an offer; the popup's sentences; the three manifests (the six permissions and nothing else, the names of `brand.rs`, the id as the hash of the key); and the sources. A real browser is subphase 7F's: Edge and Brave here, Edge and Firefox on the runners, and the owner's check in Chrome.
 
 ## 10. Media manager and FFmpeg worker
 

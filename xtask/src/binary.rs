@@ -248,16 +248,17 @@ pub fn audit(repository: &Path, arguments: &[String]) -> Result<(), String> {
 /// for Linux and for macOS. The three for Linux were what that system records: the job of the
 /// workflow audited against them in the run of `5a0817f` and passed, on 2026-12-08, and they
 /// are off this list. The three for macOS wait for a run of that job, which is started by hand.
+///
+/// The command-line client (Phase 7, subphase 7C) and the browser's bridge (7D) were recorded on
+/// Windows and written by hand for the two other systems. The two for Linux were confirmed by
+/// the seventieth run of the workflow (`d0f7f35`, 2026-12-21), once `dlsym` was taken out of
+/// both as the sixty-eighth and sixty-ninth had shown it, and are off this list; the two for
+/// macOS wait with the three above.
 const WRITTEN_BY_HAND: &[(&str, &str)] = &[
     ("desktop", "macos-aarch64"),
     ("storage-tests", "macos-aarch64"),
     ("platform-tests", "macos-aarch64"),
-    // The command-line client (Phase 7, subphase 7C): recorded on Windows; the Linux job of
-    // the workflow confirms the one for Linux, as it confirmed the three of step 11.
-    ("cli", "linux-x86_64"),
     ("cli", "macos-aarch64"),
-    // The browser's bridge (Phase 7, subphase 7D): the same.
-    ("bridge", "linux-x86_64"),
     ("bridge", "macos-aarch64"),
 ];
 

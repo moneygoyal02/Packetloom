@@ -1,0 +1,36 @@
+{
+  "manifest_version": 3,
+  "name": "Packetloom Download Manager",
+  "short_name": "Packetloom",
+  "description": "Hands the downloads of this browser to Packetloom, the download manager on this computer.",
+  "minimum_chrome_version": "116",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAiYFF6S5b9NqK0gOe8MbAdMcerFgJNpIkTe1pgxv2Yq14CJS02ftFl0xTpYBkXvQ9kQxIPmf1/nvDsrcPu9/94PRoWMxsLL/sT90A6J9IVVlk+Jmrdg6L5d4Fg9tYY1vz1UMMWD6HWmLgTjBc+oFF5FLH1+mswaL56Fo/ucUlFDiRgU7/X07o6QNLgzZH38y7JRFaRp0m/6v8sAOzExvGi9nyUnIEd7Tzrddv9mLwYRFQprSAsg0jhgpM/Vm3E55bwflH2E9/CjTnM6oT4F1mfcBUCrTBYpQa50QArSJMeoQWB3Wg29BQcRFf+rm9v3lH5N6xDroUC8gL6P7m/97N4wIDAQAB",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "action": {
+    "default_title": "Packetloom",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "permissions": [
+    "downloads",
+    "contextMenus",
+    "nativeMessaging",
+    "storage",
+    "activeTab",
+    "scripting"
+  ]
+}

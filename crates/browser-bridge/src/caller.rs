@@ -16,11 +16,11 @@
 use ipc_protocol::brand;
 
 /// The origins of the extension in the Chromium browsers, `chrome-extension://<id>/`, as the
-/// key of the extension determines them. Subphase 7E gives the extension its key, and with it
-/// the id; until then the list is empty, and every Chromium caller is refused: the bridge is
-/// built for callers it knows, and knows none yet. Not a placeholder: the list is what it is,
-/// and the test holds it to its form.
-pub const EXTENSION_ORIGINS_CHROMIUM: &[&str] = &[];
+/// key of the extension determines them: one, since subphase 7E gave the extension its key
+/// (`brand::EXTENSION_ORIGIN_CHROMIUM`), for Chrome, Edge and Brave alike, which load the same
+/// key. A store that signs the extension with a key of its own gives it an id of its own,
+/// which is added here when the owner publishes there. A caller of any other origin is refused.
+pub const EXTENSION_ORIGINS_CHROMIUM: &[&str] = &[brand::EXTENSION_ORIGIN_CHROMIUM];
 
 /// The id of the add-on in Firefox, from the one place the names are kept.
 pub const EXTENSION_ID_FIREFOX: &str = brand::EXTENSION_ID_FIREFOX;
@@ -103,14 +103,21 @@ mod tests {
     }
 
     #[test]
-    fn a_chromium_caller_is_held_to_the_origins_compiled_in_which_are_none_until_the_extension_has_its_key() {
-        // The list has no origin yet (subphase 7E), so every Chromium caller is refused; and an
-        // id in the add-on's place, after an origin, does not help it.
-        assert!(EXTENSION_ORIGINS_CHROMIUM.is_empty());
-        let origin = "chrome-extension://abcdefghijklmnopabcdefghijklmnop/";
-        assert_eq!(check(&words(&[origin])), Err(REFUSED));
-        assert_eq!(check(&words(&[origin, "--parent-window=1234"])), Err(REFUSED));
-        assert_eq!(check(&words(&[origin, EXTENSION_ID_FIREFOX])), Err(REFUSED));
+    fn a_chromium_caller_is_let_in_by_the_origin_of_the_extensions_key_and_by_no_other() {
+        // The one origin compiled in, as the browsers write it, with the window's number
+        // behind it on Windows, and without the slash.
+        let ours = brand::EXTENSION_ORIGIN_CHROMIUM;
+        let known = Caller::Chromium(ours.trim_end_matches('/').to_owned());
+        assert_eq!(EXTENSION_ORIGINS_CHROMIUM, [ours]);
+        assert_eq!(check(&words(&[ours])), Ok(known.clone()));
+        assert_eq!(check(&words(&[ours, "--parent-window=1234"])), Ok(known.clone()));
+        assert_eq!(check(&words(&[ours.trim_end_matches('/')])), Ok(known));
+        // Another extension's origin is refused, and an id in the add-on's place, after such
+        // an origin, does not help it: the first argument that names a caller decides.
+        let other = "chrome-extension://abcdefghijklmnopabcdefghijklmnop/";
+        assert_eq!(check(&words(&[other])), Err(REFUSED));
+        assert_eq!(check(&words(&[other, "--parent-window=1234"])), Err(REFUSED));
+        assert_eq!(check(&words(&[other, EXTENSION_ID_FIREFOX])), Err(REFUSED));
         // Whatever the list holds is of the form the browsers write.
         for known in EXTENSION_ORIGINS_CHROMIUM {
             assert!(chromium_origin(known).is_some(), "{known}");

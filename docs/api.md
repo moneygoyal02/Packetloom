@@ -764,7 +764,7 @@ Built in subphase 7D of Phase 7 (`phase-7-plan.md` §4.7; `roadmap.md`, D118, D1
 
 ## 2. Native-messaging protocol
 
-As built in subphase 7D of Phase 7 (`crates/browser-bridge`, the program `packetloom-bridge`; `phase-7-plan.md` §4.6; `roadmap.md`, D118 and D125). The extension of subphase 7E speaks it; until then the bridge's tests do.
+As built in subphase 7D of Phase 7 (`crates/browser-bridge`, the program `packetloom-bridge`; `phase-7-plan.md` §4.6; `roadmap.md`, D118 and D125). The extension of subphase 7E speaks it (`apps/browser-extension`; `architecture.md` §9.6): `status`, `capture` and `add_urls`, each as one message with a wait of its own, 1,500 ms for the first two and six seconds for the third; `ping` is the bridge's and is asked by nobody yet.
 
 ### 2.1 Transport
 
@@ -827,7 +827,7 @@ The bridge holds the message to these before it opens a connection, with the sam
 ### 2.4 Caller checks
 
 - The host manifest restricts callers: `allowed_origins` for Chrome, Edge and Brave, `allowed_extensions` for Firefox (subphase 7F writes the manifests).
-- The bridge also checks the caller the browser names on its command line against the ids compiled into it, before it reads a byte of the input: a Chromium browser passes the origin of the extension, `chrome-extension://<id>/`, as the first argument (and on Windows `--parent-window=<number>` after it); Firefox passes the path of the host's manifest first and the id of the add-on second. The add-on id is `packetloom@moneygoyal.in` (`brand::EXTENSION_ID_FIREFOX`, D114). The Chromium origins follow from the key the extension is given in subphase 7E, and until then the list is empty: every Chromium caller is refused. A bridge started with no caller named, or with one it does not know, answers `caller_refused` and reads nothing.
+- The bridge also checks the caller the browser names on its command line against the ids compiled into it, before it reads a byte of the input: a Chromium browser passes the origin of the extension, `chrome-extension://<id>/`, as the first argument (and on Windows `--parent-window=<number>` after it); Firefox passes the path of the host's manifest first and the id of the add-on second. The add-on id is `packetloom@moneygoyal.in` (`brand::EXTENSION_ID_FIREFOX`, D114). The Chromium origin follows from the key the extension was given in subphase 7E: `chrome-extension://fgjcnmflifiimjdbalikfhmbafimdcbf/` (`brand::EXTENSION_ORIGIN_CHROMIUM`), the hash of the public key in the manifests of the Chrome and the Edge package, the same in Chrome, Edge and Brave; until that subphase the list was empty and every Chromium caller was refused. A store that signs the extension with a key of its own gives it another id, which is added to the list when the owner publishes there. A bridge started with no caller named, or with one it does not know, answers `caller_refused` and reads nothing.
 - The bridge connects to the engine's browser door with the role `browser` only (section 1.5), and the door gives no other.
 
 ### 2.5 Test runs
