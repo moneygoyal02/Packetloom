@@ -70,6 +70,13 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../migrations/0007_queues_schedules_categories.sql"),
         then: None,
     },
+    // Phase 7, subphase 7D (docs/roadmap.md, D125): the browser a captured download came from,
+    // one column more on `downloads`, empty for every download that is there.
+    Migration {
+        version: 8,
+        sql: include_str!("../migrations/0008_browser.sql"),
+        then: None,
+    },
 ];
 
 /// The fourth migration writes every name a second time, in the form the lists compare
@@ -103,7 +110,7 @@ fn fold_the_names(transaction: &Transaction<'_>) -> Result<(), StorageError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: u32 = 7;
+pub const LATEST_SCHEMA_VERSION: u32 = 8;
 
 pub(crate) fn current_version(connection: &Connection) -> Result<u32, StorageError> {
     Ok(connection.pragma_query_value(None, "user_version", |row| row.get(0))?)
@@ -1168,7 +1175,6 @@ mod tests {
 
     #[test]
     fn the_seventh_migration_keeps_every_row_of_a_database_of_each_earlier_version() {
-        assert_eq!(LATEST_SCHEMA_VERSION, 7);
         for version in 1..=6 {
             let mut connection = database_of_an_earlier_build(version);
             // What the sixth version makes of it is what the seventh has to keep.
@@ -1183,7 +1189,7 @@ mod tests {
             };
             assert_eq!(before[2].len(), entries, "from version {version}");
 
-            apply(&mut connection).unwrap();
+            apply_up_to(&mut connection, 7).unwrap();
             assert_eq!(current_version(&connection).unwrap(), 7, "from version {version}");
 
             // Every row of every other table is there with every value it had, under the
@@ -1289,6 +1295,92 @@ mod tests {
                 of_no_download,
                 "from version {version}"
             );
+        }
+    }
+
+    #[test]
+    fn the_eighth_migration_adds_the_browser_of_a_download_and_keeps_every_row_of_each_earlier_version() {
+        assert_eq!(LATEST_SCHEMA_VERSION, 8);
+        for version in 1..=7 {
+            let mut connection = database_of_an_earlier_build(version.min(6));
+            // What the seventh version makes of it is what the eighth has to keep.
+            apply_up_to(&mut connection, 7).unwrap();
+            let tables: Vec<String> = rows(
+                &connection,
+                "SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name",
+            )
+            .into_iter()
+            .map(|row| row[0].trim_matches('\'').to_owned())
+            .collect();
+            let everything = |connection: &Connection| -> Vec<Vec<Vec<String>>> {
+                tables
+                    .iter()
+                    .map(|table| rows(connection, &format!("SELECT * FROM {table} ORDER BY 1")))
+                    .collect()
+            };
+            let before = everything(&connection);
+            let schema_before = rows(
+                &connection,
+                "SELECT sql FROM sqlite_schema WHERE name <> 'downloads' ORDER BY name",
+            );
+
+            apply(&mut connection).unwrap();
+            assert_eq!(current_version(&connection).unwrap(), 8, "from version {version}");
+
+            // Every table is there as it was, and every row of every table with every value it
+            // had; a download has one column more, which says no browser.
+            let after = everything(&connection);
+            for ((table, rows_before), rows_after) in tables.iter().zip(&before).zip(&after) {
+                assert_eq!(
+                    rows_after.len(),
+                    rows_before.len(),
+                    "{table}, from version {version}"
+                );
+                for (row_after, row_before) in rows_after.iter().zip(rows_before) {
+                    if table == "downloads" {
+                        assert_eq!(row_after.len(), row_before.len() + 1, "one column is new");
+                        assert_eq!(
+                            row_after[..row_before.len()],
+                            row_before[..],
+                            "from version {version}"
+                        );
+                        assert_eq!(row_after[row_before.len()], "NULL", "from version {version}");
+                    } else {
+                        assert_eq!(row_after, row_before, "{table}, from version {version}");
+                    }
+                }
+            }
+            assert_eq!(
+                rows(
+                    &connection,
+                    "SELECT sql FROM sqlite_schema WHERE name <> 'downloads' ORDER BY name"
+                ),
+                schema_before,
+                "from version {version}"
+            );
+            assert_eq!(rows(&connection, "PRAGMA integrity_check"), [["'ok'"]]);
+            assert!(rows(&connection, "PRAGMA foreign_key_check").is_empty());
+
+            // The column takes the names of the browsers and nothing else.
+            connection
+                .execute_batch(
+                    "INSERT INTO downloads (id, url, filename, destination, status, created_at, updated_at, url_hash,
+                                            queue_id, queue_position, origin, browser)
+                       VALUES (200, 'http://files.example/captured.bin', '', 'C:\\Downloads', 'queued', 1, 1, 1, 1, 60,
+                               'captured', 'edge');",
+                )
+                .unwrap_or_else(|error| panic!("from version {version}: {error}"));
+            assert_eq!(
+                rows(&connection, "SELECT browser FROM downloads WHERE id = 200"),
+                [["'edge'"]]
+            );
+            let refused = connection.execute_batch(
+                "INSERT INTO downloads (id, url, filename, destination, status, created_at, updated_at, url_hash,
+                                        queue_id, queue_position, origin, browser)
+                   VALUES (201, 'http://files.example/other.bin', '', 'C:\\Downloads', 'queued', 1, 1, 2, 1, 61,
+                           'captured', 'netscape');",
+            );
+            assert!(refused.is_err(), "from version {version}");
         }
     }
 

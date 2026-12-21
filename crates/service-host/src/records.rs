@@ -180,6 +180,9 @@ pub(crate) fn new_download(new: &NewRecord) -> NewDownload {
         // by whoever adds it through the service (Phase 6, subphases 6B and 6E).
         queue: None,
         category: None,
+        // The browser a captured download came from is said by whoever adds it through the
+        // service (Phase 7, subphase 7D): the engine knows no browser.
+        browser: None,
     }
 }
 

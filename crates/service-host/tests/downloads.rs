@@ -19,14 +19,14 @@ use std::time::{Duration, Instant};
 
 use download_engine::{Hasher, ProxySetting, SpanLimits};
 use ipc_protocol::{
-    AddBatchResult, AnswerKind, AttentionKind, AttentionRequired, BatchItem, Capability, CategoriesResult,
-    Category, ChangedSource, ChecksumText, CloseButton, ColumnSetting, ComputedDigest, ConflictPolicy,
-    DatabaseMovedAside, Digest, DigestAlgorithm, DigestOrigin, DownloadCounts, DownloadDetail, DownloadState,
-    DownloadSummary, EngineInfo, EngineSettings, EngineSettingsPatch, ErrorBody, ErrorCode, EventEnvelope,
-    EventsLost, FilePart, FiredWhat, GeneralSettings, HelloResult, HistoryEntry, HistoryKind,
-    HistoryRetention, IdsResult, InForce, IntegrityLevel, InterfaceSettings, ListColumn, ListOrder,
-    ListResult, ListSort, ModeChanged, NoteKind, OnComplete, Priority, ProbeResult, ProgressData,
-    ProxyChoice, Queue, QueueCounts, QueuesResult, RangeSupport, RequestEnvelope, ResourceMode,
+    AddBatchResult, AnswerKind, AttentionKind, AttentionRequired, BatchItem, BrowserSettings, Capability,
+    CategoriesResult, Category, ChangedSource, ChecksumText, CloseButton, ColumnSetting, ComputedDigest,
+    ConflictPolicy, DatabaseMovedAside, Digest, DigestAlgorithm, DigestOrigin, DownloadCounts,
+    DownloadDetail, DownloadState, DownloadSummary, EngineInfo, EngineSettings, EngineSettingsPatch,
+    ErrorBody, ErrorCode, EventEnvelope, EventsLost, FilePart, FiredWhat, GeneralSettings, HelloResult,
+    HistoryEntry, HistoryKind, HistoryRetention, IdsResult, InForce, IntegrityLevel, InterfaceSettings,
+    ListColumn, ListOrder, ListResult, ListSort, ModeChanged, NoteKind, OnComplete, Priority, ProbeResult,
+    ProgressData, ProxyChoice, Queue, QueueCounts, QueuesResult, RangeSupport, RequestEnvelope, ResourceMode,
     ResponseEnvelope, Schedule, ScheduleFired, SchedulesResult, Settings, SettingsPatch, ShutdownMode,
     ShutdownResult, Theme, TopicsResult, method,
 };
@@ -414,7 +414,8 @@ impl Session {
                 Capability::Queues,
                 Capability::Limits,
                 Capability::Scheduler,
-                Capability::Categories
+                Capability::Categories,
+                Capability::Browser
             ]
         );
         if !topics.is_empty() {
@@ -857,6 +858,7 @@ fn a_download_that_is_added_runs_to_its_end_and_its_file_is_the_servers() {
                 // Among the Documents, by its ending (Phase 6, subphase 6E).
                 category: Some(1),
                 speed_limit: None,
+                origin: None,
             }
         );
         assert!(added.added_at >= before && added.added_at <= now_in_milliseconds());
@@ -1197,7 +1199,8 @@ fn a_change_of_mode_takes_no_place_away_and_gives_the_new_places_at_once() {
         let info: EngineInfo = session.ok(method::ENGINE_INFO, Value::Null).await;
         assert_eq!(info.mode, Some(ResourceMode::Balanced));
         // The queues among the capabilities since Phase 6, subphase 6B, the limits since 6C,
-        // the scheduler since 6D and the categories since 6E.
+        // the scheduler since 6D and the categories since 6E; the browser's bridge since
+        // Phase 7, subphase 7D.
         assert_eq!(
             info.capabilities,
             [
@@ -1206,7 +1209,8 @@ fn a_change_of_mode_takes_no_place_away_and_gives_the_new_places_at_once() {
                 Capability::Queues,
                 Capability::Limits,
                 Capability::Scheduler,
-                Capability::Categories
+                Capability::Categories,
+                Capability::Browser
             ]
         );
         assert_eq!(info.speed_limit, None);
@@ -3131,6 +3135,7 @@ fn the_next_run_is_balanced_again(lab: &Lab) {
                 ..EngineSettingsPatch::default()
             }),
             interface: None,
+            browser: None,
         };
         database.update_settings(balanced).await.unwrap();
     });
@@ -4431,6 +4436,7 @@ fn a_download_from_a_page_reaches_the_local_network_only_when_the_user_allows_it
             paused: false,
             queue: None,
             category: None,
+            browser: None,
         };
         let rows = database
             .add_downloads(vec![captured("allowed.bin"), captured("not-allowed.bin")])
@@ -6173,6 +6179,8 @@ fn settings_at_first() -> Settings {
         }),
         interface: None,
         in_force: None,
+        // The rules of the browser's bridge since Phase 7, subphase 7D: on, and open.
+        browser: Some(BrowserSettings::default()),
     }
 }
 
@@ -6256,6 +6264,7 @@ fn the_settings_of_the_engine_are_said_changed_and_kept_for_the_next_run() {
             }),
             interface: None,
             in_force: None,
+            browser: Some(BrowserSettings::default()),
         };
         assert_eq!(changed, expected);
         // Whoever follows the settings is told the mode, as `engine.set_mode` tells it, and
@@ -8970,6 +8979,7 @@ fn where_the_settings_say_none_no_snapshot_is_made_and_those_that_are_there_stay
                 ..EngineSettingsPatch::default()
             }),
             interface: None,
+            browser: None,
         };
         database.update_settings(none).await.unwrap();
     });

@@ -774,6 +774,7 @@ fn wanted(url: &str, name: Option<&str>) -> NewDownload {
         paused: false,
         queue: None,
         category: None,
+        browser: None,
     }
 }
 

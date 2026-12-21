@@ -201,7 +201,7 @@ impl Bench {
             match message {
                 Some(RouterMessage::Publish(event)) => {
                     let last = enough(&event);
-                    told.push(event);
+                    told.push(*event);
                     if last {
                         return told;
                     }

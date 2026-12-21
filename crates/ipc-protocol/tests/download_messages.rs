@@ -64,6 +64,7 @@ fn plain_row() -> DownloadSummary {
         held_by_queue: None,
         category: None,
         speed_limit: None,
+        origin: None,
     }
 }
 
@@ -91,6 +92,7 @@ fn full_row() -> DownloadSummary {
         held_by_queue: None,
         category: None,
         speed_limit: None,
+        origin: None,
     }
 }
 
@@ -138,6 +140,7 @@ fn the_row_of_a_list_says_its_queue_its_place_its_limit_and_its_category() {
         held_by_queue: Some(true),
         category: Some(3),
         speed_limit: Some(65_536),
+        origin: None,
         ..plain_row()
     };
     const OF_PHASE_6: &str = concat!(

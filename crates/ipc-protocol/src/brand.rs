@@ -25,6 +25,12 @@ pub const BRIDGE_PROGRAM: &str = "packetloom-bridge";
 /// The command-line client (Phase 7).
 pub const CLI_PROGRAM: &str = "packetloom-cli";
 
+/// The id of the browser extension as Firefox knows it (`browser_specific_settings.gecko.id`
+/// of its manifest; docs/roadmap.md, D114), which Firefox passes to the bridge on its command
+/// line and the bridge holds the caller to (Phase 7, subphase 7D). The origins of the Chromium
+/// browsers are of the extension's key, which subphase 7E settles.
+pub const EXTENSION_ID_FIREFOX: &str = "packetloom@moneygoyal.in";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -61,5 +67,19 @@ mod tests {
             );
         }
         assert_eq!(PRODUCT_NAME.to_ascii_lowercase(), SHELL_PROGRAM);
+    }
+
+    /// The add-on id is of the form Firefox asks for, an e-mail-like name, and is the slug at
+    /// the owner's domain.
+    #[test]
+    fn the_add_on_id_is_the_slug_at_the_owners_domain() {
+        let (name, domain) = EXTENSION_ID_FIREFOX.split_once('@').unwrap();
+        assert_eq!(name, SHELL_PROGRAM);
+        assert!(domain.contains('.') && !domain.starts_with('.') && !domain.ends_with('.'));
+        assert!(
+            EXTENSION_ID_FIREFOX
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || matches!(character, '@' | '.' | '-'))
+        );
     }
 }

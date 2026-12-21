@@ -27,9 +27,10 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use ipc_protocol::{
-    Capability, Command, DatabaseMovedAside, EngineInfo, ErrorBody, Event, EventEnvelope, EventsLost,
-    HelloParams, HelloResult, MAX_SAFE_INTEGER, PathsInfo, RequestEnvelope, ResponseEnvelope, Role,
-    SUPPORTED_PROTOCOLS, Topic, TopicsResult, method, negotiate, role_allows,
+    AddUrlsParams, AddUrlsResult, Capability, CaptureRefusal, Command, DatabaseMovedAside, EngineInfo,
+    ErrorBody, Event, EventEnvelope, EventsLost, HelloParams, HelloResult, MAX_SAFE_INTEGER, PathsInfo,
+    RequestEnvelope, ResponseEnvelope, Role, SUPPORTED_PROTOCOLS, Topic, TopicsResult, UrlsOffered, method,
+    negotiate, role_allows,
 };
 use platform_services::AppPaths;
 use serde_json::Value;
@@ -56,8 +57,10 @@ pub(crate) enum RouterMessage {
     Disconnect {
         session: SessionId,
     },
-    /// The download service has something to tell the subscribers.
-    Publish(Event),
+    /// The download service has something to tell the subscribers. Boxed: an event that holds
+    /// the settings is many times the size of the other messages (clippy's `large_enum_variant`
+    /// since the settings of the browser came in, subphase 7D).
+    Publish(Box<Event>),
     /// The download service has ended because a client asked for the engine to shut down. It
     /// closes the database next, so the database is let go of here; from now on every request
     /// is answered as by an engine that is not running.
@@ -186,6 +189,8 @@ const CAPABILITIES: &[Capability] = &[
     Capability::Limits,
     Capability::Scheduler,
     Capability::Categories,
+    // Phase 7, subphase 7D: the words of the browser's bridge.
+    Capability::Browser,
 ];
 
 struct Session {
@@ -423,6 +428,9 @@ impl Router {
             Command::EventsUnsubscribe(params) => {
                 respond.answer(self.change_topics(session, &params.topics, false));
             }
+            // The links a browser offers go to the shell, which has a window for them, or
+            // nowhere (Phase 7, subphase 7D; D118): the router knows who follows the browser.
+            Command::BridgeAddUrls(params) => respond.answer(self.offer_urls(params)),
             // The methods of the download service. Each is named here, so that a method that
             // is added to the protocol has to be given its place.
             of_the_service @ (Command::EngineSetMode(_)
@@ -461,8 +469,43 @@ impl Router {
             | Command::CategoriesList
             | Command::CategoriesCreate(_)
             | Command::CategoriesUpdate(_)
-            | Command::CategoriesDelete(_)) => self.hand_over(of_the_service, role, respond),
+            | Command::CategoriesDelete(_)
+            // Phase 7, subphase 7D: a capture is a download put on record by the rules the
+            // service holds, and the status is those rules.
+            | Command::BridgeCapture(_)
+            | Command::BridgeStatus) => self.hand_over(of_the_service, role, respond),
         }
+    }
+
+    /// `bridge.add_urls`: the links a browser offers are handed to the shell as an event, for
+    /// its dialog of many addresses, where a session of the role `ui` follows the browser; and
+    /// refused as `no_window` where none does (D118). Links are no downloads: nothing is put on
+    /// record, and the browser keeps them when nobody takes them.
+    fn offer_urls(&mut self, params: AddUrlsParams) -> Result<Value, ErrorBody> {
+        let somebody_follows = self
+            .sessions
+            .values()
+            .any(|session| session.role == Some(Role::Ui) && session.topics.contains(&Topic::Browser));
+        if !somebody_follows {
+            return encode(AddUrlsResult {
+                accepted: false,
+                reason: Some(CaptureRefusal::NoWindow),
+            });
+        }
+        tracing::info!(
+            browser = %params.browser,
+            links = params.urls.len(),
+            "a browser offers links, which go to the window"
+        );
+        self.publish(&Event::UrlsOffered(UrlsOffered {
+            browser: params.browser,
+            urls: params.urls,
+            page: params.page,
+        }));
+        encode(AddUrlsResult {
+            accepted: true,
+            reason: None,
+        })
     }
 
     /// Whether a request is one this session may make, and what it asks for. The handshake
@@ -1478,7 +1521,8 @@ mod tests {
                     Capability::Queues,
                     Capability::Limits,
                     Capability::Scheduler,
-                    Capability::Categories
+                    Capability::Categories,
+                    Capability::Browser
                 ]
             );
 

@@ -1,0 +1,45 @@
+# What `bridge` imports from the operating system on windows-x86_64.
+# Recorded with `cargo xtask audit-binary bridge --record` and reviewed by a person.
+# 
+# [libraries]     every library the program is linked against
+# [network]       operating-system networking functions
+# [certificates]  functions of the system's certificate stores and of its own verifier
+# [secrets]       functions with which the system seals data for the user of the machine,
+#                 or keeps a secret for that user
+# [process]       functions that start another program
+# [dynamic]       functions that load code or system components at run time
+# [registry]      functions of the registry of Windows, which holds the settings of the
+#                 system and of the user
+# 
+# Every entry in the last six sections carries the reason it is present. A difference
+# between this file and a built program fails `cargo xtask audit-binary bridge`.
+
+[libraries]
+advapi32.dll
+api-ms-win-core-synch-l1-2-0.dll
+api-ms-win-crt-heap-l1-1-0.dll
+api-ms-win-crt-locale-l1-1-0.dll
+api-ms-win-crt-math-l1-1-0.dll
+api-ms-win-crt-runtime-l1-1-0.dll
+api-ms-win-crt-stdio-l1-1-0.dll
+api-ms-win-crt-string-l1-1-0.dll
+bcryptprimitives.dll
+combase.dll
+kernel32.dll
+ntdll.dll
+shell32.dll
+vcruntime140.dll
+
+[network]
+
+[certificates]
+
+[secrets]
+
+[process]
+
+[dynamic]
+kernel32.dll!GetProcAddress  # Rust standard library: looks up optional Windows functions by name. A plain Rust program imports it
+kernel32.dll!LoadLibraryA    # Rust standard library: loads dbghelp.dll to print a backtrace after a panic. A plain Rust program imports it. With the one above this is everything the program loads at run time; and it imports nothing of the network, of the certificate stores, of the data protection, of the starting of programs and of the registry: the bridge opens the pipe of the engine's browser door (functions of the file system and of the pipes, in no section here; platform-services, endpoint.rs), reads the user's SID for its name (windows.rs), asks the system for the user's local application data folder for its own log (shell32.dll and combase.dll, the known-folder lookup of the `directories` crate, in no section here), and does nothing else with the system
+
+[registry]

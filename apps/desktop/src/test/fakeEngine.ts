@@ -344,7 +344,15 @@ export class FakeEngine implements Transport {
   info: EngineInfo = {
     engine_version: "9.9.9",
     protocol: 1,
-    capabilities: ["settings", "downloads", "queues", "limits", "scheduler", "categories"],
+    capabilities: [
+      "settings",
+      "downloads",
+      "queues",
+      "limits",
+      "scheduler",
+      "categories",
+      "browser",
+    ],
     schema_version: 1,
     paths: {
       data_dir: "/data",

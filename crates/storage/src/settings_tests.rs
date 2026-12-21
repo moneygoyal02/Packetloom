@@ -7,10 +7,11 @@
 use std::path::{Path, PathBuf};
 
 use ipc_protocol::{
-    AttentionKind, ChangedSource, ColumnSetting, ConflictPolicy, Credentials as GivenCredentials,
-    DownloadState, EngineSettings, EngineSettingsPatch, ErrorCode, GeneralSettings, GeneralSettingsPatch,
-    HistoryRetention, InterfaceSettings, InterfaceSettingsPatch, ListColumn, ListOrder, ListSort, NamedProxy,
-    Priority, ProxyChange, ProxyChoice, ResourceMode, Settings, SettingsClear, SettingsPatch, Theme,
+    AttentionKind, BrowserRules, BrowserSettings, BrowserSettingsPatch, ChangedSource, ColumnSetting,
+    ConflictPolicy, Credentials as GivenCredentials, DownloadState, EngineSettings, EngineSettingsPatch,
+    ErrorCode, GeneralSettings, GeneralSettingsPatch, HistoryRetention, InterfaceSettings,
+    InterfaceSettingsPatch, ListColumn, ListOrder, ListSort, NamedProxy, Priority, ProxyChange, ProxyChoice,
+    ResourceMode, Settings, SettingsClear, SettingsPatch, Theme,
 };
 use rusqlite::Connection;
 
@@ -45,6 +46,7 @@ fn told_nothing() -> Settings {
         }),
         interface: None,
         in_force: None,
+        browser: None,
     }
 }
 
@@ -54,6 +56,7 @@ fn for_the_engine(engine: EngineSettingsPatch) -> SettingsPatch {
         general: None,
         engine: Some(engine),
         interface: None,
+        browser: None,
     }
 }
 
@@ -135,6 +138,7 @@ async fn the_settings_of_the_engine_are_what_is_stored_and_for_the_rest_what_hol
             speed_limit: None,
         }),
         interface: None,
+        browser: None,
     };
     let written = database
         .update_settings_over(everything, told_nothing())
@@ -166,6 +170,7 @@ async fn the_settings_of_the_engine_are_what_is_stored_and_for_the_rest_what_hol
         }),
         interface: None,
         in_force: None,
+        browser: None,
     };
     assert_eq!(written, expected);
 
@@ -213,6 +218,7 @@ async fn the_settings_of_the_engine_are_what_is_stored_and_for_the_rest_what_hol
         }),
         interface: None,
         in_force: None,
+        browser: None,
     };
     assert_eq!(
         database.load_settings_over(other_defaults.clone()).await.unwrap(),
@@ -226,6 +232,7 @@ async fn the_settings_of_the_engine_are_what_is_stored_and_for_the_rest_what_hol
             engine: None,
             interface: None,
             in_force: None,
+            browser: None,
         }
     );
 
@@ -513,6 +520,7 @@ async fn a_value_longer_than_its_row_takes_is_refused_and_nothing_of_the_patch_i
             ..EngineSettingsPatch::default()
         }),
         interface: None,
+        browser: None,
     };
     let refused = database
         .update_settings_over(patch, told_nothing())
@@ -574,6 +582,7 @@ async fn without_a_key_no_user_and_no_password_of_a_proxy_is_stored_and_nothing_
             ..EngineSettingsPatch::default()
         }),
         interface: None,
+        browser: None,
     };
     let refused = database
         .update_settings_over(patch, told_nothing())
@@ -641,6 +650,7 @@ async fn the_downloads_that_wait_for_one_answer_are_found_together() {
                 paused: false,
                 queue: None,
                 category: None,
+                browser: None,
             })
             .await
             .unwrap();
@@ -980,6 +990,7 @@ fn for_the_interface(interface: InterfaceSettingsPatch) -> SettingsPatch {
         general: None,
         engine: None,
         interface: Some(interface),
+        browser: None,
     }
 }
 
@@ -1145,6 +1156,7 @@ async fn what_the_interface_remembers_is_stored_in_rows_of_its_own_and_left_out_
             sort: Some(ListSort::Name),
             ..InterfaceSettingsPatch::default()
         }),
+        browser: None,
     };
     let written = database
         .update_settings_over(all_three, told_nothing())
@@ -1224,6 +1236,106 @@ async fn the_last_limit_and_the_groups_of_the_queues_are_remembered_for_the_inte
             "{strange}"
         );
     }
+}
+
+#[tokio::test]
+async fn what_the_browser_is_held_to_is_stored_in_two_rows_and_read_where_the_defaults_ask_for_it() {
+    let (_folder, path) = scratch_database();
+    let database = Database::open(&path).unwrap();
+    // Whoever serves a browser says what holds for a setting that was never set.
+    let with_a_browser = Settings {
+        browser: Some(BrowserSettings::default()),
+        ..told_nothing()
+    };
+    let rules = BrowserRules {
+        file_types: vec!["zip".to_owned(), "iso".to_owned()],
+        min_size: Some(1024),
+        excluded_sites: vec!["example.net".to_owned()],
+        private_windows: true,
+    };
+    let written = database
+        .update_settings_over(
+            SettingsPatch {
+                general: None,
+                engine: None,
+                interface: None,
+                browser: Some(BrowserSettingsPatch {
+                    enabled: Some(false),
+                    rules: Some(rules.clone()),
+                }),
+            },
+            with_a_browser.clone(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        written.browser,
+        Some(BrowserSettings {
+            enabled: false,
+            rules: rules.clone()
+        })
+    );
+    assert_eq!(
+        rows(&path),
+        [
+            ("browser.enabled", "false"),
+            (
+                "browser.rules",
+                r#"{"file_types":["zip","iso"],"min_size":1024,"excluded_sites":["example.net"],"private_windows":true}"#
+            ),
+        ]
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+    );
+    // Each row is read by itself: the switch alone changes, and the rules stay.
+    let written = database
+        .update_settings_over(
+            SettingsPatch {
+                general: None,
+                engine: None,
+                interface: None,
+                browser: Some(BrowserSettingsPatch {
+                    enabled: Some(true),
+                    rules: None,
+                }),
+            },
+            with_a_browser.clone(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        written.browser,
+        Some(BrowserSettings {
+            enabled: true,
+            rules: rules.clone()
+        })
+    );
+    // Whoever serves no browser is told nothing of the rows.
+    assert_eq!(
+        database.load_settings_over(told_nothing()).await.unwrap().browser,
+        None
+    );
+    // Rules outside their limits, as another build may have written them, are not taken; the
+    // switch beside them is read.
+    write_row(&path, "browser.rules", r#"{"file_types":["ZIP"]}"#);
+    assert_eq!(
+        database
+            .load_settings_over(with_a_browser.clone())
+            .await
+            .unwrap()
+            .browser,
+        Some(BrowserSettings::default())
+    );
+    write_row(&path, "browser.rules", r#"{"private_windows":true}"#);
+    assert_eq!(
+        database.load_settings_over(with_a_browser).await.unwrap().browser,
+        Some(BrowserSettings {
+            enabled: true,
+            rules: BrowserRules {
+                private_windows: true,
+                ..BrowserRules::default()
+            }
+        })
+    );
 }
 
 #[tokio::test]

@@ -8,9 +8,11 @@ use std::path::Path;
 use std::time::Duration;
 
 use ipc_protocol::{
-    Capability, ChangedSource, EngineInfo, EngineSettings, ErrorCode, EventEnvelope, GeneralSettings,
-    HelloResult, HistoryRetention, ListResult, MAX_SAFE_INTEGER, METHODS, ProxyChoice, RequestEnvelope,
-    ResourceMode, ResponseEnvelope, Settings, Theme, Topic, TopicsResult, method,
+    AddUrlsResult, BridgeStatus, BrowserName, BrowserRules, BrowserSettings, Capability, CaptureRefusal,
+    CaptureResult, ChangedSource, DownloadDetail, DownloadOrigin, DownloadSummary, EngineInfo,
+    EngineSettings, ErrorCode, EventEnvelope, GeneralSettings, HelloResult, HistoryRetention, ListResult,
+    MAX_SAFE_INTEGER, METHODS, ProxyChoice, RequestEnvelope, ResourceMode, ResponseEnvelope, Settings, Theme,
+    Topic, TopicsResult, UrlsOffered, method,
 };
 use platform_services::{AppIdentity, AppPaths, paths};
 use serde_json::{Value, json};
@@ -75,6 +77,21 @@ async fn next_event(events: &mut mpsc::Receiver<EventEnvelope>) -> Option<EventE
         .flatten()
 }
 
+/// The next event of `name`, within a moment; events of other names on the way (a download
+/// that changes its state) are passed over.
+async fn event_named(events: &mut mpsc::Receiver<EventEnvelope>, name: &str) -> Option<EventEnvelope> {
+    for _ in 0..50 {
+        let event = tokio::time::timeout(Duration::from_secs(2), events.recv())
+            .await
+            .ok()
+            .flatten()?;
+        if event.event == name {
+            return Some(event);
+        }
+    }
+    None
+}
+
 #[test]
 fn every_request_before_the_handshake_is_refused() {
     let folder = test_support::scratch_dir();
@@ -137,6 +154,9 @@ fn settings_at_first() -> Settings {
         engine: Some(of_the_engine),
         interface: None,
         in_force: None,
+        // Capture on, every kind and size, no site left out, no private window (Phase 7,
+        // subphase 7D).
+        browser: Some(BrowserSettings::default()),
     }
 }
 
@@ -151,6 +171,8 @@ fn capabilities() -> Vec<Capability> {
         Capability::Limits,
         Capability::Scheduler,
         Capability::Categories,
+        // And since Phase 7 (subphase 7D) the browser's bridge.
+        Capability::Browser,
     ]
 }
 
@@ -240,6 +262,11 @@ const BEFORE_THE_DOWNLOADS: &[&str] = &[
     method::SETTINGS_SET,
     method::EVENTS_SUBSCRIBE,
     method::EVENTS_UNSUBSCRIBE,
+    // The words of the browser's bridge are the browser's alone (Phase 7, subphase 7D), and
+    // have a test of their own below.
+    method::BRIDGE_CAPTURE,
+    method::BRIDGE_ADD_URLS,
+    method::BRIDGE_STATUS,
 ];
 
 /// Parameters that each of the other methods of the protocol takes.
@@ -344,6 +371,277 @@ fn a_method_of_the_downloads_is_held_to_the_handshake_its_parameters_and_the_rol
     host.shutdown();
 }
 
+/// The words of the browser's bridge (Phase 7, subphase 7D; docs/phase-7-plan.md, section 4.7):
+/// the browser's alone, each judged for its parameters first; a capture put on record by the
+/// rules the user set, with the browser on its record, or refused with a word of the vocabulary;
+/// links offered to the window, or refused where no window follows; and the status, which is
+/// the rules.
+#[test]
+fn the_words_of_the_bridge_are_the_browsers_alone_and_a_capture_is_held_to_the_rules() {
+    let folder = test_support::scratch_dir();
+    let downloads = folder.path().join("downloads");
+    std::fs::create_dir(&downloads).unwrap();
+    let host = start_in(folder.path());
+    let ui = host.connect();
+    let browser = host.connect();
+    let of_the_bridge = [
+        method::BRIDGE_CAPTURE,
+        method::BRIDGE_ADD_URLS,
+        method::BRIDGE_STATUS,
+    ];
+    let capture = |url: &str, incognito: bool| {
+        json!({
+            "browser": "edge",
+            "item": {
+                "url": url,
+                "referrer": "https://example.org/downloads",
+                "filename": "report.pdf",
+                "mime": "application/pdf",
+                "size": 4096,
+                "incognito": incognito
+            }
+        })
+    };
+    let links =
+        json!({ "browser": "firefox", "urls": ["https://example.org/a.zip", "https://example.org/b.zip"] });
+    let parameters = |method_name: &str| match method_name {
+        method::BRIDGE_CAPTURE => capture("http://127.0.0.1:1/report.pdf", false),
+        method::BRIDGE_ADD_URLS => links.clone(),
+        _ => Value::Null,
+    };
+
+    run(async {
+        // Before the handshake, and for the roles that are not the browser's, each is refused
+        // before anything is done; and the browser is judged for its parameters first.
+        for method_name in of_the_bridge {
+            let response = call(&browser, 1, method_name, parameters(method_name)).await;
+            assert_eq!(
+                error_code(&response),
+                ErrorCode::HandshakeRequired,
+                "{method_name}"
+            );
+        }
+        assert!(hello_as(&ui, "ui").await.ok);
+        for method_name in of_the_bridge {
+            let response = call(&ui, 2, method_name, parameters(method_name)).await;
+            assert_eq!(
+                error_code(&response),
+                ErrorCode::ForbiddenForRole,
+                "{method_name}"
+            );
+        }
+        let hello: HelloResult = result_of(hello_as(&browser, "browser").await);
+        assert!(hello.capabilities.contains(&Capability::Browser));
+        for method_name in [method::BRIDGE_CAPTURE, method::BRIDGE_ADD_URLS] {
+            let response = call(&browser, 3, method_name, json!({ "nonsense": true })).await;
+            assert_eq!(error_code(&response), ErrorCode::BadRequest, "{method_name}");
+        }
+        let too_far = call(
+            &browser,
+            4,
+            method::BRIDGE_CAPTURE,
+            capture("ftp://example.org/a", false),
+        )
+        .await;
+        assert_eq!(error_code(&too_far), ErrorCode::BadRequest);
+
+        // The status is the rules: on, and open, until the user sets them.
+        let status: BridgeStatus = result_of(call(&browser, 5, method::BRIDGE_STATUS, Value::Null).await);
+        assert_eq!(
+            status,
+            BridgeStatus {
+                enabled: true,
+                rules: BrowserRules::default()
+            }
+        );
+
+        // A capture with no folder to go into is refused as the engine would refuse the
+        // address: the reason, and the engine's words.
+        let nowhere: CaptureResult = result_of(
+            call(
+                &browser,
+                6,
+                method::BRIDGE_CAPTURE,
+                capture("http://127.0.0.1:1/report.pdf", false),
+            )
+            .await,
+        );
+        assert!(!nowhere.accepted);
+        assert_eq!(nowhere.reason, Some(CaptureRefusal::AddressRefused));
+        assert!(
+            nowhere
+                .message
+                .as_deref()
+                .is_some_and(|message| message.contains("no folder")),
+            "{nowhere:?}"
+        );
+
+        // With a folder for downloads, a capture goes on record: paused by nothing, in the
+        // default queue, with the name the browser determined, the page as its referrer, and
+        // the browser on its record; and the subscribers hear of it as of any download.
+        let folder_text = downloads.to_string_lossy().into_owned();
+        let patch = json!({ "engine": { "download_folder": folder_text } });
+        assert!(call(&ui, 7, method::SETTINGS_SET, patch).await.ok);
+        let mut events = ui.take_events().unwrap();
+        assert!(
+            call(
+                &ui,
+                8,
+                method::EVENTS_SUBSCRIBE,
+                json!({ "topics": ["downloads", "browser"] })
+            )
+            .await
+            .ok
+        );
+        let taken: CaptureResult = result_of(
+            call(
+                &browser,
+                9,
+                method::BRIDGE_CAPTURE,
+                capture("http://127.0.0.1:1/report.pdf", false),
+            )
+            .await,
+        );
+        assert!(taken.accepted, "{taken:?}");
+        let id = taken.download_id.unwrap();
+        let added = event_named(&mut events, "download.added").await.unwrap();
+        let row: DownloadSummary = serde_json::from_value(added.data).unwrap();
+        assert_eq!(row.id, id);
+        assert_eq!(row.file_name.as_deref(), Some("report.pdf"));
+        assert_eq!(row.folder, folder_text);
+        assert_eq!(
+            row.origin,
+            Some(DownloadOrigin::Browser {
+                browser: Some(BrowserName::Edge)
+            })
+        );
+        let detail: DownloadDetail =
+            result_of(call(&ui, 10, method::DOWNLOADS_GET, json!({ "id": id })).await);
+        assert_eq!(detail.referrer.as_deref(), Some("https://example.org/downloads"));
+        assert_eq!(detail.download.origin, row.origin);
+
+        // The same address again is on record already, and the download is named; one that
+        // the user added shows no origin.
+        let again: CaptureResult = result_of(
+            call(
+                &browser,
+                11,
+                method::BRIDGE_CAPTURE,
+                capture("http://127.0.0.1:1/report.pdf", false),
+            )
+            .await,
+        );
+        assert!(!again.accepted);
+        assert_eq!(again.reason, Some(CaptureRefusal::AlreadyOnRecord));
+        assert_eq!(again.download_id, Some(id));
+        let typed: DownloadSummary = result_of(
+            call(
+                &ui,
+                12,
+                method::DOWNLOADS_ADD,
+                json!({ "url": "http://127.0.0.1:1/typed.bin", "options": { "start_paused": true } }),
+            )
+            .await,
+        );
+        assert_eq!(typed.origin, None);
+        let _ = event_named(&mut events, "download.added").await;
+
+        // A private window is left to the browser until the rules take it; a site that is
+        // left out, a kind that is not captured and a file that is too small the same; and
+        // with capture off, everything.
+        let private: CaptureResult = result_of(
+            call(
+                &browser,
+                13,
+                method::BRIDGE_CAPTURE,
+                capture("https://example.org/private.pdf", true),
+            )
+            .await,
+        );
+        assert_eq!(private.reason, Some(CaptureRefusal::PrivateWindow));
+        let rules = json!({ "browser": { "rules": {
+            "file_types": ["pdf"], "min_size": 8192, "excluded_sites": ["left.example"], "private_windows": true
+        } } });
+        assert!(call(&ui, 14, method::SETTINGS_SET, rules).await.ok);
+        let status: BridgeStatus = result_of(call(&browser, 15, method::BRIDGE_STATUS, Value::Null).await);
+        assert_eq!(status.rules.file_types, ["pdf"]);
+        assert_eq!(status.rules.min_size, Some(8192));
+        assert!(status.rules.private_windows);
+        for (url, incognito) in [
+            ("https://cdn.left.example/report.pdf", false),
+            ("https://example.org/small.pdf", false),
+        ] {
+            let refused: CaptureResult =
+                result_of(call(&browser, 16, method::BRIDGE_CAPTURE, capture(url, incognito)).await);
+            assert_eq!(refused.reason, Some(CaptureRefusal::ExcludedByRules), "{url}");
+        }
+        let other_kind = json!({ "browser": "chrome", "item": { "url": "https://example.org/tool.exe", "size": 100000, "incognito": false } });
+        let refused: CaptureResult = result_of(call(&browser, 17, method::BRIDGE_CAPTURE, other_kind).await);
+        assert_eq!(refused.reason, Some(CaptureRefusal::ExcludedByRules));
+        let big_private = json!({ "browser": "chrome", "item": { "url": "http://127.0.0.1:1/big.pdf", "size": 100000, "incognito": true } });
+        let taken: CaptureResult = result_of(call(&browser, 18, method::BRIDGE_CAPTURE, big_private).await);
+        assert!(taken.accepted, "{taken:?}");
+        let _ = event_named(&mut events, "download.added").await;
+        assert!(
+            call(
+                &ui,
+                19,
+                method::SETTINGS_SET,
+                json!({ "browser": { "enabled": false } })
+            )
+            .await
+            .ok
+        );
+        let off: CaptureResult = result_of(
+            call(
+                &browser,
+                20,
+                method::BRIDGE_CAPTURE,
+                capture("https://example.org/another.pdf", false),
+            )
+            .await,
+        );
+        assert_eq!(off.reason, Some(CaptureRefusal::CaptureDisabled));
+        let status: BridgeStatus = result_of(call(&browser, 21, method::BRIDGE_STATUS, Value::Null).await);
+        assert!(!status.enabled);
+
+        // Links go to the window that follows the browser, as an event, and nowhere else: the
+        // session of the shell follows, the links reach it, and the browser is told so; with
+        // nobody following, the browser keeps them.
+        let offered: AddUrlsResult =
+            result_of(call(&browser, 22, method::BRIDGE_ADD_URLS, links.clone()).await);
+        assert_eq!(
+            offered,
+            AddUrlsResult {
+                accepted: true,
+                reason: None
+            }
+        );
+        let heard = event_named(&mut events, "browser.urls_offered").await.unwrap();
+        let heard: UrlsOffered = serde_json::from_value(heard.data).unwrap();
+        assert_eq!(heard.browser, BrowserName::Firefox);
+        assert_eq!(heard.urls.len(), 2);
+        assert!(
+            call(
+                &ui,
+                23,
+                method::EVENTS_UNSUBSCRIBE,
+                json!({ "topics": ["browser"] })
+            )
+            .await
+            .ok
+        );
+        let nobody: AddUrlsResult =
+            result_of(call(&browser, 24, method::BRIDGE_ADD_URLS, links.clone()).await);
+        assert_eq!(nobody.reason, Some(CaptureRefusal::NoWindow));
+        // Nothing of the links was put on record.
+        let list: ListResult =
+            result_of(call(&ui, 25, method::DOWNLOADS_LIST, json!({ "length": 50 })).await);
+        assert_eq!(list.matching, 3);
+    });
+    host.shutdown();
+}
+
 /// The words of Phase 6 were in the protocol before the service served them (docs/phase-6-plan.md,
 /// section 5, 6A): each was refused as a method this build does not serve, after its parameters
 /// and the role were judged, and the handshake listed no capability for them, so that a page built
@@ -363,8 +661,8 @@ fn the_words_of_phase_6_are_all_served_and_judged_for_their_parameters_first() {
     run(async {
         let hello: HelloResult = result_of(hello_as(&client, "ui").await);
         assert_eq!(hello.capabilities, capabilities());
-        // Every capability of the vocabulary is listed now.
-        assert_eq!(hello.capabilities.len(), 6);
+        // Every capability of the vocabulary is listed now (seven since 7D).
+        assert_eq!(hello.capabilities.len(), 7);
         // The checksum file is served (subphase 6G): a request that is wrong learns of its own
         // mistake, and an address the rules refuse is refused before anything is connected to.
         // No address of a server is given here: the one that is served is the test's own

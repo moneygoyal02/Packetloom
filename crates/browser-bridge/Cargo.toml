@@ -1,0 +1,39 @@
+[package]
+name = "browser-bridge"
+description = "The native-messaging host the browser starts: packetloom-bridge"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# The program is named by the product (docs/roadmap.md, D114; crates/ipc-protocol/src/brand.rs);
+# the crate keeps its name. It lives under crates/ as the plan placed it (docs/phase-7-plan.md,
+# section 5, 7D), and is the one crate there that builds a program (xtask/src/graph.rs).
+[[bin]]
+name = "packetloom-bridge"
+path = "src/main.rs"
+
+[dependencies]
+# The words of the bridge, their limits, the envelopes and the names of the product.
+ipc-protocol = { workspace = true }
+# The local endpoint: the client's end of the browser's door, with the check of the process
+# that serves it, and the folders of the user, for the bridge's own log. Nothing else of the
+# system is asked for.
+platform-services = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+# A runtime for the one connection, and the clock that bounds the wait for the engine's answer.
+# The endpoint's `net` is platform-services's.
+tokio = { workspace = true, features = ["rt", "time"] }
+
+[dev-dependencies]
+# The tests serve an engine of their own at doors of their own, as the client's tests do, and
+# run the bridge against it with messages on its input. A development dependency and no other:
+# the bridge itself holds nothing of the engine (xtask/src/graph.rs, the rules for tests).
+service-host = { workspace = true }
+test-support = { workspace = true }
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+
+[lints]
+workspace = true

@@ -39,6 +39,10 @@ pub enum Capability {
     /// The limits on bytes a second: the setting `engine.speed_limit`, the limit of a queue
     /// and that of a download (docs/roadmap.md, D99).
     Limits,
+    /// The browser's bridge (Phase 7, subphase 7D): the methods `bridge.*` for the role
+    /// `browser`, the settings `browser.*`, the origin of a download in its row, and the
+    /// event `browser.urls_offered`.
+    Browser,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

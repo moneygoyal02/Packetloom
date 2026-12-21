@@ -217,6 +217,7 @@ impl Bench {
                 general: None,
                 engine: Some(engine),
                 interface: None,
+                browser: None,
             }))
             .await;
         assert!(answer.ok, "{answer:?}");
@@ -597,11 +598,15 @@ async fn a_window_without_a_stop_ends_when_its_queues_have_nothing_left_and_says
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_schedule_that_fires_once_is_disabled_when_it_is_done_and_the_timer_wakes_in_slices() {
     // The clock stands two seconds before a minute: a schedule for that minute is two seconds
-    // away, and the timer, which sleeps in slices of at most a minute, fires it on time.
+    // away, and the timer, which sleeps in slices of at most a minute, fires it on time. The
+    // clock is moved to those two seconds once the service is up and the queue is there, so
+    // that a machine under load (the whole workspace's tests at once) does not spend them on
+    // the start and find the moment passed.
     let wall = TestWall::at("Asia/Kolkata", "2027-06-10T09:59");
-    wall.advance(SignedDuration::from_secs(58));
     let mut bench = Bench::start_in(fresh_folder(), wall.clone());
     let night = bench.create_queue("Night", false).await;
+    wall.set("2027-06-10T09:59");
+    wall.advance(SignedDuration::from_secs(58));
     let schedule = bench
         .create_schedule(CreateScheduleParams {
             recurrence: Recurrence::Once,

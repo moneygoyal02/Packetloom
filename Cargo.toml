@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "apps/cli",
     "apps/engine",
+    "crates/browser-bridge",
     "crates/download-engine",
     "crates/ipc-protocol",
     "crates/network-manager",

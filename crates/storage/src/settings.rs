@@ -14,8 +14,8 @@
 //! that they are stored. They go when the proxy is changed or removed, in that transaction too.
 
 use ipc_protocol::{
-    ColumnSetting, EngineSettings, EngineSettingsPatch, InterfaceSettings, InterfaceSettingsPatch,
-    ProxyChange, ProxyChoice, Settings, SettingsClear, SettingsPatch, limits,
+    BrowserSettings, ColumnSetting, EngineSettings, EngineSettingsPatch, InterfaceSettings,
+    InterfaceSettingsPatch, ProxyChange, ProxyChoice, Settings, SettingsClear, SettingsPatch, limits,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::de::DeserializeOwned;
@@ -45,6 +45,10 @@ const KEY_INTERFACE_ORDER: &str = "interface.order";
 // and whether the groups of the queues are shown.
 const KEY_INTERFACE_LIMIT_LAST: &str = "interface.limit_last";
 const KEY_INTERFACE_GROUPS: &str = "interface.groups";
+// Phase 7, subphase 7D (docs/phase-7-plan.md, section 4.7): whether downloads are captured from
+// the browser, and the rules a capture is held to, as one value.
+const KEY_BROWSER_ENABLED: &str = "browser.enabled";
+const KEY_BROWSER_RULES: &str = "browser.rules";
 
 /// The longest value of a setting as it is written, in bytes (docs/database.md, section 3.1).
 pub(crate) const VALUE_LIMIT: usize = 64 * 1024;
@@ -97,6 +101,13 @@ pub(crate) fn load(connection: &Connection, defaults: Settings) -> Result<Settin
             | KEY_INTERFACE_LIMIT_LAST
             | KEY_INTERFACE_GROUPS => {
                 read_of_the_interface(&key, &value, &mut interface);
+            }
+            KEY_BROWSER_ENABLED | KEY_BROWSER_RULES => {
+                // Read where the defaults have a part for the browser: whoever serves no
+                // browser asks for none.
+                if let Some(browser) = settings.browser.as_mut() {
+                    read_of_the_browser(&key, &value, browser);
+                }
             }
             _ => {
                 if let Some(engine) = settings.engine.as_mut() {
@@ -207,6 +218,16 @@ fn read_of_the_interface(key: &str, value: &str, interface: &mut InterfaceSettin
     }
 }
 
+/// One row of the settings of the browser, read into them. Rules outside their limits are not
+/// taken: what holds then is what holds for a setting that was never set.
+fn read_of_the_browser(key: &str, value: &str, browser: &mut BrowserSettings) {
+    match key {
+        KEY_BROWSER_ENABLED => read_into(key, value, &mut browser.enabled),
+        KEY_BROWSER_RULES => read_within(key, value, &mut browser.rules, |rules| rules.validate().is_ok()),
+        _ => {}
+    }
+}
+
 /// Writes what `patch` says in a single transaction and returns the resulting settings, read as
 /// [`load`] reads them.
 ///
@@ -243,6 +264,14 @@ pub(crate) fn update(
     }
     if let Some(interface) = &patch.interface {
         of_the_interface(interface, &mut changes)?;
+    }
+    if let Some(browser) = &patch.browser {
+        if let Some(enabled) = browser.enabled {
+            changes.push((KEY_BROWSER_ENABLED, Some(serde_json::to_string(&enabled)?)));
+        }
+        if let Some(rules) = &browser.rules {
+            changes.push((KEY_BROWSER_RULES, Some(serde_json::to_string(rules)?)));
+        }
     }
     for (key, value) in &changes {
         if let Some(value) = value

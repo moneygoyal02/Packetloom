@@ -43,6 +43,7 @@ fn plain(url: &str) -> NewDownload {
         paused: false,
         queue: None,
         category: None,
+        browser: None,
     }
 }
 
@@ -74,6 +75,7 @@ async fn a_new_download_is_recorded_as_queued_with_what_was_asked_for() {
         paused: false,
         queue: None,
         category: None,
+        browser: None,
     };
     let id = database.add_download(asked.clone()).await.unwrap();
     let record = database.download(id).await.unwrap().unwrap();
@@ -849,7 +851,7 @@ async fn a_database_of_the_first_version_gains_the_tables_and_keeps_its_settings
     // added: the history, the tables of secrets and the table of words; with the fifth
     // version, numbers of downloads that are given once; and with the sixth, of Phase 5B, the
     // kinds of an entry of the history as a table of words, with the word for a note.
-    assert_eq!(LATEST_SCHEMA_VERSION, 7);
+    assert_eq!(LATEST_SCHEMA_VERSION, 8);
     assert_eq!(database.load_settings().await.unwrap().general.theme, Theme::Dark);
     let id = database
         .add_download(plain("http://example.org/a"))
@@ -915,6 +917,7 @@ async fn a_database_that_fails_its_check_is_moved_aside_and_a_new_one_is_made() 
             }),
             engine: None,
             interface: None,
+            browser: None,
         })
         .await
         .unwrap();

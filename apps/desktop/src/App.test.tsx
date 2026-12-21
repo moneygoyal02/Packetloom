@@ -116,7 +116,9 @@ describe("App", () => {
     // The capabilities as the engine lists them: the queues, the limits, the scheduler and the
     // categories among them since Phase 6 (6B, 6C, 6D, 6E).
     expect(
-      within(panel).getByText("settings, downloads, queues, limits, scheduler, categories"),
+      within(panel).getByText(
+        "settings, downloads, queues, limits, scheduler, categories, browser",
+      ),
     ).toBeInTheDocument();
     expect(within(panel).getByText("9.9.9")).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Advanced" })).toHaveAttribute("aria-selected", "true");

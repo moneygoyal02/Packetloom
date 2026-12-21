@@ -52,6 +52,8 @@ programs:
                   without its optional features
   cli             packetloom-cli, the command-line client, built here in release mode. It is held
                   to what platform-tests is held to: nothing of the network beyond the endpoint
+  bridge          packetloom-bridge, the native-messaging host the browser starts, built here in
+                  release mode and held to the same: nothing of the network beyond the endpoint
 
 --record writes the baseline from what the program imports now. Review the result, give every
 entry under [network], [certificates], [secrets], [process], [dynamic] and [registry] its reason,
@@ -124,7 +126,7 @@ fn parse(arguments: &[String]) -> Result<Request<'_>, String> {
         }
     }
     let program = match program {
-        Some(name @ ("storage-tests" | "platform-tests" | "desktop" | "engine" | "cli")) => name,
+        Some(name @ ("storage-tests" | "platform-tests" | "desktop" | "engine" | "cli" | "bridge")) => name,
         _ => return Err(USAGE.to_owned()),
     };
     // The other programs are built by the audit itself, where cargo puts them.
@@ -148,6 +150,7 @@ pub fn audit(repository: &Path, arguments: &[String]) -> Result<(), String> {
         "platform-tests" => build_unit_tests(repository, "platform-services")?,
         "desktop" => built_desktop_program(repository, request.at.as_deref())?,
         "cli" => build_program(repository, "dlm-cli", "packetloom-cli")?,
+        "bridge" => build_program(repository, "browser-bridge", "packetloom-bridge")?,
         _ => build_program(repository, "dlm-engine", "packetloom-engine")?,
     };
     println!("program: {}", describe_file(&path));
@@ -253,6 +256,9 @@ const WRITTEN_BY_HAND: &[(&str, &str)] = &[
     // the workflow confirms the one for Linux, as it confirmed the three of step 11.
     ("cli", "linux-x86_64"),
     ("cli", "macos-aarch64"),
+    // The browser's bridge (Phase 7, subphase 7D): the same.
+    ("bridge", "linux-x86_64"),
+    ("bridge", "macos-aarch64"),
 ];
 
 /// How a baseline came to be, which its second line says.
@@ -642,17 +648,18 @@ fn refusals(program: &str, system: &str, imports: &Imports) -> Vec<Check> {
 }
 
 /// The programs that are made of crates which open no connection to another machine: the
-/// database layer, the layer of the operating-system differences, and the command-line client.
-/// What they import of the network is not a matter for a baseline but for a rule: nothing
-/// beyond what starting a program takes and, in the programs that hold the local endpoint,
-/// what the endpoint takes.
-const WITHOUT_A_NETWORK: &[&str] = &["storage-tests", "platform-tests", "cli"];
+/// database layer, the layer of the operating-system differences, the command-line client and
+/// the browser's bridge. What they import of the network is not a matter for a baseline but
+/// for a rule: nothing beyond what starting a program takes and, in the programs that hold the
+/// local endpoint, what the endpoint takes.
+const WITHOUT_A_NETWORK: &[&str] = &["storage-tests", "platform-tests", "cli", "bridge"];
 
 /// Those of them that serve or reach the local endpoint (Phase 7; platform-services,
 /// endpoint.rs; docs/security.md, section 6): on Linux and macOS a socket that is a file in a
 /// folder of the user's own, made and reached with the socket functions of the C library. The
-/// tests of the endpoint's crate serve it and reach it; the command-line client reaches it.
-const WITH_THE_LOCAL_ENDPOINT: &[&str] = &["platform-tests", "cli"];
+/// tests of the endpoint's crate serve it and reach it; the command-line client and the
+/// browser's bridge reach it.
+const WITH_THE_LOCAL_ENDPOINT: &[&str] = &["platform-tests", "cli", "bridge"];
 
 /// The socket functions the standard library needs on Linux to start a program: the child
 /// hands a descriptor to its parent over a pair of sockets that exists inside the two
@@ -1682,17 +1689,20 @@ mod tests {
             endpoint.len()
         );
 
-        // The three programs that are held to this, whatever their baselines say.
+        // The four programs that are held to this, whatever their baselines say.
         let reaching = importing(&["ws2_32.dll!connect"], &["crypt32.dll!CertOpenStore"]);
-        assert_eq!(WITHOUT_A_NETWORK, ["storage-tests", "platform-tests", "cli"]);
+        assert_eq!(
+            WITHOUT_A_NETWORK,
+            ["storage-tests", "platform-tests", "cli", "bridge"]
+        );
         for program in WITHOUT_A_NETWORK {
             let checks = refusals(program, "windows", &reaching);
             assert_eq!(checks.len(), 2, "{program}");
             assert!(checks[0].passed(), "{program}: sockets are no HTTP stack");
             assert_eq!(checks[1].problems().len(), 2, "{program}");
         }
-        // And the endpoint's functions pass in the two of them that hold the endpoint.
-        assert_eq!(WITH_THE_LOCAL_ENDPOINT, ["platform-tests", "cli"]);
+        // And the endpoint's functions pass in the three of them that hold the endpoint.
+        assert_eq!(WITH_THE_LOCAL_ENDPOINT, ["platform-tests", "cli", "bridge"]);
         let serving = importing(&of_both, &[]);
         for program in WITH_THE_LOCAL_ENDPOINT {
             assert!(WITHOUT_A_NETWORK.contains(program), "{program}");
@@ -1865,9 +1875,16 @@ mod tests {
             }
             recorded.insert(name);
         }
-        // Five programs, on three systems each.
+        // Six programs, on three systems each.
         let mut expected = BTreeSet::new();
-        for program in ["storage-tests", "platform-tests", "desktop", "engine", "cli"] {
+        for program in [
+            "storage-tests",
+            "platform-tests",
+            "desktop",
+            "engine",
+            "cli",
+            "bridge",
+        ] {
             for platform in ["windows-x86_64", "linux-x86_64", "macos-aarch64"] {
                 expected.insert(format!("{program}.{platform}.txt"));
             }

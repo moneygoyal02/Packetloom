@@ -139,12 +139,12 @@ A way to the engine that says who is at its other end gives one role and no othe
 | `categories.list`, `.create`, `.update`, `.delete` | Categories | 6 |
 | `limits.set` | Global, queue and download speed limits | 6 |
 | `stats.get` | One sample of the resource monitor | 10 |
-| `events.subscribe`, `events.unsubscribe` | Topics: `downloads`, `progress`, `queues`, `stats`, `media` | 4 |
+| `events.subscribe`, `events.unsubscribe` | Topics: `downloads`, `progress`, `queues`, `stats`, `media`, `browser` | 4 |
 | `media.probe`, `media.playlist` | Metadata and available formats from a media source | 8 |
 | `media.enqueue` | Queue selected formats or playlist items | 8 |
 | `media.convert`, `media.jobs.list`, `media.jobs.cancel` | User-requested processing | 9 |
 | `tools.status`, `tools.install`, `tools.update` | External tools (yt-dlp, FFmpeg, JS runtime) | 8 |
-| `bridge.capture`, `bridge.add_urls`, `bridge.status` | Browser hand-off | 7 |
+| `bridge.capture`, `bridge.add_urls`, `bridge.status` | Browser hand-off; served since subphase 7D (section 1.19) | 7 |
 
 Parameters and results are specified as Rust types when each method is implemented; this table fixes the surface and its order of delivery. Phase numbers follow `roadmap.md` §4; a bare 4 or 5 means the first part of that phase in which the method is needed.
 
@@ -162,6 +162,7 @@ Decided on 2026-12-11 with the plan of Phase 5B (`phase-5b-plan.md`; `roadmap.md
 | `download.progress` | Bytes arrived on subscribed, active downloads | At most 4 per second (2 in Economy), all downloads in one message |
 | `attention.required` | A download needs a decision | Per occurrence |
 | `queue.updated`, `schedule.fired` | Queue or scheduler changes | Per change |
+| `browser.urls_offered` | A browser offers links for the window's dialog, through the bridge (subphase 7D; section 1.19); under the topic `browser`, for the role `ui` | Per offer |
 | `media.job.updated` | Media job stage or progress | At most 2 per second |
 | `engine.stats` | Resource monitor is open | 1 per second |
 | `engine.mode_changed` | Mode switched | Per change |
@@ -343,7 +344,7 @@ One task of the host owns the downloads that are at work, gives the places, take
 - **A user and a password**, given with the request or written into the address, go to the engine, which sends them to the server, and nowhere else: no record, no event, no answer and no log holds them. What the request gives goes before what the address says. The engine holds them in memory for as long as it runs. **Since step 7 they are also stored for its next run, where a key is kept for that:** sealed, in a table of their own beside the record, by the write that puts the download on record (`database.md` §3.4, `security.md` §8). The detail of the download then says `credentials_stored`, and the next engine takes the download up with them, without asking. What is stored goes with its download: in the write that says it is complete, and when it is removed. **Where no key is kept, nothing is stored,** and `engine.info` says `credentials_kept: false`: after a restart a download whose server asks for a user and a password waits under `credentials`. Who keeps the key is named by whoever hosts the engine, and a host that names nobody has the system keep it: on Windows the key is sealed by the system for the user and kept as a file in the application's data folder (`roadmap.md`, D50; `security.md` §8), so an engine there says `credentials_kept: true`; macOS and Linux have no store in this phase, and an engine there says `false`. A key that is kept and cannot be opened, or that is gone, counts as none: what was stored under it is removed at the start of the engine, the downloads stay, and the next user and password are sealed under a new key. The same holds for a user and a password that are given as an answer, or written into a new address (below). Given by themselves, each is at most 4,096 bytes long; written into an address, they are as long as an address can be, and are stored all the same.
 - **`downloads.remove`** takes the record away, and with it the partial file of a download that is not complete, by the path on record, if that path is absolute and has the ending the engine gives its partial files. The file a download completed is deleted only where `delete_file` says so, by the folder and the name on record and no other, never through a link, and only if what has that name is a file of the length the download completed with: a file of another length is somebody else's by now. Then the download is refused as a `conflict`, and stays on record. A file the system does not let go of is `fs_permission`. A download at work is stopped first, and removed when it has come to rest: the request is answered at once, and `download.removed` follows. If its files cannot be removed then, it stays on record as `stopped`, and the log says why. The number of a download that was removed is never given to another one, in this run of the engine or in a later one (since step 6; `database.md` §3.4).
 - **`downloads.update`.** The priority and the number of connections change at any time, and hold at once: for a download that waits, its place in the line; for one at work, the connections it has too many of are given up one by one, each when it has finished what it is doing. The conflict policy, the digest, the name and the folder are refused as a `conflict` for a download that is at work, which has read them, and for one that is complete. The name and the folder change only while nothing of the file is on the disk. A request that changes nothing is answered with the row, and nobody is told. Since step 9 a digest that is given to a download which waits under `digest_mismatch` is the answer to that wait (`roadmap.md`, D63; "Digests, as built in step 9", below).
-- **`engine.shutdown`** is answered first, and then done. `pause_all`: every download at work hands its bytes to the disk, takes a last checkpoint and is `queued` again, which is told; then the database is closed. `when_idle`: the same, once nothing is at work and nothing waits for a place; until then the engine goes on as before. A download that is paused, stopped or waiting for the user does not hold it up. From the moment the engine has ended, every request is answered with `engine_unavailable`, the handshake of a new client too; whoever hosts the engine is told that it has ended (`ServiceHost::ended`), and ends with it.
+- **`engine.shutdown`** is answered first, and then done. `pause_all`: every download at work hands its bytes to the disk, takes a last checkpoint and is `queued` again, which is told; then the database is closed. `when_idle`: the same, once nothing is at work and nothing waits for a place; until then the engine goes on as before. A download that is paused, stopped or waiting for the user does not hold it up; nor does a session that is connected, or a schedule that is enabled: the end is decided by the work alone, and the sessions that are still connected hear `engine_unavailable` from then on. In both modes the answer, `ShutdownResult`, is written at once, when the request is taken, and not when the engine has ended (D124: `packetloom-cli shutdown --when-idle` returns as soon as the engine has taken the request). From the moment the engine has ended, every request is answered with `engine_unavailable`, the handshake of a new client too; whoever hosts the engine is told that it has ended (`ServiceHost::ended`), and ends with it.
 - **Events** come from what was written, in the order in which it was written: the database tells the service of every write to a record, and a state is never told before it is on the disk. `download.added` is the row as it was put on record; `download.updated` follows each change of the row. Of a download at work only what changes its row is told: its checkpoints are not. `attention.required` follows the `download.updated` that says the download waits. An answer and the events of the same request travel separately: `download.added` may arrive before or after the answer to `downloads.add`.
 - **Numbers.** `download.progress` is read from the engine four times a second, twice in Economy, and holds the downloads whose numbers changed. The first message comes one such interval after the numbers begin to be wanted. While no session is subscribed to `progress`, nothing is read and nothing is made. When the first session subscribes, the next message holds every download at work; a session that joins later is told of each download when its numbers next change, and has what is on the disk from the rows. The last changed numbers of a download (its count, no speed and no connection) share the next tick, even after the last active slot is freed. The change of state itself is immediate. Removing or queuing the download, or starting it again, cancels an obsolete sample. Losing the last subscriber clears all pending samples. At most 1,024 different final counts are buffered between ticks; under overload further final samples are omitted, not the authoritative state changes. A late tick never triggers a catch-up burst. Immediate shutdown need not send a final progress sample.
 - **A client that does not read its events loses events, and nothing else.** The engine keeps 4,096 events for a client that is behind, the oldest first, and drops what arrives beyond that. One request can cause a thousand events, so a client that reads loses none to a burst. Until Phase 5B a client that had lost events was not told so. Since step 1 of that phase it is, with `events.lost`, in the place where the events would have stood (section 1.11). Its requests are answered as ever, and it is told what happens from then on.
@@ -732,69 +733,110 @@ Built in subphase 7C of Phase 7 (`apps/cli`; `phase-7-plan.md` §4.5; `roadmap.m
 | `start`, `pause`, `resume`, `stop <id>...`; `remove <id>... [--delete-file]` | `downloads.start`, `.pause`, `.resume`, `.stop`; `downloads.remove` with `delete_file` as said or `false` | What was accepted, by number, and each refusal with its reason; `--json`: `IdsResult` |
 | `settings get`; `settings set <json>` | `settings.get`; `settings.set` with the object as the patch | The settings, as JSON laid out for a person; `--json`: in one line |
 | `queues list`; `queues start`, `queues stop <id>...` | `queues.list`; `queues.start`, `queues.stop` | A table of the queues with their counts; what was accepted and refused; `--json`: `QueuesResult`, `IdsResult` |
-| `shutdown [--when-idle]` | `engine.shutdown` with `pause_all`, or `when_idle` | A sentence; `--json`: `ShutdownResult` |
+| `shutdown [--when-idle]` | `engine.shutdown` with `pause_all`, or `when_idle` | A sentence; `--json`: `ShutdownResult`. Either way the command returns as soon as the engine has taken the request: with `--when-idle` the engine goes on until nothing is at work and nothing waits for a place, and ends then whatever sessions are connected and whatever schedules are enabled (section 1.9) |
 | `request <method> [<json>]` | That request, with the JSON as its parameters | The result as JSON laid out for a person; `--json`: in one line |
 
 `--folders <folder>` names the endpoint by the folder of a run that keeps to one, as the shell was given it, so that a script reaches the engine of its run and never the user's (section 1.2); `--json` writes the engine's answer in one line, and a refusal as `{"error": ErrorBody}` on the standard output. Without `--json` a refusal goes to the standard error as `packetloom-cli: <message> (<code>)`. The exit code is `0` when the engine answered, `1` when the request was refused, by the engine or by the client before it was sent (a mistake in the command line is said with the usage; a command for many downloads or queues of which every one was refused counts as refused, and a batch in which every address was), and `2` when no engine serves the endpoint or the engine went before it answered.
 
 **What was tried.** The client's tests (`apps/cli/tests/cli.rs`) run it as the program runs it, against an engine served at the doors the client names for the test's folder: `status` as text and as JSON; one address added and three from the input, with the one on record refused by itself; the exit codes of a batch and of a command for many where every one is refused; the list with its filters and its window; `stop`, `pause`, `remove`; the settings read and changed and a change refused; the queues listed, stopped and started; `request` with a method of the protocol and with none; a run against doors nothing serves; `shutdown`, after which the engine has ended in order; and the mistakes of the command line, `--help` and `--version`, which reach for no engine. The first run of the end-to-end script asks the built client, against the engine the shell started beside itself, for `status` and for the count of the paused downloads.
 
+### 1.19 The words of the bridge, as served since subphase 7D
+
+Built in subphase 7D of Phase 7 (`phase-7-plan.md` §4.7; `roadmap.md`, D118, D121 and D125). Protocol version 1 stays: three methods for the role `browser` alone, one event, two settings, one optional field of a row, and the capability `browser`, which the handshake lists since this subphase. The role `browser` can shake hands and speak these three words, and nothing else of the protocol (section 1.5); the main door refuses the role, and the browser's door gives it and no other (section 1.2).
+
+| Word | Role | Parameters | Answer |
+|---|---|---|---|
+| `bridge.capture` | `browser` | `browser`: `chrome`, `edge`, `brave`, `firefox` or `other`; `item`: `url` (http or https, at most 16 KiB), `final_url`, `referrer`, `filename` (1 to 255 bytes, no separator of a path, not `.` or `..`), `mime` (at most 255 bytes), `size`, `incognito` (required). No other field | `CaptureResult`: `accepted`, and `download_id` of the download put on record; or `reason` and, for `address_refused`, `message` |
+| `bridge.add_urls` | `browser` | `browser`; `urls`: 1 to 1,000 addresses of http or https; `page`, an address | `AddUrlsResult`: `accepted`, or `reason: "no_window"` |
+| `bridge.status` | `browser` | none | `BridgeStatus`: `enabled`, and `rules` as `browser.rules` |
+
+**A capture** is a download the browser hands over, put on record as `downloads.add` puts one for the role `browser` (section 1.16: the folder, the category and the name by the rules of Phase 6, with the name the browser determined as a name the user typed and the page the download was started from as the referrer), in the default queue and not paused. The engine judges it by the rules it holds, in this order, and refuses with the first reason that applies: `capture_disabled` when `browser.enabled` is off; `private_window` when `item.incognito` is true and `browser.rules.private_windows` is off; `excluded_by_rules` when the host of the address is one of `excluded_sites` or below one, when `file_types` names kinds and the ending of the name (the browser's name, or else the last segment of the path) is not among them, or when `min_size` is set and the size the browser states is below it; `address_refused`, with the engine's words in `message`, when the engine would not add the address (section 1.9: no folder for downloads, an address the rules refuse). An address that is on record already is answered `already_on_record` with `download_id` naming the download, unless that download has failed: a failed one is added again, as the user tries again in the browser (`again`, section 1.16). The size and the kind the browser states serve the rules and are not kept: the engine's first request determines them. The extension reads the same rules with `bridge.status` and applies them before it asks, so that a refusal is the exception; the engine applies them again, since nothing the bridge brings is taken as judged.
+
+**The links** of `bridge.add_urls` are no downloads: nothing is put on record. The router hands them to the shell as the event `browser.urls_offered` where a session of the role `ui` follows the topic `browser`, for the window's dialog of many addresses, and answers `accepted: true`; with nobody following it answers `accepted: false, reason: "no_window"`, and the browser keeps them (D118). Until subphase 7F the shell follows the topic in no run of the product, and every offer is answered `no_window`.
+
+**Where a download came from** is on its record: `origin`, an optional field of `DownloadSummary` (and so of the detail), `{"kind": "browser", "browser": "edge"}` for one captured through the bridge, absent for one the user added. The storage keeps it in the column `browser` of `downloads`, which migration 8 adds (`database.md` §3.6).
+
+**The settings** are `browser`, an optional object of `Settings` and of `SettingsPatch` (section 1.11): `enabled` (default `true`) and `rules`, which is `file_types` (endings without their dot, lower case, letters and digits, at most 32 bytes each, at most 64; a list of none captures every kind), `min_size` (bytes, optional), `excluded_sites` (host names of at most 253 bytes, at most 256) and `private_windows` (default `false`, D121). A patch is judged whole: a rule beyond its limit refuses the patch with `bad_request` naming the field. The storage keeps the two rows `browser.enabled` and `browser.rules`.
+
+**The event** `browser.urls_offered`, of the topic `browser`, for the role `ui`: `UrlsOffered` is `browser`, `urls` and `page`, as the bridge sent them after its own validation (section 2.3).
+
+**What was tried.** The front-door tests of `service-host` (`tests/host.rs`) hold the three words to the handshake, the role and their parameters, read the status as the rules, and take a capture through every refusal and through the record: the download added with its name, its referrer and its origin, the second capture of the address answered with the first's number, the failed one added again, the private window and the rules, and the links offered to a session that follows and kept from one that does not. The endpoint's tests hold the browser's door to its role, its rate across connections (section 2.3) and its count of clients without a handshake (`security.md` §6).
+
 ## 2. Native-messaging protocol
+
+As built in subphase 7D of Phase 7 (`crates/browser-bridge`, the program `packetloom-bridge`; `phase-7-plan.md` §4.6; `roadmap.md`, D118 and D125). The extension of subphase 7E speaks it; until then the bridge's tests do.
 
 ### 2.1 Transport
 
-Defined by the browsers: the extension calls the native-messaging API; the browser starts the bridge executable and exchanges messages over standard input and output. Each message is a 32-bit length in native byte order followed by UTF-8 JSON.
+Defined by the browsers: the extension calls the native-messaging API; the browser starts the bridge executable and exchanges messages over its standard input and output. Each message is a 32-bit length in the machine's byte order followed by that many bytes of UTF-8 JSON.
 
-Browser limits at the time of writing: 1 MB per message from host to browser; 64 MiB (Chrome, Edge) or 4 GB (Firefox) from browser to host. The bridge applies its own, much lower limits.
+The extension uses one-shot messages: the browser starts the bridge for one message, the bridge reads that message, writes one answer and ends. No bridge process stays running between captures. The bridge reads nothing but its arguments, the one message, and the file of a test run beside its own program where there is one (section 2.5); it writes nothing to its output but the one answer. It starts no engine: where nothing serves the engine's browser door, the answer says so, and the browser keeps the download (D118).
 
-The extension uses one-shot messages. No bridge process stays running between captures.
+The browsers' own limits at the time of writing are 1 MB a message from host to browser and 64 MiB (Chrome, Edge) or 4 GB (Firefox) from browser to host; the bridge applies its own, far lower (section 2.3).
 
 ### 2.2 Messages
 
-Every message has `v`, `id` and `type`. Unknown types and unknown fields are rejected.
+Every message has `v` (`1`), `id` (a string of 1 to 64 bytes, echoed in the answer, used for nothing else) and `type`, one of four, and the fields of that type and no other: a field the type does not have, a field of another type than its own (a `size` that is a string, a list of links that is one link), an unknown type and an unknown version are refused as `message_invalid`.
 
-| Type | Direction | Purpose |
+| Type | Fields | Purpose |
 |---|---|---|
-| `ping` | extension → bridge | Connection status for the popup |
-| `capture` | extension → bridge | Hand over one browser download |
-| `add_urls` | extension → bridge | Submit selected or collected links for the batch dialog |
-| `status` | extension → bridge | Whether capture is enabled in the app, and the rules the extension should apply |
+| `ping` | none | Whether the application runs, for the popup |
+| `status` | none | Whether capture is enabled in the application, and the rules the extension applies before it asks |
+| `capture` | `browser`; `item` | Hand over one browser download |
+| `add_urls` | `browser`; `urls`; `page` (optional) | Submit selected or collected links for the window's dialog of many addresses |
+
+`browser` is the browser the extension runs in: `chrome`, `edge`, `brave`, `firefox` or `other`. `item` is the download as the browser knows it: `url`, `final_url`, `referrer`, `filename`, `mime`, `size` and `incognito` (required), as section 1.19 lists them.
 
 ```json
-{ "v": 1, "id": "b0f1c2", "type": "capture",
+{ "v": 1, "id": "b0f1c2", "type": "capture", "browser": "edge",
   "item": { "url": "https://example.org/file.zip", "final_url": "https://cdn.example.org/f/abc",
             "referrer": "https://example.org/downloads", "filename": "file.zip",
             "mime": "application/zip", "size": 73400320, "incognito": false } }
 ```
 
-```json
-{ "v": 1, "id": "b0f1c2", "ok": true, "accepted": true, "download_id": 17 }
-```
+Every answer has `v`, `id` (where the message's could be read and was one) and `ok`. `ok: true` means the message was one the bridge took, and the rest of the answer says what became of it; `ok: false` means the bridge refused the message itself, with `reason` and `message` (words that name the field and never its value). To the extension `accepted: false`, `running: false` and every `ok: false` mean the same: leave the download with the browser.
 
-```json
-{ "v": 1, "id": "b0f1c2", "ok": true, "accepted": false, "reason": "app_not_running" }
-```
+| Type | Answer when the engine answered | Answer without the engine's |
+|---|---|---|
+| `ping` | `{ "ok": true, "running": true, "version": "<the engine's version>" }` | `{ "ok": true, "running": false, "reason": "app_not_running", "message": … }` |
+| `status` | `{ "ok": true, "running": true, "enabled": true, "rules": { … } }` (`BridgeStatus`, section 1.19) | the same as `ping` |
+| `capture` | `{ "ok": true, "accepted": true, "download_id": 17 }` or `{ "ok": true, "accepted": false, "reason": "already_on_record", "download_id": 17 }` or with another reason of section 1.19 (`capture_disabled`, `private_window`, `excluded_by_rules`, `address_refused` with `message`) | `{ "ok": true, "accepted": false, "reason": "app_not_running", "message": … }` |
+| `add_urls` | `{ "ok": true, "accepted": true }` or `{ "ok": true, "accepted": false, "reason": "no_window" }` | the same as `capture` |
 
-`accepted: false` and every error mean the same thing to the extension: leave the download with the browser.
+The reasons without the engine's answer: `app_not_running` where nothing serves the browser's door, or the engine went before it answered (`running: false`); `engine_refused` where the engine answered the handshake or the request with a refusal, its words in `message` (an engine of another protocol version, which the bridge leaves as it is, D117); `no_answer` where the engine did not answer within the bridge's patience, five seconds from the connection to the answer (the extension's own wait is shorter, `phase-7-plan.md` §4.11: an answer that comes after it is the engine's all the same, and the extension does not act on it). The last two say `running: true`, since a door was served.
 
-Optional fields `cookies` and `user_agent` are sent only when the user has granted the optional permissions described in `architecture.md` §9.
+The reasons of the bridge's own refusals (`ok: false`): `message_invalid` (section 2.3: not JSON, no object, not one of the four types, a field the type does not have or of the wrong type, `v` not `1`, an `id` that is none, no link in `add_urls`, a kind or a size beyond its limit), `message_too_large`, `url_invalid`, `name_invalid`, `too_many_urls`, `caller_refused` (section 2.4) and `test_run_invalid` (section 2.5). Where the input ends before a message there is nothing to answer: the bridge writes nothing and ends with `1`; otherwise it ends with `0`, whatever the answer said.
+
+Optional fields `cookies` and `user_agent` are not in this version: the optional permission that would carry them waits for Phase 8 (`roadmap.md`, D121), and a message that carries them is refused as any message with a field the type does not have.
 
 ### 2.3 Limits enforced by the bridge
 
 | Limit | Value |
 |---|---|
-| Message size | 1 MiB |
-| URL length | 16 KiB |
-| Cookie header length | 16 KiB |
-| URLs per `add_urls` | 1,000 |
-| Rate | 20 messages per second burst, 300 per minute sustained |
-| Schemes | `http`, `https` |
+| Message size | 1 MiB. A length beyond it is refused as `message_too_large` with nothing of the message read |
+| `id` | 1 to 64 bytes, without control characters |
+| Address (`url`, `final_url`, `referrer`, `page`, each of `urls`) | `http` or `https`, at most 16 KiB, without control characters: `url_invalid` |
+| `filename` | 1 to 255 bytes, without `/`, `\`, NUL or another control character, not `.` or `..`: `name_invalid` |
+| `mime` | at most 255 bytes without control characters: `message_invalid` |
+| `size` | a whole number up to 2^53 − 1: `message_invalid` |
+| `urls` per `add_urls` | 1 to 1,000: `too_many_urls` beyond, `message_invalid` for none |
+| Rate | 20 messages at once, 300 a minute sustained, held by the engine at its browser door across every connection together (section 1.2), since the bridge is started afresh for every message |
+
+The bridge holds the message to these before it opens a connection, with the same functions the engine judges the request by (`ipc-protocol`, `bridge.rs`); the engine judges the request again. The request the bridge sends is built from the validated fields and nothing else, in the shape of the protocol's own types (`CaptureParams`, `AddUrlsParams`): nothing of the message as it came reaches the engine.
 
 ### 2.4 Caller checks
 
-- The host manifest restricts callers: `allowed_origins` for Chrome and Edge, `allowed_extensions` for Firefox.
-- The bridge also checks the caller identity the browser passes on its command line (the extension origin for Chromium browsers, the add-on id for Firefox) against the ids compiled into it.
-- The bridge connects to the engine with the `browser` role only.
+- The host manifest restricts callers: `allowed_origins` for Chrome, Edge and Brave, `allowed_extensions` for Firefox (subphase 7F writes the manifests).
+- The bridge also checks the caller the browser names on its command line against the ids compiled into it, before it reads a byte of the input: a Chromium browser passes the origin of the extension, `chrome-extension://<id>/`, as the first argument (and on Windows `--parent-window=<number>` after it); Firefox passes the path of the host's manifest first and the id of the add-on second. The add-on id is `packetloom@moneygoyal.in` (`brand::EXTENSION_ID_FIREFOX`, D114). The Chromium origins follow from the key the extension is given in subphase 7E, and until then the list is empty: every Chromium caller is refused. A bridge started with no caller named, or with one it does not know, answers `caller_refused` and reads nothing.
+- The bridge connects to the engine's browser door with the role `browser` only (section 1.5), and the door gives no other.
+
+### 2.5 Test runs
+
+The installed bridge reaches the user's engine at the door named for the user alone. A run of the end-to-end script keeps to a folder of its own, and its engine serves doors named with the hash of that folder (section 1.2); the bridge the browser starts in such a run learns the suffix from a file beside its own program, `packetloom-bridge.test-run`, which holds the suffix and nothing else. The file is for test runs alone (`security.md` §6): it may hold nothing but twelve hexadecimal digits, so it can select no door but one of our identifier with a run's hash; a bridge that finds the shell's program (`packetloom.exe`, or `packetloom` elsewhere) beside its executable, as an installed bridge always does, ignores the file and says so in its log; and a file that holds anything else is refused as `test_run_invalid`, with no door opened. A bridge of a test run writes its log lines to its standard error; the installed bridge writes them to `logs/bridge.log` of the user's folders, started over once it is longer than 1 MiB, and only where something is wrong that is not the ordinary case of an application that is not running.
+
+### 2.6 What was tried
+
+The bridge's tests (`crates/browser-bridge/tests/bridge.rs`, and the unit tests of its modules) run it as the program runs it, against an engine served at the doors of the test's run: `ping` and `status` with the rules as set and as changed; a capture put on record with its name, its referrer and its origin, the same address answered with the first's number, a private window, capture switched off, and links offered to a window that follows and kept from none; every refusal of section 2.3 answered with its reason and the id echoed, with no engine there to reach; a caller that is not the extension refused before the input is read; the request the engine sees holding the validated fields and nothing else, and a silent engine given up on after the patience; and the file of a test run ignored beside the shell's program, with the user's door reached and the line in the bridge's log, or refused when it holds anything but a suffix.
 
 ## 3. Compatibility rules
 

@@ -185,6 +185,10 @@ pub struct NewDownload {
     pub queue: Option<i64>,
     /// The category the download was given when it was added. `None`: none.
     pub category: Option<i64>,
+    /// The browser a captured download came from, as the extension names itself (Phase 7,
+    /// subphase 7D): `chrome`, `edge`, `brave`, `firefox` or `other`. `None` for a download
+    /// the user added.
+    pub browser: Option<String>,
 }
 
 /// A part of a file that is on the disk for sure, with the gap behind it.
@@ -257,6 +261,9 @@ pub struct DownloadRow {
     /// The most bytes a second the download takes, of its own; `None` for no limit of its own
     /// (docs/phase-6-plan.md, section 4.4).
     pub speed_limit: Option<u64>,
+    /// The browser a captured download came from (Phase 7, subphase 7D). `None` for a
+    /// download the user added, and for one captured before the record said which.
+    pub browser: Option<String>,
 }
 
 /// A download as it is recorded, with the parts of its file.
@@ -741,8 +748,9 @@ fn insert(
             "INSERT INTO downloads
                (id, url, filename, name_folded, destination, status, created_at, updated_at, url_hash,
                 referrer, conflict_policy, expected_digest, digest_origin, max_connections, origin,
-                size_cap, priority, queue_id, queue_position, category_id, speed_limit_bps)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+                size_cap, priority, queue_id, queue_position, category_id, speed_limit_bps, browser)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20,
+                     ?21)",
         )?
         .execute(params![
             id,
@@ -766,6 +774,7 @@ fn insert(
             new.category,
             new.speed_limit
                 .map(|limit| i64::try_from(limit).unwrap_or(i64::MAX)),
+            new.browser,
         ])?;
     // The record and the row that says it was added are there together, or neither is.
     events::insert(transaction, Some(id), EventKind::Added, None, now)?;
@@ -1066,7 +1075,8 @@ pub(crate) const COLUMNS: &str = "id, url, filename, base_name, destination, tot
      attention_kind, final_url, referrer, part_path, completed_at, range_support, identity, \
      generation, max_connections, conflict_policy, expected_digest, digest_origin, actual_digest, \
      integrity, retry_count, next_retry_at, clean_stop, part_fingerprint, origin, size_cap, \
-     volume_syncs, private_allowed, priority, queue_id, queue_position, category_id, speed_limit_bps";
+     volume_syncs, private_allowed, priority, queue_id, queue_position, category_id, speed_limit_bps, \
+     browser";
 
 /// The place of a column in a row that was read with [`COLUMNS`]. It is worked out when the
 /// crate is built: a row is read by places, which costs nothing, where reading it by names
@@ -1234,6 +1244,7 @@ fn read_row(row: &Row<'_>) -> Result<DownloadRow, StorageError> {
         // never writes it.
         speed_limit: optional_unsigned("speed_limit_bps", row.get(const { place("speed_limit_bps") })?)?
             .filter(|limit| *limit > 0),
+        browser: row.get(const { place("browser") })?,
     })
 }
 

@@ -2,7 +2,12 @@
 import type { AddBatchParams } from "./generated/AddBatchParams";
 import type { AddBatchResult } from "./generated/AddBatchResult";
 import type { AddParams } from "./generated/AddParams";
+import type { AddUrlsParams } from "./generated/AddUrlsParams";
+import type { AddUrlsResult } from "./generated/AddUrlsResult";
 import type { AttentionRequired } from "./generated/AttentionRequired";
+import type { BridgeStatus } from "./generated/BridgeStatus";
+import type { CaptureParams } from "./generated/CaptureParams";
+import type { CaptureResult } from "./generated/CaptureResult";
 import type { CategoriesResult } from "./generated/CategoriesResult";
 import type { Category } from "./generated/Category";
 import type { ChecksumText } from "./generated/ChecksumText";
@@ -52,6 +57,7 @@ import type { UpdateCategoryParams } from "./generated/UpdateCategoryParams";
 import type { UpdateParams } from "./generated/UpdateParams";
 import type { UpdateQueueParams } from "./generated/UpdateQueueParams";
 import type { UpdateScheduleParams } from "./generated/UpdateScheduleParams";
+import type { UrlsOffered } from "./generated/UrlsOffered";
 import type { Topic } from "./generated/Topic";
 
 export const PROTOCOL_VERSION = 1;
@@ -188,6 +194,9 @@ export interface MethodMap {
   "categories.delete": { params: IdParams; result: Nothing };
   "events.subscribe": { params: TopicsParams; result: TopicsResult };
   "events.unsubscribe": { params: TopicsParams; result: TopicsResult };
+  "bridge.capture": { params: CaptureParams; result: CaptureResult };
+  "bridge.add_urls": { params: AddUrlsParams; result: AddUrlsResult };
+  "bridge.status": { params: null; result: BridgeStatus };
 }
 
 /** Payload of every event the engine can send. */
@@ -211,6 +220,7 @@ export interface EventMap {
   "category.added": Category;
   "category.updated": Category;
   "category.removed": Category;
+  "browser.urls_offered": UrlsOffered;
 }
 
 /**
@@ -237,4 +247,5 @@ export const EVENT_TOPICS: { readonly [E in keyof EventMap]: Topic | null } = {
   "category.added": "queues",
   "category.updated": "queues",
   "category.removed": "queues",
+  "browser.urls_offered": "browser",
 };

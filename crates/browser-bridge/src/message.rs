@@ -1,0 +1,532 @@
+//! The one message of the browser, and the one answer: the framing the browsers define, the
+//! four types of `api.md` §2.2, and the limits of §2.3 held before anything of the message is
+//! made into a request.
+//!
+//! A message is read as bytes of a bounded length, parsed as exactly one of the four types with
+//! no field the type does not have, and held to every limit field by field. What comes out is
+//! a [`Message`]: the id to echo, and the request, built from the validated fields and nothing
+//! else. The bytes of the message are not kept, and no value of them but the validated fields
+//! reaches the engine (docs/security.md, section 7).
+
+use std::io::{self, Read, Write};
+
+use ipc_protocol::{
+    AddUrlsParams, BrowserName, CaptureItem, CaptureParams, MAX_SAFE_INTEGER, MIME_BYTES, browser_address,
+    browser_file_name, limits,
+};
+use serde::Deserialize;
+use serde_json::Value;
+
+/// The most a message may be, in bytes (docs/api.md, section 2.3). A longer length is refused
+/// before a byte of the message is read.
+pub const MOST_BYTES: usize = 1024 * 1024;
+
+/// The longest id a message may carry: it is echoed in the answer, and nothing else is done
+/// with it.
+pub const ID_BYTES: usize = 64;
+
+/// The version of the native-messaging protocol (docs/api.md, section 2.2).
+pub const VERSION: u32 = 1;
+
+/// Why no message could be read.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Framing {
+    /// The input ended before a message: nothing is there to answer.
+    Ended,
+    /// The length said more than [`MOST_BYTES`]: nothing of the message was read.
+    TooLarge(u32),
+    /// The input ended inside the message.
+    Short,
+}
+
+/// Reads the one message: four bytes of length in the machine's byte order, then that many
+/// bytes. Above [`MOST_BYTES`] nothing of the message is read.
+///
+/// # Errors
+///
+/// [`Framing`] says what was wrong with the input.
+pub fn read(input: &mut dyn Read) -> Result<Vec<u8>, Framing> {
+    let mut length = [0_u8; 4];
+    input.read_exact(&mut length).map_err(|_| Framing::Ended)?;
+    let length = u32::from_ne_bytes(length);
+    let count = usize::try_from(length).map_err(|_| Framing::TooLarge(length))?;
+    if count > MOST_BYTES {
+        return Err(Framing::TooLarge(length));
+    }
+    let mut bytes = vec![0_u8; count];
+    input.read_exact(&mut bytes).map_err(|_| Framing::Short)?;
+    Ok(bytes)
+}
+
+/// Writes one answer as the browsers read one: the length, then the JSON.
+///
+/// # Errors
+///
+/// If the output takes nothing, or the answer is longer than a length of four bytes can say.
+pub fn write(output: &mut dyn Write, answer: &Value) -> io::Result<()> {
+    let bytes = serde_json::to_vec(answer)?;
+    let length = u32::try_from(bytes.len()).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the answer is too long for the browser",
+        )
+    })?;
+    output.write_all(&length.to_ne_bytes())?;
+    output.write_all(&bytes)?;
+    output.flush()
+}
+
+/// What the bridge asks the engine for a message: the request, built from the validated
+/// fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ask {
+    /// Whether the engine runs: the handshake, and nothing more.
+    Ping,
+    /// `bridge.status`.
+    Status,
+    /// `bridge.capture`.
+    Capture(CaptureParams),
+    /// `bridge.add_urls`.
+    AddUrls(AddUrlsParams),
+}
+
+/// One message, read and validated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Message {
+    /// The id of the message, echoed in the answer.
+    pub id: String,
+    pub ask: Ask,
+}
+
+/// Why a message was refused: the reason of the vocabulary of `api.md` §2.2, and what was wrong,
+/// in words that name the field and never its value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    /// The id, where it could be read and was one.
+    pub id: Option<String>,
+    pub reason: &'static str,
+    pub message: String,
+}
+
+/// The id of a message, read before the rest so that a refusal can echo it.
+#[derive(Deserialize)]
+struct Head {
+    #[serde(default)]
+    id: Option<String>,
+}
+
+/// An id is 1 to [`ID_BYTES`] bytes without a control character.
+fn is_an_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= ID_BYTES && !id.chars().any(char::is_control)
+}
+
+/// The message as it comes, one of the four types by `type` and with no field the type does
+/// not have. The fields are read as their types and no other: a size that is a string is not a
+/// size, and a list of links that is one link is not a list.
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+enum Wire {
+    Ping {
+        v: u32,
+        id: String,
+    },
+    Status {
+        v: u32,
+        id: String,
+    },
+    Capture {
+        v: u32,
+        id: String,
+        browser: BrowserName,
+        item: CaptureItem,
+    },
+    AddUrls {
+        v: u32,
+        id: String,
+        browser: BrowserName,
+        urls: Vec<String>,
+        #[serde(default)]
+        page: Option<String>,
+    },
+}
+
+/// Parses and validates one message.
+///
+/// # Errors
+///
+/// A [`Refusal`] with the reason: `message_invalid` for what is no message of the four types,
+/// or carries a field it should not, or a field of the wrong type, or a value beyond a limit
+/// the other reasons do not name; `url_invalid` for an address that is none, or too long, or
+/// not of `http` or `https`; `name_invalid` for a file name that is none; `too_many_urls` for
+/// more than a thousand links.
+pub fn parse(bytes: &[u8]) -> Result<Message, Refusal> {
+    // The id first, so that it is echoed even where the rest of the message is refused: an
+    // object with an `id` that is one, whatever else it holds.
+    let id = serde_json::from_slice::<Head>(bytes)
+        .ok()
+        .and_then(|head| head.id)
+        .filter(|id| is_an_id(id));
+    let wire: Wire = serde_json::from_slice(bytes).map_err(|error| Refusal {
+        id: id.clone(),
+        reason: "message_invalid",
+        message: format!("the message could not be read: {error}"),
+    })?;
+    let (v, id) = match &wire {
+        Wire::Ping { v, id } | Wire::Status { v, id } => (*v, id),
+        Wire::Capture { v, id, .. } | Wire::AddUrls { v, id, .. } => (*v, id),
+    };
+    if !is_an_id(id) {
+        return Err(Refusal {
+            id: None,
+            reason: "message_invalid",
+            message: format!("id must be 1 to {ID_BYTES} bytes without control characters"),
+        });
+    }
+    let id = id.clone();
+    if v != VERSION {
+        return Err(Refusal {
+            id: Some(id),
+            reason: "message_invalid",
+            message: format!("v must be {VERSION}"),
+        });
+    }
+    let refused = |reason: &'static str, message: String| Refusal {
+        id: Some(id.clone()),
+        reason,
+        message,
+    };
+    let ask = match wire {
+        Wire::Ping { .. } => Ask::Ping,
+        Wire::Status { .. } => Ask::Status,
+        Wire::Capture { browser, item, .. } => {
+            browser_address("item.url", &item.url).map_err(|error| refused("url_invalid", error.message))?;
+            for (field, address) in [
+                ("item.final_url", &item.final_url),
+                ("item.referrer", &item.referrer),
+            ] {
+                if let Some(address) = address {
+                    browser_address(field, address).map_err(|error| refused("url_invalid", error.message))?;
+                }
+            }
+            if let Some(name) = &item.filename {
+                browser_file_name("item.filename", name)
+                    .map_err(|error| refused("name_invalid", error.message))?;
+            }
+            if let Some(mime) = &item.mime
+                && (mime.len() > MIME_BYTES || mime.chars().any(char::is_control))
+            {
+                return Err(refused(
+                    "message_invalid",
+                    format!("item.mime must be at most {MIME_BYTES} bytes without control characters"),
+                ));
+            }
+            if item.size.is_some_and(|size| size > MAX_SAFE_INTEGER) {
+                return Err(refused(
+                    "message_invalid",
+                    "item.size must not exceed 2^53 - 1".to_owned(),
+                ));
+            }
+            // The request, field by field: nothing of the message is in it but these.
+            let params = CaptureParams {
+                browser,
+                item: CaptureItem {
+                    url: item.url,
+                    final_url: item.final_url,
+                    referrer: item.referrer,
+                    filename: item.filename,
+                    mime: item.mime,
+                    size: item.size,
+                    incognito: item.incognito,
+                },
+            };
+            // And the protocol's own check of the same, which the engine makes again.
+            params
+                .validate()
+                .map_err(|error| refused("message_invalid", error.message))?;
+            Ask::Capture(params)
+        }
+        Wire::AddUrls {
+            browser, urls, page, ..
+        } => {
+            if urls.is_empty() {
+                return Err(refused(
+                    "message_invalid",
+                    "urls must name at least one link".to_owned(),
+                ));
+            }
+            if urls.len() > limits::MANY {
+                return Err(refused(
+                    "too_many_urls",
+                    format!("urls must name at most {} links", limits::MANY),
+                ));
+            }
+            for url in &urls {
+                browser_address("urls", url).map_err(|error| refused("url_invalid", error.message))?;
+            }
+            if let Some(page) = &page {
+                browser_address("page", page).map_err(|error| refused("url_invalid", error.message))?;
+            }
+            let params = AddUrlsParams { browser, urls, page };
+            params
+                .validate()
+                .map_err(|error| refused("message_invalid", error.message))?;
+            Ask::AddUrls(params)
+        }
+    };
+    Ok(Message { id, ask })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn framed(bytes: &[u8]) -> Vec<u8> {
+        let mut framed = u32::try_from(bytes.len()).unwrap().to_ne_bytes().to_vec();
+        framed.extend_from_slice(bytes);
+        framed
+    }
+
+    #[test]
+    fn a_message_is_read_by_its_length_and_a_long_one_is_not_read_at_all() {
+        let mut input: &[u8] = &framed(b"{}");
+        assert_eq!(read(&mut input).unwrap(), b"{}");
+        assert!(input.is_empty());
+
+        let mut nothing: &[u8] = &[];
+        assert_eq!(read(&mut nothing).unwrap_err(), Framing::Ended);
+        let mut half: &[u8] = &[2, 0];
+        assert_eq!(read(&mut half).unwrap_err(), Framing::Ended);
+
+        // A length beyond the limit: refused, with nothing of what follows read.
+        let too_long = u32::try_from(MOST_BYTES + 1).unwrap();
+        let mut long: Vec<u8> = too_long.to_ne_bytes().to_vec();
+        long.extend_from_slice(b"{\"v\":1}");
+        let mut long_input: &[u8] = &long;
+        assert_eq!(read(&mut long_input).unwrap_err(), Framing::TooLarge(too_long));
+        assert_eq!(long_input.len(), 7, "nothing after the length was read");
+        let mut largest: &[u8] = &u32::MAX.to_ne_bytes();
+        assert_eq!(read(&mut largest).unwrap_err(), Framing::TooLarge(u32::MAX));
+
+        // One that ends inside the message.
+        let mut cut: &[u8] = &framed(b"{\"v\":1}")[..6];
+        assert_eq!(read(&mut cut).unwrap_err(), Framing::Short);
+
+        // Exactly the limit is read.
+        let at_the_limit = vec![b' '; MOST_BYTES];
+        let mut input: &[u8] = &framed(&at_the_limit);
+        assert_eq!(read(&mut input).unwrap().len(), MOST_BYTES);
+    }
+
+    #[test]
+    fn an_answer_is_written_with_its_length_first() {
+        let mut output = Vec::new();
+        write(&mut output, &json!({ "v": 1, "ok": true })).unwrap();
+        let (length, body) = output.split_at(4);
+        assert_eq!(
+            u32::from_ne_bytes(length.try_into().unwrap()),
+            u32::try_from(body.len()).unwrap()
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(body).unwrap(),
+            json!({ "v": 1, "ok": true })
+        );
+    }
+
+    fn parsed(value: Value) -> Result<Message, Refusal> {
+        parse(&serde_json::to_vec(&value).unwrap())
+    }
+
+    fn reason_of(value: Value) -> &'static str {
+        parsed(value).unwrap_err().reason
+    }
+
+    #[test]
+    fn each_of_the_four_types_is_read_with_its_fields_and_no_other() {
+        assert_eq!(
+            parsed(json!({ "v": 1, "id": "a1", "type": "ping" })).unwrap(),
+            Message {
+                id: "a1".to_owned(),
+                ask: Ask::Ping
+            }
+        );
+        assert_eq!(
+            parsed(json!({ "v": 1, "id": "a2", "type": "status" }))
+                .unwrap()
+                .ask,
+            Ask::Status
+        );
+        let capture = parsed(json!({
+            "v": 1, "id": "b0f1c2", "type": "capture", "browser": "edge",
+            "item": {
+                "url": "https://example.org/file.zip", "final_url": "https://cdn.example.org/f/abc",
+                "referrer": "https://example.org/downloads", "filename": "file.zip",
+                "mime": "application/zip", "size": 73400320, "incognito": false
+            }
+        }))
+        .unwrap();
+        let Ask::Capture(params) = capture.ask else {
+            panic!("{capture:?}");
+        };
+        assert_eq!(params.browser, BrowserName::Edge);
+        assert_eq!(params.item.url, "https://example.org/file.zip");
+        assert_eq!(
+            params.item.final_url.as_deref(),
+            Some("https://cdn.example.org/f/abc")
+        );
+        assert_eq!(params.item.filename.as_deref(), Some("file.zip"));
+        assert_eq!(params.item.size, Some(73_400_320));
+        assert!(!params.item.incognito);
+        let links = parsed(json!({
+            "v": 1, "id": "c3", "type": "add_urls", "browser": "firefox",
+            "urls": ["https://example.org/a", "http://example.org/b"], "page": "https://example.org/"
+        }))
+        .unwrap();
+        let Ask::AddUrls(params) = links.ask else {
+            panic!("{links:?}");
+        };
+        assert_eq!(params.browser, BrowserName::Firefox);
+        assert_eq!(params.urls.len(), 2);
+        assert_eq!(params.page.as_deref(), Some("https://example.org/"));
+
+        // A field the type does not have, at the top and inside the item; a type that is none;
+        // a version that is not this one; a browser that is no word of the vocabulary; a field
+        // of the wrong type; and no JSON at all.
+        for wrong in [
+            json!({ "v": 1, "id": "x", "type": "ping", "extra": true }),
+            json!({ "v": 1, "id": "x", "type": "ping", "item": { "url": "https://a.example/", "incognito": false } }),
+            json!({ "v": 1, "id": "x", "type": "capture", "browser": "edge",
+                    "item": { "url": "https://a.example/f", "incognito": false, "cookies": "a=b" } }),
+            json!({ "v": 1, "id": "x", "type": "capture", "browser": "edge",
+                    "item": { "url": "https://a.example/f" } }),
+            json!({ "v": 1, "id": "x", "type": "capture", "item": { "url": "https://a.example/f", "incognito": false } }),
+            json!({ "v": 1, "id": "x", "type": "capture", "browser": "lynx",
+                    "item": { "url": "https://a.example/f", "incognito": false } }),
+            json!({ "v": 1, "id": "x", "type": "capture", "browser": "edge",
+                    "item": { "url": "https://a.example/f", "incognito": false, "size": "123" } }),
+            json!({ "v": 1, "id": "x", "type": "capture", "browser": "edge",
+                    "item": { "url": "https://a.example/f", "incognito": false, "size": -1 } }),
+            json!({ "v": 1, "id": "x", "type": "capture", "browser": "edge",
+                    "item": { "url": "https://a.example/f", "incognito": "no" } }),
+            json!({ "v": 1, "id": "x", "type": "open" }),
+            json!({ "v": 1, "id": "x" }),
+            json!({ "v": 2, "id": "x", "type": "ping" }),
+            json!({ "v": "1", "id": "x", "type": "ping" }),
+            json!({ "id": "x", "type": "ping" }),
+            json!({ "v": 1, "type": "ping" }),
+            json!({ "v": 1, "id": 7, "type": "ping" }),
+            json!({ "v": 1, "id": "", "type": "ping" }),
+            json!({ "v": 1, "id": "a\nb", "type": "ping" }),
+            json!({ "v": 1, "id": "i".repeat(ID_BYTES + 1), "type": "ping" }),
+            json!({ "v": 1, "id": "x", "type": "add_urls", "browser": "edge", "urls": "https://a.example/" }),
+            json!({ "v": 1, "id": "x", "type": "add_urls", "browser": "edge", "urls": [] }),
+            json!([1, 2]),
+            json!("ping"),
+        ] {
+            assert_eq!(reason_of(wrong.clone()), "message_invalid", "{wrong}");
+        }
+        assert_eq!(parse(b"{\"v\":1,").unwrap_err().reason, "message_invalid");
+        assert_eq!(parse(b"").unwrap_err().reason, "message_invalid");
+        assert_eq!(parse(&[0xff, 0xfe]).unwrap_err().reason, "message_invalid");
+
+        // The id is echoed where it could be read and was one, whatever else was wrong: not
+        // for an id that is none, and not where the message is no object.
+        let with_id = parsed(json!({ "v": 2, "id": "echo", "type": "ping" })).unwrap_err();
+        assert_eq!(with_id.id.as_deref(), Some("echo"));
+        let unknown_field = parsed(json!({ "v": 1, "id": "echo", "type": "ping", "extra": 1 })).unwrap_err();
+        assert_eq!(unknown_field.id.as_deref(), Some("echo"));
+        let no_object = parse(b"[1]").unwrap_err();
+        assert_eq!(no_object.id, None);
+        let without = parsed(json!({ "v": 1, "id": "", "type": "ping" })).unwrap_err();
+        assert_eq!(without.id, None);
+    }
+
+    #[test]
+    fn every_limit_of_the_bridge_is_held_with_its_own_reason() {
+        let capture =
+            |item: Value| json!({ "v": 1, "id": "x", "type": "capture", "browser": "chrome", "item": item });
+        let long_url = format!("https://example.org/{}", "a".repeat(16 * 1024));
+        for (item, reason) in [
+            (
+                json!({ "url": "ftp://example.org/f", "incognito": false }),
+                "url_invalid",
+            ),
+            (
+                json!({ "url": "javascript:alert(1)", "incognito": false }),
+                "url_invalid",
+            ),
+            (json!({ "url": "", "incognito": false }), "url_invalid"),
+            (json!({ "url": long_url, "incognito": false }), "url_invalid"),
+            (
+                json!({ "url": "https://a.example/f", "final_url": "file:///etc/passwd", "incognito": false }),
+                "url_invalid",
+            ),
+            (
+                json!({ "url": "https://a.example/f", "referrer": "about:blank", "incognito": false }),
+                "url_invalid",
+            ),
+            (
+                json!({ "url": "https://a.example/f", "filename": "a/b", "incognito": false }),
+                "name_invalid",
+            ),
+            (
+                json!({ "url": "https://a.example/f", "filename": "a\\b", "incognito": false }),
+                "name_invalid",
+            ),
+            (
+                json!({ "url": "https://a.example/f", "filename": "..", "incognito": false }),
+                "name_invalid",
+            ),
+            (
+                json!({ "url": "https://a.example/f", "filename": "", "incognito": false }),
+                "name_invalid",
+            ),
+            (
+                json!({ "url": "https://a.example/f", "filename": "n".repeat(256), "incognito": false }),
+                "name_invalid",
+            ),
+            (
+                json!({ "url": "https://a.example/f", "filename": "a\u{0}b", "incognito": false }),
+                "name_invalid",
+            ),
+            (
+                json!({ "url": "https://a.example/f", "mime": "m".repeat(256), "incognito": false }),
+                "message_invalid",
+            ),
+            (
+                json!({ "url": "https://a.example/f", "size": u64::MAX, "incognito": false }),
+                "message_invalid",
+            ),
+        ] {
+            let refused = parsed(capture(item.clone())).unwrap_err();
+            assert_eq!(refused.reason, reason, "{item}: {}", refused.message);
+            assert_eq!(refused.id.as_deref(), Some("x"));
+            // The words name the field, never the value.
+            assert!(!refused.message.contains("example.org"), "{}", refused.message);
+        }
+        // The largest name, the largest kind, the largest size and the largest address pass.
+        let largest = capture(json!({
+            "url": format!("https://example.org/{}", "a".repeat(16 * 1024 - 20)),
+            "filename": "n".repeat(255), "mime": "m".repeat(255), "size": MAX_SAFE_INTEGER, "incognito": true
+        }));
+        assert!(parsed(largest).is_ok());
+
+        let links = |urls: Vec<String>, page: Option<&str>| json!({ "v": 1, "id": "y", "type": "add_urls", "browser": "brave", "urls": urls, "page": page });
+        let many = |count: usize| {
+            (0..count)
+                .map(|index| format!("https://example.org/{index}"))
+                .collect::<Vec<_>>()
+        };
+        assert!(parsed(links(many(1000), None)).is_ok());
+        assert_eq!(reason_of(links(many(1001), None)), "too_many_urls");
+        assert_eq!(
+            reason_of(links(
+                vec!["https://a.example/".to_owned(), "ftp://a.example/".to_owned()],
+                None
+            )),
+            "url_invalid"
+        );
+        assert_eq!(reason_of(links(many(1), Some("about:blank"))), "url_invalid");
+    }
+}

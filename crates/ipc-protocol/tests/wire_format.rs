@@ -323,6 +323,7 @@ fn the_topics_are_stable_strings() {
         (Topic::Downloads, "downloads"),
         (Topic::Progress, "progress"),
         (Topic::Queues, "queues"),
+        (Topic::Browser, "browser"),
     ];
     assert_eq!(
         expected.iter().map(|(topic, _)| *topic).collect::<Vec<_>>(),
@@ -409,6 +410,7 @@ fn settings_have_the_documented_shape_and_defaults() {
         }),
         engine: None,
         interface: None,
+        browser: None,
     };
     assert_eq!(to_json(&patch), r#"{"general":{"theme":"dark"}}"#);
 
@@ -425,6 +427,7 @@ fn an_empty_patch_is_recognised() {
             general: Some(GeneralSettingsPatch::default()),
             engine: None,
             interface: Some(InterfaceSettingsPatch::default()),
+            browser: None,
         }
         .is_empty()
     );
@@ -436,6 +439,7 @@ fn an_empty_patch_is_recognised() {
             }),
             engine: None,
             interface: None,
+            browser: None,
         }
         .is_empty()
     );
@@ -723,6 +727,12 @@ fn valid_parameters(name: &str) -> Value {
         method::CATEGORIES_CREATE => json!({ "name": "Podcasts", "extensions": ["mp3"] }),
         method::CATEGORIES_UPDATE => json!({ "id": 4, "folder": "D:\\Podcasts" }),
         method::EVENTS_SUBSCRIBE | method::EVENTS_UNSUBSCRIBE => json!({ "topics": ["settings"] }),
+        // Phase 7, subphase 7D: the words of the browser's bridge.
+        method::BRIDGE_CAPTURE => json!({
+            "browser": "edge",
+            "item": { "url": "https://files.example/a.zip", "incognito": false }
+        }),
+        method::BRIDGE_ADD_URLS => json!({ "browser": "firefox", "urls": ["https://files.example/a.zip"] }),
         _ => Value::Null,
     }
 }
@@ -805,7 +815,11 @@ fn the_tables_name_every_method_and_every_event_once() {
             "categories.update",
             "categories.delete",
             "events.subscribe",
-            "events.unsubscribe"
+            "events.unsubscribe",
+            // Phase 7, subphase 7D (docs/phase-7-plan.md, section 4.7).
+            "bridge.capture",
+            "bridge.add_urls",
+            "bridge.status"
         ]
     );
     // Section 1.7, with the topic each event is sent under.
@@ -840,7 +854,9 @@ fn the_tables_name_every_method_and_every_event_once() {
             ("schedule.fired", "ScheduleFired", Some(Topic::Queues)),
             ("category.added", "Category", Some(Topic::Queues)),
             ("category.updated", "Category", Some(Topic::Queues)),
-            ("category.removed", "Category", Some(Topic::Queues))
+            ("category.removed", "Category", Some(Topic::Queues)),
+            // Phase 7, subphase 7D: the links a browser offers, for the shell.
+            ("browser.urls_offered", "UrlsOffered", Some(Topic::Browser))
         ]
     );
 }
@@ -892,14 +908,28 @@ fn the_handshake_enforces_its_limits() {
 }
 
 #[test]
-fn the_browser_role_can_only_shake_hands() {
+fn the_browser_role_can_only_shake_hands_and_speak_the_words_of_the_bridge() {
+    // The browser's bridge shakes hands and asks the three things of its own (Phase 7,
+    // subphase 7D), and nothing else; those three are its alone (docs/api.md, section 1.5).
+    let of_the_bridge = [
+        method::BRIDGE_CAPTURE,
+        method::BRIDGE_ADD_URLS,
+        method::BRIDGE_STATUS,
+    ];
     for spec in METHODS {
-        let expected = spec.name == method::ENGINE_HELLO;
-        assert_eq!(role_allows(Role::Browser, spec.name), expected, "{}", spec.name);
-        assert!(role_allows(Role::Ui, spec.name));
-        assert!(role_allows(Role::Cli, spec.name));
+        let for_the_browser = spec.name == method::ENGINE_HELLO || of_the_bridge.contains(&spec.name);
+        assert_eq!(
+            role_allows(Role::Browser, spec.name),
+            for_the_browser,
+            "{}",
+            spec.name
+        );
+        let for_the_others = !of_the_bridge.contains(&spec.name);
+        assert_eq!(role_allows(Role::Ui, spec.name), for_the_others, "{}", spec.name);
+        assert_eq!(role_allows(Role::Cli, spec.name), for_the_others, "{}", spec.name);
     }
     assert!(!role_allows(Role::Ui, "not.a.method"));
+    assert!(!role_allows(Role::Browser, "not.a.method"));
 }
 
 #[test]

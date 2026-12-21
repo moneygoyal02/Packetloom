@@ -17,8 +17,9 @@ use download_engine::{
     RequestOrigin, address_parts,
 };
 use ipc_protocol::{
-    AddBatchParams, AddBatchResult, AddOptions, AddParams, BatchItem, ChecksumText, ConflictPolicy,
-    ErrorBody, ErrorCode, FetchChecksumParams, Priority, ProbeParams, ProbeResult, Role, limits,
+    AddBatchParams, AddBatchResult, AddOptions, AddParams, BatchItem, BrowserName, ChecksumText,
+    ConflictPolicy, DownloadSummary, ErrorBody, ErrorCode, FetchChecksumParams, Priority, ProbeParams,
+    ProbeResult, Role, limits,
 };
 use serde_json::Value;
 
@@ -116,6 +117,8 @@ struct Given {
     /// The category the request names for them; `None` for the one each is sorted into by
     /// its name (section 4.6).
     category: Option<i64>,
+    /// The browser a captured download came from (Phase 7, subphase 7D), for the record.
+    browser: Option<BrowserName>,
 }
 
 impl Given {
@@ -175,6 +178,7 @@ impl Given {
             queue: options.queue.map(number),
             speed_limit: options.speed_limit,
             category: options.category.map(number),
+            browser: None,
         })
     }
 
@@ -318,11 +322,27 @@ impl Service {
     /// waits for one unless it was to start paused.
     pub(super) async fn add(&mut self, role: Role, params: AddParams) -> Result<Value, ErrorBody> {
         let given = Given::read(role, params.options, self.folder_of_the_settings())?;
+        self.add_one(params.url, given).await.and_then(encode)
+    }
+
+    /// One download a browser hands over (`bridge.capture`, Phase 7, subphase 7D): added as
+    /// `downloads.add` adds one for the role `browser`, with the browser on its record.
+    pub(super) async fn add_captured(
+        &mut self,
+        params: AddParams,
+        browser: BrowserName,
+    ) -> Result<DownloadSummary, ErrorBody> {
+        let mut given = Given::read(Role::Browser, params.options, self.folder_of_the_settings())?;
+        given.browser = Some(browser);
+        self.add_one(params.url, given).await
+    }
+
+    async fn add_one(&mut self, url: String, given: Given) -> Result<DownloadSummary, ErrorBody> {
         self.must_have_the_queue(&given)?;
         self.must_have_the_category(&given)?;
         self.must_have_a_folder(&given)?;
-        match self.add_all(vec![params.url], &given, false).await?.pop() {
-            Some(BatchItem::Added { download }) => encode(download),
+        match self.add_all(vec![url], &given, false).await?.pop() {
+            Some(BatchItem::Added { download }) => Ok(download),
             Some(BatchItem::Refused { error }) => Err(error),
             Some(BatchItem::Accepted) | None => Err(self.faults.internal(
                 "downloads.add",
@@ -506,6 +526,7 @@ impl Service {
                     download.queue = given.queue;
                     download.speed_limit = given.speed_limit;
                     download.category = sorted.category;
+                    download.browser = given.browser.map(|browser| browser.as_str().to_owned());
                     new.push(download);
                     // What the request gives goes before what was written into the address.
                     credentials.push(given.credentials.clone().or(written_into_the_address));

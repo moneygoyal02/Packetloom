@@ -81,6 +81,10 @@ const INTERNAL_RULES: &[(&str, &[&str])] = &[
     // their own, through service-host, as a development dependency and no other
     // (TEST_ONLY_RULES).
     ("dlm-cli", &["ipc-protocol", "platform-services"]),
+    // The browser's bridge (Phase 7, subphase 7D): the same two, and nothing of the engine; the
+    // one crate under crates/ that builds a program, as the plan placed it. Its tests serve an
+    // engine of their own as the client's do (TEST_ONLY_RULES).
+    ("browser-bridge", &["ipc-protocol", "platform-services"]),
     ("test-support", &[]),
     // The development tool reads the protocol, and since step 9 of Phase 5B the table of the
     // resource modes, for the declarations it generates for the interface; since Phase 7 it
@@ -97,10 +101,13 @@ const TEST_SUPPORT: &str = "test-support";
 /// First-party crates a crate may name for its tests alone, as a development dependency: the
 /// client's tests serve an engine of their own, as the shell's tests do; the program holds
 /// nothing of it.
-const TEST_ONLY_RULES: &[(&str, &[&str])] = &[("dlm-cli", &["service-host"])];
+const TEST_ONLY_RULES: &[(&str, &[&str])] = &[
+    ("dlm-cli", &["service-host"]),
+    ("browser-bridge", &["service-host"]),
+];
 
 /// Programs that are built from library crates alone, and are judged like one.
-const JUDGED_PROGRAMS: &[&str] = &["dlm-engine", "dlm-cli"];
+const JUDGED_PROGRAMS: &[&str] = &["dlm-engine", "dlm-cli", "browser-bridge"];
 
 /// The one library crate that holds the local endpoint (section 4, rule 7; docs/roadmap.md,
 /// D116): it alone may be built with tokio's `net`, for the named pipes of Windows and the Unix

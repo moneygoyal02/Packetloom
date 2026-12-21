@@ -2,11 +2,11 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::{
-    AddBatchParams, AddParams, ComputeDigestParams, CreateCategoryParams, CreateQueueParams,
-    CreateScheduleParams, DeleteQueueParams, ErrorBody, FetchChecksumParams, GetParams, HelloParams,
-    IdParams, IdsParams, ListParams, ProbeParams, RefreshUrlParams, RemoveParams, ReorderQueueParams,
-    ResolveParams, Role, SetModeParams, SettingsPatch, ShutdownParams, TopicsParams, UpdateCategoryParams,
-    UpdateParams, UpdateQueueParams, UpdateScheduleParams,
+    AddBatchParams, AddParams, AddUrlsParams, CaptureParams, ComputeDigestParams, CreateCategoryParams,
+    CreateQueueParams, CreateScheduleParams, DeleteQueueParams, ErrorBody, FetchChecksumParams, GetParams,
+    HelloParams, IdParams, IdsParams, ListParams, ProbeParams, RefreshUrlParams, RemoveParams,
+    ReorderQueueParams, ResolveParams, Role, SetModeParams, SettingsPatch, ShutdownParams, TopicsParams,
+    UpdateCategoryParams, UpdateParams, UpdateQueueParams, UpdateScheduleParams,
 };
 
 /// Method names as they appear on the wire.
@@ -50,6 +50,11 @@ pub mod method {
     pub const CATEGORIES_DELETE: &str = "categories.delete";
     pub const EVENTS_SUBSCRIBE: &str = "events.subscribe";
     pub const EVENTS_UNSUBSCRIBE: &str = "events.unsubscribe";
+    // Phase 7, subphase 7D (docs/phase-7-plan.md, section 4.7): the words of the browser's
+    // bridge, for the role `browser` and no other.
+    pub const BRIDGE_CAPTURE: &str = "bridge.capture";
+    pub const BRIDGE_ADD_URLS: &str = "bridge.add_urls";
+    pub const BRIDGE_STATUS: &str = "bridge.status";
 }
 
 /// One row of the method table: who may call a method, and the names of its parameter and result
@@ -64,6 +69,9 @@ pub struct MethodSpec {
 
 const FULL_CONTROL: &[Role] = &[Role::Ui, Role::Cli];
 const EVERY_ROLE: &[Role] = &[Role::Ui, Role::Cli, Role::Browser];
+/// The browser's bridge alone: what it asks, the shell and the command-line client have no
+/// business asking (docs/api.md, section 1.5).
+const BROWSER_ONLY: &[Role] = &[Role::Browser];
 
 /// A method that the desktop shell and the command-line client may call, and the browser bridge
 /// may not.
@@ -151,6 +159,25 @@ pub const METHODS: &[MethodSpec] = &[
     full_control(method::CATEGORIES_DELETE, Some("IdParams"), "Nothing"),
     full_control(method::EVENTS_SUBSCRIBE, Some("TopicsParams"), "TopicsResult"),
     full_control(method::EVENTS_UNSUBSCRIBE, Some("TopicsParams"), "TopicsResult"),
+    // Phase 7, subphase 7D: the words of the browser's bridge.
+    MethodSpec {
+        name: method::BRIDGE_CAPTURE,
+        params: Some("CaptureParams"),
+        result: "CaptureResult",
+        roles: BROWSER_ONLY,
+    },
+    MethodSpec {
+        name: method::BRIDGE_ADD_URLS,
+        params: Some("AddUrlsParams"),
+        result: "AddUrlsResult",
+        roles: BROWSER_ONLY,
+    },
+    MethodSpec {
+        name: method::BRIDGE_STATUS,
+        params: None,
+        result: "BridgeStatus",
+        roles: BROWSER_ONLY,
+    },
 ];
 
 /// True when `role` may call `method_name`. Unknown methods are never allowed.
@@ -205,6 +232,9 @@ pub enum Command {
     CategoriesDelete(IdParams),
     EventsSubscribe(TopicsParams),
     EventsUnsubscribe(TopicsParams),
+    BridgeCapture(CaptureParams),
+    BridgeAddUrls(AddUrlsParams),
+    BridgeStatus,
 }
 
 impl Command {
@@ -265,6 +295,9 @@ impl Command {
             method::CATEGORIES_DELETE => checked(params, IdParams::validate).map(Self::CategoriesDelete),
             method::EVENTS_SUBSCRIBE => topics(params).map(Self::EventsSubscribe),
             method::EVENTS_UNSUBSCRIBE => topics(params).map(Self::EventsUnsubscribe),
+            method::BRIDGE_CAPTURE => checked(params, CaptureParams::validate).map(Self::BridgeCapture),
+            method::BRIDGE_ADD_URLS => checked(params, AddUrlsParams::validate).map(Self::BridgeAddUrls),
+            method::BRIDGE_STATUS => no_parameters(params).map(|()| Self::BridgeStatus),
             other => Err(ErrorBody::unknown_method(other)),
         }
     }
@@ -310,6 +343,9 @@ impl Command {
             Self::CategoriesDelete(_) => method::CATEGORIES_DELETE,
             Self::EventsSubscribe(_) => method::EVENTS_SUBSCRIBE,
             Self::EventsUnsubscribe(_) => method::EVENTS_UNSUBSCRIBE,
+            Self::BridgeCapture(_) => method::BRIDGE_CAPTURE,
+            Self::BridgeAddUrls(_) => method::BRIDGE_ADD_URLS,
+            Self::BridgeStatus => method::BRIDGE_STATUS,
         }
     }
 }

@@ -1341,6 +1341,7 @@ mod tests {
             queue_position: 0,
             category_id: None,
             speed_limit: None,
+            browser: None,
         }
     }
 

@@ -58,6 +58,7 @@ fn plain(url: &str) -> NewDownload {
         paused: false,
         queue: None,
         category: None,
+        browser: None,
     }
 }
 
@@ -126,6 +127,7 @@ async fn fill(database: &Database) {
             ..EngineSettingsPatch::default()
         }),
         interface: None,
+        browser: None,
     };
     database.update_settings(settings).await.unwrap();
 }

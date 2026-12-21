@@ -45,6 +45,7 @@ fn plain(url: &str) -> NewDownload {
         paused: false,
         queue: None,
         category: None,
+        browser: None,
     }
 }
 

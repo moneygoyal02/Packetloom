@@ -6,6 +6,7 @@
 
 mod adding;
 pub mod brand;
+mod bridge;
 mod categories;
 mod commands;
 mod digest;
@@ -25,6 +26,11 @@ mod settings;
 pub use adding::{
     AddBatchParams, AddBatchResult, AddOptions, AddParams, BatchItem, ChecksumText, Credentials,
     FetchChecksumParams, ProbeParams, ProbeResult,
+};
+pub use bridge::{
+    AddUrlsParams, AddUrlsResult, BridgeStatus, BrowserName, CaptureItem, CaptureParams, CaptureRefusal,
+    CaptureResult, DownloadOrigin, MIME_BYTES, URL_BYTES, UrlsOffered, address as browser_address,
+    file_name as browser_file_name,
 };
 pub use categories::{
     CategoriesResult, Category, CategoryClear, CreateCategoryParams, NAME_RULE_FIELDS, UpdateCategoryParams,
@@ -60,9 +66,10 @@ pub use schedules::{
     StartActions, UpdateScheduleParams, Weekday, check_window,
 };
 pub use settings::{
-    ChangedSource, CloseButton, ColumnSetting, EngineSettings, EngineSettingsPatch, GeneralSettings,
-    GeneralSettingsPatch, HistoryRetention, InForce, InterfaceSettings, InterfaceSettingsPatch, NamedProxy,
-    ProxyChange, ProxyChoice, Settings, SettingsClear, SettingsPatch, Theme,
+    BrowserRules, BrowserSettings, BrowserSettingsPatch, ChangedSource, CloseButton, ColumnSetting,
+    EngineSettings, EngineSettingsPatch, GeneralSettings, GeneralSettingsPatch, HistoryRetention, InForce,
+    InterfaceSettings, InterfaceSettingsPatch, NamedProxy, ProxyChange, ProxyChoice, Settings, SettingsClear,
+    SettingsPatch, Theme,
 };
 
 /// The protocol version this build speaks.

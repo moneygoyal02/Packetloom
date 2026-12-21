@@ -33,6 +33,5 @@ libc.so.6!socket      # Rust standard library, for tokio's `UnixStream`: the soc
 [process]
 
 [dynamic]
-libc.so.6!dlsym  # Rust standard library: looks up by name functions of the C library that an older version of it lacks, and uses them only where they are there. A plain Rust program imports it. `dlopen` is not imported: the program can load no library
 
 [registry]

@@ -21,6 +21,7 @@ fn theme_patch(theme: Theme) -> SettingsPatch {
         }),
         engine: None,
         interface: None,
+        browser: None,
     }
 }
 
@@ -51,6 +52,7 @@ async fn settings_survive_closing_and_reopening() {
         }),
         engine: None,
         interface: None,
+        browser: None,
     };
     let after_update = database.update_settings(patch).await.unwrap();
     assert_eq!(after_update.general.theme, Theme::Dark);
@@ -75,6 +77,7 @@ async fn a_patch_changes_only_the_fields_it_names() {
         }),
         engine: None,
         interface: None,
+        browser: None,
     };
     let settings = database.update_settings(patch).await.unwrap();
 

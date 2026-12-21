@@ -4,7 +4,7 @@ use serde_json::Value;
 use crate::downloads::vocabulary;
 use crate::{
     AnswerKind, AttentionKind, Category, DownloadSummary, EventEnvelope, InForce, ModeChanged, OnComplete,
-    PROTOCOL_VERSION, Queue, Schedule, Settings,
+    PROTOCOL_VERSION, Queue, Schedule, Settings, UrlsOffered,
 };
 
 /// Event names as they appear on the wire.
@@ -28,6 +28,8 @@ pub mod event {
     pub const CATEGORY_ADDED: &str = "category.added";
     pub const CATEGORY_UPDATED: &str = "category.updated";
     pub const CATEGORY_REMOVED: &str = "category.removed";
+    // Phase 7, subphase 7D: the links a browser offers, for the window's dialog (D118).
+    pub const BROWSER_URLS_OFFERED: &str = "browser.urls_offered";
 }
 
 /// A group of events a client can subscribe to.
@@ -45,11 +47,20 @@ pub enum Topic {
     /// A queue, a schedule or a category was added, changed or removed, or a schedule fired
     /// (docs/phase-6-plan.md, section 4.7).
     Queues,
+    /// What a browser offers the window: links for its dialog (Phase 7, subphase 7D). The
+    /// shell follows it; a page need not.
+    Browser,
 }
 
 impl Topic {
     /// Every topic, in the order of the enumeration.
-    pub const ALL: &'static [Self] = &[Self::Settings, Self::Downloads, Self::Progress, Self::Queues];
+    pub const ALL: &'static [Self] = &[
+        Self::Settings,
+        Self::Downloads,
+        Self::Progress,
+        Self::Queues,
+        Self::Browser,
+    ];
 
     /// The topic as it appears on the wire.
     pub const fn as_str(self) -> &'static str {
@@ -58,6 +69,7 @@ impl Topic {
             Self::Downloads => "downloads",
             Self::Progress => "progress",
             Self::Queues => "queues",
+            Self::Browser => "browser",
         }
     }
 }
@@ -220,6 +232,8 @@ pub enum Event {
     CategoryAdded(Category),
     CategoryUpdated(Category),
     CategoryRemoved(Category),
+    /// A browser offers links for the window's dialog (Phase 7, subphase 7D; D118).
+    UrlsOffered(UrlsOffered),
 }
 
 impl Event {
@@ -244,6 +258,7 @@ impl Event {
             Self::CategoryAdded(_) => event::CATEGORY_ADDED,
             Self::CategoryUpdated(_) => event::CATEGORY_UPDATED,
             Self::CategoryRemoved(_) => event::CATEGORY_REMOVED,
+            Self::UrlsOffered(_) => event::BROWSER_URLS_OFFERED,
         }
     }
 
@@ -270,6 +285,7 @@ impl Event {
             | Self::CategoryAdded(_)
             | Self::CategoryUpdated(_)
             | Self::CategoryRemoved(_) => Some(Topic::Queues),
+            Self::UrlsOffered(_) => Some(Topic::Browser),
         }
     }
 
@@ -294,6 +310,7 @@ impl Event {
             Self::CategoryAdded(category)
             | Self::CategoryUpdated(category)
             | Self::CategoryRemoved(category) => serde_json::to_value(category),
+            Self::UrlsOffered(offered) => serde_json::to_value(offered),
         };
         EventEnvelope {
             v: PROTOCOL_VERSION,
@@ -410,5 +427,10 @@ pub const EVENTS: &[EventSpec] = &[
         name: event::CATEGORY_REMOVED,
         payload: "Category",
         topic: Some(Topic::Queues),
+    },
+    EventSpec {
+        name: event::BROWSER_URLS_OFFERED,
+        payload: "UrlsOffered",
+        topic: Some(Topic::Browser),
     },
 ];

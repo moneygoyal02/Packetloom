@@ -38,9 +38,10 @@ use std::time::Duration;
 
 use download_engine::{BypassList, Credentials, EngineConfig, Proxy, ProxySetting};
 use ipc_protocol::{
-    AnswerKind, AttentionKind, ChangedSource, Credentials as GivenCredentials, DownloadState, EngineSettings,
-    EngineSettingsPatch, ErrorBody, ErrorCode, Event, GeneralSettings, HistoryRetention, ModeChanged,
-    ProxyChange, ProxyChoice, ResourceMode, Settings, SettingsClear, SettingsPatch, limits,
+    AnswerKind, AttentionKind, BrowserSettings, ChangedSource, Credentials as GivenCredentials,
+    DownloadState, EngineSettings, EngineSettingsPatch, ErrorBody, ErrorCode, Event, GeneralSettings,
+    HistoryRetention, ModeChanged, ProxyChange, ProxyChoice, ResourceMode, Settings, SettingsClear,
+    SettingsPatch, limits,
 };
 use serde_json::Value;
 use storage::{Database, DownloadPatch, Durability, EngineSecret, EventRetention, Occasion, StorageError};
@@ -55,6 +56,9 @@ pub(super) struct InForce {
     pub(super) now: EngineSettings,
     /// What holds for a setting that was never set.
     told_nothing: EngineSettings,
+    /// What the browser's bridge is held to (Phase 7, subphase 7D): capture on, every kind
+    /// and size, no site left out and no private window, where nothing was set.
+    pub(super) browser: BrowserSettings,
 }
 
 impl InForce {
@@ -66,6 +70,7 @@ impl InForce {
             // What the interface remembers has no default: it is said where it is stored.
             interface: None,
             in_force: None,
+            browser: Some(BrowserSettings::default()),
         }
     }
 
@@ -184,13 +189,17 @@ pub(super) async fn at_a_start(database: &Database, config: &mut EngineConfig, f
         engine: Some(told_nothing.clone()),
         interface: None,
         in_force: None,
+        browser: Some(BrowserSettings::default()),
     };
-    let mut now = match database.load_settings_over(defaults).await {
-        Ok(settings) => settings.engine.unwrap_or_else(|| told_nothing.clone()),
+    let (mut now, browser) = match database.load_settings_over(defaults).await {
+        Ok(settings) => (
+            settings.engine.unwrap_or_else(|| told_nothing.clone()),
+            settings.browser.unwrap_or_default(),
+        ),
         Err(error) => {
             // The engine runs as one that was told nothing, and says so when it is asked.
             let _ = faults.internal("reading the settings of the engine", &error);
-            told_nothing.clone()
+            (told_nothing.clone(), BrowserSettings::default())
         }
     };
 
@@ -217,7 +226,11 @@ pub(super) async fn at_a_start(database: &Database, config: &mut EngineConfig, f
             }
         }
     }
-    InForce { now, told_nothing }
+    InForce {
+        now,
+        told_nothing,
+        browser,
+    }
 }
 
 /// A way of the connections that a request has set, as the engine is told it.
@@ -273,6 +286,7 @@ impl Service {
             // What a schedule holds in the place of a setting, where one does (docs/phase-6-plan.md,
             // section 4.3).
             in_force: self.holds.in_force(),
+            browser: Some(self.settings.browser.clone()),
         })
     }
 
@@ -351,6 +365,10 @@ impl Service {
             ));
         };
         let before = std::mem::replace(&mut self.settings.now, now.clone());
+        if let Some(browser) = written.browser.clone() {
+            // What the bridge is held to holds at once, for the next capture.
+            self.settings.browser = browser;
+        }
         // The mode and the limit: written as the user's, and in force unless a schedule holds
         // another in their place, until its window ends (docs/phase-6-plan.md, section 4.10).
         self.put_in_force();
@@ -637,6 +655,7 @@ mod tests {
         let in_force = InForce {
             now: nothing.clone(),
             told_nothing: nothing,
+            browser: BrowserSettings::default(),
         };
         assert_eq!(in_force.history_kept(), EventRetention::default());
         assert!(!in_force.asks_before_starting_over());

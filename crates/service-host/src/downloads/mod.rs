@@ -39,6 +39,7 @@
 //!   docs/phase-5a-plan.md, section 4.3). Nothing else makes or removes one.
 
 mod adding;
+mod bridge;
 mod categories;
 mod checksums;
 mod chooser;
@@ -498,7 +499,7 @@ async fn follow(
 impl Service {
     fn publish(&self, event: Event) {
         // A router that has gone has no session to send to.
-        let _ = self.router.send(RouterMessage::Publish(event));
+        let _ = self.router.send(RouterMessage::Publish(Box::new(event)));
     }
 
     /// Tells whoever answers `engine.info` the mode the engine is in and the limit in force.
@@ -1065,11 +1066,19 @@ impl Service {
             // The checksum file fetched for the dialog (docs/roadmap.md, D85; subphase 6G): it
             // waits for a server, so it is answered beside this task.
             Command::DownloadsFetchChecksum(params) => self.fetch_checksum(role, params, respond),
+            // The browser's bridge (Phase 7, subphase 7D): a capture is a download put on
+            // record by the rules, and the status is those rules.
+            Command::BridgeCapture(params) => {
+                let answer = self.capture(params).await;
+                respond.answer(answer);
+            }
+            Command::BridgeStatus => respond.answer(self.bridge_status()),
             // The router answers these itself: nothing of them is this task's to do.
             other @ (Command::EngineHello(_)
             | Command::EngineInfo
             | Command::EventsSubscribe(_)
-            | Command::EventsUnsubscribe(_)) => {
+            | Command::EventsUnsubscribe(_)
+            | Command::BridgeAddUrls(_)) => {
                 respond.answer(Err(ErrorBody::unsupported(other.method())));
             }
         }
@@ -1091,6 +1100,7 @@ impl Service {
                     ..EngineSettingsPatch::default()
                 }),
                 interface: None,
+                browser: None,
             };
             self.set_settings(of_the_mode).await?;
         }

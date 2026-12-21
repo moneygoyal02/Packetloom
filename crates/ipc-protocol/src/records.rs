@@ -8,8 +8,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AnswerKind, AttentionKind, ConflictPolicy, DigestOrigin, DownloadState, ErrorCode, HistoryKind,
-    IdentityStrength, IntegrityLevel, NoteKind, Priority, RangeSupport,
+    AnswerKind, AttentionKind, ConflictPolicy, DigestOrigin, DownloadOrigin, DownloadState, ErrorCode,
+    HistoryKind, IdentityStrength, IntegrityLevel, NoteKind, Priority, RangeSupport,
 };
 
 /// A download as a list shows it: a row of `downloads.list`, what `downloads.add`,
@@ -78,6 +78,10 @@ pub struct DownloadSummary {
     /// (section 4.4). Left out where it has none, and by an engine without limits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed_limit: Option<u64>,
+    /// Where the download came from, where it did not come from the user's own hand: captured
+    /// from a browser (Phase 7, subphase 7D). Left out for a download the user added.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<DownloadOrigin>,
 }
 
 /// A part of a file that is on the disk for sure.

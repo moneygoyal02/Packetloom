@@ -108,6 +108,15 @@ pub const NAME_RULE_BYTES: usize = FILE_NAME_BYTES;
 /// The most queues one schedule is for.
 pub const SCHEDULE_QUEUES_MOST: usize = 64;
 
+/// The most kinds of file the rules of the browser name (docs/phase-7-plan.md, section 4.7).
+pub const BROWSER_FILE_TYPES: usize = 64;
+
+/// The most sites the rules of the browser leave to the browser.
+pub const BROWSER_SITES: usize = 256;
+
+/// The longest host name a rule names, in bytes: what a name of the DNS can be.
+pub const SITE_BYTES: usize = 253;
+
 /// A number on the wire is exact as a JavaScript number (docs/api.md, section 1.3).
 pub(crate) fn whole(field: &str, value: u64) -> Result<(), ErrorBody> {
     if value > MAX_SAFE_INTEGER {

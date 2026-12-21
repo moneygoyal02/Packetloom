@@ -37,6 +37,117 @@ pub struct Settings {
     /// section 4.3). Left out while nothing is held: the settings alone hold.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub in_force: Option<InForce>,
+    /// What the browser's bridge is held to (Phase 7, subphase 7D; docs/phase-7-plan.md,
+    /// section 4.7). An engine that serves no browser leaves the field out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser: Option<BrowserSettings>,
+}
+
+/// Whether downloads are captured from the browser, and the rules a capture is held to: the
+/// extension reads them through `bridge.status` and applies them before it asks, and the
+/// engine applies them again to what it is asked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(deny_unknown_fields)]
+pub struct BrowserSettings {
+    /// Whether captures are taken at all. Off, every capture is refused as `capture_disabled`
+    /// and the browser keeps its downloads.
+    pub enabled: bool,
+    pub rules: BrowserRules,
+}
+
+impl Default for BrowserSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            rules: BrowserRules::default(),
+        }
+    }
+}
+
+/// The rules of capture (docs/phase-7-plan.md, section 4.7): which kinds of file, from which
+/// size, from which sites not, and whether from a private window.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, optional_fields))]
+#[serde(deny_unknown_fields)]
+pub struct BrowserRules {
+    /// The endings of the names of the files that are captured, without their dot and in
+    /// lower case, at most 64: a list of none captures every kind.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub file_types: Vec<String>,
+    /// The least size, in bytes, of a file that is captured, where the browser knows the
+    /// size. Left out: every size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_size: Option<u64>,
+    /// The sites whose downloads are left to the browser: host names, at most 256, each of at
+    /// most 253 bytes; a site covers the hosts below it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_sites: Vec<String>,
+    /// Whether downloads of a private window are captured. Left out: they are not (D121).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private_windows: bool,
+}
+
+impl BrowserRules {
+    /// Checks the limits that the type cannot express (docs/phase-7-plan.md, section 4.7).
+    ///
+    /// # Errors
+    ///
+    /// `bad_request` naming the field: more types or sites than the limit, an ending that is
+    /// no ending, a site that is no host name, or a size beyond a number of the wire.
+    pub fn validate(&self) -> Result<(), ErrorBody> {
+        if self.file_types.len() > limits::BROWSER_FILE_TYPES {
+            return Err(ErrorBody::bad_request(format!(
+                "browser.rules.file_types must not name more than {} kinds",
+                limits::BROWSER_FILE_TYPES
+            )));
+        }
+        for ending in &self.file_types {
+            let is_an_ending = !ending.is_empty()
+                && ending.len() <= limits::EXTENSION_BYTES
+                && ending
+                    .chars()
+                    .all(|character| character.is_ascii_lowercase() || character.is_ascii_digit());
+            if !is_an_ending {
+                return Err(ErrorBody::bad_request(format!(
+                    "browser.rules.file_types holds `{}`, which is no ending of a file name: letters and digits, in lower case, at most {} of them",
+                    ending.chars().take(40).collect::<String>(),
+                    limits::EXTENSION_BYTES
+                )));
+            }
+        }
+        if let Some(size) = self.min_size {
+            limits::whole("browser.rules.min_size", size)?;
+        }
+        if self.excluded_sites.len() > limits::BROWSER_SITES {
+            return Err(ErrorBody::bad_request(format!(
+                "browser.rules.excluded_sites must not name more than {} sites",
+                limits::BROWSER_SITES
+            )));
+        }
+        for site in &self.excluded_sites {
+            if !is_a_host_name(site) {
+                return Err(ErrorBody::bad_request(format!(
+                    "browser.rules.excluded_sites holds `{}`, which is no host name",
+                    site.chars().take(60).collect::<String>()
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Whether `text` is a host name as a rule may name one: 1 to 253 bytes of letters, digits,
+/// hyphens and dots, no dot at either end and no two together.
+fn is_a_host_name(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= limits::SITE_BYTES
+        && !text.starts_with('.')
+        && !text.ends_with('.')
+        && !text.contains("..")
+        && text
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '-' || character == '.')
 }
 
 /// What a schedule holds in force while its window lasts, in the place of the settings it
@@ -315,6 +426,38 @@ pub struct SettingsPatch {
     /// What the interface remembers from now on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interface: Option<InterfaceSettingsPatch>,
+    /// What is to change of what the browser's bridge is held to. An engine that serves no
+    /// browser refuses it as `unsupported`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser: Option<BrowserSettingsPatch>,
+}
+
+/// What is to change of the settings of the browser. A field that is left out stays as it is;
+/// the rules are replaced as a whole.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, optional_fields))]
+#[serde(deny_unknown_fields)]
+pub struct BrowserSettingsPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules: Option<BrowserRules>,
+}
+
+impl BrowserSettingsPatch {
+    /// What [`BrowserRules::validate`] refuses.
+    ///
+    /// # Errors
+    ///
+    /// `bad_request` naming the field.
+    pub fn validate(&self) -> Result<(), ErrorBody> {
+        self.rules.as_ref().map_or(Ok(()), BrowserRules::validate)
+    }
+
+    /// True when applying the patch would change nothing.
+    pub const fn is_empty(&self) -> bool {
+        self.enabled.is_none() && self.rules.is_none()
+    }
 }
 
 /// What is to change of what the interface remembers. A field that is left out stays as it
@@ -582,7 +725,10 @@ impl SettingsPatch {
             .map_or(Ok(()), EngineSettingsPatch::validate)?;
         self.interface
             .as_ref()
-            .map_or(Ok(()), InterfaceSettingsPatch::validate)
+            .map_or(Ok(()), InterfaceSettingsPatch::validate)?;
+        self.browser
+            .as_ref()
+            .map_or(Ok(()), BrowserSettingsPatch::validate)
     }
 
     /// True when applying the patch would change nothing.
@@ -593,6 +739,7 @@ impl SettingsPatch {
                 .interface
                 .as_ref()
                 .is_none_or(InterfaceSettingsPatch::is_empty)
+            && self.browser.as_ref().is_none_or(BrowserSettingsPatch::is_empty)
     }
 }
 

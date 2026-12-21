@@ -431,6 +431,63 @@ fn a_client_that_does_not_shake_hands_in_time_is_let_go_of_and_one_that_does_is_
 }
 
 #[test]
+fn a_door_holds_so_many_clients_without_a_handshake_and_closes_the_next_as_it_comes() {
+    let folder = test_support::scratch_dir();
+    let policy = Policy {
+        grace: Duration::from_secs(60),
+        ends_when_idle: false,
+        handshake: Duration::from_millis(1500),
+    };
+    let mut served = Served::start(folder.path(), policy);
+    let names = served.names.clone();
+    let runtime = client_runtime();
+    runtime.block_on(async {
+        // As many silent clients as the door holds, every one of them kept.
+        let mut silent = Vec::new();
+        for _ in 0..endpoint::WITHOUT_A_HANDSHAKE_MOST {
+            silent.push(connect_to(&names.browser).await);
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(silent.iter().all(|client| !client.is_gone()));
+        // The next is closed as it comes, long before the patience of the handshake; and the
+        // other door is not touched by it.
+        let one_too_many = connect_to(&names.browser).await;
+        let mut gone = one_too_many.gone();
+        let closed_at = Instant::now();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(1000), gone.wait_for(|gone| *gone))
+                .await
+                .is_ok(),
+            "the connection beyond the most was not closed"
+        );
+        assert!(closed_at.elapsed() < Duration::from_millis(1000));
+        let at_the_other_door = connect_to(&names.main).await;
+        assert!(hello_as(&at_the_other_door, "ui").await.ok);
+        // Once the silent ones are let go of, by the patience of the handshake, the door takes
+        // clients again, and one that shakes hands is kept.
+        for client in &silent {
+            let mut gone = client.gone();
+            assert!(
+                tokio::time::timeout(Duration::from_secs(5), gone.wait_for(|gone| *gone))
+                    .await
+                    .is_ok(),
+                "a silent client was not let go of"
+            );
+        }
+        let taken = connect_to(&names.browser).await;
+        assert!(hello_as(&taken, "browser").await.ok);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!taken.is_gone());
+        drop(taken);
+        drop(at_the_other_door);
+        drop(silent);
+    });
+    drop(runtime);
+    served.signal();
+    assert_eq!(served.ended(), Ended::Signalled);
+}
+
+#[test]
 fn a_frame_that_is_no_request_is_answered_and_the_session_goes_on() {
     let folder = test_support::scratch_dir();
     let mut served = Served::start(folder.path(), Policy::default());

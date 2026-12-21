@@ -22,7 +22,11 @@
 //!   written as they come; a frame that is no request is answered with `bad_request`; a
 //!   client that does not read what it is sent is not read from either, and loses events
 //!   as every client that does not keep up does (`events.lost`). A client that has not
-//!   shaken hands within [`HANDSHAKE`] of its connection is let go of ([`Policy::handshake`]).
+//!   shaken hands within [`HANDSHAKE`] of its connection is let go of ([`Policy::handshake`]),
+//!   and no door holds more than [`WITHOUT_A_HANDSHAKE_MOST`] such clients at once: a
+//!   connection beyond that is closed as it comes, with nothing read, so that a process that
+//!   connects and says nothing cannot hold tasks of the engine without bound (the owner's note
+//!   of 2026-12-20, subphase 7D).
 //! - **The engine ends** when a client with the role `ui` or `cli` asks it to
 //!   (`engine.shutdown`), when the signals of the session end it, and by itself when it has
 //!   nobody and nothing: no client connected and the download service with nothing to do
@@ -41,6 +45,7 @@
 mod client;
 
 use std::io;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -67,6 +72,12 @@ pub const BROWSER_PER_MINUTE: u32 = 300;
 /// How long the engine waits with nobody connected and nothing to do before it ends by itself
 /// (D117).
 pub const GRACE: Duration = Duration::from_secs(10);
+
+/// How many clients one door holds at once that have not shaken hands: the shell and the
+/// client shake hands as soon as they connect, and the bridge too, so a door with this many
+/// silent clients is being flooded by a process of the user's own; the next connection is
+/// closed as it comes, and said so in the log, no more than ten times a second.
+pub const WITHOUT_A_HANDSHAKE_MOST: usize = 32;
 
 /// How many frames the reader of a session holds ahead of the session.
 const FRAMES_AHEAD: usize = 16;
@@ -296,9 +307,23 @@ async fn accept_at(
     ended: watch::Receiver<bool>,
     handshake: Duration,
 ) {
+    // How many sessions of this door have not shaken hands yet.
+    let without_a_handshake = Arc::new(AtomicUsize::new(0));
     loop {
         match door.accept().await {
             Ok(connection) => {
+                if without_a_handshake.load(Ordering::Relaxed) >= WITHOUT_A_HANDSHAKE_MOST {
+                    // Closed as it came: nothing of it is read, and no task is given to it.
+                    drop(connection);
+                    tracing::warn!(
+                        door = which.name(),
+                        most = WITHOUT_A_HANDSHAKE_MOST,
+                        "as many clients as the door holds without a handshake are connected: a connection is closed"
+                    );
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                }
+                without_a_handshake.fetch_add(1, Ordering::Relaxed);
                 // The role comes by the way in (D75): the browser's door gives `browser` and
                 // no other, and the main door everything but it.
                 let client = match which {
@@ -308,7 +333,15 @@ async fn accept_at(
                 let count = Arc::clone(&count);
                 let rate = rate.clone();
                 let ended = ended.clone();
-                tokio::spawn(Session::new(client, connection, which, rate, count).serve(ended, handshake));
+                let session = Session::new(
+                    client,
+                    connection,
+                    which,
+                    rate,
+                    count,
+                    Arc::clone(&without_a_handshake),
+                );
+                tokio::spawn(session.serve(ended, handshake));
             }
             Err(error) => {
                 // A process that is not the user's was refused, or the system failed the wait:
@@ -392,6 +425,9 @@ struct Session {
     /// through and leaves when it ends.
     count: Arc<watch::Sender<usize>>,
     counted: bool,
+    /// The count of the door's sessions without a handshake, which this session leaves when
+    /// its handshake goes through, or when it ends without one.
+    without_a_handshake: Arc<AtomicUsize>,
 }
 
 impl Session {
@@ -401,6 +437,7 @@ impl Session {
         which: Door,
         rate: Option<Arc<Mutex<Bucket>>>,
         count: Arc<watch::Sender<usize>>,
+        without_a_handshake: Arc<AtomicUsize>,
     ) -> Self {
         Self {
             client,
@@ -411,6 +448,7 @@ impl Session {
             writes: true,
             count,
             counted: false,
+            without_a_handshake,
         }
     }
 
@@ -506,6 +544,8 @@ impl Session {
         }
         if self.counted {
             self.count.send_modify(|count| *count = count.saturating_sub(1));
+        } else {
+            self.without_a_handshake.fetch_sub(1, Ordering::Relaxed);
         }
     }
 
@@ -515,6 +555,7 @@ impl Session {
         if is_hello && response.ok && !self.counted {
             self.counted = true;
             self.count.send_modify(|count| *count += 1);
+            self.without_a_handshake.fetch_sub(1, Ordering::Relaxed);
         }
         self.write(&bytes_of_an_answer(&response)).await;
     }

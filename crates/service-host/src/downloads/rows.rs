@@ -15,10 +15,10 @@ use std::borrow::Cow;
 use download_engine::name_from_address;
 use download_engine::naming::{hides_an_executable, runs_when_opened};
 use ipc_protocol::{
-    DownloadCounts, DownloadDetail, DownloadState, DownloadSummary, FilePart, HistoryEntry, MAX_SAFE_INTEGER,
-    ReferenceDigest,
+    BrowserName, DownloadCounts, DownloadDetail, DownloadOrigin, DownloadState, DownloadSummary, FilePart,
+    HistoryEntry, MAX_SAFE_INTEGER, ReferenceDigest,
 };
-use storage::{DownloadRecord, DownloadRow, EventRow, StateCounts};
+use storage::{DownloadRecord, DownloadRow, EventRow, RequestedBy, StateCounts};
 
 /// A number of a record as the protocol carries it. Every whole number of the protocol is
 /// exact as a JavaScript number; the engine takes no file whose size is not, so nothing on
@@ -75,6 +75,24 @@ pub(crate) fn summary(row: &DownloadRow, held: impl Fn(i64, u64) -> bool) -> Dow
         category: row.category_id.map(unsigned),
         // Its own limit on bytes a second, where it has one (subphase 6C).
         speed_limit: row.speed_limit.map(exact),
+        // Where it came from, where not from the user's own hand (Phase 7, subphase 7D).
+        origin: origin_of(row),
+    }
+}
+
+/// The origin of a download as its row says it: captured from a browser, with the browser
+/// where the record names it; nothing for one the user added.
+fn origin_of(row: &DownloadRow) -> Option<DownloadOrigin> {
+    match row.requested_by {
+        RequestedBy::Typed => None,
+        RequestedBy::Captured => Some(DownloadOrigin::Browser {
+            browser: row.browser.as_deref().and_then(|name| {
+                BrowserName::ALL
+                    .iter()
+                    .copied()
+                    .find(|known| known.as_str() == name)
+            }),
+        }),
     }
 }
 
@@ -216,6 +234,7 @@ mod tests {
             queue_position: 0,
             category_id: None,
             speed_limit: None,
+            browser: None,
         }
     }
 

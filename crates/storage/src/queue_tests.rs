@@ -34,6 +34,7 @@ fn download(url: &str, queue: Option<i64>) -> NewDownload {
         paused: true,
         queue,
         category: None,
+        browser: None,
     }
 }
 

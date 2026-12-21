@@ -66,7 +66,7 @@ describe("EngineConnection", () => {
 
     // The queues are served since subphase 6B, the limits since 6C, the schedules since 6D,
     // the categories since 6E and the checksum file fetched for the dialog since 6G, under
-    // the capability `downloads`.
+    // the capability `downloads`; the words of the browser's bridge since Phase 7, subphase 7D.
     const info = await connection.call("engine.info");
     expect(info.capabilities).toEqual([
       "settings",
@@ -75,6 +75,7 @@ describe("EngineConnection", () => {
       "limits",
       "scheduler",
       "categories",
+      "browser",
     ]);
     const address = `${SECURE}files.example/SHA256SUMS`;
     engine.serverHasChecksumFile(address, "0123  ubuntu.iso\n");
