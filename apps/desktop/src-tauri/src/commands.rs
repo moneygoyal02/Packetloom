@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use ipc_protocol::{DownloadDetail, DownloadState, EventEnvelope, method};
+use ipc_protocol::{DownloadDetail, DownloadState, EventEnvelope, event, method};
 use platform_services::opening::Item;
 use serde::Serialize;
 use serde_json::Value;
@@ -50,12 +50,27 @@ pub async fn engine_subscribe<R: Runtime>(
     channel: Channel<EventEnvelope>,
 ) -> Result<(), String> {
     let state = window.state::<ShellState>();
-    let sink = Box::new(move |event| channel.send(event).is_ok());
+    let app = window.app_handle().clone();
+    let sink = Box::new(move |event: EventEnvelope| {
+        // Links a browser offered through its menu (Phase 7, subphase 7F): the page opens its
+        // dialog for them, and the window comes to the front, from the tray as well, for the
+        // user who asked for it a moment ago in the browser.
+        if comes_to_the_front_for(&event.event) {
+            crate::window::show(&app);
+        }
+        channel.send(event).is_ok()
+    });
     if state.bridge.subscribe(window.label(), sink).await {
         Ok(())
     } else {
         Err("the engine is not running".to_owned())
     }
+}
+
+/// Whether the window comes to the front for an event the engine sends its page: for the links a
+/// browser offers, which the user sent to it, and for nothing else.
+fn comes_to_the_front_for(event_name: &str) -> bool {
+    event_name == event::BROWSER_URLS_OFFERED
 }
 
 /// The interface has connected to the engine and shows its first real state.
@@ -675,6 +690,18 @@ mod tests {
         std::fs::remove_dir(&file).unwrap();
         assert!(!file.exists());
         assert_eq!(open_the_file(completed), Err(json!(NOT_WHAT_IS_ON_RECORD)));
+    }
+
+    #[test]
+    fn the_window_comes_to_the_front_for_links_a_browser_offers_and_for_no_other_event() {
+        assert!(comes_to_the_front_for(event::BROWSER_URLS_OFFERED));
+        for name in ipc_protocol::EVENTS
+            .iter()
+            .map(|spec| spec.name)
+            .filter(|name| *name != event::BROWSER_URLS_OFFERED)
+        {
+            assert!(!comes_to_the_front_for(name), "{name}");
+        }
     }
 
     #[test]

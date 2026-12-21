@@ -1792,7 +1792,7 @@ function Open-Settings {
 function Open-SettingsPage {
     param(
         [Parameter(Mandatory)]$Window,
-        [Parameter(Mandatory)][ValidateSet("General", "Downloads", "Connections", "Queues", "Schedules", "Categories", "Resources", "Storage", "Advanced")][string]$Name
+        [Parameter(Mandatory)][ValidateSet("General", "Downloads", "Connections", "Queues", "Schedules", "Categories", "Browsers", "Resources", "Storage", "Advanced")][string]$Name
     )
     $tab = Wait-PageElement -Window $Window -Name $Name -Kind "TabItem"
     if ($null -eq $tab) {

@@ -2112,11 +2112,12 @@ try {
     }
     Open-Settings -Window $window
     # Nine since subphase 6F of Phase 6: the queues, the schedules and the categories have a page
-    # each (docs/phase-6-plan.md, section 4.8).
-    $pages = @("General", "Downloads", "Connections", "Queues", "Schedules", "Categories", "Resources", "Storage", "Advanced" |
+    # each (docs/phase-6-plan.md, section 4.8). Ten since subphase 7F of Phase 7: the browsers
+    # (scripts\desktop-e2e-browsers.ps1 goes through that page).
+    $pages = @("General", "Downloads", "Connections", "Queues", "Schedules", "Categories", "Browsers", "Resources", "Storage", "Advanced" |
         Where-Object { $null -ne (Find-PageElement -Window $window -Name $_ -Kind "TabItem") })
-    Add-Check $checks "the settings have nine pages: General, Downloads, Connections, Queues, Schedules, Categories, Resources, Storage and Advanced" (
-        $pages.Count -eq 9) "pages: $($pages -join ', ')"
+    Add-Check $checks "the settings have ten pages: General, Downloads, Connections, Queues, Schedules, Categories, Browsers, Resources, Storage and Advanced" (
+        $pages.Count -eq 10) "pages: $($pages -join ', ')"
 
     # Downloads: the folder, typed and saved.
     Open-SettingsPage -Window $window -Name "Downloads"

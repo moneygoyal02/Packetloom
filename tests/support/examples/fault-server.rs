@@ -60,7 +60,14 @@
 //! | `/expires.bin` | At most 128 KiB, then 403 for later ranges |
 //! | `/reset` | The file, aborted before its first byte |
 //! | `/slow` | The file at one mebibyte per second |
+//! | `/browser/go/<case>/<name>` | A web page that signs the browser in, with a cookie, and sends it to `/browser/<case>/<name>` a second later |
+//! | `/browser/<case>/<name>` | With the cookie of that page: the file, as an attachment named `<name>`. Without it, by `<case>`: `plain` the same; `login` 401; `page` a web page of a sign-in, with status 200; `slow` the file, its answer three seconds late |
 //! | anything else | The file, with the range support chosen on the command line |
+//!
+//! The paths below `/browser/` are for the browser tests of the end-to-end script (Phase 7,
+//! subphase 7F; `scripts/desktop-e2e-browsers.ps1`): the browser is signed in, as on a site whose
+//! downloads it is past the login of, and the engine, which has no session of the browser's, is
+//! not. In the log each request says its path and whether it came with the cookie.
 
 use std::io::{BufRead, Write};
 use std::net::{IpAddr, SocketAddr};
@@ -149,6 +156,9 @@ fn answer(file: &FileResource, request: &Request) -> Reply {
             _ => Reply::redirect(302, "/file.bin"),
         };
     }
+    if let Some(rest) = path.strip_prefix("/browser/") {
+        return for_a_browser(file, request, rest);
+    }
     match path {
         "/signin.bin" if request.header("authorization").is_none() => Reply::empty(401),
         "/expires.bin" if request.range().is_some_and(|(start, _)| start > 0) => Reply::empty(403),
@@ -156,6 +166,69 @@ fn answer(file: &FileResource, request: &Request) -> Reply {
         "/reset" => file.respond(request).cut_after(0, Then::Reset),
         "/slow" => file.respond(request).throttled(1024 * 1024),
         _ => file.respond(request),
+    }
+}
+
+/// The cookie a page of the server gives the browser before it sends it to a file: who has it
+/// is signed in, as a browser is on a site the engine has no session for.
+const SIGNED_IN: &str = "packetloom-test=signed-in";
+
+/// Whether a request came with the cookie of the sign-in.
+fn is_signed_in(request: &Request) -> bool {
+    request
+        .header("cookie")
+        .is_some_and(|cookie| cookie.split(';').any(|part| part.trim() == SIGNED_IN))
+}
+
+/// Whether a part of a path is a plain name: letters, digits, dots, hyphens and underscores.
+fn is_plain(part: &str) -> bool {
+    !part.is_empty()
+        && part
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+}
+
+/// What the paths below `/browser/` answer (see the table at the top).
+fn for_a_browser(file: &FileResource, request: &Request, rest: &str) -> Reply {
+    if let Some(target) = rest.strip_prefix("go/") {
+        let plain = target.split('/').count() == 2 && target.split('/').all(is_plain);
+        if !plain {
+            return Reply::empty(404);
+        }
+        let page = format!(
+            "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>A page of the test server</title></head>\n\
+             <body><p>A page of the test server: it signs the browser in and sends it to a file.</p>\n\
+             <script>document.cookie = \"{SIGNED_IN}; path=/\"; \
+             setTimeout(function () {{ location.href = \"/browser/{target}\"; }}, 1000);</script>\n\
+             </body></html>\n"
+        );
+        return Reply::bytes(200, page.into_bytes()).with_header("Content-Type", "text/html; charset=utf-8");
+    }
+    let Some((case, name)) = rest.split_once('/') else {
+        return Reply::empty(404);
+    };
+    if !is_plain(case) || !is_plain(name) {
+        return Reply::empty(404);
+    }
+    let kind = if name.ends_with(".zip") {
+        "application/zip"
+    } else {
+        "application/octet-stream"
+    };
+    let as_a_file = || {
+        file.respond(request)
+            .replacing_header("Content-Type", kind)
+            .with_header("Content-Disposition", &format!("attachment; filename=\"{name}\""))
+    };
+    if is_signed_in(request) {
+        return as_a_file();
+    }
+    match case {
+        "plain" => as_a_file(),
+        "login" => Reply::empty(401).with_header("WWW-Authenticate", "Basic realm=\"files\""),
+        "page" => Reply::web_page(200, "Sign in to go on"),
+        "slow" => as_a_file().delayed(Duration::from_secs(3)),
+        _ => Reply::empty(404),
     }
 }
 
@@ -517,12 +590,21 @@ fn log_of(server: &TestServer) -> String {
             } else {
                 "?"
             };
+            // The path, where it is made of plain parts, and whether the cookie of the browser
+            // tests came with it (see `for_a_browser`).
+            let path = request.path();
+            let path = if path.split('/').skip(1).all(is_plain) {
+                path
+            } else {
+                "?"
+            };
             format!(
-                "{{\"connection\":{},\"at_us\":{},\"method\":\"{method}\",\"first\":{},\"last\":{}}}",
+                "{{\"connection\":{},\"at_us\":{},\"method\":\"{method}\",\"first\":{},\"last\":{},\"path\":\"{path}\",\"signed_in\":{}}}",
                 request.connection,
                 request.at.as_micros(),
                 number(range.map(|(first, _)| u128::from(first))),
                 number(range.and_then(|(_, last)| last).map(u128::from)),
+                is_signed_in(request),
             )
         })
         .collect();

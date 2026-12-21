@@ -9,15 +9,16 @@
 //!
 //! | System | The manifest | What tells the browser |
 //! |---|---|---|
-//! | Windows | `browsers/<browser>.json` in the application's data folder | The unnamed value of `HKEY_CURRENT_USER\Software\<vendor>\NativeMessagingHosts\<host>`, which is the manifest's path |
+//! | Windows | `browsers/<browser>.json` in the application's data folder | The unnamed value of `HKEY_CURRENT_USER\Software\<vendor>\NativeMessagingHosts\<host>`, which is the manifest's path. Brave reads Google Chrome's key, so the two share the key and the manifest `chrome.json` |
 //! | Linux | `<host>.json` in the browser's folder for them, below the user's configuration folder | The file being there |
 //! | macOS | `<host>.json` in the browser's folder for them, below `~/Library/Application Support` | The file being there |
 //!
 //! Everything is the user's own: the user's hive of the registry and never the machine's, the
 //! user's folders and never the system's. Nothing is written for a browser of which no sign is
 //! found, so that no key and no folder of a vendor is made that was not there; and removing a
-//! registration removes what registering made, the key or the folder that held nothing else
-//! included.
+//! registration removes the host's own key and manifest. On Windows the key of the hosts above
+//! the host's own is left as it is, since other programs use it and it may have been there
+//! before; on Linux and macOS the folder of the manifests goes when it holds nothing else.
 //!
 //! The rules, where each system keeps what, are pure functions of the places the system
 //! reports ([`Places`]), tested on every system. On Linux and macOS the registration is built
@@ -48,14 +49,28 @@ impl Browser {
         }
     }
 
-    /// The key of the vendor below `Software`, in which Windows keeps the browser's settings
-    /// of the user.
+    /// The key below `Software` under which the browser looks for the hosts of the user on
+    /// Windows: its vendor's.
+    ///
+    /// Brave looks under Google Chrome's: Brave 158 finds no host under its own key,
+    /// `BraveSoftware\\Brave-Browser`, and finds one under Chrome's (its own log says so, with
+    /// `--enable-logging`; seen on 2026-12-21, docs/roadmap.md, D129). The two browsers are
+    /// registered and removed together on Windows, with one manifest.
     const fn vendor_key(self) -> &'static str {
         match self {
-            Self::Chrome => "Google\\Chrome",
+            Self::Chrome | Self::Brave => "Google\\Chrome",
             Self::Edge => "Microsoft\\Edge",
-            Self::Brave => "BraveSoftware\\Brave-Browser",
             Self::Firefox => "Mozilla",
+        }
+    }
+
+    /// The name of the browser's manifest in the data folder, on Windows: Brave shares Chrome's
+    /// (see [`Browser::vendor_key`]).
+    const fn windows_file(self) -> &'static str {
+        match self {
+            Self::Chrome | Self::Brave => "chrome",
+            Self::Edge => "edge",
+            Self::Firefox => "firefox",
         }
     }
 }
@@ -169,9 +184,9 @@ impl Places {
         )
     }
 
-    /// Windows: this program's manifest for `browser`.
+    /// Windows: this program's manifest for `browser`; Chrome and Brave share one.
     pub fn windows_manifest(&self, browser: Browser) -> PathBuf {
-        self.manifests.join(format!("{}.json", browser.name()))
+        self.manifests.join(format!("{}.json", browser.windows_file()))
     }
 
     /// Windows: what is there where `browser` is installed, or has been run by this user: its
@@ -391,17 +406,18 @@ impl Registrar {
     }
 
     /// Removes the registration with `browser`: the key that tells the browser, whoever wrote
-    /// it, this program's manifest, and what held nothing but them, the key of the browser's
-    /// hosts and the folder of the manifests.
+    /// it, this program's manifest, and the folder of the manifests where it holds nothing else.
+    ///
+    /// The key of the browser's hosts, `NativeMessagingHosts`, stays where it is, empty or not:
+    /// other programs register their hosts below it as well, and whether it was there before
+    /// this program's registration nothing can tell afterwards. A key the user had is not
+    /// removed on the ground that it is empty now.
     ///
     /// # Errors
     ///
     /// What the system says where the key or the file cannot be removed.
     pub fn unregister(&self, browser: Browser) -> io::Result<()> {
         crate::windows::delete_user_registry_key(&self.places.windows_key(browser, &self.host.name))?;
-        // The key of the hosts goes if no other host is registered below it, which the system
-        // decides: it removes no key that has keys below it.
-        let _ = crate::windows::delete_user_registry_key(&self.places.windows_hosts_key(browser));
         match std::fs::remove_file(self.places.windows_manifest(browser)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
             _ => {}
@@ -694,13 +710,18 @@ mod tests {
             [
                 "Software\\Google\\Chrome\\NativeMessagingHosts\\a.host",
                 "Software\\Microsoft\\Edge\\NativeMessagingHosts\\a.host",
-                "Software\\BraveSoftware\\Brave-Browser\\NativeMessagingHosts\\a.host",
+                // Brave reads Chrome's on Windows.
+                "Software\\Google\\Chrome\\NativeMessagingHosts\\a.host",
                 "Software\\Mozilla\\NativeMessagingHosts\\a.host",
             ]
         );
         assert_eq!(
             places.windows_manifest(Browser::Brave),
-            path(&["data", "browsers", "brave.json"])
+            path(&["data", "browsers", "chrome.json"])
+        );
+        assert_eq!(
+            places.windows_manifest(Browser::Firefox),
+            path(&["data", "browsers", "firefox.json"])
         );
         assert_eq!(
             places.windows_signs(Browser::Edge),
@@ -853,6 +874,11 @@ mod tests {
         );
         registrar.register(Browser::Brave).unwrap();
         assert!(registrar.state(Browser::Brave).unwrap().registered);
+        // Brave reads Chrome's key on Windows: the two are registered together, with one
+        // manifest, whether Chrome is there or not.
+        assert_eq!(told(Browser::Chrome), told(Browser::Brave));
+        assert!(registrar.state(Browser::Chrome).unwrap().registered);
+        assert!(!places.manifests.join("brave.json").exists());
         // And a manifest of this program's that names another program, as after the program
         // was moved: not registered, until it is registered again.
         let moved = Registrar::new(a_host(&below(&["program", "another.exe"])), places.clone()).unwrap();
@@ -864,8 +890,8 @@ mod tests {
             "a program that is not there is registered nowhere"
         );
 
-        // Removed: the key, the manifest, the key of the hosts where no other host is below
-        // it, and the folder of the manifests with the last of them.
+        // Removed: the key and the manifest, and the folder of the manifests with the last of
+        // them. The key of the hosts stays, whatever is below it: it may have been the user's.
         let another = format!("{}\\another.host", places.windows_hosts_key(Browser::Edge));
         set_user_registry_text(&another, "C:\\another\\host.json").unwrap();
         for browser in [Browser::Edge, Browser::Firefox, Browser::Brave, Browser::Chrome] {
@@ -876,22 +902,21 @@ mod tests {
         }
         assert!(!places.manifests.exists());
         assert!(below(&["data"]).exists());
-        // The other host of Edge is as it was, and its key of the hosts with it; those of the
-        // two others are gone.
+        // The other host of Edge is as it was; the keys of the hosts of the three are there,
+        // the empty ones too.
         assert!(user_registry_value(&another, "").unwrap().is_some());
-        for browser in [Browser::Firefox, Browser::Brave] {
-            assert!(!delete_user_registry_key(&places.windows_hosts_key(browser)).unwrap());
-        }
 
         // What the test itself made in the hive goes, from the lowest key up.
         assert!(delete_user_registry_key(&another).unwrap());
         for key in [
+            places.windows_hosts_key(Browser::Firefox),
+            places.windows_hosts_key(Browser::Chrome),
             places.windows_hosts_key(Browser::Edge),
             format!("{software}\\Microsoft\\Edge"),
             format!("{software}\\Microsoft"),
             format!("{software}\\Mozilla"),
-            format!("{software}\\BraveSoftware\\Brave-Browser"),
-            format!("{software}\\BraveSoftware"),
+            format!("{software}\\Google\\Chrome"),
+            format!("{software}\\Google"),
             software.clone(),
         ] {
             assert!(delete_user_registry_key(&key).unwrap(), "{key}");

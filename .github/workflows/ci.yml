@@ -224,6 +224,20 @@ jobs:
         if: ${{ !cancelled() }}
         shell: powershell
         run: scripts\desktop-e2e.ps1 -Patience 8 -Clipboard
+      # The sixth run (Phase 7, subphase 7F; docs/phase-7-plan.md, section 16): the program with
+      # the browsers of the runner, through the extension and the bridge. The Browsers page
+      # registers the bridge with each browser the runner has (Chrome, Edge and Firefox) and
+      # removes it again; Edge, started on a profile of the run's own with the unpacked
+      # extension of this build, hands downloads over: one that is taken, three the engine is not
+      # given as the browser was and that stay with the browser with nothing of them kept,
+      # capture switched off, and a bridge that answers nothing; links handed to the bridge open
+      # the window's dialog. Brave is driven where it is installed, which a runner is not. Every
+      # key the run writes to the user's hive is gone at its end, and is checked to be. The test
+      # server was built by the step above.
+      - name: End to end, with the browsers
+        if: ${{ !cancelled() }}
+        shell: powershell
+        run: scripts\desktop-e2e-browsers.ps1 -SkipBuild -Patience 8
       # The summary page of a run shows, without the log, which tests failed and what they said:
       # what each test program printed between its line `failures:` and its result, without the
       # colours the log is printed in.

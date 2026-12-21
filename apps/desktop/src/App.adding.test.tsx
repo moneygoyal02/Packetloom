@@ -413,3 +413,69 @@ describe("a user and a password, after the dialog that took them", () => {
     expect(oneDialog().getByLabelText("Password")).toHaveValue("");
   });
 });
+
+describe("links a browser offers through its menu", () => {
+  it("opens the dialog for many addresses with them, adds nothing by itself, and is followed only while it can add", async () => {
+    const { engine } = await renderApp();
+    await waitFor(() => {
+      expect(engine.followsTheBrowser()).toBe(true);
+    });
+
+    act(() => {
+      engine.offerLinks({
+        browser: "edge",
+        urls: [addressOf("a.zip"), addressOf("b.zip"), addressOf("a.zip")],
+        page: addressOf("index.html"),
+      });
+    });
+    const dialog = await manyDialogOpened();
+    expect(dialog.getByRole("textbox", { name: "Addresses" })).toHaveValue(
+      `${addressOf("a.zip")}\n${addressOf("b.zip")}\n`,
+    );
+    expect(
+      dialog.getByText(
+        "Microsoft Edge offered 2 links. Nothing is added until you add it. 1 address more stood in it a second time.",
+      ),
+    ).toBeInTheDocument();
+    expect(adds(engine)).toEqual([]);
+  });
+
+  it("keeps links that come while a dialog adds, and opens them when it closes", async () => {
+    const user = userEvent.setup();
+    const { engine } = await renderApp();
+    await waitFor(() => {
+      expect(engine.followsTheBrowser()).toBe(true);
+    });
+    await user.click(screen.getByRole("button", { name: "Add" }));
+    fill(oneDialog().getByRole("textbox", { name: "Address" }), addressOf("typed.zip"));
+
+    act(() => {
+      engine.offerLinks({ browser: "firefox", urls: [addressOf("c.zip")] });
+      engine.offerLinks({ browser: "brave", urls: [addressOf("d.zip")] });
+    });
+    // What the user is typing is left as it is.
+    expect(oneDialog().getByRole("textbox", { name: "Address" })).toHaveValue(
+      addressOf("typed.zip"),
+    );
+
+    await user.click(oneDialog().getByRole("button", { name: "Cancel" }));
+    const dialog = await manyDialogOpened();
+    expect(dialog.getByRole("textbox", { name: "Addresses" })).toHaveValue(
+      `${addressOf("c.zip")}\n${addressOf("d.zip")}\n`,
+    );
+    expect(dialog.getByText(/^Mozilla Firefox, Brave offered 2 links\./u)).toBeInTheDocument();
+  });
+
+  it("follows no links of an engine that takes none from a browser", async () => {
+    const engine = engineWithAFolder();
+    engine.info = {
+      ...engine.info,
+      capabilities: engine.info.capabilities.filter((capability) => capability !== "browser"),
+    };
+    await renderApp(engine);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(engine.followsTheBrowser()).toBe(false);
+  });
+});

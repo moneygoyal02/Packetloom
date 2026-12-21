@@ -5,6 +5,9 @@ import {
   type AddBatchResult,
   type AddOptions,
   type BatchItem,
+  type BrowserName,
+  type BrowserRules,
+  type BrowsersResult,
   type Category,
   type ChecksumText,
   type CreateCategoryParams,
@@ -43,6 +46,7 @@ import {
   type UpdateParams,
   type UpdateQueueParams,
   type UpdateScheduleParams,
+  type UrlsOffered,
   type Weekday,
 } from "@dlm/protocol";
 
@@ -100,6 +104,33 @@ type Answers = { [M in MethodName]?: (params: MethodMap[M]["params"]) => MethodM
  * empty. It stays, with `notServed`, for a test of a page on an engine of an earlier build.
  */
 const NOT_SERVED_YET: readonly MethodName[] = [];
+
+/**
+ * The rules of the browser as the engine writes them on the wire: what holds its default is
+ * left out (an empty list, a switch that is off), whatever the declaration says of it.
+ */
+function rulesOnTheWire(rules: BrowserRules): BrowserRules {
+  const wire: Partial<BrowserRules> = { ...rules };
+  if (rules.file_types.length === 0) delete wire.file_types;
+  if (rules.excluded_sites.length === 0) delete wire.excluded_sites;
+  if (!rules.private_windows) delete wire.private_windows;
+  if (!rules.local_network) delete wire.local_network;
+  return wire as BrowserRules;
+}
+
+/** The rules with what the wire leaves out put back. */
+function rulesOf(rules: Partial<BrowserRules>): BrowserRules {
+  return {
+    file_types: rules.file_types ?? [],
+    excluded_sites: rules.excluded_sites ?? [],
+    private_windows: rules.private_windows === true,
+    local_network: rules.local_network === true,
+    ...(rules.min_size === undefined ? {} : { min_size: rules.min_size }),
+  };
+}
+
+/** The four browsers the engine registers its bridge with, in the order it lists them. */
+const THE_FOUR: readonly BrowserName[] = ["chrome", "edge", "brave", "firefox"];
 
 /** A limit on bytes a second, as the engine holds it to its range. */
 function checkLimit(field: string, value: number): void {
@@ -336,7 +367,21 @@ export class FakeEngine implements Transport {
       snapshots: true,
       background: false,
     },
+    // As the engine sends it: on, with rules that hold their defaults and are left out.
+    browser: { enabled: true, rules: rulesOnTheWire(rulesOf({})) },
   };
+  /**
+   * The browsers of the machine as the engine finds them (Phase 7, subphase 7F): which are
+   * there, which the bridge of this program is registered with, and which another copy's is,
+   * with the path that copy wrote.
+   */
+  readonly browsersThere = new Set<BrowserName>(["edge", "firefox"]);
+  readonly browsersRegistered = new Set<BrowserName>();
+  readonly browsersOfAnother = new Map<BrowserName, string>();
+  /** The bridge the engine registers, and whether it is there; `null`: an engine with none. */
+  bridge: string | null = "C:\\Programs\\Packetloom\\packetloom-bridge.exe";
+  bridgeFound = true;
+  extensions: string | null = "C:\\Programs\\Packetloom\\extensions";
   /**
    * What the engine says about itself: as an engine that runs downloads says it. A test that wants
    * an engine that says less, or more, puts another value here before the interface asks.
@@ -527,7 +572,61 @@ export class FakeEngine implements Transport {
     "categories.create": (params) => this.createCategory(params),
     "categories.update": (params) => this.updateCategory(params),
     "categories.delete": ({ id }) => this.deleteCategory(id),
+    "browsers.list": () => this.browsersSaid(),
+    "browsers.register": ({ browser }) => {
+      if (this.bridge === null) {
+        throw new Refusal("conflict", "this engine registers with no browser");
+      }
+      if (!this.bridgeFound) {
+        throw new Refusal("conflict", "the bridge is not beside the application");
+      }
+      if (!this.browsersThere.has(browser)) {
+        throw new Refusal("conflict", `${browser} was not found for this user`);
+      }
+      this.browsersRegistered.add(browser);
+      this.browsersOfAnother.delete(browser);
+      return this.browsersSaid();
+    },
+    "browsers.unregister": ({ browser }) => {
+      if (this.bridge === null) {
+        throw new Refusal("conflict", "this engine registers with no browser");
+      }
+      this.browsersRegistered.delete(browser);
+      this.browsersOfAnother.delete(browser);
+      return this.browsersSaid();
+    },
   };
+
+  /** How the four browsers stand, as `browsers.list` says it. */
+  private browsersSaid(): BrowsersResult {
+    if (this.bridge === null) {
+      return { browsers: [], bridge_found: false };
+    }
+    return {
+      browsers: THE_FOUR.map((browser) => {
+        const other = this.browsersOfAnother.get(browser);
+        return {
+          browser,
+          installed: this.browsersThere.has(browser),
+          registered: this.browsersRegistered.has(browser),
+          ...(other === undefined ? {} : { other }),
+        };
+      }),
+      bridge: this.bridge,
+      bridge_found: this.bridgeFound,
+      ...(this.extensions === null ? {} : { extensions: this.extensions }),
+    };
+  }
+
+  /** A browser offers links through its menu, as the bridge hands them to the engine. */
+  offerLinks(offer: UrlsOffered): void {
+    this.send("browser.urls_offered", offer);
+  }
+
+  /** Whether a session of the window follows the links a browser offers. */
+  followsTheBrowser(): boolean {
+    return this.topics.has("browser");
+  }
 
   /**
    * Says that a schedule fired, as the engine says it when its timer comes to a moment of the
@@ -897,6 +996,28 @@ export class FakeEngine implements Transport {
       } else {
         delete next.interface;
       }
+    }
+    // The browser's settings (Phase 7): the switch, and the rules replaced as a whole, held
+    // to what the engine holds them to and sent back as it sends them.
+    const ofTheBrowser = patch.browser;
+    if (ofTheBrowser !== undefined && this.settings.browser !== undefined) {
+      const browser = { ...this.settings.browser };
+      if (ofTheBrowser.enabled !== undefined) {
+        browser.enabled = ofTheBrowser.enabled;
+      }
+      if (ofTheBrowser.rules !== undefined) {
+        const rules = rulesOf(ofTheBrowser.rules);
+        for (const ending of rules.file_types) {
+          if (!/^[a-z0-9]{1,32}$/u.test(ending)) {
+            throw new Refusal(
+              "bad_request",
+              `browser.rules.file_types holds \`${ending}\`, which is no ending of a file name`,
+            );
+          }
+        }
+        browser.rules = rulesOnTheWire(rules);
+      }
+      next.browser = browser;
     }
     this.settings = next;
     return this.settings;

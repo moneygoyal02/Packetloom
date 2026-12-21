@@ -593,8 +593,10 @@ describe("the status bar", () => {
     act(() => {
       visibility.set(false);
     });
+    // The links a browser offers are followed whether the page can be seen or not (Phase 7,
+    // subphase 7F): the shell brings the window to the front for them. Nothing else is.
     await waitFor(() => {
-      expect(engine.following()).toEqual(["settings"]);
+      expect(engine.following()).toEqual(["browser", "settings"]);
     });
     const asked = engine.requests.length;
     engine.add({ state: "downloading" });

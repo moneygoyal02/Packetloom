@@ -350,6 +350,7 @@ export const strings = {
     addresses: (count: number, written: string) =>
       count === 1 ? "1 address" : `${written} addresses`,
     files: (count: number, written: string) => (count === 1 ? "1 file" : `${written} files`),
+    links: (count: number, written: string) => (count === 1 ? "1 link" : `${written} links`),
   },
   selection: {
     some: (count: string) => `${count} selected`,
@@ -478,6 +479,9 @@ export const strings = {
     nothingTicked: "No address is ticked.",
     adding: (done: string, of: string) => `Adding: ${done} of ${of}.`,
     added: (downloads: string) => `Added ${downloads}.`,
+    // Phase 7, subphase 7F: links a browser offered through its menu (docs/api.md, 1.19).
+    offered: (browser: string, links: string) =>
+      `${browser} offered ${links}. Nothing is added until you add it.`,
     notAllAdded: (downloads: string, addresses: string) =>
       `Added ${downloads}. ${addresses} not added:`,
     stopped: (reason: string, addresses: string) =>
@@ -610,6 +614,7 @@ export const strings = {
       queues: "Queues",
       schedules: "Schedules",
       categories: "Categories",
+      browsers: "Browsers",
       resources: "Resources",
       storage: "Storage",
       advanced: "Advanced",
@@ -865,6 +870,66 @@ export const strings = {
       removeTitle: (name: string) => `Remove the category ${name}?`,
       removeBody: "Its downloads keep their folders and have no category any more.",
       addHeading: "Add a category",
+    },
+    // Phase 7, subphase 7F (docs/phase-7-plan.md, sections 4.9 and 16; docs/api.md, 1.19 and 1.20).
+    browsers: {
+      notServed: "This engine takes no downloads from a browser.",
+      intro:
+        "The extension Packetloom Download Manager hands the downloads a browser begins to this program, through a small program of its own, the bridge. A browser starts the bridge only once it is registered with it here, and a download stays with the browser unless this program has its file a second later.",
+      capture: "Take over downloads that a browser begins",
+      captureNote: "Off, every download stays with the browser.",
+      rulesHeading: "Which downloads are taken",
+      fileTypes: "Endings of file names",
+      fileTypesNote:
+        "Separated by spaces, without the dot: zip iso exe. Leave empty to take every kind.",
+      minSize: "Smallest file taken, in MiB",
+      minSizeNote:
+        "Leave empty to take every size. A download whose size the browser does not know is taken.",
+      minSizeWrong: "The smallest size is not a number of MiB.",
+      sites: "Sites whose downloads stay with the browser",
+      sitesNote: "Host names, separated by spaces: example.org covers files.example.org too.",
+      saveRules: "Save the rules",
+      minSizeNow: (size: string) => `Smaller files stay with the browser: below ${size}.`,
+      privateWindows: "Also from private windows",
+      privateWindowsNote: "Off, a download of a private window stays with the browser.",
+      localNetwork: "Also from this computer and the local network (opt-in)",
+      localNetworkNote:
+        "Off, a download from an address of this computer or of the local network stays with the browser: this program would ask you before it reached such an address, and a download that is handed over has a second to be taken. On, every download a browser begins is taken there without the question, as if you had answered yes. The other rules for addresses stay in force.",
+      registration: "The browsers of this computer",
+      reading: "Looking for the browsers of this computer…",
+      notRead: (reason: string) => `It could not be read which browsers are registered. ${reason}`,
+      names: {
+        chrome: "Google Chrome",
+        edge: "Microsoft Edge",
+        brave: "Brave",
+        firefox: "Mozilla Firefox",
+        other: "Another browser",
+      },
+      notFound: "Not found on this computer.",
+      braveShares:
+        "On Windows Brave reads what is registered for Google Chrome: the two are registered and removed together.",
+      registered: "Registered: the extension can reach this program.",
+      notRegistered: "Not registered: the extension cannot reach this program.",
+      other: (path: string) =>
+        `Registered for another copy of this program, or for this one before it was moved: ${path}`,
+      register: (browser: string) => `Register with ${browser}`,
+      unregister: (browser: string) => `Remove from ${browser}`,
+      registerShort: "Register",
+      unregisterShort: "Remove",
+      registering: (browser: string) => `Registering with ${browser}…`,
+      unregistering: (browser: string) => `Removing from ${browser}…`,
+      nowRegistered: (browser: string) => `Registered with ${browser}.`,
+      nowUnregistered: (browser: string) => `Removed from ${browser}.`,
+      refused: (browser: string, reason: string) => `${browser}: ${reason}`,
+      bridge: (path: string) => `The bridge the browsers start: ${path}`,
+      bridgeMissing: (path: string) =>
+        `The bridge is not where it belongs, beside this program (${path}): no browser can be registered.`,
+      bridgeNone:
+        "This engine registers with no browser: it was started without a bridge beside it.",
+      extensions: (folder: string) =>
+        `The extension is in no store yet. To load it, open the page of the browser's extensions, switch on its developer mode, and load the folder named for your browser in ${folder}.`,
+      extensionsNone:
+        "This copy of the program has no packages of the extension beside it: they are built with it, into apps/browser-extension/dist.",
     },
   },
   diagnostics: {

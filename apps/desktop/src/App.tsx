@@ -1,5 +1,5 @@
-import type { DownloadSummary } from "@dlm/protocol";
-import { useEffect, useMemo, useState } from "react";
+import type { DownloadSummary, UrlsOffered } from "@dlm/protocol";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
 
 import { AddDialog, type AddingContext, type OneAddress } from "./add/AddDialog";
@@ -21,6 +21,7 @@ import { shownColumns } from "./list/columns";
 import { DownloadsView } from "./list/DownloadsView";
 import { GroupsNav } from "./list/GroupsNav";
 import { SearchField } from "./list/SearchField";
+import { browserName } from "./settings/BrowsersPage";
 import { SettingsDialog, type Page } from "./settings/SettingsDialog";
 import { MOST_ADDRESSES, readAddresses } from "./state/addresses";
 import type { AppStore } from "./state/appStore";
@@ -65,6 +66,27 @@ function dialogFor(handed: HandedOver, how: "pasted" | "dropped"): Adding {
     text: `${read.addresses.join("\n")}\n`,
     note: notes.length > 0 ? notes.join(" ") : null,
   };
+}
+
+/**
+ * The dialog for many addresses with the links one browser or several offered through their
+ * menus (Phase 7, subphase 7F; docs/api.md, section 1.19): each address once, the first thousand,
+ * and a note that says who offered them. Nothing is added by this.
+ */
+function dialogForOffers(offers: readonly UrlsOffered[]): Adding {
+  const read = readAddresses(offers.flatMap((offer) => offer.urls).join("\n"));
+  const browsers = [...new Set(offers.map((offer) => browserName(offer.browser)))].join(", ");
+  const count = read.addresses.length;
+  const notes = [
+    strings.addMany.offered(browsers, strings.counted.links(count, formatCount(count))),
+  ];
+  if (read.repeated > 0) {
+    notes.push(strings.addMany.repeated(addressesOf(read.repeated)));
+  }
+  if (read.beyond > 0) {
+    notes.push(strings.addMany.beyond(addressesOf(read.beyond), formatCount(MOST_ADDRESSES)));
+  }
+  return { kind: "many", text: `${read.addresses.join("\n")}\n`, note: notes.join(" ") };
 }
 
 /** Whether something is typed into what an event happened in: a field takes its own pastes. */
@@ -146,10 +168,27 @@ export function App({
   /** The page of the settings that is shown, or `null` while the dialog is closed. */
   const [settingsPage, setSettingsPage] = useState<Page | null>(null);
   const [adding, setAdding] = useState<Adding | null>(null);
+  /**
+   * Links a browser offered while a dialog that adds was open: they wait for it to close, and
+   * open the dialog for many addresses then. Whether a dialog is open is kept beside, for the
+   * listener of the engine's event, which is made once.
+   */
+  const offersWaiting = useRef<UrlsOffered[]>([]);
+  const aDialogAdds = useRef(false);
+  useEffect(() => {
+    aDialogAdds.current = adding !== null;
+  }, [adding]);
+  /** The dialog that adds is closed: links that waited open the next one. */
+  const closeAdding = () => {
+    const waiting = offersWaiting.current.splice(0);
+    aDialogAdds.current = waiting.length > 0;
+    setAdding(waiting.length > 0 ? dialogForOffers(waiting) : null);
+  };
   // Downloads are added through an engine that runs downloads, once it has answered.
   const info = engine.phase === "connected" ? engine.info : null;
   const canAdd = info?.capabilities.includes("downloads") === true;
   const hasLimits = info?.capabilities.includes("limits") === true;
+  const takesFromBrowsers = info?.capabilities.includes("browser") === true;
   // Which columns are shown, in which order and how wide, is what the interface remembers; a
   // column it has not remembered stands where the page places it.
   const remembered = settings?.interface?.columns;
@@ -225,6 +264,43 @@ export function App({
       document.removeEventListener("drop", onDrop);
     };
   }, [canAdd]);
+
+  // The links a browser offers through its menu (Phase 7, subphase 7F): followed for as long as
+  // the window can add, whether it is seen or not; the shell brings the window to the front
+  // when they come. Until a window follows them, the engine tells the browser that none does.
+  useEffect(() => {
+    if (!canAdd || !takesFromBrowsers) {
+      return undefined;
+    }
+    let live = true;
+    let stop: (() => void) | null = null;
+    connection
+      .on("browser.urls_offered", (offer) => {
+        if (aDialogAdds.current) {
+          offersWaiting.current.push(offer);
+          return;
+        }
+        aDialogAdds.current = true;
+        setAdding(dialogForOffers([offer]));
+      })
+      .then(
+        (remove) => {
+          if (live) {
+            stop = remove;
+          } else {
+            remove();
+          }
+        },
+        () => {
+          // An engine that cannot be followed is said by the list; the links stay with the
+          // browser, which is told that no window takes them.
+        },
+      );
+    return () => {
+      live = false;
+      stop?.();
+    };
+  }, [connection, canAdd, takesFromBrowsers]);
 
   useAppliedTheme(settings?.general.theme ?? "system");
 
@@ -381,24 +457,20 @@ export function App({
         {...context}
         opened={adding?.kind === "one" ? adding : null}
         onAdded={(row) => {
-          setAdding(null);
+          closeAdding();
           added([row]);
         }}
         onShow={(row) => {
-          setAdding(null);
+          closeAdding();
           downloads.show(row);
         }}
-        onClose={() => {
-          setAdding(null);
-        }}
+        onClose={closeAdding}
       />
       <AddManyDialog
         {...context}
         opened={adding?.kind === "many" ? adding : null}
         onAdded={added}
-        onClose={() => {
-          setAdding(null);
-        }}
+        onClose={closeAdding}
       />
 
       {question && shell.answerQuit && (

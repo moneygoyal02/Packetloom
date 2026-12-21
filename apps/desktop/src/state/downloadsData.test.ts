@@ -636,6 +636,26 @@ describe("what is selected, in the page's data", () => {
     expect(data.selection.state.getState().cursor).toBeNull();
   });
 
+  it("shows and says nothing of a download it never listed that is taken off the record, as one a browser kept", async () => {
+    const { engine, data, rowOf, said } = await withFive();
+    data.selection.only(rowOf(2));
+    data.selection.setCursor(rowOf(2));
+    const countsBefore = data.counts.state.getState().counts;
+    // A capture that was on record for a moment and left to the browser (Phase 7, subphase 7F):
+    // nobody was told that it came, and the one word is that it is gone.
+    engine.seed(1, () => ({ file_name: "archive.zip", state: "downloading" }));
+    engine.remove(6);
+    await vi.advanceTimersByTimeAsync(SAID_AFTER_MS * 2);
+
+    expect(said()).toEqual([]);
+    expect([...data.selection.state.getState().rows.keys()]).toEqual([2]);
+    expect(data.selection.state.getState().cursor?.id).toBe(2);
+    expect(data.list.rows.get(6)).toBeUndefined();
+    expect(data.list.window.getState().matching).toBe(5);
+    // The counts are the engine's, read again, and as they were: nothing is taken from them.
+    expect(data.counts.state.getState().counts).toEqual(countsBefore);
+  });
+
   it("takes what the list reads of a selected download when it could not be told of a change", async () => {
     const { engine, data, rowOf } = await withFive();
     data.selection.only(rowOf(3));
