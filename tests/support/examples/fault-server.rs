@@ -61,7 +61,7 @@
 //! | `/reset` | The file, aborted before its first byte |
 //! | `/slow` | The file at one mebibyte per second |
 //! | `/browser/go/<case>/<name>` | A web page that signs the browser in, with a cookie, and sends it to `/browser/<case>/<name>` a second later |
-//! | `/browser/<case>/<name>` | With the cookie of that page: the file, as an attachment named `<name>`. Without it, by `<case>`: `plain` the same; `login` 401; `page` a web page of a sign-in, with status 200; `slow` the file, its answer three seconds late |
+//! | `/browser/<case>/<name>` | With the cookie of that page: the file, as an attachment named `<name>`; for `dribble` at 256 KiB/s. Without it, by `<case>`: `plain` and `dribble` the same, at full speed; `login` 401; `page` a web page of a sign-in, with status 200; `slow` the file, its answer three seconds late |
 //! | anything else | The file, with the range support chosen on the command line |
 //!
 //! The paths below `/browser/` are for the browser tests of the end-to-end script (Phase 7,
@@ -221,10 +221,16 @@ fn for_a_browser(file: &FileResource, request: &Request, rest: &str) -> Reply {
             .with_header("Content-Disposition", &format!("attachment; filename=\"{name}\""))
     };
     if is_signed_in(request) {
-        return as_a_file();
+        // Firefox begins a download before its extension is asked: the browser's own transfer
+        // of `dribble` lasts long enough to be under way still when the engine has answered.
+        return if case == "dribble" {
+            as_a_file().throttled(256 * 1024)
+        } else {
+            as_a_file()
+        };
     }
     match case {
-        "plain" => as_a_file(),
+        "plain" | "dribble" => as_a_file(),
         "login" => Reply::empty(401).with_header("WWW-Authenticate", "Basic realm=\"files\""),
         "page" => Reply::web_page(200, "Sign in to go on"),
         "slow" => as_a_file().delayed(Duration::from_secs(3)),

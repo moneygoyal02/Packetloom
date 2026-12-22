@@ -344,8 +344,12 @@ function Stand({
       {result.browsers.map((one) => {
         const label = browserName(one.browser);
         // One sentence in one text, for a screen reader and for the end-to-end script.
+        // Registered but not found: on Windows Chrome's group where only Brave is installed,
+        // or Brave's where only Chrome is, since the two read one key.
         const state = one.registered
-          ? words.registered
+          ? one.installed
+            ? words.registered
+            : words.registeredNotFound
           : one.other !== undefined
             ? words.other(one.other)
             : one.installed
@@ -360,7 +364,7 @@ function Stand({
           >
             <legend className="px-1 font-semibold">{label}</legend>
             <p>{state}</p>
-            {one.browser === "brave" && (
+            {(one.browser === "brave" || one.browser === "chrome") && (
               <p className="text-xs text-content-muted">{words.braveShares}</p>
             )}
             {(canRegister || canRemove) && (

@@ -909,6 +909,7 @@ export const strings = {
       braveShares:
         "On Windows Brave reads what is registered for Google Chrome: the two are registered and removed together.",
       registered: "Registered: the extension can reach this program.",
+      registeredNotFound: "Registered, though this browser is not found on this computer.",
       notRegistered: "Not registered: the extension cannot reach this program.",
       other: (path: string) =>
         `Registered for another copy of this program, or for this one before it was moved: ${path}`,

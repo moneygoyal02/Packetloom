@@ -211,6 +211,69 @@ describe("the page of the browsers", () => {
     expect(engine.browsersRegistered.size).toBe(0);
   });
 
+  it("says Chrome and Brave together where the two read one key, after a registration and a removal by either", async () => {
+    const engine = new FakeEngine();
+    engine.braveReadsChrome = true;
+    engine.browsersThere.add("chrome");
+    engine.browsersThere.add("brave");
+    const { user } = await renderPage(engine);
+
+    const chrome = within(await page().findByRole("group", { name: "Google Chrome" }));
+    const brave = browser("Brave");
+    // The note on the one key stands under both.
+    for (const group of [chrome, brave]) {
+      expect(group.getByText(/the two are registered and removed together/u)).toBeInTheDocument();
+    }
+
+    await user.click(brave.getByRole("button", { name: "Register with Brave" }));
+    await waitFor(() => {
+      expect(brave.getByText(/^Registered:/u)).toBeInTheDocument();
+    });
+    expect(chrome.getByText(/^Registered:/u)).toBeInTheDocument();
+    expect(chrome.getByRole("button", { name: "Remove from Google Chrome" })).toBeInTheDocument();
+    expect(engine.browsersRegistered).toEqual(new Set(["chrome"]));
+
+    await user.click(chrome.getByRole("button", { name: "Remove from Google Chrome" }));
+    await waitFor(() => {
+      expect(chrome.getByText(/^Not registered:/u)).toBeInTheDocument();
+    });
+    expect(brave.getByText(/^Not registered:/u)).toBeInTheDocument();
+    expect(brave.getByRole("button", { name: "Register with Brave" })).toBeInTheDocument();
+    expect(engine.browsersRegistered.size).toBe(0);
+  });
+
+  it("registers Brave where Chrome is not installed, and says the registration in Chrome's group with its button to remove", async () => {
+    const engine = new FakeEngine();
+    engine.braveReadsChrome = true;
+    engine.browsersThere.add("brave");
+    const { user } = await renderPage(engine);
+
+    const chrome = within(await page().findByRole("group", { name: "Google Chrome" }));
+    const brave = browser("Brave");
+    expect(chrome.getByText("Not found on this computer.")).toBeInTheDocument();
+    expect(chrome.queryByRole("button")).not.toBeInTheDocument();
+
+    await user.click(brave.getByRole("button", { name: "Register with Brave" }));
+    await waitFor(() => {
+      expect(brave.getByText(/^Registered:/u)).toBeInTheDocument();
+    });
+    expect(
+      chrome.getByText("Registered, though this browser is not found on this computer."),
+    ).toBeInTheDocument();
+    expect(
+      chrome.queryByRole("button", { name: "Register with Google Chrome" }),
+    ).not.toBeInTheDocument();
+
+    // Removed from either group: both say it, and Chrome's offers nothing again.
+    await user.click(chrome.getByRole("button", { name: "Remove from Google Chrome" }));
+    await waitFor(() => {
+      expect(chrome.getByText("Not found on this computer.")).toBeInTheDocument();
+    });
+    expect(chrome.queryByRole("button")).not.toBeInTheDocument();
+    expect(brave.getByText(/^Not registered:/u)).toBeInTheDocument();
+    expect(registration().getByRole("status")).toHaveTextContent("Removed from Google Chrome.");
+  });
+
   it("shows another copy's registration with what it names, which can be taken over or removed", async () => {
     const engine = new FakeEngine();
     engine.browsersThere.add("brave");

@@ -378,6 +378,11 @@ export class FakeEngine implements Transport {
   readonly browsersThere = new Set<BrowserName>(["edge", "firefox"]);
   readonly browsersRegistered = new Set<BrowserName>();
   readonly browsersOfAnother = new Map<BrowserName, string>();
+  /**
+   * As the engine on Windows: Brave reads Google Chrome's key, so a registration with either is
+   * the registration of both, kept here under Chrome (docs/roadmap.md, D129).
+   */
+  braveReadsChrome = false;
   /** The bridge the engine registers, and whether it is there; `null`: an engine with none. */
   bridge: string | null = "C:\\Programs\\Packetloom\\packetloom-bridge.exe";
   bridgeFound = true;
@@ -583,19 +588,24 @@ export class FakeEngine implements Transport {
       if (!this.browsersThere.has(browser)) {
         throw new Refusal("conflict", `${browser} was not found for this user`);
       }
-      this.browsersRegistered.add(browser);
-      this.browsersOfAnother.delete(browser);
+      this.browsersRegistered.add(this.keyOf(browser));
+      this.browsersOfAnother.delete(this.keyOf(browser));
       return this.browsersSaid();
     },
     "browsers.unregister": ({ browser }) => {
       if (this.bridge === null) {
         throw new Refusal("conflict", "this engine registers with no browser");
       }
-      this.browsersRegistered.delete(browser);
-      this.browsersOfAnother.delete(browser);
+      this.browsersRegistered.delete(this.keyOf(browser));
+      this.browsersOfAnother.delete(this.keyOf(browser));
       return this.browsersSaid();
     },
   };
+
+  /** The browser whose key holds the registration of `browser`. */
+  private keyOf(browser: BrowserName): BrowserName {
+    return this.braveReadsChrome && browser === "brave" ? "chrome" : browser;
+  }
 
   /** How the four browsers stand, as `browsers.list` says it. */
   private browsersSaid(): BrowsersResult {
@@ -604,11 +614,11 @@ export class FakeEngine implements Transport {
     }
     return {
       browsers: THE_FOUR.map((browser) => {
-        const other = this.browsersOfAnother.get(browser);
+        const other = this.browsersOfAnother.get(this.keyOf(browser));
         return {
           browser,
           installed: this.browsersThere.has(browser),
-          registered: this.browsersRegistered.has(browser),
+          registered: this.browsersRegistered.has(this.keyOf(browser)),
           ...(other === undefined ? {} : { other }),
         };
       }),

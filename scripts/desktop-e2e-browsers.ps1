@@ -27,11 +27,15 @@
         (the owner's note on D125): that bridge reaches the engine of this run, and
         target\release stays as it is built. A message to that bridge says that the engine of
         the run is running.
-      - Each browser that is driven (Microsoft Edge and Brave, where they are installed) starts
-        with a profile of this run's own, made for it in the run's folder, and loads the
-        unpacked extension of this build from the command line; the user's own profiles are not
-        touched. The browser is sent to the pages of the server through its own debugging port
-        on the loopback interface, and is ended by force at the end, it alone.
+      - Each browser that is driven (Microsoft Edge, Brave and Mozilla Firefox, where they are
+        installed) starts with a profile of this run's own, made for it in the run's folder;
+        the user's own profiles are not touched. Edge and Brave load the unpacked extension of
+        this build from the command line, and are sent to the pages of the server through their
+        debugging port on the loopback interface. Firefox is given the add-on through its
+        remote debugging protocol on the loopback interface, as a temporary add-on of that
+        profile, and its one tab is sent to the pages the same way (docs/roadmap.md, D129; the
+        code of that protocol is this script's alone). Each is ended by force at the end, it
+        alone.
       - A download the engine is given as the browser was is taken: the browser's own is
         cancelled and erased, the engine completes the file, with the digest of the server's,
         and the window lists it. A download behind the login, one that is a page to the engine,
@@ -39,7 +43,13 @@
         them; the engine asked once, and of the download nothing is on record, in the window or
         on the disk. With capture switched off on the page, a download stays with the browser
         and the engine asks nothing. A bridge that answers nothing leaves the download with the
-        browser after the extension's wait.
+        browser after the extension's wait. Firefox begins a download before its extension is
+        asked, so the file it is to give up comes to it slowly (`dribble`), and is still under
+        way when the engine has answered.
+      - With -Measure, M2 of the plan (docs/phase-7-plan.md, section 9) after the checks of
+        Edge: that many downloads begun in Edge, each timed from the browser's request for the
+        file, by the server's clock, to the engine's first request and to the engine's answer,
+        by the moment of its log.
       - Links handed to the bridge, as the browser's menu hands them, open the window's dialog
         for many addresses with them, and nothing is added.
       - When the program has quit, every key of the user's hive this run wrote is gone, what was
@@ -65,8 +75,12 @@ param(
     # How many times as long as on a developer's machine every wait may last.
     [ValidateRange(1, 60)][double]$Patience = 1,
     # The browsers to drive, of those that are installed: each loads the unpacked extension of
-    # this build from its command line.
-    [ValidateSet("edge", "brave")][string[]]$Browsers = @("edge", "brave"),
+    # this build, Edge and Brave from their command line, Firefox through its debugging protocol.
+    [ValidateSet("edge", "brave", "firefox")][string[]]$Browsers = @("edge", "brave", "firefox"),
+    # M2 of the plan: how many downloads begun in Edge are timed after its checks. None without it.
+    [ValidateRange(0, 500)][int]$Measure = 0,
+    # Where the timings of M2 are written, as CSV, with a line of their summary beside it (.txt).
+    [string]$MeasureOutput,
     # Use the test server as it was built before.
     [switch]$SkipBuild,
     # The browsers start the bridge of the run through a batch file that keeps what the bridge
@@ -102,6 +116,8 @@ $packageFolder = Join-Path (Get-RepositoryRoot) "apps\browser-extension\dist"
 $script:HostName = "in.moneygoyal.packetloom"
 $script:ExtensionId = "fgjcnmflifiimjdbalikfhmbafimdcbf"
 $script:ExtensionOrigin = "chrome-extension://$script:ExtensionId/"
+# The id of the add-on in Firefox (crates/ipc-protocol/src/brand.rs).
+$script:ExtensionIdFirefox = "packetloom@moneygoyal.in"
 $script:TestsKey = "Software\in.moneygoyal.packetloom.tests"
 # The keys below `Software` in which the browsers look for the hosts of the user on Windows.
 # Brave looks in Google Chrome's, not in its own (docs/roadmap.md, D129): the two are registered
@@ -124,10 +140,12 @@ $script:Labels = @{
 }
 # Where each browser that can be driven is installed, and the package of the extension it loads.
 $script:BrowserPrograms = @{
-    edge  = @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe")
-    brave = @("$env:ProgramFiles\BraveSoftware\Brave-Browser\Application\brave.exe", "$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\Application\brave.exe")
+    edge    = @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe")
+    brave   = @("$env:ProgramFiles\BraveSoftware\Brave-Browser\Application\brave.exe", "$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\Application\brave.exe")
+    firefox = @("$env:ProgramFiles\Mozilla Firefox\firefox.exe", "${env:ProgramFiles(x86)}\Mozilla Firefox\firefox.exe")
 }
-$script:PackageOf = @{ edge = "edge"; brave = "chrome" }
+$script:PackageOf = @{ edge = "edge"; brave = "chrome"; firefox = "firefox" }
+$script:ProcessOf = @{ edge = "msedge.exe"; brave = "brave.exe"; firefox = "firefox.exe" }
 
 # The program of a browser that is installed, or $null.
 function Find-BrowserProgram {
@@ -175,10 +193,18 @@ function Get-HiveState {
                     $path
                 }
             })
-        $state[$vendor] = [pscustomobject]@{ HostsKey = ($null -ne $hosts); Own = $value; Others = ($others -join ","); Vendor = ($there -join ",") }
+        # What the browser keeps of its own beside the key of the hosts: Firefox writes below
+        # `Software\Mozilla` when it runs, which is the browser's and not the run's.
+        $browserKeys = @()
+        $vendorKey = $user.OpenSubKey("Software\$vendor")
+        if ($null -ne $vendorKey) {
+            $browserKeys = @($vendorKey.GetSubKeyNames() | Where-Object { $_ -ne "NativeMessagingHosts" } | Sort-Object)
+            $vendorKey.Close()
+        }
+        $state[$vendor] = [pscustomobject]@{ HostsKey = ($null -ne $hosts); Own = $value; Others = ($others -join ","); Vendor = ($there -join ","); Browser = ($browserKeys -join ",") }
     }
     $tests = $user.OpenSubKey($script:TestsKey)
-    $state["tests"] = [pscustomobject]@{ HostsKey = ($null -ne $tests); Own = $null; Others = ""; Vendor = "" }
+    $state["tests"] = [pscustomobject]@{ HostsKey = ($null -ne $tests); Own = $null; Others = ""; Vendor = ""; Browser = "" }
     if ($null -ne $tests) {
         $tests.Close()
     }
@@ -219,9 +245,11 @@ function Restore-Hive {
             $done.Add("could not put back what is below ${vendor}: $_")
         }
     }
-    # Whatever went wrong above, no key of our host is left that names a file of this run.
+    # Whatever went wrong above, no key of our host is left that names a file of this run:
+    # strictly below the run's own folder, and nothing else (a folder of another run whose name
+    # begins with this one's is not this run's).
     $user = [Microsoft.Win32.Registry]::CurrentUser
-    $run = Get-RunFolders
+    $run = [IO.Path]::GetFullPath((Get-RunFolders)).TrimEnd("\") + "\"
     foreach ($vendor in $script:Watched) {
         $ownPath = "Software\$vendor\NativeMessagingHosts\$script:HostName"
         $own = $user.OpenSubKey($ownPath)
@@ -348,15 +376,24 @@ function Invoke-Bridge {
     return [pscustomobject]@{ ExitCode = $process.ExitCode; Answer = $answer; Errors = $errors.Result }
 }
 
-# Writes a host manifest of the run's own: the host, the program, and the extension's origin.
+# Writes a host manifest of the run's own: the host, the program, and the extension's origin,
+# or for Firefox the id of the add-on.
 function Write-HostManifest {
-    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Program)
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$Program,
+        [switch]$Firefox
+    )
     $manifest = [ordered]@{
-        name            = $script:HostName
-        description     = "Packetloom: the bridge of a test run"
-        path            = $Program
-        type            = "stdio"
-        allowed_origins = @($script:ExtensionOrigin)
+        name        = $script:HostName
+        description = "Packetloom: the bridge of a test run"
+        path        = $Program
+        type        = "stdio"
+    }
+    if ($Firefox) {
+        $manifest["allowed_extensions"] = @($script:ExtensionIdFirefox)
+    } else {
+        $manifest["allowed_origins"] = @($script:ExtensionOrigin)
     }
     [IO.File]::WriteAllText($Path, ($manifest | ConvertTo-Json -Depth 3), (New-Object System.Text.UTF8Encoding($false)))
 }
@@ -413,7 +450,177 @@ function Start-TestBrowser {
         Profile   = $profileFolder
         Downloads = $downloads
         Debugging = "http" + "://127.0.0.1:$port"
+        Rdp       = $null
+        Tab       = $null
+        Addon     = $null
     }
+}
+
+# --- Firefox, through its remote debugging protocol ------------------------------------------------
+# Packets of JSON on a connection to the loopback interface, each after its length in bytes and
+# a colon. Firefox speaks first (a greeting from `root`); a request names the actor it is for,
+# and the answer is the next packet from that actor that is no event (an event has a `type`).
+
+function Send-RdpPacket {
+    param([Parameter(Mandatory)]$Stream, [Parameter(Mandatory)][hashtable]$Packet)
+    $body = [Text.Encoding]::UTF8.GetBytes(($Packet | ConvertTo-Json -Compress -Depth 5))
+    $head = [Text.Encoding]::ASCII.GetBytes("$($body.Length):")
+    $Stream.Write($head, 0, $head.Length)
+    $Stream.Write($body, 0, $body.Length)
+    $Stream.Flush()
+}
+
+function Read-RdpPacket {
+    param([Parameter(Mandatory)]$Stream)
+    $digits = ""
+    while ($true) {
+        $byte = $Stream.ReadByte()
+        if ($byte -lt 0) {
+            throw "Firefox closed its debugging connection."
+        }
+        if ($byte -eq 58) {
+            break
+        }
+        $digits += [char]$byte
+        if ($digits.Length -gt 9 -or -not ($digits -match '^\d+$')) {
+            throw "Firefox sent no length of a packet: '$digits'."
+        }
+    }
+    $length = [int]$digits
+    $body = New-Object byte[] $length
+    $read = 0
+    while ($read -lt $length) {
+        $count = $Stream.Read($body, $read, $length - $read)
+        if ($count -le 0) {
+            throw "Firefox closed its debugging connection inside a packet."
+        }
+        $read += $count
+    }
+    return ([Text.Encoding]::UTF8.GetString($body) | ConvertFrom-Json)
+}
+
+function Invoke-Rdp {
+    param(
+        [Parameter(Mandatory)]$Stream,
+        [Parameter(Mandatory)][string]$To,
+        [Parameter(Mandatory)][string]$Type,
+        [hashtable]$With = @{}
+    )
+    $packet = @{ to = $To; type = $Type }
+    foreach ($name in $With.Keys) {
+        $packet[$name] = $With[$name]
+    }
+    Send-RdpPacket -Stream $Stream -Packet $packet
+    for ($passed = 0; $passed -lt 500; $passed++) {
+        $answer = Read-RdpPacket -Stream $Stream
+        if ("$($answer.from)" -ne $To -or $null -ne $answer.PSObject.Properties["type"]) {
+            continue
+        }
+        if ($null -ne $answer.PSObject.Properties["error"]) {
+            throw "Firefox refused '$Type' to ${To}: $($answer.error) $($answer.message)"
+        }
+        return $answer
+    }
+    throw "Firefox did not answer '$Type' to $To."
+}
+
+# A port of the loopback interface that is free now, for Firefox's debugging server.
+function Get-FreeLoopbackPort {
+    $listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
+    $listener.Start()
+    try {
+        return $listener.LocalEndpoint.Port
+    } finally {
+        $listener.Stop()
+    }
+}
+
+# Starts Firefox on a profile of this run's own, made for it with the preferences the run needs:
+# the debugging server on the loopback interface without a question, the folder for downloads
+# without a question, and nothing asked of a server elsewhere about a download. Installs the
+# add-on of this build as a temporary add-on of the profile, and finds the one tab.
+function Start-TestFirefox {
+    param([Parameter(Mandatory)][string]$Program, [Parameter(Mandatory)][string]$Folder)
+    $profileFolder = Join-Path $Folder "firefox-profile"
+    $downloads = Join-Path $Folder "firefox-downloads"
+    $null = New-Item -ItemType Directory -Force -Path $profileFolder
+    $null = New-Item -ItemType Directory -Force -Path $downloads
+    $extension = Join-Path $packageFolder $script:PackageOf["firefox"]
+    if (-not (Test-Path -LiteralPath (Join-Path $extension "manifest.json"))) {
+        throw "The package of the extension for Mozilla Firefox has not been built ($extension). Run: pnpm build"
+    }
+    $preferences = [ordered]@{
+        "devtools.debugger.remote-enabled"                      = $true
+        "devtools.chrome.enabled"                               = $true
+        "devtools.debugger.prompt-connection"                   = $false
+        "browser.download.dir"                                  = $downloads
+        "browser.download.folderList"                           = 2
+        "browser.download.useDownloadDir"                       = $true
+        "browser.download.always_ask_before_handling_new_types" = $false
+        "browser.download.alwaysOpenPanel"                      = $false
+        "browser.download.start_downloads_in_tmp_dir"           = $false
+        "browser.safebrowsing.downloads.enabled"                = $false
+        "browser.safebrowsing.downloads.remote.enabled"         = $false
+        "browser.shell.checkDefaultBrowser"                     = $false
+        "browser.startup.homepage_override.mstone"              = "ignore"
+        "browser.aboutwelcome.enabled"                          = $false
+        "browser.startup.upgradeDialog.enabled"                 = $false
+        "startup.homepage_welcome_url"                          = "about:blank"
+        "startup.homepage_welcome_url.additional"               = ""
+        "datareporting.policy.firstRunURL"                      = ""
+        "datareporting.policy.dataSubmissionEnabled"            = $false
+        "toolkit.telemetry.reportingpolicy.firstRun"            = $false
+        "dom.security.https_first"                              = $false
+        "app.update.disabledForTesting"                         = $true
+    }
+    $lines = foreach ($name in $preferences.Keys) {
+        $value = $preferences[$name]
+        $written = if ($value -is [bool]) { "$value".ToLowerInvariant() } elseif ($value -is [int]) { "$value" } else { ConvertTo-Json "$value" }
+        "user_pref(`"$name`", $written);"
+    }
+    [IO.File]::WriteAllText((Join-Path $profileFolder "user.js"), (($lines -join "`n") + "`n"), (New-Object System.Text.UTF8Encoding($false)))
+    $port = Get-FreeLoopbackPort
+    $arguments = @("-profile", "`"$profileFolder`"", "-no-remote", "--start-debugger-server", "$port", "about:blank")
+    $null = Start-Process -FilePath $Program -ArgumentList ($arguments -join " ") -PassThru
+    $client = Wait-Until -TimeoutMilliseconds 30000 -IntervalMilliseconds 250 -Condition {
+        $trying = New-Object System.Net.Sockets.TcpClient
+        try {
+            $trying.Connect("127.0.0.1", $port)
+            $trying
+        } catch {
+            $trying.Close()
+            $null
+        }
+    }
+    if ($null -eq $client) {
+        throw "Mozilla Firefox did not open its debugging server on port $port."
+    }
+    $client.ReceiveTimeout = Get-Patient 15000
+    $stream = $client.GetStream()
+    $browser = [pscustomobject]@{
+        Name      = "firefox"
+        Label     = $script:Labels["firefox"]
+        Profile   = $profileFolder
+        Downloads = $downloads
+        Debugging = "127.0.0.1:$port"
+        Rdp       = [pscustomobject]@{ Client = $client; Stream = $stream }
+        Tab       = $null
+        Addon     = $null
+    }
+    $greeting = Read-RdpPacket -Stream $stream
+    if ("$($greeting.from)" -ne "root") {
+        throw "Mozilla Firefox did not greet as its debugging protocol does: $($greeting | ConvertTo-Json -Compress)"
+    }
+    $root = Invoke-Rdp -Stream $stream -To "root" -Type "getRoot"
+    $installed = Invoke-Rdp -Stream $stream -To "$($root.addonsActor)" -Type "installTemporaryAddon" -With @{ addonPath = $extension; openDevTools = $false }
+    $browser.Addon = "$($installed.addon.id)"
+    $tabs = Invoke-Rdp -Stream $stream -To "root" -Type "listTabs"
+    $tab = @($tabs.tabs) | Where-Object { $_.selected } | Select-Object -First 1
+    if ($null -eq $tab) {
+        $tab = @($tabs.tabs) | Select-Object -First 1
+    }
+    $browser.Tab = "$($tab.actor)"
+    return $browser
 }
 
 # What a browser that was started for the run has open: its targets, each as its kind and its
@@ -437,27 +644,70 @@ function Get-BrowserTargets {
     return $targets.ToArray()
 }
 
-# Opens an address in a new tab of a browser that was started for the run.
+# Opens an address in a new tab of a browser that was started for the run, and returns the id
+# of the tab; Firefox's one tab is sent there instead. A Firefox older than the descriptor's
+# `navigateTo` is sent there through the tab's target.
 function Open-BrowserTab {
     param([Parameter(Mandatory)]$Browser, [Parameter(Mandatory)][string]$Address)
-    $null = Invoke-RestMethod -Method Put -Uri "$($Browser.Debugging)/json/new?$Address" -TimeoutSec 10
+    if ($null -ne $Browser.Rdp) {
+        $stream = $Browser.Rdp.Stream
+        try {
+            $null = Invoke-Rdp -Stream $stream -To $Browser.Tab -Type "navigateTo" -With @{ url = $Address; waitForLoad = $false }
+        } catch {
+            if ("$_" -notmatch 'unrecognizedPacketType|unknownMethod|not recognized') {
+                throw
+            }
+            $target = Invoke-Rdp -Stream $stream -To $Browser.Tab -Type "getTarget"
+            $null = Invoke-Rdp -Stream $stream -To "$($target.frame.actor)" -Type "navigateTo" -With @{ url = $Address }
+        }
+        return $Browser.Tab
+    }
+    $opened = Invoke-RestMethod -Method Put -Uri "$($Browser.Debugging)/json/new?$Address" -TimeoutSec 10
+    return "$($opened.id)"
 }
 
-# The processes of a browser that was started for the run: those whose command line names its
-# profile. The browser the user has open is none of them.
+# Closes a tab that Open-BrowserTab opened in a browser built on Chromium.
+function Close-BrowserTab {
+    param([Parameter(Mandatory)]$Browser, [Parameter(Mandatory)][string]$Id)
+    if ($null -eq $Browser.Rdp -and $Id) {
+        $null = Invoke-RestMethod -Uri "$($Browser.Debugging)/json/close/$Id" -TimeoutSec 10 -ErrorAction SilentlyContinue
+    }
+}
+
+# The processes of `Names` whose command line holds `Text`, with every process of those names
+# that descends from one of them: Firefox does not name the profile to the processes of its
+# pages. The browsers the user has open name another folder, and are none of them.
+function Get-ProcessesNaming {
+    param([Parameter(Mandatory)][string[]]$Names, [Parameter(Mandatory)][string]$Text)
+    $all = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $Names -contains $_.Name })
+    $found = @{}
+    foreach ($one in $all) {
+        if ($one.CommandLine -and $one.CommandLine.Contains($Text)) {
+            $found[[int]$one.ProcessId] = $one
+        }
+    }
+    do {
+        $more = $false
+        foreach ($one in $all) {
+            if (-not $found.ContainsKey([int]$one.ProcessId) -and $found.ContainsKey([int]$one.ParentProcessId)) {
+                $found[[int]$one.ProcessId] = $one
+                $more = $true
+            }
+        }
+    } while ($more)
+    return @($found.Values)
+}
+
+# The processes of a browser that was started for the run, by the profile it was given.
 function Get-TestBrowserProcesses {
     param([Parameter(Mandatory)]$Browser)
-    $name = if ($Browser.Name -eq "edge") { "msedge.exe" } else { "brave.exe" }
-    return @(Get-CimInstance Win32_Process -Filter "Name='$name'" -ErrorAction SilentlyContinue |
-            Where-Object { $_.CommandLine -and $_.CommandLine.Contains($Browser.Profile) })
+    return @(Get-ProcessesNaming -Names @($script:ProcessOf[$Browser.Name]) -Text $Browser.Profile)
 }
 
-# Every process of a browser this run started, by the folder of the run in its command line:
-# the browsers of the user name another folder, and none of them is touched.
+# Every process of a browser this run started, by the folder of the run in its command line.
 function Stop-BrowsersOfTheRun {
     param([Parameter(Mandatory)][string]$Folder)
-    $ours = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
-            Where-Object { ($_.Name -eq "msedge.exe" -or $_.Name -eq "brave.exe") -and $_.CommandLine -and $_.CommandLine.Contains($Folder) })
+    $ours = @(Get-ProcessesNaming -Names @($script:ProcessOf.Values) -Text $Folder)
     foreach ($process in $ours) {
         Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue
     }
@@ -466,6 +716,9 @@ function Stop-BrowsersOfTheRun {
 
 function Stop-TestBrowser {
     param([Parameter(Mandatory)]$Browser)
+    if ($null -ne $Browser.Rdp) {
+        $Browser.Rdp.Client.Close()
+    }
     foreach ($process in (Get-TestBrowserProcesses -Browser $Browser)) {
         Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue
     }
@@ -480,7 +733,9 @@ function Wait-BrowserDownload {
     param([Parameter(Mandatory)]$Browser, [Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][long]$Size)
     $file = Join-Path $Browser.Downloads $Name
     return Wait-Until -TimeoutMilliseconds 30000 -IntervalMilliseconds 200 -Condition {
-        $partial = @(Get-ChildItem -LiteralPath $Browser.Downloads -Filter "*.crdownload" -ErrorAction SilentlyContinue)
+        # A browser built on Chromium writes `.crdownload` beside the file meanwhile, Firefox `.part`.
+        $partial = @(Get-ChildItem -LiteralPath $Browser.Downloads -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -like "*.crdownload" -or $_.Name -like "*.part" })
         (Test-Path -LiteralPath $file) -and (Get-Item -LiteralPath $file).Length -eq $Size -and $partial.Count -eq 0
     }
 }
@@ -544,6 +799,87 @@ function Test-BrowserThere {
         }
     }
     return (Test-Path -LiteralPath $data[$Browser])
+}
+
+# M2 of the plan (docs/phase-7-plan.md, section 9): downloads begun in a browser, one after
+# another, each timed from the browser's request for the file, by the server's clock, to the
+# engine's first request, by the same clock, and to the engine's answer to the bridge, by the
+# moment of the engine's log line, which is the system's clock too. The browser's event comes a
+# little after its request, once the head of the answer is in, and the bridge hands the answer on
+# a little after the engine: the two differences lengthen one time and shorten the other by a
+# few milliseconds. Each download must be taken, within the extension's wait.
+function Measure-Captures {
+    param([Parameter(Mandatory)]$Browser, [Parameter(Mandatory)][int]$Count)
+    $engineLog = Join-Path $folders "logs\engine.log"
+    $rows = New-Object System.Collections.Generic.List[object]
+    $styles = [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal
+    for ($index = 1; $index -le $Count; $index++) {
+        $name = "m2-$index-$($Browser.Name).zip"
+        $tab = Open-BrowserTab -Browser $Browser -Address "$base/browser/go/plain/$name"
+        $row = Wait-Until -TimeoutMilliseconds 30000 -IntervalMilliseconds 100 -Condition {
+            Get-EngineRows -Text $name | Where-Object { $_.file_name -eq $name -and $_.state -eq "completed" } | Select-Object -First 1
+        }
+        $erased = Wait-Until -TimeoutMilliseconds 5000 -IntervalMilliseconds 100 -Condition {
+            @(Get-ChildItem -LiteralPath $Browser.Downloads -File -ErrorAction SilentlyContinue).Count -eq 0
+        }
+        Close-BrowserTab -Browser $Browser -Id $tab
+        $log = (Send-ServerLine -Server $server -Line "log") | ConvertFrom-Json
+        $requests = @($log.requests | Where-Object { $_.path -eq "/browser/plain/$name" } | Sort-Object { [long]$_.at_us })
+        $byBrowser = @($requests | Where-Object { $_.signed_in }) | Select-Object -First 1
+        $byEngine = @($requests | Where-Object { -not $_.signed_in }) | Select-Object -First 1
+        $answeredUs = $null
+        $inEngine = $null
+        if ($null -ne $row) {
+            $said = @(Get-Content -LiteralPath $engineLog -Encoding UTF8 -ErrorAction SilentlyContinue |
+                    Where-Object { $_ -match 'a download was captured from the browser' -and $_ -match "download=$($row.id)(\D|$)" }) | Select-Object -Last 1
+            $moment = [DateTime]::MinValue
+            if ($said -and [DateTime]::TryParse(("$said" -split '\s+', 2)[0], [Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$moment)) {
+                $answeredUs = [long](($moment.Ticks - 621355968000000000) / 10)
+            }
+            if ("$said" -match 'answered_after_ms=(\d+)') {
+                $inEngine = [long]$Matches[1]
+            }
+        }
+        $start = [long]$log.started_unix_us
+        $toEngine = $null
+        $toAnswer = $null
+        if ($null -ne $byBrowser -and $null -ne $byEngine) {
+            $toEngine = ([long]$byEngine.at_us - [long]$byBrowser.at_us) / 1000.0
+        }
+        if ($null -ne $byBrowser -and $null -ne $answeredUs) {
+            $toAnswer = ($answeredUs - ($start + [long]$byBrowser.at_us)) / 1000.0
+        }
+        $rows.Add([pscustomobject]@{
+                index                = $index
+                taken                = ($null -ne $row -and [bool]$erased)
+                to_engine_request_ms = $toEngine
+                to_answer_ms         = $toAnswer
+                in_engine_ms         = $inEngine
+            })
+    }
+    $output = if ($MeasureOutput) { $MeasureOutput } else { Join-Path (Get-RepositoryRoot) "target\tmp\m2-captures.csv" }
+    $null = New-Item -ItemType Directory -Force -Path (Split-Path -Parent $output)
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    $lines = @("index,taken,to_engine_request_ms,to_answer_ms,in_engine_ms") + @($rows | ForEach-Object {
+            "{0},{1},{2},{3},{4}" -f $_.index, $_.taken, $(if ($null -ne $_.to_engine_request_ms) { $_.to_engine_request_ms.ToString("0.0", $culture) }), $(if ($null -ne $_.to_answer_ms) { $_.to_answer_ms.ToString("0.0", $culture) }), $_.in_engine_ms
+        })
+    [IO.File]::WriteAllText($output, (($lines -join "`n") + "`n"), (New-Object System.Text.UTF8Encoding($false)))
+    $summary = foreach ($field in "to_engine_request_ms", "to_answer_ms", "in_engine_ms") {
+        $values = @($rows | ForEach-Object { $_.$field } | Where-Object { $null -ne $_ } | Sort-Object)
+        if ($values.Count -gt 0) {
+            $half = [int][Math]::Floor($values.Count / 2)
+            $middle = if ($values.Count % 2 -eq 1) { $values[$half] } else { ($values[$half - 1] + $values[$half]) / 2 }
+            "{0}: median {1}, from {2} to {3}, of {4}" -f $field, ([double]$middle).ToString("0.0", $culture), ([double]$values[0]).ToString("0.0", $culture), ([double]$values[-1]).ToString("0.0", $culture), $values.Count
+        } else {
+            "${field}: none"
+        }
+    }
+    $taken = @($rows | Where-Object { $_.taken }).Count
+    $late = @($rows | Where-Object { $null -eq $_.to_answer_ms -or $_.to_answer_ms -ge 1500 }).Count
+    $said = "$($Browser.Label), $Count downloads: taken $taken; answered at or after 1,500 ms, or not timed: $late; $($summary -join '; ')"
+    [IO.File]::WriteAllText([IO.Path]::ChangeExtension($output, ".txt"), "$said`n", (New-Object System.Text.UTF8Encoding($false)))
+    Add-Check $checks "M2: every download begun in $($Browser.Label) for the measurement is taken, and the engine answered each within the extension's wait of 1,500 ms from the browser's request" (
+        $taken -eq $Count -and $late -eq 0) "$said; written to $(Hide-UserFolder $output)"
 }
 
 $checks = New-CheckList
@@ -614,13 +950,17 @@ try {
         $before = Get-HiveState
         Invoke-GroupButton -Window $window -Group $label -Name "Register with $label"
         $registered = Wait-GroupText -Window $window -Group $label -Pattern '^Registered: '
+        # Brave reads Google Chrome's key on Windows: the page says the two together, Chrome's
+        # group as registered even where Chrome itself is not installed, with its button to remove.
+        $partner = $null
         if ($browser -eq "brave" -or $browser -eq "chrome") {
             $partner = if ($browser -eq "brave") { "chrome" } else { "brave" }
-            if ($here -contains $partner) {
-                $alongside = Wait-GroupText -Window $window -Group $script:Labels[$partner] -Pattern '^Registered: '
-                Add-Check $checks "$label and $($script:Labels[$partner]) are registered together, since Brave reads Google Chrome's key" (
-                    $null -ne $alongside) "$($script:Labels[$partner]): $alongside"
-            }
+            $partnerLabel = $script:Labels[$partner]
+            $partnerHere = $here -contains $partner
+            $partnerSays = if ($partnerHere) { '^Registered: ' } else { '^Registered, though this browser is not found on this computer\.$' }
+            $alongside = Wait-GroupText -Window $window -Group $partnerLabel -Pattern $partnerSays
+            Add-Check $checks "$label and $partnerLabel are registered together, since Brave reads Google Chrome's key$(if (-not $partnerHere) { "; $partnerLabel is not installed here and its group says the registration all the same" })" (
+                $null -ne $alongside) "${partnerLabel}: $alongside"
         }
         $during = Get-HiveState
         $vendor = $script:Vendors[$browser]
@@ -638,6 +978,13 @@ try {
             $null -eq $during["BraveSoftware\Brave-Browser"].Own) "key below ${vendor}: $($during[$vendor].Own); manifest: path $($manifest.path), callers $callers"
         Invoke-GroupButton -Window $window -Group $label -Name "Remove from $label"
         $removed = Wait-GroupText -Window $window -Group $label -Pattern '^Not registered: '
+        if ($null -ne $partner) {
+            # Removed together as well: Chrome's group, where Chrome is not installed, says so.
+            $partnerPattern = if ($here -contains $partner) { '^Not registered: ' } else { '^Not found on this computer\.$' }
+            $gone = Wait-GroupText -Window $window -Group $partnerLabel -Pattern $partnerPattern
+            Add-Check $checks "$label and $partnerLabel are removed together, and the page says it of both" (
+                $null -ne $gone) "${partnerLabel}: $gone"
+        }
         $after = Get-HiveState
         Add-Check $checks "$label's registration is removed from the page: the key and the manifest are gone, and the hosts of other programs beside it are as they were" (
             $null -ne $removed -and $null -eq $after[$vendor].Own -and -not (Test-Path -LiteralPath $manifestPath) -and
@@ -660,7 +1007,10 @@ try {
     Copy-Item -LiteralPath $bridgeProgram -Destination $runBridge
     $suffix = Get-RunSuffix -Folder $folders
     [IO.File]::WriteAllText((Join-Path $bridgeFolder "packetloom-bridge.test-run"), "$suffix`n", [Text.Encoding]::ASCII)
+    # One manifest for the browsers built on Chromium, which name the extension's origin, and one
+    # for Firefox, which names the add-on's id.
     $runManifest = Join-Path $bridgeFolder "$script:HostName.json"
+    $runManifestFirefox = Join-Path $bridgeFolder "$script:HostName.firefox.json"
     $started = $runBridge
     if ($BridgeErrors) {
         $started = Join-Path $bridgeFolder "bridge-with-errors.bat"
@@ -671,6 +1021,7 @@ try {
         [IO.File]::WriteAllText($started, $wrapper + "`r`n", [Text.Encoding]::ASCII)
     }
     Write-HostManifest -Path $runManifest -Program $started
+    Write-HostManifest -Path $runManifestFirefox -Program $started -Firefox
     $ping = Invoke-Bridge -Program $runBridge -Message @{ v = 1; id = "p1"; type = "ping" }
     Add-Check $checks "a copy of the bridge in the folder of the run, with the file of a test run and without the shell beside it, reaches the engine of the run" (
         $ping.ExitCode -eq 0 -and $ping.Answer.running -eq $true -and
@@ -683,29 +1034,60 @@ try {
     [IO.File]::WriteAllText($silent, "@echo %* >> `"%~dp0silent-calls.log`"`r`n@ping -n 11 127.0.0.1 > nul`r`n", [Text.Encoding]::ASCII)
     $silentManifest = Join-Path $bridgeFolder "silent.json"
     Write-HostManifest -Path $silentManifest -Program $silent
+    $silentManifestFirefox = Join-Path $bridgeFolder "silent.firefox.json"
+    Write-HostManifest -Path $silentManifestFirefox -Program $silent -Firefox
 
     # --- The browsers -----------------------------------------------------------------------------
     foreach ($one in $driven) {
         $label = $script:Labels[$one.Name]
         $mark = $one.Name
-        Set-HostKey -Browser $one.Name -Manifest $runManifest
-        $browser = Start-TestBrowser -Browser $one.Name -Program $one.Program -Folder $folders
-        $running.Add($browser)
-        $worker = Wait-Until -TimeoutMilliseconds 30000 -IntervalMilliseconds 250 -Condition {
-            Get-BrowserTargets -Browser $browser |
-                Where-Object { $_.Kind -eq "service_worker" -and $_.Address.StartsWith($script:ExtensionOrigin) } |
-                Select-Object -First 1
+        $isFirefox = $one.Name -eq "firefox"
+        $ourManifest = if ($isFirefox) { $runManifestFirefox } else { $runManifest }
+        $silentOne = if ($isFirefox) { $silentManifestFirefox } else { $silentManifest }
+        Set-HostKey -Browser $one.Name -Manifest $ourManifest
+        # A browser that cannot be started or given the extension fails its check, and the run
+        # goes on with the next.
+        $browser = $null
+        $loaded = $null
+        $why = ""
+        try {
+            if ($isFirefox) {
+                $browser = Start-TestFirefox -Program $one.Program -Folder $folders
+                $running.Add($browser)
+                # The id Firefox gave the add-on it installed: the one in the manifest of its package.
+                if ($browser.Addon -eq $script:ExtensionIdFirefox) {
+                    $loaded = "$($browser.Addon), installed as a temporary add-on; the tab $($browser.Tab)"
+                }
+            } else {
+                $browser = Start-TestBrowser -Browser $one.Name -Program $one.Program -Folder $folders
+                $running.Add($browser)
+                $worker = Wait-Until -TimeoutMilliseconds 30000 -IntervalMilliseconds 250 -Condition {
+                    Get-BrowserTargets -Browser $browser |
+                        Where-Object { $_.Kind -eq "service_worker" -and $_.Address.StartsWith($script:ExtensionOrigin) } |
+                        Select-Object -First 1
+                }
+                if ($null -ne $worker) {
+                    $loaded = $worker.Address
+                }
+            }
+        } catch {
+            $why = "$_"
         }
         Add-Check $checks "$label starts on a profile of this run's own and loads the unpacked extension of this build, with the id the bridge accepts" (
-            $null -ne $worker) "$(if ($null -ne $worker) { $worker.Address })"
-        if ($null -eq $worker) {
-            Stop-TestBrowser -Browser $browser
+            $null -ne $loaded) "$(if ($null -ne $loaded) { $loaded } elseif ($null -ne $browser) { "the extension: $($browser.Addon) $why" } else { $why })"
+        if ($null -eq $loaded) {
+            if ($null -ne $browser) {
+                Stop-TestBrowser -Browser $browser
+            }
             continue
         }
 
-        # Taken: the engine is given the file as the browser was.
+        # Taken: the engine is given the file as the browser was. Firefox begins its own download
+        # before the extension is asked: its file comes to it slowly, so that it is under way
+        # still when the engine has answered (`dribble`).
+        $takenCase = if ($isFirefox) { "dribble" } else { "plain" }
         $name = "taken-$mark.zip"
-        Open-BrowserTab -Browser $browser -Address "$base/browser/go/plain/$name"
+        $null = Open-BrowserTab -Browser $browser -Address "$base/browser/go/$takenCase/$name"
         $row = Wait-Until -TimeoutMilliseconds 30000 -IntervalMilliseconds 250 -Condition {
             Get-EngineRows -Text $name | Where-Object { $_.file_name -eq $name -and $_.state -eq "completed" } | Select-Object -First 1
         }
@@ -719,13 +1101,16 @@ try {
             @(Get-ChildItem -LiteralPath $browser.Downloads -File -ErrorAction SilentlyContinue).Count -eq 0
         }
         $inBrowser = @(Get-ChildItem -LiteralPath $browser.Downloads -File -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
-        $asked = Get-PathRequests -Server $server -Path "/browser/plain/$name"
+        $asked = Get-PathRequests -Server $server -Path "/browser/$takenCase/$name"
         $from = if ($null -ne $row) { "$($row.origin.browser)" } else { "" }
         Add-Check $checks "${label}: a download the engine is given as the browser was is taken: the engine completes the file with the server's digest and the browser on its record, and the browser's own download is cancelled and erased" (
             $null -ne $row -and $digest -eq "$($server.Info.sha256)" -and $from -eq $mark -and $erased -and
             $asked.Browser -ge 1 -and $asked.Engine -ge 1) "state $(if ($null -ne $row) { $row.state } else { 'not on record' }), from $from; digest $digest; in the browser's folder: $($inBrowser -join ', '); asked by the browser $($asked.Browser), by the engine $($asked.Engine)"
         $listed = Wait-PageText -Window $window -Pattern ([regex]::Escape($name))
         Add-Check $checks "${label}: the window lists the download that was taken" ($null -ne $listed) "$listed"
+        if ($Measure -gt 0 -and $one.Name -eq "edge") {
+            Measure-Captures -Browser $browser -Count $Measure
+        }
 
         # Left to the browser: the engine is not given the file, and is told so within the wait.
         $cases = [ordered]@{
@@ -735,7 +1120,7 @@ try {
         }
         foreach ($case in $cases.Keys) {
             $name = "$case-$mark.zip"
-            Open-BrowserTab -Browser $browser -Address "$base/browser/go/$case/$name"
+            $null = Open-BrowserTab -Browser $browser -Address "$base/browser/go/$case/$name"
             $kept = Wait-BrowserDownload -Browser $browser -Name $name -Size $fileSize
             $clean = Wait-Until -TimeoutMilliseconds 10000 -IntervalMilliseconds 250 -Condition {
                 @(Get-EngineRows -Text $name).Count -eq 0 -and @(Get-RunFilesNamed -Name $name).Count -eq 0
@@ -752,7 +1137,7 @@ try {
         Clear-PageBox -Window $window -Name "Take over downloads that a browser begins"
         Close-Settings -Window $window
         $name = "off-$mark.zip"
-        Open-BrowserTab -Browser $browser -Address "$base/browser/go/plain/$name"
+        $null = Open-BrowserTab -Browser $browser -Address "$base/browser/go/plain/$name"
         $kept = Wait-BrowserDownload -Browser $browser -Name $name -Size $fileSize
         $asked = Get-PathRequests -Server $server -Path "/browser/plain/$name"
         Add-Check $checks "${label}: with capture switched off on the page, a download stays with the browser and the engine asks nothing" (
@@ -763,10 +1148,10 @@ try {
         Close-Settings -Window $window
 
         # A bridge that answers nothing: the browser keeps the download after the extension's wait.
-        Set-HostKey -Browser $one.Name -Manifest $silentManifest
+        Set-HostKey -Browser $one.Name -Manifest $silentOne
         $name = "silent-$mark.zip"
         $asking = [Diagnostics.Stopwatch]::StartNew()
-        Open-BrowserTab -Browser $browser -Address "$base/browser/go/plain/$name"
+        $null = Open-BrowserTab -Browser $browser -Address "$base/browser/go/plain/$name"
         $kept = Wait-BrowserDownload -Browser $browser -Name $name -Size $fileSize
         $took = $asking.ElapsedMilliseconds
         $asked = Get-PathRequests -Server $server -Path "/browser/plain/$name"
@@ -774,7 +1159,7 @@ try {
         Add-Check $checks "${label}: a bridge that answers nothing, which the browser started, leaves the download with the browser after the extension's wait, and the engine asks nothing" (
             $kept -and $startedSilent -ge 1 -and $asked.Engine -eq 0 -and @(Get-EngineRows -Text $name).Count -eq 0) "kept: $([bool]$kept) after $took ms from the opening of the page (which sends the browser on after one second); the silent host was started $startedSilent time(s) in all; asked by the engine $($asked.Engine)"
         Remove-Item -LiteralPath $silentCalls -ErrorAction SilentlyContinue
-        Set-HostKey -Browser $one.Name -Manifest $runManifest
+        Set-HostKey -Browser $one.Name -Manifest $ourManifest
 
         Stop-TestBrowser -Browser $browser
         $left = @(Get-TestBrowserProcesses -Browser $browser).Count
@@ -824,33 +1209,47 @@ try {
     }
     Write-PageDiagnostics -Program $program -Window $shown
 } finally {
-    foreach ($browser in $running) {
-        Stop-TestBrowser -Browser $browser
+    # The hive is put back whatever fails before it here.
+    try {
+        foreach ($browser in $running) {
+            Stop-TestBrowser -Browser $browser
+        }
+        # One whose start failed is not in the list.
+        $stray = Stop-BrowsersOfTheRun -Folder $folders
+        if ($stray -gt 0) {
+            Write-Warning "$stray process(es) of a browser of this run were ended by force at the end."
+        }
+        Stop-ProgramQuietly
+        if ($null -ne $server) {
+            $null = Stop-FaultServer -Server $server
+        }
+    } finally {
+        $hiveRestored = Restore-Hive -Before $hiveBefore
     }
-    # One whose start failed is not in the list.
-    $stray = Stop-BrowsersOfTheRun -Folder $folders
-    if ($stray -gt 0) {
-        Write-Warning "$stray process(es) of a browser of this run were ended by force at the end."
-    }
-    Stop-ProgramQuietly
-    if ($null -ne $server) {
-        $null = Stop-FaultServer -Server $server
-    }
-    $hiveRestored = Restore-Hive -Before $hiveBefore
 }
 
 # Everything the run wrote into the user's hive is gone, and what was there before is as it was.
 $hiveAfter = Get-HiveState
 $same = $true
+$theBrowsers = @()
 foreach ($name in $hiveBefore.Keys) {
     $was = $hiveBefore[$name]
     $now = $hiveAfter[$name]
-    if ($was.HostsKey -ne $now.HostsKey -or "$($was.Own)" -ne "$($now.Own)" -or $was.Others -ne $now.Others -or $was.Vendor -ne $now.Vendor) {
+    if ($was.HostsKey -ne $now.HostsKey -or "$($was.Own)" -ne "$($now.Own)" -or $was.Others -ne $now.Others) {
         $same = $false
+    }
+    # A key of the vendor that was not there and is now is the run's unless the browser keeps
+    # keys of its own in it, which a browser that ran writes, and which are said.
+    if ($was.Vendor -ne $now.Vendor) {
+        if ($now.Browser) {
+            $theBrowsers += "below Software\$name the browser's own: $($now.Browser)"
+        } else {
+            $same = $false
+        }
     }
 }
 Add-Check $checks "the user's hive is as it was before the run: no key of our host that was not there, no key of the tests, and the hosts of other programs as they were" (
-    $same -and -not $hiveAfter["tests"].HostsKey) "after: $(Format-HiveState $hiveAfter); put back: $(if ($hiveRestored.Count -gt 0) { $hiveRestored -join '; ' } else { 'nothing was left to put back' })"
+    $same -and -not $hiveAfter["tests"].HostsKey) "after: $(Format-HiveState $hiveAfter); put back: $(if ($hiveRestored.Count -gt 0) { $hiveRestored -join '; ' } else { 'nothing was left to put back' })$(if ($theBrowsers) { "; written by a browser that ran, and left: $($theBrowsers -join '; ')" })"
 Add-OwnFolderCheck $checks $ownBefore
 
 $exitCode = Complete-CheckList $checks "end-to-end test with the browsers"
