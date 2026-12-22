@@ -892,6 +892,20 @@ mod tests {
         });
     }
 
+    /// A user as the language of `sddl.h` writes it: the SID, or the name it has for the two
+    /// accounts of a machine that it names, its built-in administrator (`LA`, the account of the
+    /// workflow's runners) and its guest (`LG`).
+    #[cfg(windows)]
+    fn as_sddl_writes(sid: &str) -> String {
+        if sid.starts_with("S-1-5-21-") && sid.ends_with("-500") {
+            "LA".to_owned()
+        } else if sid.starts_with("S-1-5-21-") && sid.ends_with("-501") {
+            "LG".to_owned()
+        } else {
+            sid.to_owned()
+        }
+    }
+
     /// The descriptor of each door, as Windows reads it back from the pipe: the user who runs
     /// the program may do everything, nobody else anything, and the list is protected from what
     /// a container would add. A pipe made with the default descriptor grants more: on this
@@ -901,7 +915,7 @@ mod tests {
     fn each_door_is_a_pipe_whose_descriptor_grants_the_user_alone() {
         let folder = PathBuf::from(format!("test-endpoint-descriptor-{}", std::process::id()));
         let names = test_names(&folder);
-        let user = crate::windows::sid_text(&crate::windows::user_sid().unwrap()).unwrap();
+        let user = as_sddl_writes(&crate::windows::sid_text(&crate::windows::user_sid().unwrap()).unwrap());
         runtime().block_on(async {
             for name in [names.main.clone(), names.browser.clone()] {
                 let mut door = Listener::bind(&name).unwrap();

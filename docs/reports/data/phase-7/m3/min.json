@@ -1,0 +1,50 @@
+{
+    "environment":  {
+                        "measured_at_local":  "2026-12-22 13:32:32 +05:30",
+                        "program":  "C:\\download-manager\\target\\release\\packetloom.exe",
+                        "program_bytes":  10854400,
+                        "program_sha256":  "801995d96808eab7e85604929ffd6e5e945def358aaeaee21667b550f49c013f",
+                        "program_built_local":  "2026-12-22 13:03:48",
+                        "source_commit":  "b5becce",
+                        "source_files_not_committed":  5,
+                        "operating_system":  "Microsoft Windows 11 Pro build 26300",
+                        "processor":  "12th Gen Intel(R) Core(TM) i5-12500H",
+                        "logical_processors":  16,
+                        "memory_gb":  31.7,
+                        "power":  "mains",
+                        "webview_runtime":  null,
+                        "starts":  0,
+                        "settle_seconds_before_idle":  60,
+                        "idle_minutes_per_state":  10,
+                        "network_log_minutes":  0,
+                        "run_folders":  "a folder of this run\u0027s own below target/tmp/desktop-runs; the settings are the defaults of a new data folder",
+                        "note":  "Other programs were running on this machine while it was measured.",
+                        "schedule_on_record":  "none"
+                    },
+    "idle":  {
+                 "state":  "min",
+                 "seconds":  601,
+                 "readings":  21,
+                 "shell_cpu_seconds":  0.094,
+                 "webview_cpu_seconds":  4.953,
+                 "engine_cpu_seconds":  0,
+                 "engine_cpu_percent_of_one_core":  0,
+                 "engine_private_working_set_mb":  6.5,
+                 "engine_private_bytes_mb":  7.4,
+                 "shell_cpu_percent_of_one_core":  0.016,
+                 "webview_cpu_percent_of_one_core":  0.824,
+                 "shell_private_working_set_mb":  9.1,
+                 "webview_private_working_set_mb":  125.6,
+                 "shell_private_bytes_mb":  11,
+                 "webview_private_bytes_mb":  189.2,
+                 "processes":  9,
+                 "processes_most":  9,
+                 "threads":  179,
+                 "handles":  3686,
+                 "netstat_readings":  1215,
+                 "sockets_seen":  [
+                                      "webview browser: TCP to 40.100.72.2:443 ESTABLISHED (in 331 of 1215 readings; at most 2 at once)"
+                                  ],
+                 "system_processor_load_percent":  20.3
+             }
+}

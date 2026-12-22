@@ -1,0 +1,35 @@
+{
+    "environment":  {
+                        "measured_at_local":  "2026-12-22 14:07:07 +05:30",
+                        "program":  "C:\\download-manager\\target\\release\\packetloom.exe",
+                        "program_bytes":  10854400,
+                        "program_sha256":  "801995d96808eab7e85604929ffd6e5e945def358aaeaee21667b550f49c013f",
+                        "program_built_local":  "2026-12-22 13:03:48",
+                        "source_commit":  "b5becce",
+                        "source_files_not_committed":  6,
+                        "operating_system":  "Microsoft Windows 11 Pro build 26300",
+                        "processor":  "12th Gen Intel(R) Core(TM) i5-12500H",
+                        "logical_processors":  16,
+                        "memory_gb":  31.7,
+                        "power":  "mains",
+                        "webview_runtime":  null,
+                        "starts":  0,
+                        "settle_seconds_before_idle":  60,
+                        "idle_minutes_per_state":  10,
+                        "network_log_minutes":  0,
+                        "run_folders":  "a folder of this run\u0027s own below target/tmp/desktop-runs; the settings are the defaults of a new data folder",
+                        "note":  "Other programs were running on this machine while it was measured.",
+                        "schedule_on_record":  "none",
+                        "engine_background":  true
+                    },
+    "alone":  {
+                  "quit_with_the_answer":  "Quit and keep downloading",
+                  "program_exit_code":  0,
+                  "engine_stayed":  true,
+                  "download_completed_alone":  true,
+                  "file_has_servers_digest":  true,
+                  "schedule_on_record":  false,
+                  "ended_by_itself":  true,
+                  "seconds_from_the_last_client_to_its_end":  9
+              }
+}

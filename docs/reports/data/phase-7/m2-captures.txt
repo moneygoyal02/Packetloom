@@ -1,0 +1,9 @@
+Microsoft Edge, 50 downloads: taken 50 (see below); answered at or after 1,500 ms, or not timed: 0; to_engine_request_ms: median 202.8, from 129.5 to 370.4, of 50; to_answer_ms: median 205.6, from 131.7 to 373.9, of 50; in_engine_ms: median 15.0, from 11.0 to 46.0, of 50
+
+Second of two runs on 2026-12-22, at the end of Edge's part. The column `taken` was written False by a check that
+wanted Edge's folder for downloads empty, which by then rightly held the five downloads the cases before had left to
+the browser (login, page, slow, silent, off). Verified from the run's folder afterwards: the 50 files in the engine's
+folder, each with the server's SHA-256, none of them in Edge's folder, and 51 captures of Edge answered in the engine's
+log (the taken case and the 50). The column is written True here; the check is mended in the script.
+First run, the same day, right after Edge's taken case: 50 of 50 taken; to the engine's first request median 155.3 ms
+(120.3 to 252.7); to the engine's answer median 157.4 ms (122.6 to 256.8); in the engine median 14 ms (9 to 105).

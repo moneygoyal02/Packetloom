@@ -1,0 +1,477 @@
+{
+ "scenario": "S9 as in Phase 6 M6 (measure-desktop.ps1 -Scenario S9 -Phase6 -Sockets -Rounds 3 -Seconds 60)",
+ "measured_at": "2026-12-22",
+ "note": "The engine is a process of its own since Phase 7: host_* is the shell alone, engine_* the engine; Phase 6's host held both.",
+ "results": [
+  {
+   "scenario": "S9",
+   "sha256": "801995d96808eab7e85604929ffd6e5e945def358aaeaee21667b550f49c013f",
+   "started": "2026-12-22T14:08:04.3151360+05:30",
+   "kind": "build"
+  },
+  {
+   "events": [
+    {
+     "event": "download.progress",
+     "delivered": 251,
+     "not_delivered": 0
+    },
+    {
+     "event": "download.updated",
+     "delivered": 9,
+     "not_delivered": 0
+    }
+   ],
+   "round": 1,
+   "lost_or_failed": 0,
+   "kind": "delivery"
+  },
+  {
+   "kind": "active",
+   "round": 1,
+   "view": "open",
+   "start": 1797928690634,
+   "end": 1797928751238,
+   "seconds": 60.604,
+   "bytes": [
+    32053265,
+    32049940,
+    32051068
+   ],
+   "host_cpu_pct_core": 0.413,
+   "web_cpu_pct_core": 6.007,
+   "system_pct": 28,
+   "host_peak_private_bytes": 15568896,
+   "host_private_mean_bytes": 10531446.153846154,
+   "web_private_mean_bytes": 197394116.92307693,
+   "gpu_busiest_engine_pct": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "engine_cpu_pct_core": 3.996,
+   "engine_private_mean_bytes": 16159035.076923076,
+   "sockets": {
+    "readings": 1722,
+    "shell_most_at_once": 0,
+    "engine_most_at_once": 4,
+    "webview_most_at_once": 0,
+    "seen": [
+     "engine: TCP to 127.0.0.1:64259 ESTABLISHED (in 1722 readings)",
+     "engine: TCP to 127.0.0.1:64260 ESTABLISHED (in 1830 readings)",
+     "engine: TCP to 127.0.0.1:64261 ESTABLISHED (in 1838 readings)"
+    ]
+   },
+   "full_seconds": 60,
+   "progress": 235,
+   "peak_per_second": 4
+  },
+  {
+   "kind": "active",
+   "round": 1,
+   "view": "min",
+   "start": 1797928753925,
+   "end": 1797928814509,
+   "seconds": 60.584,
+   "bytes": [
+    31998829,
+    31999676,
+    31998541
+   ],
+   "host_cpu_pct_core": 0,
+   "web_cpu_pct_core": 0.155,
+   "system_pct": 30,
+   "host_peak_private_bytes": 15568896,
+   "host_private_mean_bytes": 10411086.76923077,
+   "web_private_mean_bytes": 185937289.84615386,
+   "gpu_busiest_engine_pct": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "engine_cpu_pct_core": 4.849,
+   "engine_private_mean_bytes": 16149897.846153846,
+   "sockets": {
+    "readings": 1601,
+    "shell_most_at_once": 0,
+    "engine_most_at_once": 4,
+    "webview_most_at_once": 0,
+    "seen": [
+     "engine: TCP to 127.0.0.1:64259 ESTABLISHED (in 1700 readings)",
+     "engine: TCP to 127.0.0.1:64260 ESTABLISHED (in 1601 readings)",
+     "engine: TCP to 127.0.0.1:64261 ESTABLISHED (in 1696 readings)"
+    ]
+   },
+   "full_seconds": 60,
+   "progress": 0,
+   "peak_per_second": 0
+  },
+  {
+   "kind": "active",
+   "round": 1,
+   "view": "tray",
+   "start": 1797928817995,
+   "end": 1797928878606,
+   "seconds": 60.611,
+   "bytes": [
+    32069040,
+    32071448,
+    32070979
+   ],
+   "host_cpu_pct_core": 0,
+   "web_cpu_pct_core": 0,
+   "system_pct": 32,
+   "host_peak_private_bytes": 15568896,
+   "host_private_mean_bytes": 10282850.461538462,
+   "web_private_mean_bytes": 0,
+   "gpu_busiest_engine_pct": [],
+   "engine_cpu_pct_core": 4.898,
+   "engine_private_mean_bytes": 16111773.538461538,
+   "sockets": {
+    "readings": 2403,
+    "shell_most_at_once": 0,
+    "engine_most_at_once": 4,
+    "webview_most_at_once": 0,
+    "seen": [
+     "engine: TCP to 127.0.0.1:64259 ESTABLISHED (in 2463 readings)",
+     "engine: TCP to 127.0.0.1:64260 ESTABLISHED (in 2532 readings)",
+     "engine: TCP to 127.0.0.1:64261 ESTABLISHED (in 2403 readings)"
+    ]
+   },
+   "full_seconds": 60,
+   "progress": 0,
+   "peak_per_second": 0
+  },
+  {
+   "ms": 1026,
+   "round": 2,
+   "kind": "reopen"
+  },
+  {
+   "events": [
+    {
+     "event": "download.progress",
+     "delivered": 250,
+     "not_delivered": 0
+    },
+    {
+     "event": "download.updated",
+     "delivered": 9,
+     "not_delivered": 0
+    }
+   ],
+   "round": 2,
+   "lost_or_failed": 0,
+   "kind": "delivery"
+  },
+  {
+   "kind": "active",
+   "round": 2,
+   "view": "min",
+   "start": 1797928885675,
+   "end": 1797928946204,
+   "seconds": 60.529,
+   "bytes": [
+    32002231,
+    32009066,
+    31984744
+   ],
+   "host_cpu_pct_core": 0,
+   "web_cpu_pct_core": 1.549,
+   "system_pct": 28,
+   "host_peak_private_bytes": 14331904,
+   "host_private_mean_bytes": 10571776,
+   "web_private_mean_bytes": 184134419.69230768,
+   "gpu_busiest_engine_pct": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "engine_cpu_pct_core": 2.478,
+   "engine_private_mean_bytes": 16244105.846153846,
+   "sockets": {
+    "readings": 1692,
+    "shell_most_at_once": 0,
+    "engine_most_at_once": 3,
+    "webview_most_at_once": 2,
+    "seen": [
+     "engine: TCP to 127.0.0.1:64259 ESTABLISHED (in 1692 readings)",
+     "engine: TCP to 127.0.0.1:64260 ESTABLISHED (in 1692 readings)",
+     "engine: TCP to 127.0.0.1:64261 ESTABLISHED (in 1692 readings)",
+     "webview: TCP to 52.98.57.114:443 ESTABLISHED (in 3330 readings)",
+     "webview: TCP to 52.98.57.114:443 SYN_SENT (in 4 readings)"
+    ]
+   },
+   "full_seconds": 60,
+   "progress": 0,
+   "peak_per_second": 0
+  },
+  {
+   "kind": "active",
+   "round": 2,
+   "view": "tray",
+   "start": 1797928949471,
+   "end": 1797929010079,
+   "seconds": 60.608,
+   "bytes": [
+    32006157,
+    32006547,
+    31975663
+   ],
+   "host_cpu_pct_core": 0,
+   "web_cpu_pct_core": 0,
+   "system_pct": 31,
+   "host_peak_private_bytes": 14331904,
+   "host_private_mean_bytes": 10313412.923076924,
+   "web_private_mean_bytes": 0,
+   "gpu_busiest_engine_pct": [],
+   "engine_cpu_pct_core": 2.655,
+   "engine_private_mean_bytes": 16195584,
+   "sockets": {
+    "readings": 2445,
+    "shell_most_at_once": 0,
+    "engine_most_at_once": 3,
+    "webview_most_at_once": 0,
+    "seen": [
+     "engine: TCP to 127.0.0.1:64259 ESTABLISHED (in 2445 readings)",
+     "engine: TCP to 127.0.0.1:64260 ESTABLISHED (in 2445 readings)",
+     "engine: TCP to 127.0.0.1:64261 ESTABLISHED (in 2445 readings)"
+    ]
+   },
+   "full_seconds": 60,
+   "progress": 0,
+   "peak_per_second": 0
+  },
+  {
+   "kind": "active",
+   "round": 2,
+   "view": "open",
+   "start": 1797929013529,
+   "end": 1797929074155,
+   "seconds": 60.626,
+   "bytes": [
+    31950696,
+    31934469,
+    31953219
+   ],
+   "host_cpu_pct_core": 0.412,
+   "web_cpu_pct_core": 6.134,
+   "system_pct": 32,
+   "host_peak_private_bytes": 15958016,
+   "host_private_mean_bytes": 11542212.923076924,
+   "web_private_mean_bytes": 197591985.23076922,
+   "gpu_busiest_engine_pct": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "engine_cpu_pct_core": 3.093,
+   "engine_private_mean_bytes": 16138870.153846154,
+   "sockets": {
+    "readings": 1669,
+    "shell_most_at_once": 0,
+    "engine_most_at_once": 3,
+    "webview_most_at_once": 2,
+    "seen": [
+     "engine: TCP to 127.0.0.1:64259 ESTABLISHED (in 1669 readings)",
+     "engine: TCP to 127.0.0.1:64260 ESTABLISHED (in 1669 readings)",
+     "engine: TCP to 127.0.0.1:64261 ESTABLISHED (in 1669 readings)",
+     "webview: TCP to 40.99.9.66:443 ESTABLISHED (in 3318 readings)",
+     "webview: TCP to 40.99.9.66:443 SYN_SENT (in 2 readings)"
+    ]
+   },
+   "full_seconds": 60,
+   "progress": 235,
+   "peak_per_second": 4
+  },
+  {
+   "ms": 783,
+   "round": 3,
+   "kind": "reopen"
+  },
+  {
+   "events": [
+    {
+     "event": "download.progress",
+     "delivered": 248,
+     "not_delivered": 0
+    },
+    {
+     "event": "download.updated",
+     "delivered": 9,
+     "not_delivered": 0
+    }
+   ],
+   "round": 3,
+   "lost_or_failed": 0,
+   "kind": "delivery"
+  },
+  {
+   "kind": "active",
+   "round": 3,
+   "view": "tray",
+   "start": 1797929080668,
+   "end": 1797929141231,
+   "seconds": 60.563,
+   "bytes": [
+    31970925,
+    31949299,
+    31970520
+   ],
+   "host_cpu_pct_core": 0,
+   "web_cpu_pct_core": 0,
+   "system_pct": 32,
+   "host_peak_private_bytes": 15495168,
+   "host_private_mean_bytes": 11253602.461538462,
+   "web_private_mean_bytes": 0,
+   "gpu_busiest_engine_pct": [],
+   "engine_cpu_pct_core": 2.838,
+   "engine_private_mean_bytes": 15960221.538461538,
+   "sockets": {
+    "readings": 1811,
+    "shell_most_at_once": 0,
+    "engine_most_at_once": 3,
+    "webview_most_at_once": 0,
+    "seen": [
+     "engine: TCP to 127.0.0.1:64259 ESTABLISHED (in 1811 readings)",
+     "engine: TCP to 127.0.0.1:64260 ESTABLISHED (in 1811 readings)",
+     "engine: TCP to 127.0.0.1:64261 ESTABLISHED (in 1811 readings)"
+    ]
+   },
+   "full_seconds": 60,
+   "progress": 0,
+   "peak_per_second": 0
+  },
+  {
+   "kind": "active",
+   "round": 3,
+   "view": "open",
+   "start": 1797929144373,
+   "end": 1797929204804,
+   "seconds": 60.431,
+   "bytes": [
+    31825979,
+    31837235,
+    31839461
+   ],
+   "host_cpu_pct_core": 0.414,
+   "web_cpu_pct_core": 5.662,
+   "system_pct": 28,
+   "host_peak_private_bytes": 15802368,
+   "host_private_mean_bytes": 11048802.461538462,
+   "web_private_mean_bytes": 198387869.53846154,
+   "gpu_busiest_engine_pct": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "engine_cpu_pct_core": 3.051,
+   "engine_private_mean_bytes": 16019456,
+   "sockets": {
+    "readings": 1696,
+    "shell_most_at_once": 0,
+    "engine_most_at_once": 3,
+    "webview_most_at_once": 2,
+    "seen": [
+     "engine: TCP to 127.0.0.1:64259 ESTABLISHED (in 1696 readings)",
+     "engine: TCP to 127.0.0.1:64260 ESTABLISHED (in 1696 readings)",
+     "engine: TCP to 127.0.0.1:64261 ESTABLISHED (in 1696 readings)",
+     "webview: TCP to 40.104.66.210:443 ESTABLISHED (in 3392 readings)"
+    ]
+   },
+   "full_seconds": 59,
+   "progress": 231,
+   "peak_per_second": 4
+  },
+  {
+   "kind": "active",
+   "round": 3,
+   "view": "min",
+   "start": 1797929207322,
+   "end": 1797929267933,
+   "seconds": 60.611,
+   "bytes": [
+    32023315,
+    32026191,
+    32024181
+   ],
+   "host_cpu_pct_core": 0,
+   "web_cpu_pct_core": 0.309,
+   "system_pct": 30,
+   "host_peak_private_bytes": 15802368,
+   "host_private_mean_bytes": 10982006.153846154,
+   "web_private_mean_bytes": 187147500.30769232,
+   "gpu_busiest_engine_pct": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "engine_cpu_pct_core": 3.093,
+   "engine_private_mean_bytes": 15958961.23076923,
+   "sockets": {
+    "readings": 2132,
+    "shell_most_at_once": 0,
+    "engine_most_at_once": 3,
+    "webview_most_at_once": 2,
+    "seen": [
+     "engine: TCP to 127.0.0.1:64259 ESTABLISHED (in 2132 readings)",
+     "engine: TCP to 127.0.0.1:64260 ESTABLISHED (in 2132 readings)",
+     "engine: TCP to 127.0.0.1:64261 ESTABLISHED (in 2132 readings)",
+     "webview: TCP to 40.104.66.210:443 ESTABLISHED (in 4262 readings)",
+     "webview: TCP to 40.104.66.210:443 SYN_SENT (in 2 readings)"
+    ]
+   },
+   "full_seconds": 59,
+   "progress": 0,
+   "peak_per_second": 0
+  }
+ ]
+}

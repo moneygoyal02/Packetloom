@@ -1,0 +1,60 @@
+{
+    "environment":  {
+                        "measured_at_local":  "2026-12-22 13:55:19 +05:30",
+                        "program":  "C:\\download-manager\\target\\release\\packetloom.exe",
+                        "program_bytes":  10854400,
+                        "program_sha256":  "801995d96808eab7e85604929ffd6e5e945def358aaeaee21667b550f49c013f",
+                        "program_built_local":  "2026-12-22 13:03:48",
+                        "source_commit":  "b5becce",
+                        "source_files_not_committed":  6,
+                        "operating_system":  "Microsoft Windows 11 Pro build 26300",
+                        "processor":  "12th Gen Intel(R) Core(TM) i5-12500H",
+                        "logical_processors":  16,
+                        "memory_gb":  31.7,
+                        "power":  "mains",
+                        "webview_runtime":  null,
+                        "starts":  0,
+                        "settle_seconds_before_idle":  60,
+                        "idle_minutes_per_state":  10,
+                        "network_log_minutes":  0,
+                        "run_folders":  "a folder of this run\u0027s own below target/tmp/desktop-runs; the settings are the defaults of a new data folder",
+                        "note":  "Other programs were running on this machine while it was measured.",
+                        "schedule_on_record":  "daily, 01:55 to 02:25, for the default queue, holding nothing; its window did not open during the measurement",
+                        "engine_background":  true
+                    },
+    "alone":  {
+                  "quit_with_the_answer":  "Quit and keep downloading",
+                  "program_exit_code":  0,
+                  "engine_stayed":  true,
+                  "download_completed_alone":  true,
+                  "file_has_servers_digest":  true,
+                  "schedule_on_record":  true,
+                  "stopped_by_the_client":  true
+              },
+    "idle":  {
+                 "state":  "alone",
+                 "seconds":  600.6,
+                 "readings":  21,
+                 "shell_cpu_seconds":  0,
+                 "webview_cpu_seconds":  0,
+                 "engine_cpu_seconds":  0,
+                 "engine_cpu_percent_of_one_core":  0,
+                 "engine_private_working_set_mb":  7.1,
+                 "engine_private_bytes_mb":  7.8,
+                 "shell_cpu_percent_of_one_core":  0,
+                 "webview_cpu_percent_of_one_core":  0,
+                 "shell_private_working_set_mb":  0.8,
+                 "webview_private_working_set_mb":  0,
+                 "shell_private_bytes_mb":  1.2,
+                 "webview_private_bytes_mb":  0,
+                 "processes":  2,
+                 "processes_most":  2,
+                 "threads":  14,
+                 "handles":  301,
+                 "netstat_readings":  1248,
+                 "sockets_seen":  [
+
+                                  ],
+                 "system_processor_load_percent":  17.8
+             }
+}

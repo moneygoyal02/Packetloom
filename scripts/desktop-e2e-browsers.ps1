@@ -804,8 +804,11 @@ function Measure-Captures {
         $row = Wait-Until -TimeoutMilliseconds 30000 -IntervalMilliseconds 100 -Condition {
             Get-EngineRows -Text $name | Where-Object { $_.file_name -eq $name -and $_.state -eq "completed" } | Select-Object -First 1
         }
+        # Nothing of this download in the browser's folder, which holds what the cases before
+        # left to the browser.
         $erased = Wait-Until -TimeoutMilliseconds 5000 -IntervalMilliseconds 100 -Condition {
-            @(Get-ChildItem -LiteralPath $Browser.Downloads -File -ErrorAction SilentlyContinue).Count -eq 0
+            @(Get-ChildItem -LiteralPath $Browser.Downloads -File -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Name.StartsWith($name) }).Count -eq 0
         }
         Close-BrowserTab -Browser $Browser -Id $tab
         $log = (Send-ServerLine -Server $server -Line "log") | ConvertFrom-Json
@@ -1093,9 +1096,6 @@ try {
             $asked.Browser -ge 1 -and $asked.Engine -ge 1) "state $(if ($null -ne $row) { $row.state } else { 'not on record' }), from $from; digest $digest; in the browser's folder: $($inBrowser -join ', '); asked by the browser $($asked.Browser), by the engine $($asked.Engine)"
         $listed = Wait-PageText -Window $window -Pattern ([regex]::Escape($name))
         Add-Check $checks "${label}: the window lists the download that was taken" ($null -ne $listed) "$listed"
-        if ($Measure -gt 0 -and $one.Name -eq "edge") {
-            Measure-Captures -Browser $browser -Count $Measure
-        }
 
         # Left to the browser: the engine is not given the file, and is told so within the wait.
         $cases = [ordered]@{
@@ -1111,10 +1111,31 @@ try {
                 @(Get-EngineRows -Text $name).Count -eq 0 -and @(Get-RunFilesNamed -Name $name).Count -eq 0
             }
             $asked = Get-PathRequests -Server $server -Path "/browser/$case/$name"
-            $shown = @(Get-PageTexts -Window $window | Where-Object { $_ -match [regex]::Escape($name) })
+            # What the window shows, read from a page that can be read: a page UI Automation
+            # shows nothing of would show nothing of this download either.
+            $texts = @(Get-PageTexts -Window $window)
+            $shown = @($texts | Where-Object { $_ -match [regex]::Escape($name) })
             Add-Check $checks "${label}: a download $($cases[$case]) stays with the browser, which completes it; the engine asked once, and nothing of it is on record, in the window or on the disk" (
-                $kept -and $clean -and $asked.Engine -eq 1 -and $shown.Count -eq 0) "kept by the browser: $([bool]$kept); asked by the browser $($asked.Browser), by the engine $($asked.Engine); on record: $(@(Get-EngineRows -Text $name).Count); files of the engine: $(@(Get-RunFilesNamed -Name $name).Count); in the window: $($shown.Count)"
+                $kept -and $clean -and $asked.Engine -eq 1 -and $texts.Count -gt 0 -and $shown.Count -eq 0) "kept by the browser: $([bool]$kept); asked by the browser $($asked.Browser), by the engine $($asked.Engine); on record: $(@(Get-EngineRows -Text $name).Count); files of the engine: $(@(Get-RunFilesNamed -Name $name).Count); in the window: $($shown.Count) of the $($texts.Count) texts it shows"
         }
+
+        # The bridge that answers nothing comes before capture is switched off: the extension
+        # keeps what the application said of itself for a minute (D126), and a reading of it made
+        # while capture was off leaves the next download to the browser without a word to the
+        # bridge, which in Firefox, whose cases follow each other quickly, the run once saw.
+        # A bridge that answers nothing: the browser keeps the download after the extension's wait.
+        Set-HostKey -Browser $one.Name -Manifest $silentOne
+        $name = "silent-$mark.zip"
+        $asking = [Diagnostics.Stopwatch]::StartNew()
+        $null = Open-BrowserTab -Browser $browser -Address "$base/browser/go/plain/$name"
+        $kept = Wait-BrowserDownload -Browser $browser -Name $name -Size $fileSize
+        $took = $asking.ElapsedMilliseconds
+        $asked = Get-PathRequests -Server $server -Path "/browser/plain/$name"
+        $startedSilent = @(Get-Content -LiteralPath $silentCalls -ErrorAction SilentlyContinue).Count
+        Add-Check $checks "${label}: a bridge that answers nothing, which the browser started, leaves the download with the browser after the extension's wait, and the engine asks nothing" (
+            $kept -and $startedSilent -ge 1 -and $asked.Engine -eq 0 -and @(Get-EngineRows -Text $name).Count -eq 0) "kept: $([bool]$kept) after $took ms from the opening of the page (which sends the browser on after one second); the silent host was started $startedSilent time(s) in all; asked by the engine $($asked.Engine)"
+        Remove-Item -LiteralPath $silentCalls -ErrorAction SilentlyContinue
+        Set-HostKey -Browser $one.Name -Manifest $ourManifest
 
         # Capture switched off on the page: the engine refuses, and asks nothing.
         Open-Settings -Window $window
@@ -1132,19 +1153,11 @@ try {
         Set-PageBoxTicked -Window $window -Name "Take over downloads that a browser begins"
         Close-Settings -Window $window
 
-        # A bridge that answers nothing: the browser keeps the download after the extension's wait.
-        Set-HostKey -Browser $one.Name -Manifest $silentOne
-        $name = "silent-$mark.zip"
-        $asking = [Diagnostics.Stopwatch]::StartNew()
-        $null = Open-BrowserTab -Browser $browser -Address "$base/browser/go/plain/$name"
-        $kept = Wait-BrowserDownload -Browser $browser -Name $name -Size $fileSize
-        $took = $asking.ElapsedMilliseconds
-        $asked = Get-PathRequests -Server $server -Path "/browser/plain/$name"
-        $startedSilent = @(Get-Content -LiteralPath $silentCalls -ErrorAction SilentlyContinue).Count
-        Add-Check $checks "${label}: a bridge that answers nothing, which the browser started, leaves the download with the browser after the extension's wait, and the engine asks nothing" (
-            $kept -and $startedSilent -ge 1 -and $asked.Engine -eq 0 -and @(Get-EngineRows -Text $name).Count -eq 0) "kept: $([bool]$kept) after $took ms from the opening of the page (which sends the browser on after one second); the silent host was started $startedSilent time(s) in all; asked by the engine $($asked.Engine)"
-        Remove-Item -LiteralPath $silentCalls -ErrorAction SilentlyContinue
-        Set-HostKey -Browser $one.Name -Manifest $ourManifest
+        # M2 last of the browser's part: its tabs keep the browser in front of the window for
+        # minutes, after which the run once found nothing of the page through UI Automation.
+        if ($Measure -gt 0 -and $one.Name -eq "edge") {
+            Measure-Captures -Browser $browser -Count $Measure
+        }
 
         Stop-TestBrowser -Browser $browser
         $left = @(Get-TestBrowserProcesses -Browser $browser).Count
@@ -1209,7 +1222,7 @@ try {
             $null = Stop-FaultServer -Server $server
         }
     } finally {
-        $hiveRestored = Restore-Hive -Before $hiveBefore
+        $hiveRestored = @(Restore-Hive -Before $hiveBefore)
     }
 }
 
