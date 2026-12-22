@@ -382,6 +382,29 @@ mod system {
         pub(super) fn name(&self) -> &str {
             &self.name
         }
+
+        /// For a test: the door as if another user ran this program, while the pipe is still
+        /// this user's, so that the test's own process is a process of another user to it.
+        #[cfg(test)]
+        pub(super) fn expect_another_user(&mut self) {
+            self.user = another_user(&self.user);
+        }
+    }
+
+    /// For a test: a SID that is not `user`'s, by the last byte of its last part.
+    #[cfg(test)]
+    pub(super) fn another_user(user: &[u8]) -> Vec<u8> {
+        let mut another = user.to_vec();
+        if let Some(last) = another.last_mut() {
+            *last ^= 1;
+        }
+        another
+    }
+
+    /// For a test: the user who runs this program, as the checks compare it.
+    #[cfg(test)]
+    pub(super) fn own_user_for_a_test() -> io::Result<Vec<u8>> {
+        windows::user_sid()
     }
 
     /// The options of an instance of the pipe: bytes both ways, remote clients rejected, and the
@@ -402,6 +425,11 @@ mod system {
 
     impl ConnectionInner {
         pub(super) async fn connect(name: &str) -> io::Result<Self> {
+            Self::connect_as(name, &windows::user_sid()?).await
+        }
+
+        /// Connects, and lets the connection through only if its server's process is `user`'s.
+        pub(super) async fn connect_as(name: &str, user: &[u8]) -> io::Result<Self> {
             let began = Instant::now();
             let client = loop {
                 let opened = ClientOptions::new()
@@ -420,7 +448,7 @@ mod system {
             };
             let process = windows::pipe_server_process(client.as_raw_handle())?;
             let server = windows::user_sid_of_process(process)?;
-            if server != windows::user_sid()? {
+            if server != user {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
                     "the endpoint is served by a process of another user",
@@ -570,6 +598,25 @@ mod system {
         pub(super) fn name(&self) -> &str {
             &self.name
         }
+
+        /// For a test: the door as if another user ran this program, while the socket is still
+        /// this user's, so that the test's own process is a process of another user to it.
+        #[cfg(test)]
+        pub(super) fn expect_another_user(&mut self) {
+            self.user = another_user(&self.user);
+        }
+    }
+
+    /// For a test: a user who is not `user`.
+    #[cfg(test)]
+    pub(super) fn another_user(user: &u32) -> u32 {
+        user.wrapping_add(1)
+    }
+
+    /// For a test: the user who runs this program, as the checks compare it.
+    #[cfg(test)]
+    pub(super) fn own_user_for_a_test() -> io::Result<u32> {
+        own_user()
     }
 
     impl Drop for ListenerInner {
@@ -587,10 +634,15 @@ mod system {
 
     impl ConnectionInner {
         pub(super) async fn connect(name: &str) -> io::Result<Self> {
+            Self::connect_as(name, &own_user()?).await
+        }
+
+        /// Connects, and lets the connection through only if its server's process is `user`'s.
+        pub(super) async fn connect_as(name: &str, user: &u32) -> io::Result<Self> {
             let path = Path::new(name);
             let stream = UnixStream::connect(path).await?;
             let server = stream.peer_cred()?;
-            if server.uid() != own_user()? {
+            if server.uid() != *user {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
                     "the endpoint is served by a process of another user",
@@ -704,8 +756,12 @@ mod tests {
                 assert_eq!(frame, b"{\"hello\":1}");
                 connection.write_frame(b"{\"answer\":2}").await.unwrap();
                 // A length beyond the largest frame ends the reading with an error, and nothing
-                // of the frame is read.
-                let beyond = connection.read_frame().await;
+                // of the frame is read: a door that took the length would wait for its bytes,
+                // which never come.
+                let beyond =
+                    tokio::time::timeout(std::time::Duration::from_secs(10), connection.read_frame())
+                        .await
+                        .expect("a length beyond the largest frame was taken, and its bytes waited for");
                 assert_eq!(beyond.unwrap_err().kind(), io::ErrorKind::InvalidData);
                 door
             });
@@ -785,6 +841,84 @@ mod tests {
             writing.await.unwrap();
             drop(client);
             serving.await.unwrap();
+        });
+    }
+
+    #[test]
+    fn a_client_of_another_user_is_refused_at_the_door() {
+        let folder = PathBuf::from(format!("test-endpoint-another-client-{}", std::process::id()));
+        let names = test_names(&folder);
+        runtime().block_on(async {
+            let mut door = Listener::bind(&names.main).unwrap();
+            // The door as if another user ran this program: to it, this test's process is a
+            // process of another user, as the system's descriptor would never let one through.
+            door.inner.expect_another_user();
+            let serving = tokio::spawn(async move { door.accept().await.map(|_| ()) });
+            let client = connect(&names.main).await.unwrap();
+            let refused = serving.await.unwrap().unwrap_err();
+            assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied, "{refused}");
+            // The connection is dropped by the door, unread: nothing comes back on it.
+            assert!(!matches!(client.read_frame().await, Ok(Some(_))));
+        });
+    }
+
+    #[test]
+    fn a_client_speaks_to_no_server_of_another_user() {
+        let folder = PathBuf::from(format!("test-endpoint-another-server-{}", std::process::id()));
+        let names = test_names(&folder);
+        runtime().block_on(async {
+            let mut door = Listener::bind(&names.main).unwrap();
+            let serving = tokio::spawn(async move {
+                let _ = door.accept().await;
+                door
+            });
+            // A client that expects the server to be of another user than the one who runs it:
+            // to that client, this test's door is a server of another user.
+            let own = system::own_user_for_a_test().unwrap();
+            let refused =
+                match system::ConnectionInner::connect_as(&names.main, &system::another_user(&own)).await {
+                    Ok(_) => panic!("a server of another user was spoken to"),
+                    Err(error) => error,
+                };
+            assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied, "{refused}");
+            // The same door, to a client that expects this user, is let through.
+            let mut door = serving.await.unwrap();
+            let serving = tokio::spawn(async move { door.accept().await.map(|_| ()) });
+            let client = system::ConnectionInner::connect_as(&names.main, &own)
+                .await
+                .unwrap();
+            serving.await.unwrap().unwrap();
+            drop(client);
+        });
+    }
+
+    /// The descriptor of each door, as Windows reads it back from the pipe: the user who runs
+    /// the program may do everything, nobody else anything, and the list is protected from what
+    /// a container would add. A pipe made with the default descriptor grants more: on this
+    /// system every user may read it, the anonymous logon among them.
+    #[cfg(windows)]
+    #[test]
+    fn each_door_is_a_pipe_whose_descriptor_grants_the_user_alone() {
+        let folder = PathBuf::from(format!("test-endpoint-descriptor-{}", std::process::id()));
+        let names = test_names(&folder);
+        let user = crate::windows::sid_text(&crate::windows::user_sid().unwrap()).unwrap();
+        runtime().block_on(async {
+            for name in [names.main.clone(), names.browser.clone()] {
+                let mut door = Listener::bind(&name).unwrap();
+                // The reader connects to the door to ask; the door lets it through, as the
+                // user's own process.
+                let serving = tokio::spawn(async move {
+                    let _ = door.accept().await;
+                });
+                let asked = name.clone();
+                let said =
+                    tokio::task::spawn_blocking(move || crate::processes::pipe_descriptor_for_a_test(&asked))
+                        .await
+                        .unwrap()
+                        .unwrap();
+                assert_eq!(said, format!("D:P(A;;FA;;;{user})"), "{name}");
+                serving.await.unwrap();
+            }
         });
     }
 }

@@ -1,0 +1,81 @@
+{
+    "conditions":  [
+                       {
+                           "scenarios":  "m1, s5-pipe",
+                           "measured_at":  "2026-12-22T10:38:04",
+                           "minutes":  1.5,
+                           "system":  "Microsoft Windows 11 Pro 10.0.26300",
+                           "processor":  "12th Gen Intel(R) Core(TM) i5-12500H",
+                           "logical_processors":  16,
+                           "memory_gib":  31.7,
+                           "on_mains_power":  true,
+                           "drive":  "C:",
+                           "free_gib_before":  106.1,
+                           "harness":  "packetloom-engine 0.1.0",
+                           "harness_bytes":  12847616,
+                           "interface":  "loopback, plain HTTP",
+                           "size_factor":  1,
+                           "note":  "Other programs were running. No antivirus exclusion was added."
+                       }
+                   ],
+    "scenarios":  {
+                      "s5":  {
+                                 "balanced":  {
+                                                  "downloads":  1000,
+                                                  "ceiling":  3,
+                                                  "most_at_work":  3,
+                                                  "server_most_connections":  3,
+                                                  "seconds":  {
+                                                                  "runs":  1,
+                                                                  "min":  22.51,
+                                                                  "median":  22.51,
+                                                                  "max":  22.51
+                                                              },
+                                                  "downloads_per_second":  {
+                                                                               "runs":  1,
+                                                                               "min":  44.4,
+                                                                               "median":  44.4,
+                                                                               "max":  44.4
+                                                                           },
+                                                  "cpu_milliseconds_per_download":  {
+                                                                                        "runs":  1,
+                                                                                        "min":  46.36,
+                                                                                        "median":  46.36,
+                                                                                        "max":  46.36
+                                                                                    },
+                                                  "peak_private_mib":  {
+                                                                           "runs":  1,
+                                                                           "min":  20.61,
+                                                                           "median":  20.61,
+                                                                           "max":  20.61
+                                                                       },
+                                                  "peak_working_set_mib":  {
+                                                                               "runs":  1,
+                                                                               "min":  33.82,
+                                                                               "median":  33.82,
+                                                                               "max":  33.82
+                                                                           },
+                                                  "threads_most":  19,
+                                                  "database_growth_per_download":  {
+                                                                                       "runs":  1,
+                                                                                       "min":  1262,
+                                                                                       "median":  1262,
+                                                                                       "max":  1262
+                                                                                   },
+                                                  "written_beside_per_download":  {
+                                                                                      "runs":  1,
+                                                                                      "min":  207531,
+                                                                                      "median":  207531,
+                                                                                      "max":  207531
+                                                                                  },
+                                                  "every_hash_matches":  true,
+                                                  "system_load_percent":  {
+                                                                              "runs":  1,
+                                                                              "min":  63.1,
+                                                                              "median":  63.1,
+                                                                              "max":  63.1
+                                                                          }
+                                              }
+                             }
+                  }
+}

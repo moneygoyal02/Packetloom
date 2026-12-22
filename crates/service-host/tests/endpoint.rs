@@ -92,6 +92,14 @@ impl Served {
     fn ended(&mut self) -> Ended {
         self.serving.take().unwrap().join().unwrap().unwrap()
     }
+
+    /// Whether the engine still serves its doors, asked without a connection, which would
+    /// count as a client.
+    fn is_serving(&self) -> bool {
+        self.serving
+            .as_ref()
+            .is_some_and(|serving| !serving.is_finished())
+    }
 }
 
 /// Drives client futures on a runtime of the test's own, separate from the engine's.
@@ -376,6 +384,71 @@ fn the_engine_ends_by_itself_when_nobody_is_connected_and_nothing_is_to_be_done_
         "{waited:?}, {refused_count} refused"
     );
     assert!(began.elapsed() < Duration::from_secs(30), "{:?}", began.elapsed());
+}
+
+#[test]
+fn a_download_at_work_keeps_the_engine_with_nobody_connected_and_it_ends_when_the_download_has() {
+    use test_support::{Content, FileResource, Limits, Options, TestServer};
+
+    let folder = test_support::scratch_dir();
+    // A file of 2 MiB at 128 KiB/s a connection: seconds of work for the engine, however many
+    // connections it opens, against a grace of a fifth of a second.
+    let content = Content::new(7171, 2 * 1024 * 1024);
+    let file = FileResource::new(content);
+    let server = TestServer::start_with(
+        Options::new().limits(Limits::none().per_connection(128 * 1024)),
+        move |request| file.respond(request),
+    );
+    let destination = folder.path().join("downloads");
+    std::fs::create_dir_all(&destination).unwrap();
+    let policy = Policy {
+        grace: Duration::from_millis(200),
+        ends_when_idle: true,
+        ..Policy::default()
+    };
+    let mut served = Served::start(folder.path(), policy);
+    let names = served.names.clone();
+    let runtime = client_runtime();
+    runtime.block_on(async {
+        let client = connect_to(&names.main).await;
+        assert!(hello_as(&client, "ui").await.ok);
+        let direct = json!({ "engine": { "proxy": { "kind": "none" } } });
+        assert!(call(&client, 2, method::SETTINGS_SET, direct).await.ok);
+        let added = call(
+            &client,
+            3,
+            method::DOWNLOADS_ADD,
+            json!({ "url": server.url("/slow.bin"), "options": { "folder": destination } }),
+        )
+        .await;
+        assert!(added.ok, "{added:?}");
+        drop(client);
+    });
+    drop(runtime);
+    let left_at = Instant::now();
+    // Nobody is connected, and the download is at work: the engine stays, for many a grace.
+    let whole = destination.join("slow.bin");
+    while !whole.exists() && left_at.elapsed() < Duration::from_millis(1200) {
+        assert!(
+            served.is_serving(),
+            "the engine ended {:?} after the last client had left, with a download at work",
+            left_at.elapsed()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        !whole.exists(),
+        "the download was complete before the engine could be seen to keep it"
+    );
+    // The download completes without anybody, and the engine ends by itself after it.
+    let patience = Instant::now() + Duration::from_secs(60);
+    while !whole.exists() {
+        assert!(Instant::now() < patience, "the download did not complete");
+        assert!(served.is_serving(), "the engine ended before the download had");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(std::fs::read(&whole).unwrap(), content.to_vec());
+    assert_eq!(served.ended(), Ended::Idle);
 }
 
 #[test]

@@ -387,6 +387,10 @@ function Start-EngineService {
     return [pscustomobject]@{
         Process = $process
         DataDir = $DataDir
+        # An engine reached through its endpoint has its pipe here (Start-EngineProcess); `serve`
+        # is spoken to through its standard input and output.
+        Pipe    = $null
+        Head    = $null
         # The number of the last request.
         Asked   = 0
         # What the service said without being asked, and nobody has looked at yet.
@@ -401,9 +405,55 @@ function Start-EngineService {
     }
 }
 
-# The next line the service writes, read as JSON. Nothing if none comes within the time, or if its
-# output has ended; `Ended` says which.
-function Read-ServiceLine {
+# Starts `packetloom-engine run`, the engine as the desktop program starts it, on a run that
+# keeps to `Folder` (its data in `Folder\data`), connects to the main door of its endpoint as the
+# shell does, and returns it in the form Start-EngineService returns `serve`: every function
+# below speaks to either. The door is the run's own (Get-EndpointPipeName); the engine checks
+# that this script's process is of its user, as it checks every client. Nothing is said yet:
+# the handshake is the caller's (Send-ServiceHello -Role ui).
+function Start-EngineProcess {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$Folder,
+        [int]$TimeoutMilliseconds = 30000
+    )
+    $process = Start-CapturedProgram -Path $Path -Arguments @("run", "--folders", $Folder) -CaptureErrors
+    $output = $process.StandardOutput.ReadToEndAsync()
+    $name = Get-EndpointPipeName -Folder $Folder
+    # Asynchronous, so that a reading that waits does not hold up a writing (the system serves
+    # the requests on one handle one at a time otherwise).
+    $pipe = New-Object System.IO.Pipes.NamedPipeClientStream(".", $name, [System.IO.Pipes.PipeDirection]::InOut, [System.IO.Pipes.PipeOptions]::Asynchronous)
+    try {
+        # The pipe is there once the engine has opened its doors; until then this waits for it.
+        $pipe.Connect($TimeoutMilliseconds)
+    } catch {
+        $pipe.Dispose()
+        if (-not $process.HasExited) {
+            $process.Kill()
+        }
+        throw "packetloom-engine run did not open its door within $TimeoutMilliseconds ms: $_"
+    }
+    return [pscustomobject]@{
+        Process = $process
+        DataDir = Join-Path $Folder "data"
+        Pipe    = $pipe
+        Head    = $null
+        Asked   = 0
+        Events  = (New-Object System.Collections.Generic.List[object])
+        Lines   = (New-Object System.Collections.Generic.List[string])
+        Pending = $null
+        Ended   = $false
+        Errors  = $process.StandardError.ReadToEndAsync()
+        Output  = $output
+    }
+}
+
+# The next text the service says, as it came: a line of the output of `serve`, or the JSON of
+# one frame from the door of an engine of its own (four bytes of length, little-endian, then the
+# JSON; docs/api.md, section 1.2). Nothing if none comes within the time; at the end of what it
+# says, `Ended` is set as well. A reading that did not come back in time stays under way for the
+# next call. A frame's body follows its head at once: the engine writes a frame whole.
+function Receive-ServiceText {
     param(
         [Parameter(Mandatory)]$Service,
         [int]$TimeoutMilliseconds = 30000
@@ -412,15 +462,56 @@ function Read-ServiceLine {
         return $null
     }
     if ($null -eq $Service.Pending) {
-        $Service.Pending = $Service.Process.StandardOutput.ReadLineAsync()
+        if ($null -ne $Service.Pipe) {
+            $Service.Head = New-Object byte[] 4
+            $Service.Pending = $Service.Pipe.ReadAsync($Service.Head, 0, 4)
+        } else {
+            $Service.Pending = $Service.Process.StandardOutput.ReadLineAsync()
+        }
     }
     if (-not $Service.Pending.Wait($TimeoutMilliseconds)) {
         return $null
     }
-    $line = $Service.Pending.Result
+    $result = $Service.Pending.Result
     $Service.Pending = $null
-    if ($null -eq $line) {
+    if ($null -eq $Service.Pipe) {
+        if ($null -eq $result) {
+            $Service.Ended = $true
+        }
+        return $result
+    }
+    $have = [int]$result
+    while ($have -gt 0 -and $have -lt 4) {
+        $more = $Service.Pipe.Read($Service.Head, $have, 4 - $have)
+        $have = if ($more -le 0) { 0 } else { $have + $more }
+    }
+    if ($have -eq 0) {
         $Service.Ended = $true
+        return $null
+    }
+    $length = [BitConverter]::ToInt32($Service.Head, 0)
+    $body = New-Object byte[] $length
+    $have = 0
+    while ($have -lt $length) {
+        $more = $Service.Pipe.Read($body, $have, $length - $have)
+        if ($more -le 0) {
+            $Service.Ended = $true
+            return $null
+        }
+        $have += $more
+    }
+    return [Text.Encoding]::UTF8.GetString($body)
+}
+
+# The next line the service writes, read as JSON. Nothing if none comes within the time, or if its
+# output has ended; `Ended` says which.
+function Read-ServiceLine {
+    param(
+        [Parameter(Mandatory)]$Service,
+        [int]$TimeoutMilliseconds = 30000
+    )
+    $line = Receive-ServiceText -Service $Service -TimeoutMilliseconds $TimeoutMilliseconds
+    if ($null -eq $line) {
         return $null
     }
     $Service.Lines.Add($line)
@@ -428,12 +519,34 @@ function Read-ServiceLine {
 }
 
 # Writes one line to the service's standard input, as it is: a request, or something that is none.
+# To an engine of its own, the line is one frame through its door.
 function Send-ServiceLine {
     param(
         [Parameter(Mandatory)]$Service,
         [Parameter(Mandatory)][string]$Line
     )
+    if ($null -ne $Service.Pipe) {
+        Send-ServiceFrame -Service $Service -Text $Line
+        return
+    }
     Send-ProgramLine -Process $Service.Process -Line $Line
+}
+
+# Writes one frame through the door of an engine of its own: the length and the text in one write.
+function Send-ServiceFrame {
+    param(
+        [Parameter(Mandatory)]$Service,
+        [Parameter(Mandatory)][string]$Text
+    )
+    if ($Text -notmatch '^[\x20-\x7E]+$') {
+        throw "Only a request of printable ASCII is written to the engine: '$Text'"
+    }
+    $body = [Text.Encoding]::ASCII.GetBytes($Text)
+    $frame = New-Object byte[] (4 + $body.Length)
+    [Array]::Copy([BitConverter]::GetBytes([int]$body.Length), 0, $frame, 0, 4)
+    [Array]::Copy($body, 0, $frame, 4, $body.Length)
+    $Service.Pipe.Write($frame, 0, $frame.Length)
+    $Service.Pipe.Flush()
 }
 
 # Sends one request of the protocol and returns the answer, the whole envelope: `ok` says whether
@@ -567,7 +680,13 @@ function Stop-EngineService {
     )
     $process = $Service.Process
     if (-not $process.HasExited) {
-        $process.StandardInput.Close()
+        if ($null -ne $Service.Pipe) {
+            # An engine of its own is asked to end; the door closes when it has.
+            $Service.Asked += 1
+            Send-ServiceFrame -Service $Service -Text "{`"v`":1,`"id`":$($Service.Asked),`"method`":`"engine.shutdown`",`"params`":{`"mode`":`"pause_all`"}}"
+        } else {
+            $process.StandardInput.Close()
+        }
     }
     $limit = [Diagnostics.Stopwatch]::StartNew()
     while (-not $Service.Ended -and $limit.Elapsed.TotalSeconds -lt $TimeoutSeconds) {
@@ -578,9 +697,12 @@ function Stop-EngineService {
     }
     if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
         $process.Kill()
-        throw "packetloom-engine serve did not end within $TimeoutSeconds seconds of the end of its input."
+        throw "packetloom-engine did not end within $TimeoutSeconds seconds of the end of its input, or of engine.shutdown."
     }
     $process.WaitForExit()
+    if ($null -ne $Service.Pipe) {
+        $Service.Pipe.Dispose()
+    }
     return [pscustomobject]@{ ExitCode = $process.ExitCode; Errors = $Service.Errors.Result }
 }
 
@@ -593,6 +715,9 @@ function Stop-EngineServiceByForce {
         $Service.Process.Kill()
     }
     $Service.Process.WaitForExit()
+    if ($null -ne $Service.Pipe) {
+        $Service.Pipe.Dispose()
+    }
 }
 
 # The SHA-256 of a file, as lower-case hexadecimal digits.

@@ -104,6 +104,32 @@ function Get-RunFolders {
     return $script:RunFolders
 }
 
+# The suffix of the doors of a run that keeps to `Folder`, as the program computes it
+# (platform_services::endpoint::run_suffix): twelve hexadecimal digits of a 64-bit FNV-1a hash
+# of the folder's path, as the program was given it.
+function Get-RunSuffix {
+    param([Parameter(Mandatory)][string]$Folder)
+    $hash = [System.Numerics.BigInteger]::Parse("14695981039346656037")
+    $prime = [System.Numerics.BigInteger]::Parse("1099511628211")
+    $modulus = [System.Numerics.BigInteger]::Pow(2, 64)
+    foreach ($byte in [Text.Encoding]::UTF8.GetBytes($Folder)) {
+        $hash = [System.Numerics.BigInteger]::op_ExclusiveOr($hash, [System.Numerics.BigInteger]$byte)
+        $hash = [System.Numerics.BigInteger]::Remainder([System.Numerics.BigInteger]::Multiply($hash, $prime), $modulus)
+    }
+    $low = [System.Numerics.BigInteger]::Remainder($hash, [System.Numerics.BigInteger]::Pow(2, 48))
+    return ([uint64]$low).ToString("x12")
+}
+
+# The name of the main door of the endpoint of a run that keeps to `Folder`, for this user, as
+# the programs name it (platform_services::endpoint::endpoint_names): the application's
+# identifier, the run's suffix and the user's SID, without the pipe's prefix.
+function Get-EndpointPipeName {
+    param([Parameter(Mandatory)][string]$Folder)
+    $identifier = (Get-ShellConfiguration).identifier
+    $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    return "$identifier.$(Get-RunSuffix -Folder $Folder).$user"
+}
+
 # Removes the folder of this script's runs, and refuses anything that is not below the folder
 # for such folders. What the WebView's processes still hold for a moment after they were told to
 # end is waited for.
@@ -1957,6 +1983,10 @@ function Clear-WebViewFolderHeld {
 # What a process in the tree is: the shell itself, or which part of the system WebView.
 function Get-ProcessKind {
     param([Parameter(Mandatory)]$Process)
+    # Since Phase 7 the engine is a process of its own, which the shell starts below itself.
+    if ($Process.Name -eq "$script:EngineName.exe") {
+        return "engine"
+    }
     if ($Process.Name -ne $script:WebViewProcessName) {
         return "shell"
     }

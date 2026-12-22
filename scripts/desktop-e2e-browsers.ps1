@@ -319,21 +319,6 @@ function Restore-VendorKeys {
     }
 }
 
-# The suffix of the doors of a run that keeps to `Folder`, as the program computes it
-# (platform_services::endpoint::run_suffix): twelve hexadecimal digits of a 64-bit FNV-1a hash
-# of the folder's path, as the program was given it.
-function Get-RunSuffix {
-    param([Parameter(Mandatory)][string]$Folder)
-    $hash = [System.Numerics.BigInteger]::Parse("14695981039346656037")
-    $prime = [System.Numerics.BigInteger]::Parse("1099511628211")
-    $modulus = [System.Numerics.BigInteger]::Pow(2, 64)
-    foreach ($byte in [Text.Encoding]::UTF8.GetBytes($Folder)) {
-        $hash = [System.Numerics.BigInteger]::op_ExclusiveOr($hash, [System.Numerics.BigInteger]$byte)
-        $hash = [System.Numerics.BigInteger]::Remainder([System.Numerics.BigInteger]::Multiply($hash, $prime), $modulus)
-    }
-    $low = [System.Numerics.BigInteger]::Remainder($hash, [System.Numerics.BigInteger]::Pow(2, 48))
-    return ([uint64]$low).ToString("x12")
-}
 
 # Hands one message to a bridge as a browser does, with the extension's origin as its caller,
 # and returns what it answered: its exit code, the answer read as JSON, and what it wrote to its

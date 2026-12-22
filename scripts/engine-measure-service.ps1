@@ -121,6 +121,16 @@ $catalogue = [ordered]@{
     # The lines of the queues are built at a start from every download that waits, which is
     # what the phase added to a start (docs/phase-6-plan.md, section 9; docs/roadmap.md, D95).
     "m5"      = @{ Runs = 5 }
+    # Phase 7, M1 (docs/phase-7-plan.md, section 9): the record of m5, a hundred thousand
+    # downloads paused in five queues with three schedules, started five times each way in
+    # turns: `serve`, the service behind the in-memory channel of the tests, and `run`, the
+    # engine as its own process with the script as its client through the main door of its
+    # endpoint. The first list answered, from the start of the program; then a thousand round
+    # trips of `engine.info` each way, one after another.
+    "m1"      = @{ Runs = 5 }
+    # Phase 7, M5: S5 with the engine as its own process, told through its endpoint, in the
+    # modes of -Modes. Compared with S5 of Phase 5A (`reports/data/phase-5a/service-s5.csv`).
+    "s5-pipe" = @{ Runs = 1 }
 }
 $known = @($catalogue.Keys)
 if (-not $Scenarios) {
@@ -184,7 +194,7 @@ $scratch = New-ScratchFolder -Name "engine-measure-service"
 # --- Before anything is written --------------------------------------------------------------------
 
 $largest = [long]0
-if ($Scenarios -contains "s5") {
+if ($Scenarios -contains "s5" -or $Scenarios -contains "s5-pipe") {
     $largest = [Math]::Max($largest, [long](Get-ScaledCount 1000 20) * $mebibyte)
 }
 if ($Scenarios -contains "cost") {
@@ -305,27 +315,14 @@ function Send-ServiceRequest {
 }
 
 # The next line the service writes, as it came and not read as JSON. Nothing if none comes
-# within the time, or if its output has ended; `Ended` says which.
+# within the time, or if its output has ended; `Ended` says which. Of an engine of its own, the
+# next frame from its door (Receive-ServiceText).
 function Read-RawServiceLine {
     param(
         [Parameter(Mandatory)]$Service,
         [int]$TimeoutMilliseconds = 30000
     )
-    if ($Service.Ended) {
-        return $null
-    }
-    if ($null -eq $Service.Pending) {
-        $Service.Pending = $Service.Process.StandardOutput.ReadLineAsync()
-    }
-    if (-not $Service.Pending.Wait($TimeoutMilliseconds)) {
-        return $null
-    }
-    $line = $Service.Pending.Result
-    $Service.Pending = $null
-    if ($null -eq $line) {
-        $Service.Ended = $true
-    }
-    return $line
+    return Receive-ServiceText -Service $Service -TimeoutMilliseconds $TimeoutMilliseconds
 }
 
 # Sends one request and takes the time until its whole answer has arrived. The answer is
@@ -347,6 +344,23 @@ function Measure-ServiceRequest {
         $request.params = $Params
     }
     $line = (ConvertTo-RequestLine $request) + "`n"
+    if ($null -ne $Service.Pipe) {
+        # An engine of its own: one frame through its door, and the next frame is the answer.
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        Send-ServiceFrame -Service $Service -Text $line.TrimEnd("`n")
+        $answer = Receive-ServiceText -Service $Service -TimeoutMilliseconds 120000
+        $clock.Stop()
+        if ($null -eq $answer -and -not $Service.Ended) {
+            throw "The engine did not answer $Method within two minutes."
+        }
+        if ($null -eq $answer) {
+            throw "The engine ended before it answered ${Method}: $($Service.Errors.Result)"
+        }
+        if (-not $answer.StartsWith("{`"v`":1,`"id`":$id,`"ok`":true,")) {
+            throw "The engine did not take ${Method}: $($answer.Substring(0, [Math]::Min(300, $answer.Length)))"
+        }
+        return [pscustomobject]@{ Milliseconds = $clock.Elapsed.TotalMilliseconds; Line = $answer }
+    }
     $toService = $Service.Process.StandardInput
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $toService.Write($line)
@@ -367,12 +381,26 @@ function Measure-ServiceRequest {
 }
 
 # Starts the service on a data folder and shakes hands. Returns it with the time from the start
-# of the program to the answer of the handshake, by this script's clock.
+# of the program to the answer of the handshake, by this script's clock. With -Way pipe the
+# engine is `packetloom-engine run` on the run's folder above `DataDir`, as the desktop program
+# starts it, and the script is its client through the main door of its endpoint, with the role
+# of the shell (Phase 7, M1 and M5; docs/phase-7-plan.md, section 9).
 function Start-MeasuredService {
-    param([Parameter(Mandatory)][string]$DataDir)
+    param(
+        [Parameter(Mandatory)][string]$DataDir,
+        [ValidateSet("serve", "pipe")][string]$Way = "serve"
+    )
     $clock = [Diagnostics.Stopwatch]::StartNew()
-    $service = Start-EngineService -Path $programs.Harness -DataDir $DataDir
-    $hello = Send-ServiceHello -Service $service
+    if ($Way -eq "pipe") {
+        if ((Split-Path -Leaf $DataDir) -ne "data") {
+            throw "An engine of its own keeps its data in the folder 'data' of its run: $DataDir"
+        }
+        $service = Start-EngineProcess -Path $programs.Harness -Folder (Split-Path -Parent $DataDir)
+        $hello = Send-ServiceHello -Service $service -Role "ui"
+    } else {
+        $service = Start-EngineService -Path $programs.Harness -DataDir $DataDir
+        $hello = Send-ServiceHello -Service $service
+    }
     $helloMilliseconds = $clock.Elapsed.TotalMilliseconds
     if (-not $hello.ok) {
         throw "The service refused the handshake: $($hello.error.code): $($hello.error.message)"
@@ -556,18 +584,23 @@ $failures = New-Object System.Collections.Generic.List[string]
 $s5Rows = New-Object System.Collections.Generic.List[object]
 
 function Invoke-S5Run {
-    param([Parameter(Mandatory)][string]$Mode, [Parameter(Mandatory)][int]$Run)
+    param(
+        [Parameter(Mandatory)][string]$Mode,
+        [Parameter(Mandatory)][int]$Run,
+        # `pipe`: the engine as a process of its own, told through its endpoint (Phase 7, M5).
+        [ValidateSet("serve", "pipe")][string]$Way = "serve"
+    )
     $ceiling = [int]$ceilings[$Mode]
     $count = Get-ScaledCount 1000 20
     $server = Start-FaultServer -Path $programs.Server -Arguments @("--size", "$mebibyte", "--seed", "$(7000 + $Run)", "--threads", "8")
-    $folder = Join-Path $scratch "s5-$Mode-$Run"
+    $folder = Join-Path $scratch "s5-$Way-$Mode-$Run"
     $data = Join-Path $folder "data"
     $files = Join-Path $folder "files"
     $null = New-Item -ItemType Directory -Force -Path $files
     $service = $null
     try {
         $loadBefore = Get-ProcessorReading
-        $service = Start-MeasuredService -DataDir $data
+        $service = Start-MeasuredService -DataDir $data -Way $Way
         Set-ServiceForARun -Service $service -Mode $Mode -Topics @("downloads")
         $databaseFile = Join-Path $data "dlm.sqlite3"
         $databaseBefore = Get-FileBytes $databaseFile
@@ -589,14 +622,14 @@ function Invoke-S5Run {
         $seconds = ($seen.LastCompleted - $seen.FirstAdded) / 1000.0
         $fileBytes = [long]$count * $mebibyte
         $databaseAfter = Get-FileBytes $databaseFile
-        $logBytes = Get-FileBytes (Join-Path $data "logs\dlm.log")
+        $logBytes = if ($Way -eq "pipe") { Get-FileBytes (Join-Path $folder "logs\engine.log") } else { Get-FileBytes (Join-Path $data "logs\dlm.log") }
         $snapshotBytes = Get-FolderBytes (Join-Path $data "snapshots")
         $processor = $cost.Counters.UserSeconds + $cost.Counters.KernelSeconds
         # What the service wrote and what was no file of a download and no line to its client:
         # the database and its log, mostly, with the program's own log and the first snapshot.
         $beside = [long]$cost.Counters.BytesWritten - $fileBytes - $seen.OutputBytes
         $row = [pscustomobject]@{
-            scenario                     = "s5"
+            scenario                     = $(if ($Way -eq "pipe") { "s5-pipe" } else { "s5" })
             mode                         = $Mode
             run                          = $Run
             downloads                    = $count
@@ -631,7 +664,7 @@ function Invoke-S5Run {
             system_load_percent          = Get-ProcessorLoadPercent $loadBefore $loadAfter
         }
         $s5Rows.Add($row)
-        Write-Host ("s5 {0,-12} run {1}: {2} files in {3,7:N2} s ({4,6:N1} a second), at most {5} at work of {6}, {7,6:N2} ms of processor time each, peak private {8,6:N2} MiB, threads {9}, database +{10:N0} bytes each, written beside the files {11:N0} bytes each, hash {12}" -f `
+        Write-Host ("$($row.scenario) {0,-12} run {1}: {2} files in {3,7:N2} s ({4,6:N1} a second), at most {5} at work of {6}, {7,6:N2} ms of processor time each, peak private {8,6:N2} MiB, threads {9}, database +{10:N0} bytes each, written beside the files {11:N0} bytes each, hash {12}" -f `
             $Mode, $Run, $count, $row.seconds, $row.downloads_per_second, $row.most_at_work, $ceiling, $row.cpu_milliseconds_per_download, `
             $row.peak_private_mib, $row.threads_most, $row.database_growth_per_download, $row.written_beside_per_download, $hashOk)
     } finally {
@@ -935,13 +968,14 @@ function Measure-Start {
         [Parameter(Mandatory)][int]$Run,
         [Parameter(Mandatory)][int]$Downloads,
         [switch]$WaitForASnapshot,
-        [string]$Scenario = "history"
+        [string]$Scenario = "history",
+        [ValidateSet("serve", "pipe")][string]$Way = "serve"
     )
     $database = Join-Path $DataDir "dlm.sqlite3"
     $logBefore = Get-FileBytes "$database-wal"
     $databaseBefore = Get-FileBytes $database
     $clock = [Diagnostics.Stopwatch]::StartNew()
-    $service = Start-MeasuredService -DataDir $DataDir
+    $service = Start-MeasuredService -DataDir $DataDir -Way $Way
     $null = Measure-ServiceRequest -Service $service -Method "downloads.list" -Params @{ length = 0 }
     $firstList = $clock.Elapsed.TotalMilliseconds
     $snapshot = $null
@@ -1028,6 +1062,108 @@ function Set-M5Record {
     }
     Write-Host "m5: $count downloads on record, $(if ($Queued) { 'queued and held by five idle queues' } else { 'paused, in five queues' }), with three schedules"
     return $count
+}
+
+# Phase 7, M1: a thousand round trips of `engine.info`, one after another, each timed from the
+# writing of the request to the arrival of the whole answer. The requests are made before the
+# clock runs, and the answers are read as text after it: the statements inside the time are the
+# write and the reads, which cost this script some microseconds a round trip on their own.
+$tripRows = New-Object System.Collections.Generic.List[object]
+
+function Measure-RoundTrips {
+    param(
+        [Parameter(Mandatory)]$Service,
+        [Parameter(Mandatory)][string]$Way,
+        [Parameter(Mandatory)][int]$Run,
+        [int]$Count = 1000
+    )
+    $first = $Service.Asked + 1
+    $texts = @(for ($index = 0; $index -lt $Count; $index++) {
+            "{`"v`":1,`"id`":$($first + $index),`"method`":`"engine.info`"}"
+        })
+    $Service.Asked += $Count
+    $times = New-Object double[] $Count
+    $answers = New-Object string[] $Count
+    $watch = New-Object Diagnostics.Stopwatch
+    if ($null -ne $Service.Pipe) {
+        $pipe = $Service.Pipe
+        $head = New-Object byte[] 4
+        $body = New-Object byte[] 1048576
+        $frames = @(foreach ($text in $texts) {
+                $bytes = [Text.Encoding]::ASCII.GetBytes($text)
+                $frame = New-Object byte[] (4 + $bytes.Length)
+                [Array]::Copy([BitConverter]::GetBytes([int]$bytes.Length), 0, $frame, 0, 4)
+                [Array]::Copy($bytes, 0, $frame, 4, $bytes.Length)
+                , $frame
+            })
+        for ($index = 0; $index -lt $Count; $index++) {
+            $frame = $frames[$index]
+            $watch.Restart()
+            $pipe.Write($frame, 0, $frame.Length)
+            $have = 0
+            while ($have -lt 4) {
+                $have += $pipe.Read($head, $have, 4 - $have)
+            }
+            $length = [BitConverter]::ToInt32($head, 0)
+            $have = 0
+            while ($have -lt $length) {
+                $have += $pipe.Read($body, $have, $length - $have)
+            }
+            $times[$index] = $watch.Elapsed.TotalMilliseconds
+            $answers[$index] = [Text.Encoding]::UTF8.GetString($body, 0, $length)
+        }
+    } else {
+        $toService = $Service.Process.StandardInput
+        $fromService = $Service.Process.StandardOutput
+        for ($index = 0; $index -lt $Count; $index++) {
+            $line = $texts[$index] + "`n"
+            $watch.Restart()
+            $toService.Write($line)
+            $toService.Flush()
+            $answer = $fromService.ReadLine()
+            $times[$index] = $watch.Elapsed.TotalMilliseconds
+            $answers[$index] = $answer
+        }
+    }
+    for ($index = 0; $index -lt $Count; $index++) {
+        if (-not "$($answers[$index])".StartsWith("{`"v`":1,`"id`":$($first + $index),`"ok`":true,")) {
+            throw "Round trip $index through $Way was not answered as asked: $("$($answers[$index])".Substring(0, [Math]::Min(200, "$($answers[$index])".Length)))"
+        }
+    }
+    $sorted = @($times | Sort-Object)
+    $row = [pscustomobject]@{
+        scenario     = "m1"
+        way          = $Way
+        run          = $Run
+        round_trips  = $Count
+        median_ms    = [Math]::Round((Get-Median $sorted), 3)
+        p90_ms       = [Math]::Round($sorted[[int][Math]::Floor(0.9 * $Count)], 3)
+        p99_ms       = [Math]::Round($sorted[[int][Math]::Floor(0.99 * $Count)], 3)
+        longest_ms   = [Math]::Round($sorted[-1], 3)
+        shortest_ms  = [Math]::Round($sorted[0], 3)
+        answer_bytes = $answers[-1].Length
+    }
+    $tripRows.Add($row)
+    Write-Host ("m1: {0}, run {1}: {2} round trips of engine.info, median {3:N3} ms, 90th {4:N3}, 99th {5:N3}, longest {6:N3}" -f `
+        $Way, $Run, $Count, $row.median_ms, $row.p90_ms, $row.p99_ms, $row.longest_ms)
+}
+
+function Invoke-M1Run {
+    param([Parameter(Mandatory)][string]$Way, [Parameter(Mandatory)][int]$Run, [Parameter(Mandatory)][int]$Downloads)
+    $data = Join-Path $scratch "m1\data"
+    $service = Measure-Start -DataDir $data -Kind $Way -Run $Run -Downloads $Downloads -Scenario "m1" -Way $Way
+    try {
+        Measure-RoundTrips -Service $service -Way $Way -Run $Run
+        $ended = Stop-EngineService -Service $service
+        $service = $null
+        if ($ended.ExitCode -ne 0) {
+            throw "packetloom-engine ($Way) ended with exit code $($ended.ExitCode): $($ended.Errors)"
+        }
+    } finally {
+        if ($null -ne $service) {
+            Stop-EngineServiceByForce $service
+        }
+    }
 }
 
 function Invoke-M5Run {
@@ -1423,6 +1559,30 @@ try {
                         Invoke-Part "run $round of m5, $kind" { Invoke-M5Run -Kind $kind -Run $round -Downloads $downloads }
                     }
                 }
+                "m1" {
+                    if ($round -eq 1) {
+                        $m1Files = Join-Path $scratch "m1-files"
+                        $null = New-Item -ItemType Directory -Force -Path $m1Files
+                        $m1Count = Set-M5Record -DataDir (Join-Path $scratch "m1\data") -Files $m1Files
+                        # One start of each way that is not counted: the first start of a record
+                        # makes the day's snapshot of it, and the first of the engine's own makes
+                        # its folders beside the data.
+                        foreach ($way in @("serve", "pipe")) {
+                            $warm = Start-MeasuredService -DataDir (Join-Path $scratch "m1\data") -Way $way
+                            $null = Measure-ServiceRequest -Service $warm -Method "downloads.list" -Params @{ length = 0 }
+                            Start-Sleep -Seconds 3
+                            $null = Stop-EngineService -Service $warm
+                        }
+                    }
+                    foreach ($way in (Get-Turn -Parts @("serve", "pipe") -Round $round)) {
+                        Invoke-Part "run $round of m1, $way" { Invoke-M1Run -Way $way -Run $round -Downloads $m1Count }
+                    }
+                }
+                "s5-pipe" {
+                    foreach ($mode in (Get-Turn -Parts @($ceilings.Keys | Where-Object { $Modes -contains $_ }) -Round $round)) {
+                        Invoke-Part "run $round of s5-pipe in the mode $mode" { Invoke-S5Run -Mode $mode -Run $round -Way pipe }
+                    }
+                }
                 "three" {
                     foreach ($way in (Get-Turn -Parts @("harness", "serve") -Round $round)) {
                         Invoke-Part "run $round of three, $way" { Invoke-ThreeRun -Way $way -Run $round }
@@ -1487,6 +1647,7 @@ Write-Rows -Name "service-three.csv" -Rows $threeRows.ToArray()
 Write-Rows -Name "service-lists.csv" -Rows $listRows.ToArray()
 Write-Rows -Name "service-starts.csv" -Rows $startRows.ToArray()
 Write-Rows -Name "service-restart.csv" -Rows $restartRows.ToArray()
+Write-Rows -Name "service-round-trips.csv" -Rows $tripRows.ToArray()
 
 function Get-Column {
     param($Rows, [Parameter(Mandatory)][string]$Name)

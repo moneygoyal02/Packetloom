@@ -106,6 +106,44 @@ fn detach(command: &mut Command) {
     command.process_group(0);
 }
 
+/// For the tests of the endpoint (docs/phase-7-plan.md, section 7): what the security
+/// descriptor of the pipe `name` grants, as Windows writes it in the language of `sddl.h`, read
+/// by Windows PowerShell as a client of the pipe that asks to read its descriptor. Never part of
+/// a product build: a program is looked up on the path here, which the product never does.
+#[cfg(all(test, windows))]
+pub(crate) fn pipe_descriptor_for_a_test(name: &str) -> io::Result<String> {
+    let pipe = name.strip_prefix(r"\\.\pipe\").unwrap_or(name);
+    if !pipe
+        .chars()
+        .all(|character| character.is_ascii_alphanumeric() || ".-".contains(character))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a name of a door",
+        ));
+    }
+    let script = format!(
+        "$rights = [System.IO.Pipes.PipeAccessRights]::ReadData -bor [System.IO.Pipes.PipeAccessRights]::WriteData -bor \
+         [System.IO.Pipes.PipeAccessRights]::ReadPermissions; \
+         $client = New-Object System.IO.Pipes.NamedPipeClientStream('.', '{pipe}', $rights, \
+         [System.IO.Pipes.PipeOptions]::None, [System.Security.Principal.TokenImpersonationLevel]::Identification, \
+         [System.IO.HandleInheritability]::None); \
+         $client.Connect(10000); \
+         $client.GetAccessControl().GetSecurityDescriptorSddlForm('Access'); \
+         $client.Dispose()"
+    );
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .stdin(Stdio::null())
+        .output()?;
+    if !output.status.success() {
+        return Err(io::Error::other(
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

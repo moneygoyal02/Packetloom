@@ -9,7 +9,11 @@ param(
     # limit of three times 512 KiB/s holds for everything, which is what the servers allow the
     # three connections together: the limiter is in the path of every byte, and the transfers
     # are as fast as in Phase 5B.
-    [switch]$Phase6
+    [switch]$Phase6,
+    # With S9 (Phase 7, M4 and D18; docs/phase-7-plan.md, sections 4.10 and 9): the engine is a
+    # process of its own, counted apart from the shell, and the system's list of sockets is read
+    # again and again during each state, by process: the shell's, the engine's, the WebView's.
+    [switch]$Sockets
 )
 . (Join-Path $PSScriptRoot 'engine-common.ps1')
 Set-Patience 1
@@ -82,6 +86,14 @@ function Read-Cost {
         $commit += [double]$proc.PrivatePageCount
         if ($proc.CommandLine -match '--type=renderer') { $renderer += [double]$proc.PrivatePageCount }
     }
+    # The engine of the run, a process of its own since Phase 7, below the shell.
+    $engines = @(Get-EngineProcessesOfTheBench)
+    $engineCpu = 0.0
+    $engineCommit = 0.0
+    foreach ($proc in $engines) {
+        $engineCpu += ([double]$proc.UserModeTime + [double]$proc.KernelModeTime) / 1e7
+        $engineCommit += [double]$proc.PrivatePageCount
+    }
     return [pscustomobject]@{
         at = Clock-Ms
         cpu = $program.TotalProcessorTime.TotalSeconds
@@ -91,7 +103,33 @@ function Read-Cost {
         renderer = $renderer
         web_processes = $wv.Count
         ids = @($wv | ForEach-Object { [int]$_.ProcessId })
+        engine_cpu = $engineCpu
+        engine = $engineCommit
+        engine_ids = @($engines | ForEach-Object { [int]$_.ProcessId })
     }
+}
+# The engine processes of this bench: those whose command line names its folder.
+function Get-EngineProcessesOfTheBench {
+    return @(Get-CimInstance -ClassName Win32_Process -Filter "Name='$script:EngineName.exe'" -ErrorAction SilentlyContinue |
+            Where-Object { $_.CommandLine -and $_.CommandLine.Contains($base) })
+}
+# One reading of the system's list of sockets (netstat), each counted for the process of the
+# program it belongs to: the shell, the engine, or a process of the WebView. Adds to `Seen`.
+function Read-Sockets {
+    param([Parameter(Mandatory)][hashtable]$Kinds, [Parameter(Mandatory)][hashtable]$Seen)
+    $now = @{}
+    foreach ($line in @(netstat -ano)) {
+        if ($line -match '^\s*(TCP|UDP)\s+(\S+)\s+(\S+)\s+(?:([A-Z_]+)\s+)?(\d+)\s*$' -and $Kinds.ContainsKey([int]$Matches[5])) {
+            $kind = $Kinds[[int]$Matches[5]]
+            $now[$kind] = 1 + [int]$now[$kind]
+            $where = "${kind}: $($Matches[1]) to $($Matches[3]) $($Matches[4])".Trim()
+            $Seen['places'][$where] = 1 + [int]$Seen['places'][$where]
+        }
+    }
+    foreach ($kind in @('shell', 'engine', 'webview')) {
+        $Seen["most_$kind"] = [Math]::Max([int]$Seen["most_$kind"], [int]$now[$kind])
+    }
+    $Seen['readings'] += 1
 }
 function Get-GpuSample {
     param([int[]]$Ids)
@@ -181,8 +219,16 @@ function Measure-Work {
         $samples = @(Read-Cost)
         $loadStart = Get-MachineReading
         $gpu = @()
+        $socketsSeen = @{ readings = 0; places = @{}; most_shell = 0; most_engine = 0; most_webview = 0 }
+        $kinds = @{ ([int]$program.Id) = 'shell' }
+        foreach ($id in $samples[0].engine_ids) { $kinds[[int]$id] = 'engine' }
+        foreach ($id in $samples[0].ids) { $kinds[[int]$id] = 'webview' }
         $watch = [Diagnostics.Stopwatch]::StartNew()
         for ($at = 5; $at -le $Seconds; $at += 5) {
+            # With -Sockets the time to the next sample is spent reading the list of sockets.
+            while ($Sockets -and ($at * 1000 - $watch.ElapsedMilliseconds) -gt 400) {
+                Read-Sockets -Kinds $kinds -Seen $socketsSeen
+            }
             $left = $at * 1000 - $watch.ElapsedMilliseconds
             if ($left -gt 0) { Start-Sleep -Milliseconds $left }
             $samples += Read-Cost
@@ -196,6 +242,7 @@ function Measure-Work {
         if ($view -eq 'tray') { Require ($last.web_processes -eq 0) 'Tray retained WebView.' }
         else { Require (((Get-WindowVisualState -Window $main) -eq 'Minimized') -eq ($view -eq 'min')) 'Window state changed.' }
         $stable = (($first.ids | Sort-Object) -join ',') -eq (($last.ids | Sort-Object) -join ',')
+        $engineStable = $first.engine_ids.Count -eq 1 -and (($first.engine_ids -join ',') -eq ($last.engine_ids -join ','))
         $summary = [ordered]@{
             kind = 'active'
             round = $RoundIndex
@@ -211,12 +258,30 @@ function Measure-Work {
             host_private_mean_bytes = ($samples | Measure-Object shell -Average).Average
             web_private_mean_bytes = ($samples | Measure-Object web -Average).Average
             gpu_busiest_engine_pct = $gpu
+            # Phase 7: the engine apart from the shell, and the two together as the shell was.
+            engine_cpu_pct_core = if ($engineStable) { [Math]::Round(100 * ($last.engine_cpu - $first.engine_cpu) / $elapsed, 3) } else { $null }
+            engine_private_mean_bytes = ($samples | Measure-Object engine -Average).Average
+            sockets = if ($Sockets) {
+                [ordered]@{
+                    readings = $socketsSeen.readings
+                    shell_most_at_once = $socketsSeen.most_shell
+                    engine_most_at_once = $socketsSeen.most_engine
+                    webview_most_at_once = $socketsSeen.most_webview
+                    seen = @($socketsSeen.places.Keys | Sort-Object | ForEach-Object { "$_ (in $($socketsSeen.places[$_]) readings)" })
+                }
+            } else { $null }
         }
+        if ($Sockets) { Require ($socketsSeen.most_shell -eq 0) "The shell's process held a socket: $(@($socketsSeen.places.Keys | Where-Object { $_ -like 'shell:*' }) -join '; ')" }
         $states += $summary
         Write-Host "Measured $view round $RoundIndex"
     }
     Quit-Bench -Active
     $delivery = Read-Delivery $reportFile
+    # Phase 7, M5: the page is sent its events through the shell, which has them from the engine
+    # through its endpoint; none is lost on the way and none left undelivered.
+    $lostInWork = @($delivery.events | Where-Object { $_.event -eq 'events.lost' -or $_.not_delivered -gt 0 })
+    Record-Result @{ kind = 'delivery'; round = $RoundIndex; lost_or_failed = $lostInWork.Count; events = $delivery.events }
+    Require ($lostInWork.Count -eq 0) 'Lost or undelivered events.'
     foreach ($state in $states) {
         $firstSec = [Math]::Ceiling($state.start / 1000)
         $until = [Math]::Floor($state.end / 1000)

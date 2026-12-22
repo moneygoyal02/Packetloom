@@ -230,9 +230,8 @@ pub fn run(repository: &Path, arguments: &[String]) -> Result<(), String> {
     if let Some(path) = check_notices_file {
         let (expected, _) = render_notices(repository, &items);
         let found = std::fs::read_to_string(&path)
-            .map_err(|error| format!("could not read {}: {error}", path.display()))?
-            .replace("\r\n", "\n");
-        if found == expected {
+            .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+        if notices_are_current(&found, &expected) {
             println!("notices file {} is what the lock files say", path.display());
         } else {
             notices_behind = 1;
@@ -259,6 +258,13 @@ pub fn run(repository: &Path, arguments: &[String]) -> Result<(), String> {
         }
         Err(format!("licence check: {}", reasons.join("; ")))
     }
+}
+
+/// Whether a notices file holds what the generator writes now: the same text, whatever line
+/// endings a checkout gave it. A package more or less, another version or another line, and it
+/// is behind the lock files.
+fn notices_are_current(found: &str, expected: &str) -> bool {
+    found.replace("\r\n", "\n") == expected
 }
 
 fn summary_line(ecosystem: &str, items: &[Item]) -> String {
@@ -891,6 +897,24 @@ mod tests {
         };
         assert_eq!(judge(&policy(), &item(true)), Verdict::Accepted);
         assert!(matches!(judge(&policy(), &item(false)), Verdict::Refused(_)));
+    }
+
+    #[test]
+    fn a_notices_file_is_current_only_as_the_generator_writes_it_now() {
+        let expected = "# Third-party notices\n\n## example 1.0.0\n\nMIT\n";
+        assert!(notices_are_current(expected, expected));
+        assert!(notices_are_current(&expected.replace('\n', "\r\n"), expected));
+        // A package less, another version, a package more, nothing at all: behind.
+        assert!(!notices_are_current("# Third-party notices\n\n", expected));
+        assert!(!notices_are_current(
+            &expected.replace("1.0.0", "0.9.0"),
+            expected
+        ));
+        assert!(!notices_are_current(
+            &format!("{expected}\n## another 2.0.0\n\nMIT\n"),
+            expected
+        ));
+        assert!(!notices_are_current("", expected));
     }
 
     #[test]

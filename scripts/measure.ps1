@@ -47,7 +47,11 @@
 [CmdletBinding()]
 param(
     # Measure a single state in a fresh run, independently of startup and the other states.
-    [ValidateSet('open', 'min', 'tray')][string]$IdleOnly,
+    # `alone` (Phase 7, M3): the engine by itself after the program was quit with the answer
+    # "Quit and keep downloading", with `engine.background` on, once the download it kept at work
+    # is complete. With -WithSchedule it stays and is measured; without, it has nothing to do and
+    # nobody connected, and the time until it ends by itself is what is measured.
+    [ValidateSet('open', 'min', 'tray', 'alone')][string]$IdleOnly,
     [int]$Starts = 10,
     [double]$IdleMinutes = 10,
     [double]$NetworkLogMinutes = 5,
@@ -190,7 +194,18 @@ function Get-ProgramProcessKinds {
     foreach ($process in @(Get-WebViewProcesses)) {
         $kinds[[int]$process.ProcessId] = Get-ProcessKind -Process $process
     }
+    # The engine of this run (Phase 7), by the folder of the run on its command line: below the
+    # shell while the shell runs, and alone after the shell has quit and left it at work.
+    foreach ($process in @(Get-EnginesOfTheRun)) {
+        $kinds[[int]$process.ProcessId] = "engine"
+    }
     return $kinds
+}
+
+# The engine processes of this run: those whose command line names the folder of the run.
+function Get-EnginesOfTheRun {
+    return @(Get-CimInstance -ClassName Win32_Process -Filter "Name='$script:EngineName.exe'" -ErrorAction SilentlyContinue |
+            Where-Object { $_.CommandLine -and $_.CommandLine.Contains($folders) })
 }
 
 # Leaves the program alone for a while and records what it used.
@@ -273,6 +288,7 @@ function Measure-Idle {
 
     $shellCpu = 0.0
     $webviewCpu = 0.0
+    $engineCpu = 0.0
     foreach ($key in $last.Keys) {
         $used = $last[$key].CpuSeconds
         if ($present[$key]) {
@@ -280,6 +296,8 @@ function Measure-Idle {
         }
         if ($last[$key].Kind -eq "shell") {
             $shellCpu += $used
+        } elseif ($last[$key].Kind -eq "engine") {
+            $engineCpu += $used
         } else {
             $webviewCpu += $used
         }
@@ -289,18 +307,23 @@ function Measure-Idle {
     $byReading = @($Samples | Where-Object { $_.state -eq $State } | Group-Object seconds)
     $shellMemory = @()
     $webviewMemory = @()
+    $engineMemory = @()
     $shellPrivateBytes = @()
     $webviewPrivateBytes = @()
+    $enginePrivateBytes = @()
     $processCounts = @()
     $threads = @()
     $handles = @()
     foreach ($reading in $byReading) {
         $shell = @($reading.Group | Where-Object { $_.kind -eq "shell" })
-        $webview = @($reading.Group | Where-Object { $_.kind -ne "shell" })
+        $engine = @($reading.Group | Where-Object { $_.kind -eq "engine" })
+        $webview = @($reading.Group | Where-Object { $_.kind -like "webview*" })
         $shellMemory += Get-Total -Rows $shell -Column "private_working_set_mb"
         $webviewMemory += Get-Total -Rows $webview -Column "private_working_set_mb"
+        $engineMemory += Get-Total -Rows $engine -Column "private_working_set_mb"
         $shellPrivateBytes += Get-Total -Rows $shell -Column "private_bytes_mb"
         $webviewPrivateBytes += Get-Total -Rows $webview -Column "private_bytes_mb"
+        $enginePrivateBytes += Get-Total -Rows $engine -Column "private_bytes_mb"
         $processCounts += $reading.Group.Count
         $threads += Get-Total -Rows $reading.Group -Column "threads"
         $handles += Get-Total -Rows $reading.Group -Column "handles"
@@ -312,6 +335,10 @@ function Measure-Idle {
         readings                          = $readings
         shell_cpu_seconds                 = [Math]::Round($shellCpu, 3)
         webview_cpu_seconds               = [Math]::Round($webviewCpu, 3)
+        engine_cpu_seconds                = [Math]::Round($engineCpu, 3)
+        engine_cpu_percent_of_one_core    = [Math]::Round(100 * $engineCpu / $seconds, 3)
+        engine_private_working_set_mb     = [Math]::Round((Get-Median $engineMemory), 1)
+        engine_private_bytes_mb           = [Math]::Round((Get-Median $enginePrivateBytes), 1)
         # Processor time as a share of one processor core.
         shell_cpu_percent_of_one_core     = [Math]::Round(100 * $shellCpu / $seconds, 3)
         webview_cpu_percent_of_one_core   = [Math]::Round(100 * $webviewCpu / $seconds, 3)
@@ -450,12 +477,107 @@ if ($IdleOnly) {
     } else {
         $environment.schedule_on_record = "none"
     }
+    if ($IdleOnly -eq 'alone') {
+        # The engine is to keep downloading after a quit, into a folder of the run, from the test
+        # server on the loopback interface whatever proxy this machine is set to.
+        $harness = Join-Path (Get-ProfileFolder -Profile release) "packetloom-engine.exe"
+        $keptIn = Join-Path $folders "downloads"
+        $null = New-Item -ItemType Directory -Force -Path $keptIn
+        $service = Start-EngineService -Path $harness -DataDir (Join-Path $folders "data")
+        $null = Send-ServiceHello -Service $service
+        $null = Get-ServiceResult -Service $service -Method "settings.set" -Params @{ engine = @{ background = $true; download_folder = $keptIn; proxy = @{ kind = "none" } } }
+        $ended = Stop-EngineService -Service $service
+        if ($ended.ExitCode -ne 0) {
+            throw "The settings for the measurement of the engine alone were not put on record: $($ended.Errors)"
+        }
+        $environment.engine_background = $true
+    }
     $program = Start-Program
+    $alone = $null
+    $server = $null
     try {
         $window = Wait-MainWindow -ProcessId $program.Id
         if ($null -eq $window) { throw 'No window to measure.' }
         Wait-InterfaceReady -Window $window
         Assert-RunKeepsToItsFolder -Folder $folders
+        if ($IdleOnly -eq 'alone') {
+            # A download of 64 MiB at 1 MiB/s a connection, at work when the program is quit with
+            # the answer that leaves the engine at work (D117); the engine is to finish it without
+            # the program.
+            $engineProgram = Get-EnginesOfTheRun | Select-Object -First 1
+            if ($null -eq $engineProgram) { throw 'The program started no engine of the run.' }
+            $tools = Build-EnginePrograms -Profile release -SkipBuild
+            $server = Start-FaultServer -Path $tools.Server -Arguments @("--size", "$(64 * $megabyte)", "--seed", "7303")
+            $address = "http" + "://$($server.Info.address)/slow"
+            $added = Invoke-Cli -Arguments @("add", $address)
+            if ($added.ExitCode -ne 0) { throw "The download was not added: $($added.Errors -join ' ')" }
+            $atWork = Wait-Until -TimeoutMilliseconds 15000 -IntervalMilliseconds 250 -Condition {
+                $rows = @((Invoke-Cli -Arguments @("--json", "list")).Json.rows)
+                $rows.Count -eq 1 -and $rows[0].state -eq "downloading"
+            }
+            if (-not $atWork) { throw 'The download did not come to be at work.' }
+            if ((Request-ProgramQuit) -ne 0) { throw 'The quit was not asked for.' }
+            Invoke-PageButton -Window $window -Name 'Quit and keep downloading'
+            if (-not $program.WaitForExit(15000) -or $program.ExitCode -ne 0) { throw 'The program did not quit.' }
+            if (-not (Wait-WebViewEnded)) { throw "The WebView's processes did not end." }
+            $atTheQuit = @((Invoke-Cli -Arguments @("--json", "list")).Json.rows)
+            if ($atTheQuit.Count -ne 1 -or $atTheQuit[0].state -eq "completed") {
+                throw 'The download was complete before the program had quit: the run shows nothing of the engine alone.'
+            }
+            $engineAfter = @(Get-EnginesOfTheRun)
+            if ($engineAfter.Count -ne 1 -or [int]$engineAfter[0].ProcessId -ne [int]$engineProgram.ProcessId) {
+                throw "The engine did not stay at work after the quit: $($engineAfter.Count) engine(s) of the run."
+            }
+            $completed = Wait-Until -TimeoutMilliseconds 120000 -IntervalMilliseconds 1000 -Condition {
+                $rows = @((Invoke-Cli -Arguments @("--json", "list")).Json.rows)
+                $rows.Count -eq 1 -and $rows[0].state -eq "completed"
+            }
+            $files = @(Get-ChildItem -LiteralPath $keptIn -File)
+            $digestOk = $files.Count -eq 1 -and (Get-Sha256 $files[0].FullName) -eq $server.Info.sha256
+            $null = Stop-FaultServer $server
+            $server = $null
+            if (-not $completed -or -not $digestOk) {
+                throw "The engine left at work did not finish the download: completed $([bool]$completed), the server's digest $digestOk."
+            }
+            # The last client went with the last command; from here the engine has nobody.
+            $lastClient = [Diagnostics.Stopwatch]::StartNew()
+            $alone = [ordered]@{
+                quit_with_the_answer      = "Quit and keep downloading"
+                program_exit_code         = $program.ExitCode
+                engine_stayed             = $true
+                download_completed_alone  = $true
+                file_has_servers_digest   = $digestOk
+                schedule_on_record        = [bool]$WithSchedule
+            }
+            if (-not $WithSchedule) {
+                # Nothing to do, nobody connected, no schedule: it ends by itself after its grace.
+                $gone = Wait-Until -TimeoutMilliseconds 60000 -IntervalMilliseconds 100 -Condition {
+                    @(Get-EnginesOfTheRun).Count -eq 0
+                }
+                $alone.ended_by_itself = [bool]$gone
+                $alone.seconds_from_the_last_client_to_its_end = [Math]::Round($lastClient.Elapsed.TotalSeconds, 1)
+                $environment.starts = 0
+                $environment.network_log_minutes = 0
+                Write-Json -Value @{ environment = $environment; alone = $alone } -Path (Join-Path $OutputFolder "alone.json")
+                Write-Host ($alone | ConvertTo-Json -Compress)
+                if (-not $gone) { throw 'The engine did not end by itself with nothing to do and nobody connected.' }
+                exit (Complete-Runs)
+            }
+            Start-Sleep -Seconds $SettleSeconds
+            if (@(Get-EnginesOfTheRun).Count -ne 1) { throw 'The engine did not stay with a schedule on record.' }
+            $row = Measure-Idle -State 'alone' -RootId ([int]$engineProgram.ProcessId) -Minutes $IdleMinutes -Samples $samples
+            if (@(Get-EnginesOfTheRun).Count -ne 1) { throw 'The engine ended during the measurement.' }
+            $stopped = Invoke-Cli -Arguments @("shutdown")
+            $gone = Wait-Until -TimeoutMilliseconds 15000 -IntervalMilliseconds 100 -Condition { @(Get-EnginesOfTheRun).Count -eq 0 }
+            $alone.stopped_by_the_client = ($stopped.ExitCode -eq 0 -and [bool]$gone)
+            $environment.starts = 0
+            $environment.network_log_minutes = 0
+            Write-Table -Rows $samples.ToArray() -Path (Join-Path $OutputFolder "alone.csv")
+            Write-Json -Value @{ environment = $environment; alone = $alone; idle = $row } -Path (Join-Path $OutputFolder "alone.json")
+            Write-Host ($row | ConvertTo-Json -Depth 4 -Compress)
+            Write-Host ($alone | ConvertTo-Json -Compress)
+            exit (Complete-Runs)
+        }
         if ($IdleOnly -eq 'min') { Set-WindowMinimized -Window $window }
         if ($IdleOnly -eq 'tray') {
             Close-Window -Window $window
@@ -476,6 +598,13 @@ if ($IdleOnly) {
         Write-Host ($row | ConvertTo-Json -Depth 4 -Compress)
     } finally {
         Stop-ProgramQuietly
+        if ($null -ne $server) {
+            $null = Stop-FaultServer $server
+        }
+        # An engine left at work by the quit is the run's to end, if anything above failed.
+        foreach ($left in @(Get-EnginesOfTheRun)) {
+            Stop-Process -Id $left.ProcessId -Force -ErrorAction SilentlyContinue
+        }
     }
     exit (Complete-Runs)
 }
