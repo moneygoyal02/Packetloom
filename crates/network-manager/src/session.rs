@@ -434,7 +434,22 @@ impl Shared {
         let mut message = builder.body(NoBody::new()).map_err(|_| unwritable("address"))?;
         let headers = message.headers_mut();
         headers.insert(header::HOST, value(&url.host_header(), "host")?);
-        headers.insert(header::USER_AGENT, self.user_agent.clone());
+        // The browser's user agent in place of the engine's own, for a request that carries
+        // the browser's session (Phase 8); the session's cookies that match the address go
+        // with it, and never with a request to a host the session was not given for.
+        match request.session().and_then(|session| session.user_agent()) {
+            Some(agent) => headers.insert(header::USER_AGENT, value(agent, "user agent")?),
+            None => headers.insert(header::USER_AGENT, self.user_agent.clone()),
+        };
+        if let Some(cookies) = request
+            .session()
+            .and_then(|session| session.cookie_header_for(url))
+        {
+            let mut cookie = value(&cookies, "cookies")?;
+            // Never printed, should the header map ever be.
+            cookie.set_sensitive(true);
+            headers.insert(header::COOKIE, cookie);
+        }
         headers.insert(header::ACCEPT, HeaderValue::from_static("*/*"));
         headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("identity"));
         if let Request::Get(get) = request {

@@ -40,6 +40,7 @@ use serde_json::Value;
 use storage::{DownloadChange, DownloadRow};
 use tokio::time::Instant;
 
+use super::secrets::SessionParts;
 use super::{Ended, Service, Tell, encode, number, unsigned};
 use crate::router::Responder;
 
@@ -270,14 +271,6 @@ impl Service {
     pub(super) async fn capture(&mut self, params: CaptureParams, respond: Responder) {
         let since = Instant::now();
         let CaptureParams { browser, item } = params;
-        // The browser's session (Phase 8, subphase 8A): the words take it, and this build
-        // seals nothing of it yet (subphase 8B, with the capability `session` listed). A
-        // capture that carries one is refused as not served, so that the session goes nowhere
-        // and the browser keeps the download; nothing of it is kept or printed.
-        if item.has_session() {
-            respond.answer(Err(ErrorBody::unsupported("bridge.capture with a session")));
-            return;
-        }
         let settings = &self.settings.browser;
         let left = if !settings.enabled {
             Some(CaptureRefusal::CaptureDisabled)
@@ -316,6 +309,10 @@ impl Service {
 
     /// Puts the download of a capture on record. `Err` is the answer where nothing was put
     /// there: the engine's refusal of the address, or the download that has it already.
+    ///
+    /// The browser's session the item carries (Phase 8, subphase 8B) goes with the download:
+    /// to the engine, which asks with it, and sealed into the record's row where a key is
+    /// kept. It is no part of the record, and nothing of it is told or printed.
     async fn put_on_record(
         &mut self,
         item: &CaptureItem,
@@ -330,7 +327,11 @@ impl Service {
                 ..AddOptions::default()
             }),
         };
-        match self.add_captured(request(false), browser).await {
+        let session = item.has_session().then(|| SessionParts {
+            cookies: item.cookies.clone().unwrap_or_default(),
+            user_agent: item.user_agent.clone(),
+        });
+        match self.add_captured(request(false), browser, session.clone()).await {
             Ok(download) => Ok(download),
             Err(error) if error.code == ErrorCode::Conflict && error.download.is_some() => {
                 // On record already. One that failed is tried again, as the user tried again in
@@ -356,7 +357,7 @@ impl Service {
                         message: None,
                     });
                 }
-                self.add_captured(request(true), browser)
+                self.add_captured(request(true), browser, session)
                     .await
                     .map_err(refused_by_the_engine)
             }

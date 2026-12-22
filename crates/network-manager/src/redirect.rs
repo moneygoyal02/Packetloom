@@ -2,7 +2,8 @@
 //!
 //! The HTTP client follows none. Every hop passes through here, so every target is checked like a
 //! first address: its scheme, its length, and the address rules, which are stricter for a target
-//! that a public host points to. Credentials stay with the origin they were given for.
+//! that a public host points to. Credentials stay with the origin they were given for, and a
+//! browser's session with the hosts it was given for.
 
 use ipc_protocol::ErrorCode;
 
@@ -110,13 +111,18 @@ pub async fn fetch_on(line: &Line, request: Request) -> Result<Fetched, NetworkE
         }
 
         let leaves_origin = !target.same_origin(&current);
-        let has_secret = request.credentials().is_some();
+        let has_secret = request.carries_a_secret();
         if has_secret && current.scheme() == Scheme::Https && target.scheme() == Scheme::Http {
             return Err(NetworkError::permanent(
                 ErrorCode::UrlBlocked,
                 format!("{current} redirects from https to http while credentials are in use"),
             ));
         }
+        // The browser's session goes only to the hosts it was given for (Phase 8): a redirect
+        // to any other host drops it, as a redirect out of the origin drops a password.
+        let leaves_the_session = request
+            .session()
+            .is_some_and(|session| !session.covers(&target.host()));
 
         // The class of the address that sent the redirect decides how its target is judged. If that
         // address is unknown, the stricter rule applies. It is unknown for a source that was reached
@@ -130,6 +136,9 @@ pub async fn fetch_on(line: &Line, request: Request) -> Result<Fetched, NetworkE
         request = request.with_url(target);
         if leaves_origin {
             request = request.with_credentials(None);
+        }
+        if leaves_the_session {
+            request = request.with_session(None);
         }
     }
 }

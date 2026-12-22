@@ -175,8 +175,10 @@ fn capabilities() -> Vec<Capability> {
         Capability::Limits,
         Capability::Scheduler,
         Capability::Categories,
-        // And since Phase 7 (subphase 7D) the browser's bridge.
+        // And since Phase 7 (subphase 7D) the browser's bridge, and since Phase 8 (subphase 8B)
+        // the browser's session with a capture.
         Capability::Browser,
+        Capability::Session,
     ]
 }
 
@@ -383,7 +385,7 @@ fn the_words_of_phase_8_are_refused_as_unsupported_until_they_are_served() {
     run(async {
         let hello: HelloResult = result_of(hello_as(&client, "ui").await);
         assert_eq!(hello.capabilities, capabilities());
-        assert!(!hello.capabilities.contains(&Capability::Session));
+        assert!(hello.capabilities.contains(&Capability::Session));
         assert!(!hello.capabilities.contains(&Capability::Tools));
         assert!(!hello.capabilities.contains(&Capability::Media));
         assert!(hello_as(&browser, "browser").await.ok);
@@ -1004,8 +1006,9 @@ fn the_words_of_phase_6_are_all_served_and_judged_for_their_parameters_first() {
     run(async {
         let hello: HelloResult = result_of(hello_as(&client, "ui").await);
         assert_eq!(hello.capabilities, capabilities());
-        // Every capability of the vocabulary is listed now (seven since 7D).
-        assert_eq!(hello.capabilities.len(), 7);
+        // Every capability of Phase 6 and Phase 7 is listed, and the session of Phase 8
+        // (subphase 8B); eight in all, with the tools and the media still to come.
+        assert_eq!(hello.capabilities.len(), 8);
         // The checksum file is served (subphase 6G): a request that is wrong learns of its own
         // mistake, and an address the rules refuse is refused before anything is connected to.
         // No address of a server is given here: the one that is served is the test's own

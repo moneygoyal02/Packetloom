@@ -61,13 +61,16 @@
 //! | `/reset` | The file, aborted before its first byte |
 //! | `/slow` | The file at one mebibyte per second |
 //! | `/browser/go/<case>/<name>` | A web page that signs the browser in, with a cookie, and sends it to `/browser/<case>/<name>` a second later |
-//! | `/browser/<case>/<name>` | With the cookie of that page: the file, as an attachment named `<name>`; for `dribble` at 256 KiB/s. Without it, by `<case>`: `plain` and `dribble` the same, at full speed; `login` 401; `page` a web page of a sign-in, with status 200; `slow` the file, its answer three seconds late |
+//! | `/browser/<case>/<name>` | With the cookie of that page: the file, as an attachment named `<name>`; for `dribble` at 256 KiB/s; for `fingerprint` only to a request that carries the headers of a browser's navigation (`Sec-Fetch-Mode: navigate`), and 403 to any other, cookie or not. Without it, by `<case>`: `plain` and `dribble` the same, at full speed; `login` 401; `page` a web page of a sign-in, with status 200; `slow` the file, its answer three seconds late |
 //! | anything else | The file, with the range support chosen on the command line |
 //!
 //! The paths below `/browser/` are for the browser tests of the end-to-end script (Phase 7,
 //! subphase 7F; `scripts/desktop-e2e-browsers.ps1`): the browser is signed in, as on a site whose
-//! downloads it is past the login of, and the engine, which has no session of the browser's, is
-//! not. In the log each request says its path and whether it came with the cookie.
+//! downloads it is past the login of, and the engine is not, unless the browser's session was
+//! given to it with the download (Phase 8, subphase 8B), in which case its requests come with
+//! the cookie too. In the log each request says its path and whether it came with the cookie,
+//! and the value of the cookie is one that exists nowhere else, so that a scan for it says
+//! where it went.
 
 use std::io::{BufRead, Write};
 use std::net::{IpAddr, SocketAddr};
@@ -170,8 +173,10 @@ fn answer(file: &FileResource, request: &Request) -> Reply {
 }
 
 /// The cookie a page of the server gives the browser before it sends it to a file: who has it
-/// is signed in, as a browser is on a site the engine has no session for.
-const SIGNED_IN: &str = "packetloom-test=signed-in";
+/// is signed in, as a browser is on a site the engine has no session for, until the session is
+/// given to it (Phase 8). Its value exists nowhere but here: the end-to-end script looks for it
+/// in every file the run leaves, and must find it in none.
+const SIGNED_IN: &str = "packetloom-test=signed-in-canary-c4f9e2a7";
 
 /// Whether a request came with the cookie of the sign-in.
 fn is_signed_in(request: &Request) -> bool {
@@ -220,6 +225,12 @@ fn for_a_browser(file: &FileResource, request: &Request, rest: &str) -> Reply {
             .replacing_header("Content-Type", kind)
             .with_header("Content-Disposition", &format!("attachment; filename=\"{name}\""))
     };
+    if case == "fingerprint" && request.header("sec-fetch-mode") != Some("navigate") {
+        // A server that wants more of the browser than its session: the headers its navigation
+        // sends, which no download manager sends. The engine is refused with the cookie as
+        // without it, and the browser, which sent them, is given the file.
+        return Reply::empty(403);
+    }
     if is_signed_in(request) {
         // Firefox begins a download before its extension is asked: the browser's own transfer
         // of `dribble` lasts long enough to be under way still when the engine has answered.

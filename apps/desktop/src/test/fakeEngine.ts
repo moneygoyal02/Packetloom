@@ -422,6 +422,8 @@ export class FakeEngine implements Transport {
       "scheduler",
       "categories",
       "browser",
+      // Phase 8, subphase 8B: a capture goes with the browser's session.
+      "session",
     ],
     schema_version: 1,
     paths: {

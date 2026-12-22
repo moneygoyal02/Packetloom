@@ -2,12 +2,16 @@ import type { BrowserName } from "@dlm/protocol";
 
 import { HOST_NAME } from "../names";
 import type {
+  ActiveTab,
   BrowserApi,
+  BrowserCookie,
   BrowserDownload,
   Decision,
   DownloadState,
   MenuClick,
   MenuEntry,
+  PartitionKey,
+  SessionApi,
   StorageArea,
 } from "./api";
 import { linksInPage } from "./page";
@@ -50,6 +54,36 @@ interface RawClick {
   readonly pageUrl?: string;
 }
 
+interface RawCookie {
+  readonly name: string;
+  readonly value: string;
+  readonly domain: string;
+  readonly hostOnly: boolean;
+  readonly path: string;
+  readonly secure: boolean;
+  readonly sameSite?: string;
+}
+
+interface RawPartitionKey {
+  readonly topLevelSite?: string;
+}
+
+interface RawCookieStore {
+  readonly id: string;
+  readonly tabIds: readonly number[];
+}
+
+interface RawTab {
+  readonly id?: number;
+  readonly url?: string;
+  readonly incognito?: boolean;
+}
+
+interface RawPermissions {
+  readonly permissions?: readonly string[];
+  readonly origins?: readonly string[];
+}
+
 interface Extensions {
   readonly runtime: {
     readonly id: string;
@@ -85,6 +119,34 @@ interface Extensions {
       readonly func: (selectionOnly: boolean) => string[];
       readonly args: readonly [boolean];
     }): Promise<readonly { readonly result?: unknown }[]>;
+  };
+  /** The user's grants: the permission to read cookies, and the origins it holds for. */
+  readonly permissions: {
+    getAll(): Promise<RawPermissions>;
+    request(asked: RawPermissions): Promise<boolean>;
+    remove(given: RawPermissions): Promise<boolean>;
+    contains(asked: RawPermissions): Promise<boolean>;
+  };
+  /**
+   * The cookies, where the user granted the permission (Phase 8, subphase 8B). Absent until
+   * then in some browsers; `getPartitionKey` in a Chromium browser of 132 or later alone.
+   */
+  readonly cookies?: {
+    getAll(details: {
+      readonly url: string;
+      readonly storeId?: string;
+      readonly partitionKey?: RawPartitionKey;
+    }): Promise<readonly RawCookie[]>;
+    getAllCookieStores(): Promise<readonly RawCookieStore[]>;
+    readonly getPartitionKey?: (details: {
+      readonly tabId: number;
+    }) => Promise<{ readonly partitionKey?: RawPartitionKey }>;
+  };
+  readonly tabs: {
+    query(query: {
+      readonly active?: boolean;
+      readonly lastFocusedWindow?: boolean;
+    }): Promise<readonly RawTab[]>;
   };
 }
 
@@ -126,6 +188,95 @@ function memory(): StorageArea {
       values.set(key, value);
       return Promise.resolve();
     },
+  };
+}
+
+function cookieOf(raw: RawCookie): BrowserCookie {
+  return {
+    name: raw.name,
+    value: raw.value,
+    domain: raw.domain,
+    hostOnly: raw.hostOnly,
+    path: raw.path,
+    secure: raw.secure,
+    sameSite: raw.sameSite,
+  };
+}
+
+/** The permission to read cookies, with these origins. */
+function cookiesOn(origins: readonly string[]): RawPermissions {
+  return { permissions: ["cookies"], origins };
+}
+
+/**
+ * The session as the browser gives it (Phase 8, subphase 8B). The `cookies` namespace is read
+ * when it is called, not when the extension starts: a browser that adds it with the grant is
+ * then found with it.
+ */
+function sessionOf(extensions: Extensions): SessionApi {
+  const { permissions, tabs } = extensions;
+  const cookies = (): NonNullable<Extensions["cookies"]> | undefined => extensions.cookies;
+  return {
+    async grantedOrigins(): Promise<readonly string[]> {
+      const held = await permissions.getAll();
+      return held.permissions?.includes("cookies") === true ? (held.origins ?? []) : [];
+    },
+    request: (origins) => permissions.request(cookiesOn(origins)),
+    async remove(origins, cookiesToo): Promise<void> {
+      await permissions.remove(cookiesToo ? cookiesOn(origins) : { origins });
+    },
+    contains: (origin) => permissions.contains(cookiesOn([origin])),
+    async cookiesFor(url, storeId, partitionKey): Promise<readonly BrowserCookie[]> {
+      const api = cookies();
+      if (api === undefined) {
+        return [];
+      }
+      // The key is passed only where one was given, and never empty: an empty key would
+      // answer with every partition.
+      const found = await api.getAll({
+        url,
+        ...(storeId === undefined ? {} : { storeId }),
+        ...(partitionKey?.topLevelSite === undefined
+          ? {}
+          : { partitionKey: { topLevelSite: partitionKey.topLevelSite } }),
+      });
+      return found.map(cookieOf);
+    },
+    async partitionKeyOf(tabId): Promise<PartitionKey | undefined> {
+      const read = cookies()?.getPartitionKey;
+      if (read === undefined || tabId < 0) {
+        return undefined;
+      }
+      const answer = await read({ tabId });
+      return answer.partitionKey === undefined
+        ? undefined
+        : { topLevelSite: answer.partitionKey.topLevelSite };
+    },
+    async privateStoreId(): Promise<string | undefined> {
+      const api = cookies();
+      if (api === undefined) {
+        return undefined;
+      }
+      // The store whose tabs are private windows' alone. The tabs say whether they are
+      // private without any permission; which store holds a tab, the stores say.
+      const [stores, open] = await Promise.all([api.getAllCookieStores(), tabs.query({})]);
+      const privateTabs = new Set(
+        open.filter((tab) => tab.incognito === true && tab.id !== undefined).map((tab) => tab.id),
+      );
+      const found = stores.find(
+        (store) => store.tabIds.length > 0 && store.tabIds.every((id) => privateTabs.has(id)),
+      );
+      return found?.id;
+    },
+    async activeTab(): Promise<ActiveTab | undefined> {
+      const [tab] = await tabs.query({ active: true, lastFocusedWindow: true });
+      return tab?.id === undefined
+        ? undefined
+        : { id: tab.id, url: tab.url, incognito: tab.incognito === true };
+    },
+    userAgent:
+      (globalThis as { readonly navigator?: { readonly userAgent?: string } }).navigator
+        ?.userAgent ?? "",
   };
 }
 
@@ -212,5 +363,7 @@ export function realBrowser(): BrowserApi {
     },
 
     onInstalled: (handler) => runtime.onInstalled.addListener(handler),
+
+    session: sessionOf(extensions),
   };
 }

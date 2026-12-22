@@ -148,6 +148,17 @@ export async function askStatus(api: BrowserApi, rulesUntilKnown: Rules): Promis
   };
 }
 
+/** One cookie of the browser's session, as the bridge takes it (docs/api.md, section 2.2). */
+export interface CookieRecord {
+  readonly name: string;
+  readonly value: string;
+  /** In lower case, without a leading or a trailing dot. */
+  readonly domain: string;
+  readonly host_only: boolean;
+  readonly path: string;
+  readonly secure: boolean;
+}
+
 /** One download as it is handed over: the `item` of a capture (docs/api.md, section 2.2). */
 export interface CaptureItem {
   readonly url: string;
@@ -157,6 +168,9 @@ export interface CaptureItem {
   readonly mime?: string;
   readonly size?: number;
   readonly incognito: boolean;
+  /** The browser's session, where the user granted the host (Phase 8, subphase 8B). */
+  readonly cookies?: readonly CookieRecord[];
+  readonly user_agent?: string;
 }
 
 export type CaptureOutcome =

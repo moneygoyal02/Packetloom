@@ -415,7 +415,8 @@ impl Session {
                 Capability::Limits,
                 Capability::Scheduler,
                 Capability::Categories,
-                Capability::Browser
+                Capability::Browser,
+                Capability::Session
             ]
         );
         if !topics.is_empty() {
@@ -1211,7 +1212,8 @@ fn a_change_of_mode_takes_no_place_away_and_gives_the_new_places_at_once() {
                 Capability::Limits,
                 Capability::Scheduler,
                 Capability::Categories,
-                Capability::Browser
+                Capability::Browser,
+                Capability::Session
             ]
         );
         assert_eq!(info.speed_limit, None);
@@ -5457,11 +5459,11 @@ fn stored_under(lab: &Lab, key: &[u8; SecretKey::LENGTH]) -> Vec<(u64, String, S
         let stored = found
             .opened
             .iter()
-            .map(|(id, credentials)| {
+            .map(|(id, secret)| {
                 (
                     u64::try_from(*id).unwrap(),
-                    credentials.user.clone(),
-                    credentials.password.clone(),
+                    secret.credentials.user.clone(),
+                    secret.credentials.password.clone(),
                 )
             })
             .collect();
@@ -9223,7 +9225,13 @@ fn a_snapshot_a_start_makes_holds_what_is_stored_of_a_user_and_a_password_only_s
         let opened: Vec<(i64, &str, &str)> = found
             .opened
             .iter()
-            .map(|(id, credentials)| (*id, credentials.user.as_str(), credentials.password.as_str()))
+            .map(|(id, secret)| {
+                (
+                    *id,
+                    secret.credentials.user.as_str(),
+                    secret.credentials.password.as_str(),
+                )
+            })
             .collect();
         assert_eq!(opened, [(i64::try_from(id).unwrap(), USER, PASSWORD)]);
         let of_the_proxy = copy
@@ -11290,6 +11298,13 @@ impl Lab {
         ServiceHost::start(self.config().with_public_loopback()).unwrap()
     }
 
+    /// As [`Lab::start_for_captures`], with the key of the stored secrets kept by `keeper`.
+    fn start_with_captures(&self, keeper: Arc<dyn KeyKeeper>) -> ServiceHost {
+        let mut config = self.config().with_public_loopback();
+        config.keeper = keeper;
+        ServiceHost::start(config).unwrap()
+    }
+
     /// Every partial file anywhere in the folders of this test: beside a destination, or in
     /// the application's own folder for them.
     fn partial_files(&self) -> Vec<PathBuf> {
@@ -11452,18 +11467,105 @@ fn a_capture_is_taken_once_the_engines_own_first_request_shows_the_file_and_is_t
     host.shutdown();
 }
 
-/// The browser's session (Phase 8, subphase 8A): the words take the cookies and the user agent
-/// of a capture, and a build that does not seal them (that is subphase 8B's, with the capability
-/// `session`) refuses the capture as not served, before anything is put on record and before
-/// any request is made, so that the session goes nowhere and the browser keeps the download.
-#[test]
-fn a_capture_that_carries_a_session_is_refused_by_a_build_that_does_not_seal_it_and_nothing_is_asked() {
-    let content = Content::new(9710, SPAN);
-    let server = slow_server(content);
-    let lab = Lab::new();
-    let host = lab.start_for_captures();
+// Values that exist nowhere but in these tests, so that finding one anywhere says where it went.
+const SESSION_COOKIE: &str = "canary-cookie-7a1e";
+const OTHER_COOKIE: &str = "canary-other-cookie-90b3";
+const SESSION_AGENT: &str = "Canary/159.0 (a browser; agent-2c5d)";
 
+/// A server that has `content` under `/private/` for whoever sends the cookie `sid` with
+/// `cookie`, that cookie alone, and the user agent `agent`, and turns everybody else away. It
+/// sends [`SLOW`] bytes a second on each connection.
+fn signed_in_server(content: Content, cookie: &str, agent: &str) -> TestServer {
+    let file = FileResource::new(content);
+    let wanted = format!("sid={cookie}");
+    let agent = agent.to_owned();
+    TestServer::start_with(
+        Options::new().limits(Limits::none().per_connection(SLOW)),
+        move |request| {
+            if !request.path().starts_with("/private/") {
+                return file.respond(request);
+            }
+            if request.header("cookie") != Some(wanted.as_str())
+                || request.header("user-agent") != Some(agent.as_str())
+            {
+                return Reply::empty(403);
+            }
+            file.respond(request)
+        },
+    )
+}
+
+/// The browser's session as the extension sends it with a capture of the tests' server: the
+/// cookie the private file needs, and three that no request of the download may carry: one of
+/// another path, one for HTTPS alone, and one of another host.
+fn the_browsers_session(item: &mut Value) {
+    item["cookies"] = json!([
+        { "name": "sid", "value": SESSION_COOKIE, "domain": "127.0.0.1", "host_only": true, "path": "/", "secure": false },
+        { "name": "elsewhere", "value": OTHER_COOKIE, "domain": "127.0.0.1", "host_only": true, "path": "/elsewhere", "secure": false },
+        { "name": "tls_only", "value": OTHER_COOKIE, "domain": "127.0.0.1", "host_only": true, "path": "/", "secure": true },
+        { "name": "other_host", "value": OTHER_COOKIE, "domain": "files.example", "host_only": false, "path": "/", "secure": false },
+    ]);
+    item["user_agent"] = json!(SESSION_AGENT);
+}
+
+/// A session as it is stored: the number of its download, its user agent, and its cookies as
+/// name and value.
+type StoredSession = (u64, Option<String>, Vec<(String, String)>);
+
+/// What is stored of the browsers' sessions in the database of `lab`, opened under `key` as the
+/// next run of the engine opens it: each with the number of its download, its user agent and
+/// its cookies as name and value, in the order of the numbers. The host of the lab has ended.
+fn sessions_stored_under(lab: &Lab, key: &[u8; SecretKey::LENGTH]) -> Vec<StoredSession> {
     run(async {
+        let database = storage::Database::open(&lab.paths().database_file()).unwrap();
+        database.use_key(&SecretKey::from_bytes(key).unwrap()).unwrap();
+        let found = database.open_download_secrets().await.unwrap();
+        assert!(found.removed.is_empty(), "{:?} did not open", found.removed);
+        let stored = found
+            .opened
+            .iter()
+            .filter_map(|(id, secret)| {
+                secret.session.as_ref().map(|session| {
+                    (
+                        u64::try_from(*id).unwrap(),
+                        session.user_agent.clone(),
+                        session
+                            .cookies
+                            .iter()
+                            .map(|cookie| (cookie.name.clone(), cookie.value.clone()))
+                            .collect(),
+                    )
+                })
+            })
+            .collect();
+        database.close();
+        stored
+    })
+}
+
+/// The browser's session (Phase 8, subphase 8B; docs/phase-8-plan.md, section 4.2): a capture
+/// that brings the browser's cookies and user agent is a download that asks its server with
+/// them, cookie by cookie as the address matches them, through a restart of the engine, which
+/// finds them sealed with the download; and they go with the write that says the download is
+/// complete. Nothing of them is on the disk, in the log or in anything a client is told, as a
+/// user and a password are nowhere (checks 2 and 4 of Phase 5A, again).
+#[test]
+fn a_capture_with_the_browsers_session_asks_with_it_through_a_restart_and_lets_go_of_it_at_the_end() {
+    Log::of_this_program();
+    let content = Content::new(9711, 64 * SPAN);
+    let server = signed_in_server(content, SESSION_COOKIE, SESSION_AGENT);
+    let lab = Lab::new();
+    let keeper = Arc::new(MemoryKeeper::default());
+    let secrets = vec![
+        SESSION_COOKIE.to_owned(),
+        OTHER_COOKIE.to_owned(),
+        SESSION_AGENT.to_owned(),
+    ];
+
+    // The first run: the capture, taken on the server's first answer, which it gives to the
+    // session alone; and the engine ends in the middle of the download.
+    let host = lab.start_with_captures(keeper.clone());
+    let (id, said_in_the_first_run) = run(async {
         let mut ui = Session::connect(&host, &["downloads"]).await;
         let _: Settings = ui
             .ok(
@@ -11471,40 +11573,224 @@ fn a_capture_that_carries_a_session_is_refused_by_a_build_that_does_not_seal_it_
                 json!({ "engine": { "download_folder": lab.folder() } }),
             )
             .await;
+        assert_eq!(credentials_kept(&ui).await, Some(true));
+        assert_eq!(keeper.taken(), 0);
         let bridge = Bridge::connect(&host).await;
-        let url = server.url("/files/archive.zip");
+        let url = server.url("/private/archive.zip");
         let mut item = an_archive(&url, content.len());
-        item["cookies"] = json!([{
-            "name": "sid", "value": "s3cr3t", "domain": "127.0.0.1", "host_only": true, "path": "/", "secure": false
-        }]);
-        item["user_agent"] = json!("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Edge/159");
+        the_browsers_session(&mut item);
 
-        let response = bridge
-            .call(
-                method::BRIDGE_CAPTURE,
-                json!({ "browser": "edge", "item": item.clone() }),
-            )
-            .await;
-        assert!(!response.ok, "{response:?}");
-        let error = response.error.unwrap();
-        assert_eq!(error.code, ErrorCode::Unsupported);
-        assert!(
-            !error.message.contains("s3cr3t") && !error.message.contains("Edge/159"),
-            "{error:?}"
-        );
-        // Nothing on record, nothing asked of the server, nobody told of a download.
-        let list: ListResult = ui.ok(method::DOWNLOADS_LIST, json!({ "length": 50 })).await;
-        assert_eq!(list.matching, 0);
-        assert!(requests_for(&server, "/files/archive.zip").is_empty());
-        assert!(ui.hear_within(Duration::from_millis(300)).await.is_none());
-
-        // The same item without the session is a capture as any other.
-        item.as_object_mut().unwrap().remove("cookies");
-        item.as_object_mut().unwrap().remove("user_agent");
-        let (taken, _) = bridge.capture(item).await;
+        let (taken, took) = bridge.capture(item).await;
         assert!(taken.accepted, "{taken:?}");
+        assert!(took < CAPTURE_ANSWERED_WITHIN, "{took:?}");
+        let id = taken.download_id.unwrap();
+        // The session was sealed with the download, under a key made for it.
+        assert_eq!(keeper.taken(), 1);
+
+        // What is told of the download says that it goes with the browser's session, and no
+        // more: not what the session is.
+        let first = ui.hear_within(PATIENCE).await.unwrap();
+        let Heard::Added(row) = &first else {
+            panic!("the first thing heard was {first:?}");
+        };
+        assert_eq!(row.id, id);
+        assert_eq!(
+            row.origin,
+            Some(DownloadOrigin::Browser {
+                browser: Some(BrowserName::Edge),
+                session: Some(true),
+            })
+        );
+        let detail = ui.get(id).await;
+        assert_eq!(detail.download.origin, row.origin);
+        // No user and no password are stored for it, and the record does not say more.
+        assert!(!detail.credentials_stored);
+        let listed = ui.list().await;
+        assert_eq!(
+            listed.iter().find(|row| row.id == id).and_then(|row| row.origin),
+            row.origin
+        );
+
+        // The capture was taken on the server's first answer: the download is at work already.
+        assert_eq!(row.state, DownloadState::Downloading);
+        eventually("a part of the file", || server.bytes_served() >= 4 * SPAN).await;
+        // Every request so far carried the cookie the file needs, that one alone, and the
+        // browser's user agent.
+        let requests = requests_for(&server, "/private/archive.zip");
+        assert!(!requests.is_empty());
+        for request in &requests {
+            assert_eq!(
+                request.header("cookie"),
+                Some(format!("sid={SESSION_COOKIE}").as_str())
+            );
+            assert_eq!(request.header("user-agent"), Some(SESSION_AGENT));
+        }
+        // While the engine is at work, with the log of the database beside it: the address of
+        // the download is there to be found, and nothing of the session is.
+        assert!(lab.write_ahead_log() > 0);
+        assert!(lab.the_database_or_its_log_holds("/private/archive.zip"));
+        for secret in &secrets {
+            assert!(
+                !lab.the_database_or_its_log_holds(secret),
+                "{secret} is in the database"
+            );
+        }
+        (id, ui.given())
     });
     host.shutdown();
+    let key = keeper.key().unwrap();
+    assert!(!lab.downloads().join("archive.zip").exists());
+    let asked_in_the_first_run = requests_for(&server, "/private/archive.zip").len();
+    // What is stored opens under the key that is kept, as what was given: the four cookies and
+    // the user agent, with no user and no password beside them.
+    assert_eq!(
+        sessions_stored_under(&lab, &key),
+        [(
+            id,
+            Some(SESSION_AGENT.to_owned()),
+            vec![
+                ("sid".to_owned(), SESSION_COOKIE.to_owned()),
+                ("elsewhere".to_owned(), OTHER_COOKIE.to_owned()),
+                ("tls_only".to_owned(), OTHER_COOKIE.to_owned()),
+                ("other_host".to_owned(), OTHER_COOKIE.to_owned()),
+            ]
+        )]
+    );
+    assert_eq!(stored_under(&lab, &key), [(id, String::new(), String::new())]);
+    assert_they_are_nowhere(&lab, &[said_in_the_first_run], &secrets, &[key]);
+
+    // The second run, of an engine that is given the key as it was kept: the download that was
+    // at work is taken up by itself and asks with the session as it was sealed.
+    let host = lab.start_with_captures(keeper.clone());
+    let said_in_the_second_run = run(async {
+        let ui = Session::connect(&host, &["downloads"]).await;
+        let at_work = comes_to(&ui, id, DownloadState::Downloading).await;
+        assert_eq!(
+            at_work.origin,
+            Some(DownloadOrigin::Browser {
+                browser: Some(BrowserName::Edge),
+                session: Some(true),
+            })
+        );
+        comes_to(&ui, id, DownloadState::Completed).await;
+        assert_file_is(&lab.downloads().join("archive.zip"), content);
+        let requests = requests_for(&server, "/private/archive.zip");
+        assert!(requests.len() > asked_in_the_first_run);
+        for request in &requests {
+            assert_eq!(
+                request.header("cookie"),
+                Some(format!("sid={SESSION_COOKIE}").as_str())
+            );
+            assert_eq!(request.header("user-agent"), Some(SESSION_AGENT));
+        }
+        // Nothing will be asked for the download again: the session went with the write that
+        // says it is complete, and the row no longer says it goes with one.
+        let detail = ui.get(id).await;
+        assert!(!detail.credentials_stored);
+        assert_eq!(
+            detail.download.origin,
+            Some(DownloadOrigin::Browser {
+                browser: Some(BrowserName::Edge),
+                session: None,
+            })
+        );
+        assert_eq!(keeper.taken(), 1);
+        ui.given()
+    });
+    host.shutdown();
+    assert_eq!(keeper.key(), Some(key));
+    assert_eq!(sealed_secrets_left(&lab), Vec::<i64>::new());
+    assert_they_are_nowhere(&lab, &[said_in_the_second_run], &secrets, &[key]);
+}
+
+/// A session that does not fit the file: cookies for another host go to the download's host as
+/// little as a password would, so the server turns the engine away and the browser keeps the
+/// download, with nothing on record, on the disk or sealed; and a session larger than a sealed
+/// row holds (docs/database.md, section 3.4) is refused before anything is on record, and the
+/// browser keeps that download too.
+#[test]
+fn a_session_that_does_not_fit_leaves_the_download_with_the_browser_and_nothing_stays() {
+    Log::of_this_program();
+    let content = Content::new(9712, 2 * SPAN);
+    let server = signed_in_server(content, SESSION_COOKIE, SESSION_AGENT);
+    let lab = Lab::new();
+    let keeper = Arc::new(MemoryKeeper::default());
+    let host = lab.start_with_captures(keeper.clone());
+
+    let said = run(async {
+        let mut ui = Session::connect(&host, &["downloads", "progress"]).await;
+        let _: Settings = ui
+            .ok(
+                method::SETTINGS_SET,
+                json!({ "engine": { "download_folder": lab.folder() } }),
+            )
+            .await;
+        let bridge = Bridge::connect(&host).await;
+        let url = server.url("/private/archive.zip");
+
+        // The cookie of another host: the engine asks without it, and is turned away.
+        let mut item = an_archive(&url, content.len());
+        item["cookies"] = json!([
+            { "name": "sid", "value": SESSION_COOKIE, "domain": "files.example", "host_only": true, "path": "/", "secure": false },
+        ]);
+        item["user_agent"] = json!(SESSION_AGENT);
+        let (left, took) = bridge.capture(item).await;
+        assert_eq!(
+            (left.accepted, left.reason, left.download_id),
+            (false, Some(CaptureRefusal::AddressRefused), None),
+            "{left:?}"
+        );
+        assert!(took < CAPTURE_ANSWERED_WITHIN, "{took:?}");
+        let requests = requests_for(&server, "/private/archive.zip");
+        assert_eq!(requests.len(), 1, "{requests:#?}");
+        assert_eq!(requests[0].header("cookie"), None);
+        assert_eq!(requests[0].header("user-agent"), Some(SESSION_AGENT));
+
+        // Too large to seal: eighty cookies of a path as long as the words allow.
+        let mut item = an_archive(&url, content.len());
+        let long_path = format!("/{}", "p".repeat(1_000));
+        let cookies: Vec<Value> = (0..80)
+            .map(|number| {
+                json!({ "name": format!("c{number}"), "value": OTHER_COOKIE, "domain": "127.0.0.1", "host_only": true, "path": long_path, "secure": false })
+            })
+            .collect();
+        item["cookies"] = json!(cookies);
+        let (refused, took) = bridge.capture(item).await;
+        assert_eq!(
+            (refused.accepted, refused.reason, refused.download_id),
+            (false, Some(CaptureRefusal::AddressRefused), None),
+            "{refused:?}"
+        );
+        assert!(took < CAPTURE_ANSWERED_WITHIN, "{took:?}");
+        let message = refused.message.unwrap_or_default();
+        assert!(message.contains("larger than can be kept"), "{message}");
+        assert_eq!(requests_for(&server, "/private/archive.zip").len(), 1);
+
+        // Nothing on record, nothing on the disk, nobody told of a download that came.
+        assert_eq!(ui.list().await, Vec::<DownloadSummary>::new());
+        let counts: DownloadCounts = ui.ok(method::DOWNLOADS_COUNTS, Value::Null).await;
+        assert_eq!(counts.all, 0);
+        assert_eq!(lab.files(), Vec::<String>::new());
+        assert_eq!(lab.partial_files(), Vec::<PathBuf>::new());
+        while let Some(heard) = ui.hear_within(Duration::from_millis(200)).await {
+            assert!(!matches!(heard, Heard::Added(_)), "{heard:?}");
+        }
+        // One key was made, for the session of the first capture, which was sealed with its
+        // download and went with it when the download was taken back; the second was never
+        // sealed.
+        assert_eq!(keeper.taken(), 1);
+        ui.given()
+    });
+    host.shutdown();
+    assert_eq!(sealed_secrets_left(&lab), Vec::<i64>::new());
+    assert!(!lab.anything_on_the_disk_holds(SESSION_COOKIE));
+    assert!(!lab.anything_on_the_disk_holds(OTHER_COOKIE));
+    assert!(!lab.anything_on_the_disk_holds(SESSION_AGENT));
+    let log = Log::of_this_program();
+    for secret in [SESSION_COOKIE, OTHER_COOKIE, SESSION_AGENT] {
+        assert!(log.lines_with(secret).is_empty(), "{secret} is in the log");
+        assert!(!said.contains(secret), "{secret} was answered or told");
+    }
 }
 
 #[test]

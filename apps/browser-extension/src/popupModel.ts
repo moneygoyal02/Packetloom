@@ -1,6 +1,7 @@
 import { BRIDGE_UNREACHABLE } from "./bridge";
 import type { BrowserApi } from "./browser/api";
 import { PRODUCT_NAME } from "./names";
+import { patternsFor, siteOf } from "./session";
 import { isSwitchedOn, lastAnswer, setSwitch } from "./state";
 import { readStatus, type StatusRead } from "./status";
 import { lastInWords, whyNot } from "./words";
@@ -9,6 +10,12 @@ import { lastInWords, whyNot } from "./words";
  * What the popup shows (docs/phase-7-plan.md, section 4.8): whether the application can be
  * reached, the switch, and what became of the last message, in plain words. The application is
  * asked each time the popup is opened and each time the switch is moved.
+ *
+ * And since Phase 8 (subphase 8B; docs/phase-8-plan.md, section 4.1) the browser's session: the
+ * host of the tab the user is looking at, with the offer to use the session on it; the hosts
+ * granted so far, each with the offer to forget it; and the host of a download that was captured
+ * without the session, with the offer to grant it for the next time. The browser's own record
+ * of grants is the only record.
  */
 export interface PopupView {
   /** Whether the application can take downloads, in a sentence or two. */
@@ -19,6 +26,24 @@ export interface PopupView {
   readonly rules: string | undefined;
   /** What became of the last download or the last links. */
   readonly last: string | undefined;
+  /** The browser's session: what can be granted, and what is. */
+  readonly session: SessionView;
+}
+
+export interface SessionView {
+  /** The host of the tab the user is looking at, where the browser says it. */
+  readonly tab: Site | undefined;
+  /** Whether that host is granted already. */
+  readonly tabGranted: boolean;
+  /** The origins granted, as the browser lists them. */
+  readonly granted: readonly string[];
+  /** The host of the last download captured without the session, where there was one. */
+  readonly without: Site | undefined;
+}
+
+export interface Site {
+  readonly scheme: string;
+  readonly host: string;
 }
 
 const STAYS = "Downloads stay with the browser.";
@@ -37,12 +62,53 @@ function applicationInWords(status: StatusRead | undefined): string {
   return `${PRODUCT_NAME} cannot take downloads now, because ${whyNot(reason)}. ${STAYS}`;
 }
 
+/** Whether a pattern of the browser's record covers this host under this scheme. */
+function covers(pattern: string, site: Site): boolean {
+  const found = /^([a-z]+):\/\/(\*\.)?([^/]+)\/\*$/u.exec(pattern);
+  if (found === null) {
+    return false;
+  }
+  const [, scheme, wildcard, host] = found;
+  if (scheme !== site.scheme && scheme !== "*") {
+    return false;
+  }
+  if (host === "*") {
+    return true;
+  }
+  return host === site.host || (wildcard !== undefined && site.host.endsWith(`.${host}`));
+}
+
+async function sessionView(api: BrowserApi): Promise<SessionView> {
+  const [granted, tab, last] = await Promise.all([
+    api.session.grantedOrigins().catch((): readonly string[] => []),
+    api.session.activeTab().catch(() => undefined),
+    lastAnswer(api),
+  ]);
+  const site = tab?.url === undefined ? undefined : siteOf(tab.url);
+  const tabSite =
+    site !== undefined && (site.scheme === "http" || site.scheme === "https") ? site : undefined;
+  const without =
+    last?.what === "capture" && last.session === "not_granted" && last.host !== undefined
+      ? { scheme: last.scheme ?? "https", host: last.host }
+      : undefined;
+  return {
+    tab: tabSite,
+    tabGranted: tabSite !== undefined && granted.some((pattern) => covers(pattern, tabSite)),
+    granted,
+    without:
+      without !== undefined && !granted.some((pattern) => covers(pattern, without))
+        ? without
+        : undefined,
+  };
+}
+
 /** The view of the popup, with the application asked now. */
 export async function viewOf(api: BrowserApi): Promise<PopupView> {
-  const [on, last, status] = await Promise.all([
+  const [on, last, status, session] = await Promise.all([
     isSwitchedOn(api),
     lastAnswer(api),
     readStatus(api).catch(() => undefined),
+    sessionView(api),
   ]);
   return {
     application: applicationInWords(status),
@@ -52,11 +118,30 @@ export async function viewOf(api: BrowserApi): Promise<PopupView> {
         ? `Capture is switched off in the settings of ${PRODUCT_NAME}.`
         : undefined,
     last: last === undefined ? undefined : lastInWords(last),
+    session,
   };
 }
 
 /** The user's word on the switch: kept, and the application asked again. */
 export async function switchTo(api: BrowserApi, on: boolean): Promise<PopupView> {
   await setSwitch(api, on);
+  return viewOf(api);
+}
+
+/**
+ * The user asks for the session on a host: the browser is asked in the handler of the click,
+ * before anything else, since it grants nothing outside one; it shows its own prompt. What the
+ * browser says afterwards is the view.
+ */
+export function grant(api: BrowserApi, site: Site, subdomains: boolean): Promise<PopupView> {
+  const asked = api.session.request(patternsFor(site.scheme, site.host, subdomains));
+  return asked.catch(() => false).then(() => viewOf(api));
+}
+
+/** The user forgets a grant: its origins go, and the permission with the last of them. */
+export async function forget(api: BrowserApi, origin: string): Promise<PopupView> {
+  const granted = await api.session.grantedOrigins();
+  const rest = granted.filter((pattern) => pattern !== origin);
+  await api.session.remove([origin], rest.length === 0).catch(() => undefined);
   return viewOf(api);
 }

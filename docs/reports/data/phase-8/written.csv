@@ -21,3 +21,15 @@ at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2026-12-22T17:57:16,8A,8a-rust-tests-shell-bridge-cli,101,70,788.7,1358.9,42
 2026-12-22T17:58:39,8A,8a-rust-tests-shell,0,29,386.9,318.1,15
 2026-12-22T17:59:20,8A,8a-service-host-all,0,88,1264,2204,30
+2026-12-22T21:08:00,8B,8b-network-tests,0,36,248.5,266.6,21
+2026-12-22T22:13:33,8B,8b-storage-network-bridge-tests,0,56,1025.3,1330.9,58
+2026-12-22T22:15:19,8B,8b-service-host-engine-tests,0,261,2346.4,3432.2,45
+2026-12-22T22:19:49,8B,8b-types-architecture-licences,0,947,145.5,1199,103
+2026-12-22T22:38:04,8B,8b-release-build,0,744,313.5,3035.3,62
+2026-12-22T22:58:36,8B,8b-e2e-browsers,1,1,0,1.4,3
+2026-12-22T22:58:51,8B,8b-e2e-browsers,1,190,287.1,822.8,205
+2026-12-22T23:03:57,8B,8b-e2e-browsers,1,79,267.2,551.9,201
+2026-12-22T23:06:02,8B,8b-e2e-browsers,1,146,315.3,554.5,246
+2026-12-22T23:11:04,8B,8b-e2e-browsers,1,390,331.8,1398.3,248
+2026-12-22T23:19:43,8B,8b-e2e-browsers,1,97,299.9,716.7,218
+2026-12-22T23:22:22,8B,8b-e2e-browsers,0,92,307.6,442.9,238

@@ -3,8 +3,9 @@
 use std::io::BufRead;
 
 use ipc_protocol::{
-    AddBatchParams, AddBatchResult, AddParams, BatchItem, DownloadSummary, EngineInfo, IdsParams, IdsResult,
-    ListResult, QueuesResult, RemoveParams, ShutdownParams, ShutdownResult, limits, method,
+    AddBatchParams, AddBatchResult, AddParams, BatchItem, BrowserName, DownloadOrigin, DownloadSummary,
+    EngineInfo, IdsParams, IdsResult, ListResult, QueuesResult, RemoveParams, ShutdownParams, ShutdownResult,
+    limits, method,
 };
 use serde_json::{Value, json};
 
@@ -287,12 +288,30 @@ fn ids_answer(result: Value, noun: &str) -> Result<Answer, Failure> {
     })
 }
 
+/// Where a download came from, for the table: `-` for one the user added; the browser that
+/// handed it over, with `+session` where it goes with the browser's session (Phase 8,
+/// subphase 8B). That it does is all that is said of the session.
+fn origin_text(origin: Option<&DownloadOrigin>) -> String {
+    match origin {
+        None => "-".to_owned(),
+        Some(DownloadOrigin::Browser { browser, session }) => {
+            let browser = browser.map_or("browser", BrowserName::as_str);
+            if *session == Some(true) {
+                format!("{browser}+session")
+            } else {
+                browser.to_owned()
+            }
+        }
+    }
+}
+
 fn list_text(list: &ListResult) -> String {
     let mut table = Table::new(vec![
         ("id", true),
         ("state", false),
         ("done", true),
         ("size", true),
+        ("from", false),
         ("name", false),
     ]);
     for row in &list.rows {
@@ -301,6 +320,7 @@ fn list_text(list: &ListResult) -> String {
             row.state.to_string(),
             size(row.downloaded_size),
             row.total_size.map_or_else(|| "-".to_owned(), size),
+            origin_text(row.origin.as_ref()),
             row.file_name.clone().unwrap_or_else(|| row.url.clone()),
         ]);
     }
@@ -341,4 +361,35 @@ fn queues_text(queues: &QueuesResult) -> String {
         ]);
     }
     table.render()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn where_a_download_came_from_is_one_word_and_says_nothing_of_the_session_but_that_it_is_there() {
+        assert_eq!(origin_text(None), "-");
+        assert_eq!(
+            origin_text(Some(&DownloadOrigin::Browser {
+                browser: Some(BrowserName::Edge),
+                session: None,
+            })),
+            "edge"
+        );
+        assert_eq!(
+            origin_text(Some(&DownloadOrigin::Browser {
+                browser: Some(BrowserName::Firefox),
+                session: Some(true),
+            })),
+            "firefox+session"
+        );
+        assert_eq!(
+            origin_text(Some(&DownloadOrigin::Browser {
+                browser: None,
+                session: Some(false),
+            })),
+            "browser"
+        );
+    }
 }

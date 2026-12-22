@@ -394,8 +394,17 @@ describe("the capture of a download", () => {
     await settle();
 
     const kept = JSON.stringify([...browser.kept.values, ...browser.forNow.values]);
-    expect(kept).not.toContain("files.example");
+    // The host of a download captured without the browser's session is kept, by its name
+    // alone, for the popup to offer the session on it (Phase 8, subphase 8B); nothing of the
+    // address beyond that, and nothing of the name of the file.
+    expect(kept).not.toContain("files.example/");
+    expect(kept).not.toContain("reports");
     expect(kept).not.toContain("report");
+    expect(await lastAnswer(browser)).toMatchObject({
+      session: "not_granted",
+      host: "files.example",
+      scheme: "https",
+    });
     // What outlasts the browser is the switch alone, and that only once the user moved it.
     expect([...browser.kept.values.keys()]).toEqual([]);
     expect([...browser.forNow.values.keys()].sort()).toEqual(["last", "status"]);

@@ -70,7 +70,9 @@ export async function keepStatus(api: BrowserApi, status: KnownStatus): Promise<
 
 /**
  * What became of the last message that was sent for the user: a download handed over, or links
- * offered. The outcome is `accepted` or the reason, and nothing of what was sent.
+ * offered. The outcome is `accepted` or the reason, and nothing of what was sent but, for a
+ * download captured without the browser's session, the host it was captured from, which the
+ * popup offers to grant (Phase 8, subphase 8B): the name of the host, and no address.
  */
 export interface LastAnswer {
   readonly what: "capture" | "links";
@@ -79,6 +81,11 @@ export interface LastAnswer {
   readonly count?: number | undefined;
   /** How many links more than one offer holds were found, and left out. */
   readonly beyond?: number | undefined;
+  /** Where the browser's session went with a capture, or why not. */
+  readonly session?: string | undefined;
+  /** The host of a download captured without the session, with the scheme of its address. */
+  readonly host?: string | undefined;
+  readonly scheme?: string | undefined;
 }
 
 export async function lastAnswer(api: BrowserApi): Promise<LastAnswer | undefined> {
@@ -98,6 +105,9 @@ export async function lastAnswer(api: BrowserApi): Promise<LastAnswer | undefine
     outcome: fields.outcome,
     count: typeof fields.count === "number" ? fields.count : undefined,
     beyond: typeof fields.beyond === "number" ? fields.beyond : undefined,
+    session: typeof fields.session === "string" ? fields.session : undefined,
+    host: typeof fields.host === "string" ? fields.host : undefined,
+    scheme: typeof fields.scheme === "string" ? fields.scheme : undefined,
   };
 }
 

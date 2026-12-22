@@ -145,6 +145,8 @@ pub struct Checked {
     referrer_left_out: bool,
     /// The last segment of the path of the address, with its percent-encoding undone.
     name_in_address: Option<String>,
+    /// The host of the address, as [`CheckedUrl::host`] gives it.
+    host: String,
 }
 
 impl Checked {
@@ -173,6 +175,12 @@ impl Checked {
     /// Whether a user and a password were written into the address.
     pub const fn has_credentials(&self) -> bool {
         self.credentials.is_some()
+    }
+
+    /// The host of the address: a name in lower case, or an address of IP in its normal form.
+    /// What a browser's session is given for (Phase 8, subphase 8B).
+    pub fn host(&self) -> &str {
+        &self.host
     }
 
     /// Whether a referrer was supplied that is no http or https address. Such a referrer is
@@ -320,6 +328,7 @@ pub(crate) fn check_all(requests: &[DownloadRequest]) -> Vec<Result<Checked, Fai
             Ok(Checked {
                 record: asked.record(request)?,
                 name_in_address: asked.url.last_path_segment().map(|name| text_of(&name)),
+                host: asked.url.host(),
                 credentials: asked.credentials,
                 referrer_left_out: asked.referrer_left_out,
             })

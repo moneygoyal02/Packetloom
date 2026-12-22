@@ -15,6 +15,21 @@
       </label>
       <p id="rules" hidden></p>
       <p id="last" hidden></p>
+      <section id="session" aria-labelledby="session-heading">
+        <h2 id="session-heading">Your browser session</h2>
+        <p id="without" hidden></p>
+        <button id="allow-without" type="button" hidden></button>
+        <p id="tab-granted" hidden></p>
+        <button id="use-session" type="button" hidden></button>
+        <label id="subdomains-label" class="tick" hidden>
+          <input id="subdomains" type="checkbox" />
+          <span>and its subdomains</span>
+        </label>
+        <p id="no-tab" hidden>
+          Open a page of a site, then come back here to use your session on it.
+        </p>
+        <ul id="granted" aria-label="Sites your session is used on"></ul>
+      </section>
     </main>
     <script type="module" src="./src/popup.ts"></script>
   </body>

@@ -34,11 +34,17 @@ const PERMISSIONS = [
   "scripting",
 ];
 
+/**
+ * What the user may grant later, from the popup (Phase 8, subphase 8B; docs/phase-8-plan.md,
+ * section 2.2): the permission to read cookies, and the hosts it is read for, asked host by
+ * host under its scheme. The two schemes apart: a pattern of `*://` would be covered by neither.
+ */
+const OPTIONAL_PERMISSIONS = ["cookies"];
+const OPTIONAL_HOST_PERMISSIONS = ["http" + "://*/*", "https" + "://*/*"];
+
 /** What a manifest could ask for beyond the six permissions, and none of the three does. */
 const NOT_ASKED_FOR = [
   "host_permissions",
-  "optional_permissions",
-  "optional_host_permissions",
   "content_scripts",
   "content_security_policy",
   "externally_connectable",
@@ -56,16 +62,21 @@ describe("the manifests of the three packages", () => {
     ["firefox", firefox],
   ];
 
-  it("ask for the six permissions of the plan and for nothing else: no host, no optional permission, no script in any page", () => {
+  it("ask for the six permissions of the plan and for nothing else at install: no host, no script in any page; the session is optional, host by host", () => {
     for (const [browser, manifest] of manifests) {
       expect(manifest.manifest_version, browser).toBe(3);
       expect(manifest.permissions, browser).toEqual(PERMISSIONS);
+      expect(manifest.optional_permissions, browser).toEqual(OPTIONAL_PERMISSIONS);
+      expect(manifest.optional_host_permissions, browser).toEqual(OPTIONAL_HOST_PERMISSIONS);
       for (const key of NOT_ASKED_FOR) {
         expect(manifest[key], `${browser}: ${key}`).toBeUndefined();
       }
       // The version is the package's, put in when a package is built.
       expect(manifest.version, browser).toBeUndefined();
     }
+    // The first Firefox with optional host permissions is 128.
+    expect(firefox.browser_specific_settings.gecko.strict_min_version).toBe("128.0");
+    expect(chrome.minimum_chrome_version).toBe("116");
   });
 
   it("carry the names of the product, as the programs have them", () => {

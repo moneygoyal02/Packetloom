@@ -17,6 +17,7 @@
 //! reach a host the rules refuse.
 
 mod address;
+mod browser_session;
 mod bypass;
 mod bytes_io;
 mod checked_url;
@@ -43,6 +44,7 @@ mod validate;
 mod wire;
 
 pub use address::{AddressClass, AddressPolicy, Hop, Refusal, RequestOrigin, classify};
+pub use browser_session::BrowserSession;
 pub use bypass::{BypassError, BypassList, MAX_BYPASS_BYTES, MAX_BYPASS_ENTRIES, SystemList};
 pub use checked_url::{
     CheckedUrl, Credentials, MAX_URL_BYTES, Origin, ParsedUrl, Scheme, UrlError, parse as parse_url,

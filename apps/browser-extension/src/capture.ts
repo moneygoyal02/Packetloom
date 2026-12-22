@@ -2,6 +2,7 @@ import { askCapture, type CaptureItem } from "./bridge";
 import type { BrowserApi, BrowserDownload, Decision } from "./browser/api";
 import { fileNameOf, isAddress, mimeOf, sizeOf } from "./limits";
 import { leftByRules, OPEN_RULES } from "./rules";
+import { sessionFor, siteOf } from "./session";
 import { isSwitchedOn, keepLastAnswer } from "./state";
 import { freshStatus, readStatus } from "./status";
 
@@ -15,6 +16,10 @@ import { freshStatus, readStatus } from "./status";
  * not running, it refuses, or it does not answer in time. The browser's own download is
  * cancelled and taken out of the browser's list in one case only, an answer `accepted: true`
  * that came in time for a download that is still under way.
+ *
+ * Where the user granted the host of the download, the browser's session goes with the message
+ * (Phase 8, subphase 8B; `session.ts`): read at the moment of the capture, handed over once,
+ * and kept nowhere.
  */
 
 /**
@@ -89,10 +94,27 @@ async function decide(api: BrowserApi, download: BrowserDownload): Promise<Decis
     return "left";
   }
 
-  const outcome = await askCapture(api, api.name, item);
+  // The browser's session, where its host is granted: read now, sent once.
+  const session = await sessionFor(api, item);
+  const withSession: CaptureItem =
+    session.cookies.length === 0 && session.userAgent === undefined
+      ? item
+      : {
+          ...item,
+          ...(session.cookies.length === 0 ? {} : { cookies: session.cookies }),
+          ...(session.userAgent === undefined ? {} : { user_agent: session.userAgent }),
+        };
+  const site = siteOf(item.url);
+
+  const outcome = await askCapture(api, api.name, withSession);
   await keepLastAnswer(api, {
     what: "capture",
     outcome: outcome.accepted ? "accepted" : outcome.reason,
+    session: session.note,
+    // The host alone, for the popup to offer a grant; nothing else of the address.
+    ...(session.note === "not_granted" && site !== undefined
+      ? { host: site.host, scheme: site.scheme }
+      : {}),
   });
   if (!outcome.accepted) {
     return "left";

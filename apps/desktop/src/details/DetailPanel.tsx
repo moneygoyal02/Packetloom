@@ -208,6 +208,17 @@ function Saved({ detail }: { detail: DownloadDetail }) {
   );
 }
 
+/**
+ * Where a download came from, where a browser handed it over: the browser's name, and whether
+ * the download asks with the browser's session (Phase 8, subphase 8B). Nothing for a download
+ * the user added.
+ */
+function originOf(origin: DownloadDetail["download"]["origin"]): string | undefined {
+  if (origin?.kind !== "browser") return undefined;
+  const browser = strings.settings.browsers.names[origin.browser ?? "other"];
+  return origin.session === true ? words.withSession(browser) : browser;
+}
+
 function Facts({ detail }: { detail: DownloadDetail }) {
   const row = detail.download;
   const columns = strings.list.columns;
@@ -238,6 +249,7 @@ function Facts({ detail }: { detail: DownloadDetail }) {
     ],
     [words.private, detail.private_allowed ? words.yes : words.no],
     [words.stored, detail.credentials_stored ? words.yes : words.no],
+    [words.origin, originOf(row.origin)],
   ];
   return (
     <section>

@@ -14,7 +14,7 @@
 //! The coordinator owns no socket and no file handle of its own. It asks `network-manager` for
 //! responses and hands blocks to the writer of `segment-manager`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -25,9 +25,9 @@ use ipc_protocol::{
 };
 use network_manager::headers::{ContentCoding, ContentRange, EntityTag, LastModified, NotTaken, Validators};
 use network_manager::{
-    Accepted, AddressPolicy, Body, ByteRange, CheckedUrl, Credentials, DownloadSlot, Expectation, Fetched,
-    Framing, NetworkError, RangeTrust, Request, RequestOrigin, ResponseHead, Session, SessionConfig,
-    SystemProxy, Violation, check_partial, fetch, status_error,
+    Accepted, AddressPolicy, Body, BrowserSession, ByteRange, CheckedUrl, Credentials, DownloadSlot,
+    Expectation, Fetched, Framing, NetworkError, RangeTrust, Request, RequestOrigin, ResponseHead, Session,
+    SessionConfig, SystemProxy, Violation, check_partial, fetch, status_error,
 };
 use platform_services::{OriginMark, SparseFiles, mark_as_downloaded};
 use resource_manager::{Controller, Epoch, Reason, Sampler, Tuning};
@@ -491,11 +491,20 @@ pub(crate) struct Resumption {
     pub(crate) how: Resume,
 }
 
-/// Credentials that were written into the addresses of an engine's downloads. They are kept in
-/// memory for as long as the engine lives, so that a download that is paused goes on with them;
-/// they are never put on record (docs/security.md, section 3).
+/// What a download of the engine asks with and what is kept for it in memory alone: the
+/// credentials that were written into its address, and the browser's session it was captured
+/// with (Phase 8, subphase 8B). Both are kept for as long as the engine lives, so that a
+/// download that is paused goes on with them, and are never put on record by this crate
+/// (docs/security.md, sections 3 and 8).
 #[derive(Clone, Default)]
-pub(crate) struct Secrets(Arc<Mutex<HashMap<i64, Credentials>>>);
+pub(crate) struct Secrets(Arc<Mutex<HashMap<i64, Kept>>>);
+
+/// What is kept for one download.
+#[derive(Clone, Default)]
+struct Kept {
+    credentials: Option<Credentials>,
+    session: Option<Arc<BrowserSession>>,
+}
 
 impl std::fmt::Debug for Secrets {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -504,26 +513,83 @@ impl std::fmt::Debug for Secrets {
 }
 
 impl Secrets {
+    /// Keeps `credentials` for download `id`, in place of those that were kept. A session kept
+    /// for it stays.
     pub(crate) fn keep(&self, id: DownloadId, credentials: Credentials) {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(id.get(), credentials);
+            .entry(id.get())
+            .or_default()
+            .credentials = Some(credentials);
     }
 
+    /// Keeps the browser's session for download `id`, in place of the session that was kept.
+    /// Credentials kept for it stay.
+    pub(crate) fn keep_session(&self, id: DownloadId, session: BrowserSession) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(id.get())
+            .or_default()
+            .session = Some(Arc::new(session));
+    }
+
+    /// The credentials kept for download `id`.
     fn of(&self, id: DownloadId) -> Option<Credentials> {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(&id.get())
-            .cloned()
+            .and_then(|kept| kept.credentials.clone())
     }
 
+    /// The session kept for download `id`.
+    fn session_of(&self, id: DownloadId) -> Option<Arc<BrowserSession>> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&id.get())
+            .and_then(|kept| kept.session.clone())
+    }
+
+    /// Whether a session is kept for download `id`.
+    pub(crate) fn has_session(&self, id: DownloadId) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&id.get())
+            .is_some_and(|kept| kept.session.is_some())
+    }
+
+    /// The downloads a session is kept for, as of now.
+    pub(crate) fn with_sessions(&self) -> HashSet<i64> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|(_, kept)| kept.session.is_some())
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// Lets go of everything kept for download `id`: credentials and session alike.
     pub(crate) fn forget(&self, id: DownloadId) {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&id.get());
+    }
+
+    /// Lets go of the session kept for download `id`; credentials kept for it stay.
+    pub(crate) fn forget_session(&self, id: DownloadId) {
+        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(entry) = kept.get_mut(&id.get()) {
+            entry.session = None;
+            if entry.credentials.is_none() {
+                kept.remove(&id.get());
+            }
+        }
     }
 }
 
@@ -1288,11 +1354,14 @@ impl Coordinator {
         }
 
         // A download that is taken up again is on record already. The credentials that were
-        // written into its address are not: they are in the engine's memory, if this engine is
-        // the one that started it, or was given them for it.
+        // written into its address are not, and nor is the browser's session it was captured
+        // with: they are in the engine's memory, if this engine is the one that started it, or
+        // was given them for it.
         let mut credentials = asked.credentials.clone();
+        let mut browser_session = None;
         if let (Some(id), Some(checkpoints)) = (self.id.get().copied(), self.checkpoints.clone()) {
             credentials = credentials.or_else(|| self.secrets.of(id));
+            browser_session = self.secrets.session_of(id);
             self.recorder = Some(Recorder::new(checkpoints, id));
         }
 
@@ -1340,7 +1409,9 @@ impl Coordinator {
         tracing::info!(url = %asked.url, "download prepared");
         Ok(Net {
             session,
-            original: Request::get(asked.url).with_credentials(credentials),
+            original: Request::get(asked.url)
+                .with_credentials(credentials)
+                .with_session(browser_session),
             referrer: asked.referrer,
             destination: asked.destination,
             proxy_notes,

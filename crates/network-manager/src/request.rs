@@ -4,6 +4,9 @@
 //! the network layer to send: a download manager fetches, and nothing in this type lets it do
 //! anything else (docs/architecture.md, section 18.3, layer 1).
 
+use std::sync::Arc;
+
+use crate::browser_session::BrowserSession;
 use crate::checked_url::{CheckedUrl, Credentials};
 use crate::headers::EntityTag;
 
@@ -53,6 +56,9 @@ pub struct Get {
     pub referrer: Option<CheckedUrl>,
     /// Sent as basic authentication.
     pub credentials: Option<Credentials>,
+    /// The browser's session of a captured download (Phase 8): its cookies, matched to the
+    /// address of each request, and its user agent in place of the engine's own.
+    pub session: Option<Arc<BrowserSession>>,
 }
 
 /// A request for the headers of a file, without its content.
@@ -61,6 +67,7 @@ pub struct Head {
     pub url: CheckedUrl,
     pub referrer: Option<CheckedUrl>,
     pub credentials: Option<Credentials>,
+    pub session: Option<Arc<BrowserSession>>,
 }
 
 /// Everything the network layer can be asked to send.
@@ -79,6 +86,7 @@ impl Request {
             if_range: None,
             referrer: None,
             credentials: None,
+            session: None,
         })
     }
 
@@ -87,6 +95,7 @@ impl Request {
             url,
             referrer: None,
             credentials: None,
+            session: None,
         })
     }
 
@@ -111,6 +120,16 @@ impl Request {
         match &mut self {
             Self::Get(get) => get.credentials = credentials,
             Self::Head(head) => head.credentials = credentials,
+        }
+        self
+    }
+
+    /// The same request with the browser's session, or without one.
+    #[must_use]
+    pub fn with_session(mut self, session: Option<Arc<BrowserSession>>) -> Self {
+        match &mut self {
+            Self::Get(get) => get.session = session,
+            Self::Head(head) => head.session = session,
         }
         self
     }
@@ -153,6 +172,19 @@ impl Request {
             Self::Get(get) => get.referrer.as_ref(),
             Self::Head(head) => head.referrer.as_ref(),
         }
+    }
+
+    /// The browser's session, where the request carries one.
+    pub fn session(&self) -> Option<&Arc<BrowserSession>> {
+        match self {
+            Self::Get(get) => get.session.as_ref(),
+            Self::Head(head) => head.session.as_ref(),
+        }
+    }
+
+    /// Whether the request carries a secret: a user and a password, or a browser's session.
+    pub fn carries_a_secret(&self) -> bool {
+        self.credentials().is_some() || self.session().is_some()
     }
 
     pub const fn range(&self) -> Option<ByteRange> {

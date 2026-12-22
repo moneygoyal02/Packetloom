@@ -199,6 +199,12 @@ impl CheckedUrl {
         })
     }
 
+    /// The path of the address, beginning with `/`, without the query: what the cookies of a
+    /// browser's session are matched against (Phase 8).
+    pub fn path(&self) -> &str {
+        self.inner.path()
+    }
+
     pub fn origin(&self) -> Origin {
         Origin {
             scheme: self.scheme(),

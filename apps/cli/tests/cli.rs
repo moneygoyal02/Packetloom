@@ -223,9 +223,19 @@ fn downloads_are_added_one_or_many_listed_and_commanded_and_the_exit_code_says_w
     let listed = served.cli("list");
     assert_eq!(listed.code, dlm_cli::EXIT_OK, "{}", listed.err);
     let lines: Vec<&str> = listed.out.lines().collect();
-    assert_eq!(lines[0], "id  state   done  size  name", "{}", listed.out);
-    assert_eq!(lines[1], " 1  paused   0 B     -  one.bin", "{}", listed.out);
-    assert_eq!(lines[3], " 3  paused   0 B     -  three.bin", "{}", listed.out);
+    // The column `from` says where a download came from: `-` for one the user added, the
+    // browser for a capture, `+session` where it goes with the browser's session (Phase 8).
+    assert_eq!(lines[0], "id  state   done  size  from  name", "{}", listed.out);
+    assert_eq!(
+        lines[1], " 1  paused   0 B     -  -     one.bin",
+        "{}",
+        listed.out
+    );
+    assert_eq!(
+        lines[3], " 3  paused   0 B     -  -     three.bin",
+        "{}",
+        listed.out
+    );
     assert_eq!(lines[4], "3 of 3 matching", "{}", listed.out);
     let paused = served.cli("list --state paused --json");
     assert_eq!(paused.json()["matching"], 3, "{}", paused.out);

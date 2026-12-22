@@ -36,6 +36,7 @@ describe("the sources of the extension", () => {
       "./popup.ts",
       "./popupModel.ts",
       "./rules.ts",
+      "./session.ts",
       "./start.ts",
       "./state.ts",
       "./status.ts",

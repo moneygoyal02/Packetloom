@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 
 use download_engine::naming::sanitise;
 use download_engine::{
-    AddressParts, Checked, Credentials, Digest, DownloadId, DownloadRequest, Failure, Reference,
-    RequestOrigin, address_parts,
+    AddressParts, BrowserSession, Checked, Credentials, Digest, DownloadId, DownloadRequest, Failure,
+    Reference, RequestOrigin, address_parts,
 };
 use ipc_protocol::{
     AddBatchParams, AddBatchResult, AddOptions, AddParams, BatchItem, BrowserName, ChecksumText,
@@ -22,11 +22,11 @@ use ipc_protocol::{
     ProbeResult, Role, limits,
 };
 use serde_json::Value;
-use storage::{DownloadPatch, DownloadRow, Durability};
+use storage::{DownloadPatch, DownloadRow, Durability, Secret, StorageError};
 
 use super::categories::Sorted;
 use super::checksums::Listed;
-use super::secrets::to_be_stored;
+use super::secrets::{SessionParts, to_be_stored};
 use super::waiting::Rank;
 use super::{Service, encode, number, unsigned};
 use crate::records::new_download;
@@ -128,6 +128,9 @@ struct Given {
     category: Option<i64>,
     /// The browser a captured download came from (Phase 7, subphase 7D), for the record.
     browser: Option<BrowserName>,
+    /// The browser's session a captured download goes with (Phase 8, subphase 8B): kept by the
+    /// engine for the download, and sealed with it where a key is kept; never on the record.
+    session: Option<SessionParts>,
 }
 
 impl Given {
@@ -190,6 +193,7 @@ impl Given {
             speed_limit: options.speed_limit,
             category: options.category.map(number),
             browser: None,
+            session: None,
         })
     }
 
@@ -381,9 +385,11 @@ impl Service {
         &mut self,
         params: AddParams,
         browser: BrowserName,
+        session: Option<SessionParts>,
     ) -> Result<DownloadSummary, ErrorBody> {
         let mut given = Given::read(Role::Browser, params.options, self.folder_of_the_settings())?;
         given.browser = Some(browser);
+        given.session = session;
         given.conflict_otherwise = ConflictPolicy::Rename;
         // The user's word for the local network, given once for the downloads the browser
         // itself began: without it such a capture ends with the question, which nobody can
@@ -566,14 +572,17 @@ impl Service {
                 .collect());
         }
 
-        // The records, and beside each what is no part of it.
+        // The records, and beside each what is no part of it: a user and a password, and the
+        // browser's session (Phase 8, subphase 8B).
         let mut new = Vec::new();
         let mut credentials = Vec::new();
+        let mut sessions: Vec<Option<BrowserSession>> = Vec::new();
         let places: Vec<Result<usize, ErrorBody>> = taken
             .into_iter()
             .zip(&sorted)
             .map(|(answer, sorted)| {
                 answer.map(|checked| {
+                    let session = given.session.as_ref().map(|parts| parts.for_host(checked.host()));
                     let (record, written_into_the_address) = checked.into_parts();
                     let mut download = new_download(&record);
                     download.priority = given.priority;
@@ -585,16 +594,28 @@ impl Service {
                     new.push(download);
                     // What the request gives goes before what was written into the address.
                     credentials.push(given.credentials.clone().or(written_into_the_address));
+                    sessions.push(session);
                     new.len() - 1
                 })
             })
             .collect();
-        // A user and a password are stored with their download, sealed, in the same write:
-        // where a key is kept for it. Where none is, they are the engine's for this run only.
-        let stored = if credentials.iter().any(Option::is_some) && self.can_store_a_secret().await {
+        // A user and a password, and the browser's session, are stored with their download,
+        // sealed, in the same write: where a key is kept for it. Where none is, they are the
+        // engine's for this run only.
+        let any_secret = credentials.iter().any(Option::is_some) || sessions.iter().any(Option::is_some);
+        let stored: Vec<Option<Secret>> = if any_secret && self.can_store_a_secret().await {
             credentials
                 .iter()
-                .map(|credentials| credentials.as_ref().map(to_be_stored))
+                .zip(&sessions)
+                .map(|(credentials, session)| match (credentials, session) {
+                    (None, None) => None,
+                    (credentials, session) => Some(Secret {
+                        credentials: credentials
+                            .as_ref()
+                            .map_or_else(|| storage::Credentials::new("", ""), to_be_stored),
+                        session: session.as_ref().map(SessionParts::to_be_stored),
+                    }),
+                })
                 .collect()
         } else {
             Vec::new()
@@ -602,10 +623,19 @@ impl Service {
         let added = if new.is_empty() {
             Vec::new()
         } else {
-            self.database
-                .add_downloads_with_credentials(new, stored)
-                .await
-                .map_err(|error| self.faults.internal("putting downloads on record", &error))?
+            match self.database.add_downloads_with_secrets(new, stored).await {
+                Ok(added) => added,
+                // A session that does not fit a sealed row (docs/database.md, section 3.4) is
+                // refused before anything is on record; the browser keeps its download.
+                Err(StorageError::TooLong {
+                    column: "ciphertext", ..
+                }) => {
+                    return Err(ErrorBody::bad_request(
+                        "the browser's session is larger than can be kept with the download",
+                    ));
+                }
+                Err(error) => return Err(self.faults.internal("putting downloads on record", &error)),
+            }
         };
         let added = if given.private_allowed {
             self.allowed_the_local_network(added).await?
@@ -613,7 +643,7 @@ impl Service {
             added
         };
 
-        for (row, credentials) in added.iter().zip(credentials) {
+        for ((row, credentials), session) in added.iter().zip(credentials).zip(sessions) {
             if given.browser.is_some() {
                 // A browser handed it over: what its server first answers the engine is the
                 // capture's to hear, from the moment the download is given a place.
@@ -621,6 +651,9 @@ impl Service {
             }
             if let Some(credentials) = credentials {
                 self.engine.keep_credentials(DownloadId::new(row.id), credentials);
+            }
+            if let Some(session) = session {
+                self.engine.keep_session(DownloadId::new(row.id), session);
             }
             if !given.paused {
                 // The user asked for it now. It waits in its queue like any other: one that is

@@ -132,6 +132,24 @@ it("shows saved ranges, history and the reference separately from a new calculat
   expect(screen.getByText("crc32:01234567")).toBeVisible();
 });
 
+it("says which browser handed a download over, and whether it goes with the browser's session", async () => {
+  // A download the user added says nothing of an origin.
+  await openPanel();
+  expect(screen.queryByText("Handed over by")).toBeNull();
+
+  // Handed over by a browser (Phase 7); with its session (Phase 8, subphase 8B): the flag and
+  // the browser's name, and nothing of the session itself.
+  const { downloads } = await openPanel(undefined, {
+    origin: { kind: "browser", browser: "edge", session: true },
+  });
+  expect(screen.getByText("Microsoft Edge, with its session")).toBeVisible();
+  downloads.detail.open(null);
+
+  await openPanel(undefined, { origin: { kind: "browser", browser: "firefox" } });
+  expect(screen.getByText("Mozilla Firefox")).toBeVisible();
+  expect(screen.queryByText(/with its session/)).toBeNull();
+});
+
 it("changes just edited fields, including a picked folder and explicit clear", async () => {
   const { engine, row } = await openPanel(undefined, {}, { max_connections: 3 });
   fireEvent.click(screen.getByText("Change download options"));

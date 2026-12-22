@@ -1,17 +1,22 @@
 //! Secrets, as the database holds them: sealed (docs/phase-5a-plan.md, section 4.6;
 //! docs/database.md, section 3.4; docs/security.md, section 8).
 //!
-//! A secret of this phase is a user and a password: for the server of a download, or for the
-//! proxy. It is given to this crate as two typed fields and is stored as a nonce and sealed
-//! bytes, a row of `download_secrets` or of `engine_secrets`. No other table, no event and no
-//! log line of this crate holds one, and nothing here prints one.
+//! A secret of Phase 5A is a user and a password: for the server of a download, or for the
+//! proxy. Since Phase 8 (subphase 8B; docs/phase-8-plan.md, section 4.2) the secret of a download
+//! may hold the browser's session beside them: the cookies the browser would have sent to the
+//! address, as records, and the browser's user agent. Each is given to this crate as typed fields
+//! and is stored as a nonce and sealed bytes, a row of `download_secrets` or of `engine_secrets`;
+//! a download has one row, which holds whatever it has of the two. No other table, no event and
+//! no log line of this crate holds one, and nothing here prints one.
 //!
 //! What seals and opens is the cipher of `cipher.rs`. This file is the rest: the two fields,
 //! the row a sealed value belongs to, and the statements that write and read the two tables. A
 //! database that has not been given a key seals nothing and opens nothing, and says so
 //! ([`StorageError::NoKey`]): nothing is ever stored as it was given.
 
+use ipc_protocol::CookieRecord;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use zeroize::Zeroize;
 
 use crate::StorageError;
 
@@ -48,10 +53,104 @@ impl std::fmt::Debug for Credentials {
 
 impl Drop for Credentials {
     fn drop(&mut self) {
-        use zeroize::Zeroize;
         self.user.zeroize();
         self.password.zeroize();
     }
+}
+
+impl Credentials {
+    /// Whether anything was given: a user, a password, or both.
+    pub fn is_given(&self) -> bool {
+        !self.user.is_empty() || !self.password.is_empty()
+    }
+}
+
+/// The browser's session of a captured download (Phase 8, subphase 8B): the cookies the
+/// browser would have sent to the address, as the extension read them, and the browser's user
+/// agent. The engine sends them to the hosts they were given for and to no other; here they are
+/// sealed and opened, and nothing else.
+///
+/// It does not print what it holds, and every text is wiped when the value is let go of.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Session {
+    pub user_agent: Option<String>,
+    pub cookies: Vec<CookieRecord>,
+}
+
+impl std::fmt::Debug for Session {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "Session({} cookies)", self.cookies.len())
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(agent) = self.user_agent.as_mut() {
+            agent.zeroize();
+        }
+        for record in &mut self.cookies {
+            record.name.zeroize();
+            record.value.zeroize();
+            record.domain.zeroize();
+            record.path.zeroize();
+        }
+    }
+}
+
+/// The secret of a download, whole: a user and a password, either or both of which may be
+/// empty, and the browser's session where the download has one.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret {
+    pub credentials: Credentials,
+    pub session: Option<Session>,
+}
+
+impl Secret {
+    /// A user and a password, and no session: what Phase 5A stored.
+    pub fn of_credentials(credentials: Credentials) -> Self {
+        Self {
+            credentials,
+            session: None,
+        }
+    }
+
+    /// A session alone: what a capture stores where no user and no password were given.
+    pub fn of_session(session: Session) -> Self {
+        Self {
+            credentials: Credentials::new("", ""),
+            session: Some(session),
+        }
+    }
+
+    /// Whether anything is in it at all.
+    pub fn is_empty(&self) -> bool {
+        !self.credentials.is_given() && self.session.is_none()
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "Secret(credentials: {}, session: {})",
+            if self.credentials.is_given() {
+                "given"
+            } else {
+                "none"
+            },
+            if self.session.is_some() { "given" } else { "none" }
+        )
+    }
+}
+
+/// What a row of `download_secrets` holds, as far as a reader may say: that a user and a
+/// password are stored, that a session is, or that a row is there which this key does not open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StoredKinds {
+    /// A user and a password are stored, or a row is there that could not be opened to say.
+    pub credentials: bool,
+    /// The browser's session is stored.
+    pub session: bool,
 }
 
 /// A secret that belongs to no download. Each is a row of `engine_secrets` under its name.
@@ -110,20 +209,24 @@ pub(crate) struct Sealed {
 /// `bound_to` is what [`Place::bound_to`] says of the row: the statements of this file are
 /// the only callers, and each names its row that way.
 pub(crate) trait Seal: Send + Sync {
-    /// Seals `credentials` for a row, with a nonce of its own.
-    fn seal(&self, bound_to: &[u8], credentials: &Credentials) -> Result<Sealed, StorageError>;
+    /// Seals `secret` for a row, with a nonce of its own.
+    fn seal(&self, bound_to: &[u8], secret: &Secret) -> Result<Sealed, StorageError>;
 
     /// Opens what a row holds. `None` if it does not open: it was sealed under another key or
     /// for another row, it was changed, or it is not what this build writes.
-    fn open(&self, bound_to: &[u8], sealed: &Sealed) -> Option<Credentials>;
+    fn open(&self, bound_to: &[u8], sealed: &Sealed) -> Option<Secret>;
 }
 
 /// What a change to a record does to the secret of its download.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SecretChange {
-    /// These are sealed and stored, in place of what was stored.
-    Store(Credentials),
-    /// What was stored goes.
+    /// These are sealed and stored in place of the user and the password that were stored; a
+    /// session that was stored with them stays.
+    StoreCredentials(Credentials),
+    /// This is sealed and stored in place of the session that was stored; a user and a
+    /// password that were stored with it stay.
+    StoreSession(Session),
+    /// What was stored goes, whole.
     Remove,
 }
 
@@ -132,7 +235,7 @@ pub(crate) enum SecretChange {
 pub struct OpenedSecrets {
     /// The secrets that opened, each with the number of its download, in the order of the
     /// numbers.
-    pub opened: Vec<(i64, Credentials)>,
+    pub opened: Vec<(i64, Secret)>,
     /// The downloads whose sealed secret did not open. Those rows were removed.
     pub removed: Vec<i64>,
 }
@@ -153,17 +256,20 @@ impl ForgottenSecrets {
     }
 }
 
-/// Seals `credentials` and stores them as the secret of download `id`, in place of what was
-/// stored for it.
+/// Seals `secret` and stores it as the secret of download `id`, in place of what was stored
+/// for it. A secret that holds nothing removes the row instead.
 pub(crate) fn store_for_download(
     transaction: &Transaction<'_>,
     sealer: Option<&dyn Seal>,
     id: i64,
-    credentials: &Credentials,
+    secret: &Secret,
 ) -> Result<(), StorageError> {
+    if secret.is_empty() {
+        return remove_for_download(transaction, id);
+    }
     let sealed = sealer
         .ok_or(StorageError::NoKey)?
-        .seal(&Place::Download(id).bound_to(), credentials)?;
+        .seal(&Place::Download(id).bound_to(), secret)?;
     transaction
         .prepare_cached(
             "INSERT INTO download_secrets (download_id, nonce, ciphertext) VALUES (?1, ?2, ?3)
@@ -174,19 +280,93 @@ pub(crate) fn store_for_download(
     Ok(())
 }
 
+/// The secret of download `id` as it is stored and opens under `sealer`: `None` where none is
+/// stored, and where what is stored does not open. Nothing is removed here.
+fn open_one(
+    transaction: &Transaction<'_>,
+    sealer: &dyn Seal,
+    id: i64,
+) -> Result<Option<Secret>, StorageError> {
+    let sealed = transaction
+        .prepare_cached("SELECT nonce, ciphertext FROM download_secrets WHERE download_id = ?1")?
+        .query_row(params![id], |row| {
+            Ok(Sealed {
+                nonce: row.get(0)?,
+                ciphertext: row.get(1)?,
+            })
+        })
+        .optional()?;
+    Ok(sealed.and_then(|sealed| sealer.open(&Place::Download(id).bound_to(), &sealed)))
+}
+
+/// Applies a change to the secret of download `id`: what the change names is stored in place
+/// of its part, and the other part stays as it was stored, where it opens.
+pub(crate) fn change_for_download(
+    transaction: &Transaction<'_>,
+    sealer: Option<&dyn Seal>,
+    id: i64,
+    change: &SecretChange,
+) -> Result<(), StorageError> {
+    let sealer_for_the_rest = match change {
+        SecretChange::Remove => return remove_for_download(transaction, id),
+        SecretChange::StoreCredentials(_) | SecretChange::StoreSession(_) => {
+            sealer.ok_or(StorageError::NoKey)?
+        }
+    };
+    let was = open_one(transaction, sealer_for_the_rest, id)?;
+    let whole = match change {
+        SecretChange::StoreCredentials(credentials) => Secret {
+            credentials: credentials.clone(),
+            session: was.and_then(|was| was.session.clone()),
+        },
+        SecretChange::StoreSession(session) => Secret {
+            credentials: was.map_or_else(|| Credentials::new("", ""), |was| was.credentials.clone()),
+            session: Some(session.clone()),
+        },
+        SecretChange::Remove => unreachable!("answered above"),
+    };
+    store_for_download(transaction, sealer, id, &whole)
+}
+
+/// What is stored for download `id`, as far as it can be said: with a sealer that opens the
+/// row, which of the two parts are there; without one, that a row is there, as a user and a
+/// password.
+pub(crate) fn stored_for_download(
+    connection: &Connection,
+    sealer: Option<&dyn Seal>,
+    id: i64,
+) -> Result<StoredKinds, StorageError> {
+    let sealed = connection
+        .prepare_cached("SELECT nonce, ciphertext FROM download_secrets WHERE download_id = ?1")?
+        .query_row(params![id], |row| {
+            Ok(Sealed {
+                nonce: row.get(0)?,
+                ciphertext: row.get(1)?,
+            })
+        })
+        .optional()?;
+    let Some(sealed) = sealed else {
+        return Ok(StoredKinds::default());
+    };
+    let opened = sealer.and_then(|sealer| sealer.open(&Place::Download(id).bound_to(), &sealed));
+    Ok(match opened {
+        Some(secret) => StoredKinds {
+            credentials: secret.credentials.is_given(),
+            session: secret.session.is_some(),
+        },
+        None => StoredKinds {
+            credentials: true,
+            session: false,
+        },
+    })
+}
+
 /// Removes the secret of download `id`, if one is stored.
 pub(crate) fn remove_for_download(transaction: &Transaction<'_>, id: i64) -> Result<(), StorageError> {
     transaction
         .prepare_cached("DELETE FROM download_secrets WHERE download_id = ?1")?
         .execute(params![id])?;
     Ok(())
-}
-
-/// Whether a secret is stored for download `id`. That one is stored is all that is said of it.
-pub(crate) fn is_stored_for_download(connection: &Connection, id: i64) -> Result<bool, StorageError> {
-    Ok(connection
-        .prepare_cached("SELECT EXISTS (SELECT 1 FROM download_secrets WHERE download_id = ?1)")?
-        .query_row(params![id], |row| row.get(0))?)
 }
 
 /// Opens the secret of every download that has one. A row that does not open is removed, in
@@ -214,7 +394,7 @@ pub(crate) fn open_for_downloads(
     let mut found = OpenedSecrets::default();
     for (id, sealed) in rows {
         match sealer.open(&Place::Download(id).bound_to(), &sealed) {
-            Some(credentials) => found.opened.push((id, credentials)),
+            Some(secret) => found.opened.push((id, secret)),
             None => {
                 remove_for_download(&transaction, id)?;
                 found.removed.push(id);
@@ -233,9 +413,10 @@ pub(crate) fn store_for_engine(
     which: EngineSecret,
     credentials: &Credentials,
 ) -> Result<(), StorageError> {
-    let sealed = sealer
-        .ok_or(StorageError::NoKey)?
-        .seal(&Place::Engine(which).bound_to(), credentials)?;
+    let sealed = sealer.ok_or(StorageError::NoKey)?.seal(
+        &Place::Engine(which).bound_to(),
+        &Secret::of_credentials(credentials.clone()),
+    )?;
     connection
         .prepare_cached(
             "INSERT INTO engine_secrets (name, nonce, ciphertext) VALUES (?1, ?2, ?3)
@@ -265,7 +446,12 @@ pub(crate) fn open_for_engine(
     let Some(sealed) = sealed else {
         return Ok(None);
     };
-    let opened = sealer.open(&Place::Engine(which).bound_to(), &sealed);
+    // A secret of the engine is a user and a password; a session sealed into its row is no
+    // secret of this build's writing, and is let go of with the rest.
+    let opened = sealer
+        .open(&Place::Engine(which).bound_to(), &sealed)
+        .filter(|secret| secret.session.is_none())
+        .map(|secret| secret.credentials.clone());
     if opened.is_none() {
         remove_for_engine(connection, which)?;
     }
@@ -320,10 +506,32 @@ mod tests {
     fn a_user_and_a_password_do_not_print() {
         let credentials = Credentials::new("carol", "pa55word-7f3a");
         assert_eq!(format!("{credentials:?}"), "Credentials(..)");
-        let change = SecretChange::Store(credentials);
+        let change = SecretChange::StoreCredentials(credentials);
         let printed = format!("{change:?}");
         assert!(
             !printed.contains("carol") && !printed.contains("pa55word"),
+            "{printed}"
+        );
+        let session = Session {
+            user_agent: Some("Mozilla/5.0 Edge/159".to_owned()),
+            cookies: vec![CookieRecord {
+                name: "sid".to_owned(),
+                value: "s3cr3t".to_owned(),
+                domain: "files.example.org".to_owned(),
+                host_only: true,
+                path: "/".to_owned(),
+                secure: true,
+            }],
+        };
+        assert_eq!(format!("{session:?}"), "Session(1 cookies)");
+        let secret = Secret::of_session(session);
+        assert_eq!(format!("{secret:?}"), "Secret(credentials: none, session: given)");
+        let printed = format!(
+            "{:?}",
+            SecretChange::StoreSession(secret.session.clone().unwrap())
+        );
+        assert!(
+            !printed.contains("s3cr3t") && !printed.contains("Edge"),
             "{printed}"
         );
     }

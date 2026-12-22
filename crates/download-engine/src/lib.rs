@@ -58,9 +58,9 @@ pub use ipc_protocol::{
 pub use limiter::{Limits, SharedLimit};
 use network_manager::LimitHandle;
 pub use network_manager::{
-    BypassError, BypassList, Ceilings, ConnectionCount, ConnectionManager, ConnectionRecord, Credentials,
-    EnvironmentSetting, MAX_BYPASS_BYTES, MAX_PROXY_BYTES, Proxy, ProxyError, ProxyKind, ProxyRules,
-    ProxySetting, RequestOrigin, Resolver, SystemProxy, TrustSummary, WindowsSetting,
+    BrowserSession, BypassError, BypassList, Ceilings, ConnectionCount, ConnectionManager, ConnectionRecord,
+    Credentials, EnvironmentSetting, MAX_BYPASS_BYTES, MAX_PROXY_BYTES, Proxy, ProxyError, ProxyKind,
+    ProxyRules, ProxySetting, RequestOrigin, Resolver, SystemProxy, TrustSummary, WindowsSetting,
 };
 pub use placement::PARTIAL_EXTENSION;
 pub use platform_services::OriginMark;
@@ -518,9 +518,35 @@ impl Engine {
         self.secrets.keep(id, credentials);
     }
 
-    /// Lets go of the credentials that are kept for download `id`, if any are.
+    /// Lets go of the credentials that are kept for download `id`, if any are, and of the
+    /// browser's session with them.
     pub fn forget_credentials(&self, id: DownloadId) {
         self.secrets.forget(id);
+    }
+
+    /// Keeps the browser's session for the download that is on record as `id` (Phase 8,
+    /// subphase 8B): in memory, for as long as the engine lives, and nowhere else. The
+    /// download's requests go with its cookies and its user agent to the hosts the session
+    /// covers, and to no other host (docs/security.md, section 8).
+    pub fn keep_session(&self, id: DownloadId, session: BrowserSession) {
+        self.secrets.keep_session(id, session);
+    }
+
+    /// Lets go of the browser's session that is kept for download `id`, if one is; credentials
+    /// kept for it stay.
+    pub fn forget_session(&self, id: DownloadId) {
+        self.secrets.forget_session(id);
+    }
+
+    /// Whether the browser's session is kept for download `id`.
+    pub fn has_session(&self, id: DownloadId) -> bool {
+        self.secrets.has_session(id)
+    }
+
+    /// The numbers of the downloads the browser's session is kept for, as of now: for a list
+    /// that is read beside the engine.
+    pub fn with_sessions(&self) -> std::collections::HashSet<i64> {
+        self.secrets.with_sessions()
     }
 
     /// Reads a new address for a download whose address on record is `was`, as every address

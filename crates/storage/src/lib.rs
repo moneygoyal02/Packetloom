@@ -65,7 +65,10 @@ pub use queues::{
 };
 pub use schedules::{Fired, NewSchedule, SCHEDULE_TEXT_LIMITS, SchedulePatch, ScheduleRow};
 use secrets::Seal;
-pub use secrets::{Credentials, EngineSecret, ForgottenSecrets, OpenedSecrets, SECRET_FIELD_LIMIT};
+pub use secrets::{
+    Credentials, EngineSecret, ForgottenSecrets, OpenedSecrets, SECRET_FIELD_LIMIT, Secret, Session,
+    StoredKinds,
+};
 pub use snapshots::{SNAPSHOT_INTERVAL, SNAPSHOTS_KEPT, Snapshot};
 use worker::Worker;
 
@@ -293,7 +296,7 @@ impl Database {
     /// nothing, and never another download (docs/database.md, section 3.4; the fifth
     /// migration).
     pub async fn add_downloads(&self, new: Vec<NewDownload>) -> Result<Vec<DownloadRow>, StorageError> {
-        self.add_downloads_with_credentials(new, Vec::new()).await
+        self.add_downloads_with_secrets(new, Vec::new()).await
     }
 
     /// As [`Database::add_downloads`], and each download whose place in `credentials` holds a
@@ -310,12 +313,35 @@ impl Database {
         new: Vec<NewDownload>,
         credentials: Vec<Option<Credentials>>,
     ) -> Result<Vec<DownloadRow>, StorageError> {
+        let secrets = credentials
+            .into_iter()
+            .map(|credentials| credentials.map(Secret::of_credentials))
+            .collect();
+        self.add_downloads_with_secrets(new, secrets).await
+    }
+
+    /// As [`Database::add_downloads`], and each download whose place in `secrets` holds a
+    /// secret (a user and a password, the browser's session, or both; Phase 8, subphase 8B)
+    /// has it sealed and stored with it, in the same transaction: the download and its secret
+    /// are on record together, or neither is. A place that holds nothing, or that is not
+    /// there, is a download without a secret.
+    ///
+    /// # Errors
+    ///
+    /// [`StorageError::NoKey`] if a secret is to be stored and the database has no key, and
+    /// [`StorageError::TooLong`] if a secret is larger than a sealed row holds. No download of
+    /// the call is put on record then.
+    pub async fn add_downloads_with_secrets(
+        &self,
+        new: Vec<NewDownload>,
+        secrets: Vec<Option<Secret>>,
+    ) -> Result<Vec<DownloadRow>, StorageError> {
         let now = unix_milliseconds();
         let listener = self.listener();
         let sealer = self.sealer();
         self.writer
             .call(move |connection| {
-                let rows = downloads::add(connection, &new, &credentials, sealer.as_deref(), now)?;
+                let rows = downloads::add(connection, &new, &secrets, sealer.as_deref(), now)?;
                 tell(listener.as_ref(), rows.iter().cloned().map(DownloadChange::Added));
                 Ok(rows)
             })
@@ -393,8 +419,9 @@ impl Database {
     /// The record of one download with the parts of its file, or `None` if there is none of
     /// that id.
     pub async fn download(&self, id: i64) -> Result<Option<DownloadRecord>, StorageError> {
+        let sealer = self.sealer();
         self.reader
-            .call(move |connection| downloads::load(connection, id))
+            .call(move |connection| downloads::load(connection, sealer.as_deref(), id))
             .await
     }
 
@@ -857,8 +884,9 @@ impl Database {
             .await
     }
 
-    /// Stores a user and a password for download `id`, sealed, in place of what was stored for
-    /// it. Returns whether the download is on record: nothing is stored for one that is not.
+    /// Stores a user and a password for download `id`, sealed, in place of the user and the
+    /// password that were stored for it; a session stored with them stays. Returns whether the
+    /// download is on record: nothing is stored for one that is not.
     ///
     /// # Errors
     ///
@@ -869,6 +897,19 @@ impl Database {
         credentials: Credentials,
     ) -> Result<bool, StorageError> {
         let patch = DownloadPatch::new().credentials(credentials);
+        self.update_download(id, patch, Durability::Full).await
+    }
+
+    /// Stores the browser's session for download `id`, sealed, in place of the session that was
+    /// stored for it; a user and a password stored with it stay (Phase 8, subphase 8B). Returns
+    /// whether the download is on record: nothing is stored for one that is not.
+    ///
+    /// # Errors
+    ///
+    /// [`StorageError::NoKey`] if the database has no key, and [`StorageError::TooLong`] if the
+    /// session, with what is stored beside it, is larger than a sealed row holds.
+    pub async fn store_download_session(&self, id: i64, session: Session) -> Result<bool, StorageError> {
+        let patch = DownloadPatch::new().session(session);
         self.update_download(id, patch, Durability::Full).await
     }
 

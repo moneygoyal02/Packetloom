@@ -133,6 +133,10 @@ export const strings = {
     next: "Next attempt",
     private: "Local network allowed",
     stored: "Sign-in stored",
+    // Phase 7 (subphase 7D): where the download came from, where a browser handed it over;
+    // Phase 8 (subphase 8B): whether it goes with the browser's session.
+    origin: "Handed over by",
+    withSession: (browser: string) => `${browser}, with its session`,
     executes: "Opening this file can run a program.",
     disguised: "The name disguises a program as another kind of file.",
     integrity: "Integrity",

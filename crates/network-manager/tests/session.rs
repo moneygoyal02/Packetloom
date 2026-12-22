@@ -12,12 +12,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use ipc_protocol::{AttentionKind, ErrorCode};
+use ipc_protocol::{AttentionKind, CookieRecord, ErrorCode};
 use network_manager::headers::{ContentCoding, ContentRange, EntityTag};
 use network_manager::testing::StaticResolver;
 use network_manager::{
-    AddressClass, AddressPolicy, Body, ByteRange, CheckedUrl, Credentials, Hop, NetworkError, Request,
-    RequestOrigin, Session, SessionConfig, classify, fetch, parse_url,
+    AddressClass, AddressPolicy, Body, BrowserSession, ByteRange, CheckedUrl, Credentials, Hop, NetworkError,
+    Request, RequestOrigin, Session, SessionConfig, classify, fetch, parse_url,
 };
 use test_support::encoding::{gzip, raw_deflate, zlib};
 use test_support::{
@@ -568,6 +568,155 @@ async fn credentials_stay_with_the_origin_they_were_given_for() {
         received[0].header_names(),
         ["accept", "accept-encoding", "host", "user-agent"]
     );
+}
+
+#[tokio::test]
+async fn a_browsers_session_goes_with_the_requests_to_its_hosts_and_nowhere_else() {
+    // Phase 8, subphase 8B: the cookies of a captured download's session are sent to the host
+    // they were given for, matched address by address, with the browser's user agent in place
+    // of the engine's own; a redirect to another host gets neither.
+    let elsewhere = TestServer::start_at(SECOND_LOOPBACK, |_| Reply::bytes(200, b"from elsewhere".to_vec()));
+    let elsewhere_address = format!("http://nas.test:{}/landing", elsewhere.address().port());
+    let first = TestServer::start(move |request| match request.path() {
+        "/private/archive.zip" => match request.header("cookie") {
+            Some("sid=s3cr3t; theme=dark") => Reply::bytes(200, b"the private file".to_vec()),
+            _ => Reply::empty(401),
+        },
+        "/public/same-host" => Reply::redirect(302, "/private/archive.zip"),
+        "/away" => Reply::redirect(302, &elsewhere_address),
+        _ => Reply::empty(404),
+    });
+    let port = first.address().port();
+    let address = url(&format!("http://files.test:{port}/private/archive.zip"));
+    let session_of_the_browser = Arc::new(BrowserSession::new(
+        &address,
+        vec![
+            CookieRecord {
+                name: "sid".to_owned(),
+                value: "s3cr3t".to_owned(),
+                domain: "files.test".to_owned(),
+                host_only: true,
+                path: "/private".to_owned(),
+                secure: false,
+            },
+            CookieRecord {
+                name: "theme".to_owned(),
+                value: "dark".to_owned(),
+                domain: "files.test".to_owned(),
+                host_only: false,
+                path: "/".to_owned(),
+                secure: false,
+            },
+            CookieRecord {
+                name: "tls_only".to_owned(),
+                value: "never-over-http".to_owned(),
+                domain: "files.test".to_owned(),
+                host_only: false,
+                path: "/".to_owned(),
+                secure: true,
+            },
+            CookieRecord {
+                name: "mirror".to_owned(),
+                value: "another-host".to_owned(),
+                domain: "mirror.test".to_owned(),
+                host_only: true,
+                path: "/".to_owned(),
+                secure: false,
+            },
+        ],
+        Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Edge/159".to_owned()),
+    ));
+    let session = session();
+
+    // The file behind the sign-in: the two cookies that match go, the secure one and the one
+    // of another host stay behind, and the user agent is the browser's.
+    let fetched = fetch(
+        &session,
+        Request::get(address.clone()).with_session(Some(Arc::clone(&session_of_the_browser))),
+    )
+    .await
+    .unwrap();
+    assert_eq!(fetched.response.head().status, 200);
+    assert!(fetched.request.session().is_some());
+    let requests = first.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].header("cookie"), Some("sid=s3cr3t; theme=dark"));
+    assert_eq!(
+        requests[0].header("user-agent"),
+        Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Edge/159")
+    );
+    assert_eq!(
+        requests[0].header_names(),
+        ["accept", "accept-encoding", "cookie", "host", "user-agent"]
+    );
+
+    // A redirect within the host keeps the session, and the cookies are matched to the new
+    // address: the request for the public path carries only the cookie for `/`.
+    let fetched = fetch(
+        &session,
+        Request::get(url(&format!("http://files.test:{port}/public/same-host")))
+            .with_session(Some(Arc::clone(&session_of_the_browser))),
+    )
+    .await
+    .unwrap();
+    assert_eq!(fetched.response.head().status, 200);
+    let requests = first.requests();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[1].header("cookie"), Some("theme=dark"));
+    assert_eq!(requests[2].header("cookie"), Some("sid=s3cr3t; theme=dark"));
+
+    // A redirect to another host drops the session: no cookie, and the engine's own user agent.
+    let fetched = fetch(
+        &session,
+        Request::get(url(&format!("http://files.test:{port}/away")))
+            .with_session(Some(session_of_the_browser)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(fetched.response.head().status, 200);
+    assert!(fetched.request.session().is_none());
+    let received = elsewhere.requests();
+    assert_eq!(received.len(), 1);
+    assert_eq!(received[0].header("cookie"), None);
+    assert_eq!(received[0].header("user-agent"), Some(AGENT));
+    assert_eq!(
+        received[0].header_names(),
+        ["accept", "accept-encoding", "host", "user-agent"]
+    );
+    // Nothing of the session is printed.
+    let printed = format!(
+        "{:?}",
+        Request::get(address).with_session(fetched.request.session().cloned())
+    );
+    assert!(
+        !printed.contains("s3cr3t") && !printed.contains("Edge/159"),
+        "{printed}"
+    );
+}
+
+#[tokio::test]
+async fn a_redirect_from_https_to_http_is_refused_while_a_session_is_in_use() {
+    let plain = TestServer::start(|_| Reply::bytes(200, b"unencrypted".to_vec()));
+    let plain_address = plain.url("/landing");
+    let authority = TestAuthority::new("Session Test Authority");
+    let identity = authority.issue(&Leaf::for_names(&["127.0.0.1"]));
+    let secure = TestServer::start_tls(&identity.tls(TlsVersions::Both), move |_| {
+        Reply::redirect(302, &plain_address)
+    });
+    let session = session_trusting(&authority);
+    let start = url(&secure.url("/start"));
+    let error = fetch(
+        &session,
+        Request::get(start.clone()).with_session(Some(Arc::new(BrowserSession::new(
+            &start,
+            vec![],
+            Some("UA".to_owned()),
+        )))),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, ErrorCode::UrlBlocked, "{error}");
+    assert!(plain.requests().is_empty());
 }
 
 #[tokio::test]

@@ -798,7 +798,11 @@ impl Service {
     /// The row of a download as a client is told it: with whether its queue holds it back
     /// (docs/phase-6-plan.md, section 4.2), which the record does not say and the service knows.
     fn summary(&self, row: &storage::DownloadRow) -> DownloadSummary {
-        rows::summary(row, |queue, id| self.queues.holds(queue, id))
+        rows::summary(
+            row,
+            |queue, id| self.queues.holds(queue, id),
+            |id| self.engine.has_session(DownloadId::new(number(id))),
+        )
     }
 
     /// A download at work has ended: its place is free.

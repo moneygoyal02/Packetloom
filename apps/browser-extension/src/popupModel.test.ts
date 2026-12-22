@@ -23,6 +23,8 @@ describe("the popup", () => {
       on: true,
       rules: undefined,
       last: undefined,
+      // No tab to offer the session on, nothing granted, nothing captured without it.
+      session: { tab: undefined, tabGranted: false, granted: [], without: undefined },
     });
     // The application was asked for its status, once, and nothing else was sent.
     expect(browser.sent.map((message) => message.type)).toEqual(["status"]);

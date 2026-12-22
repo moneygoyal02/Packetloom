@@ -150,6 +150,22 @@ enum Wire {
     },
 }
 
+/// What a message that could not be read is told, without what it held: the reader's words
+/// for a field of the wrong type repeat the value, which may be a cookie of the browser's
+/// session (Phase 8, subphase 8B), and are replaced; its words for a missing or an unknown
+/// field, or for text that is no JSON, name no value and are kept.
+fn without_the_value(error: &serde_json::Error) -> String {
+    let words = error.to_string();
+    if words.starts_with("invalid type")
+        || words.starts_with("invalid value")
+        || words.starts_with("invalid length")
+    {
+        "a field is of the wrong type or holds a value of the wrong form".to_owned()
+    } else {
+        words
+    }
+}
+
 /// Parses and validates one message.
 ///
 /// # Errors
@@ -169,7 +185,7 @@ pub fn parse(bytes: &[u8]) -> Result<Message, Refusal> {
     let wire: Wire = serde_json::from_slice(bytes).map_err(|error| Refusal {
         id: id.clone(),
         reason: "message_invalid",
-        message: format!("the message could not be read: {error}"),
+        message: format!("the message could not be read: {}", without_the_value(&error)),
     })?;
     let (v, id) = match &wire {
         Wire::Ping { v, id } | Wire::Status { v, id } => (*v, id),
@@ -237,14 +253,20 @@ pub fn parse(bytes: &[u8]) -> Result<Message, Refusal> {
                     mime: item.mime,
                     size: item.size,
                     incognito: item.incognito,
-                    // The session of the browser (Phase 8, subphase 8A): the bridge's message
-                    // takes the two fields in subphase 8B; until then a message that carries
-                    // them is refused as one with a field the bridge does not know.
-                    cookies: None,
-                    user_agent: None,
+                    // The session of the browser (Phase 8, subphase 8B): the cookies as records
+                    // and the user agent, each held to the protocol's limits below, field by
+                    // field, before the message is a request. Nothing of them is logged or
+                    // answered (`CaptureItem` prints neither), and an empty list is no session.
+                    cookies: item.cookies.filter(|records| !records.is_empty()),
+                    user_agent: item.user_agent,
                 },
             };
-            // And the protocol's own check of the same, which the engine makes again.
+            // And the protocol's own check of the same, which the engine makes again: the
+            // addresses and the name once more, and the session's records (at most 200, each
+            // of cookie characters within its length, a domain in lower case without a dot
+            // first or last, a path from `/`), the header they make (at most 16 KiB) and the
+            // user agent (at most 1 KiB of printable ASCII). A refusal names the field and
+            // never a value.
             params
                 .validate()
                 .map_err(|error| refused("message_invalid", error.message))?;
@@ -447,6 +469,19 @@ mod tests {
         assert_eq!(without.id, None);
     }
 
+    /// One cookie record as the extension writes it, with `extra` fields folded in.
+    fn record(name: &str, value: &str, domain: &str, path: &str, extra: Value) -> Value {
+        let mut record = json!({
+            "name": name, "value": value, "domain": domain, "host_only": true, "path": path, "secure": false
+        });
+        if let (Some(record), Some(extra)) = (record.as_object_mut(), extra.as_object()) {
+            for (key, value) in extra {
+                record.insert(key.clone(), value.clone());
+            }
+        }
+        record
+    }
+
     #[test]
     fn every_limit_of_the_bridge_is_held_with_its_own_reason() {
         let capture =
@@ -503,13 +538,100 @@ mod tests {
                 json!({ "url": "https://a.example/f", "size": u64::MAX, "incognito": false }),
                 "message_invalid",
             ),
+            // The session (Phase 8, subphase 8B): a record that is no record, a field of a
+            // record that is missing or unknown, a name or a value of other characters, a
+            // domain with a dot first or last or in capitals, a path not from `/`, a record
+            // beyond its length, too many records, a header beyond 16 KiB, and a user agent
+            // that is empty, too long or not printable ASCII.
+            (
+                json!({ "url": "https://a.example/f", "incognito": false, "cookies": "sid=canary-value-3c1a" }),
+                "message_invalid",
+            ),
+            (
+                json!({ "url": "https://a.example/f", "incognito": false, "cookies": [{ "name": "sid", "value": "canary-value-3c1a" }] }),
+                "message_invalid",
+            ),
+            (
+                json!({ "url": "https://a.example/f", "incognito": false, "cookies": [record("sid", "canary-value-3c1a", "a.example", "/", json!({ "same_site": "lax" }))] }),
+                "message_invalid",
+            ),
+            (
+                json!({ "url": "https://a.example/f", "incognito": false, "cookies": [record("s id", "canary-value-3c1a", "a.example", "/", json!({}))] }),
+                "message_invalid",
+            ),
+            (
+                json!({ "url": "https://a.example/f", "incognito": false, "cookies": [record("sid", "canary-value-3c1a;", "a.example", "/", json!({}))] }),
+                "message_invalid",
+            ),
+            (
+                json!({ "url": "https://a.example/f", "incognito": false, "cookies": [record("sid", "canary-value-3c1a", ".a.example", "/", json!({}))] }),
+                "message_invalid",
+            ),
+            (
+                json!({ "url": "https://a.example/f", "incognito": false, "cookies": [record("sid", "canary-value-3c1a", "a.example.", "/", json!({}))] }),
+                "message_invalid",
+            ),
+            (
+                json!({ "url": "https://a.example/f", "incognito": false, "cookies": [record("sid", "canary-value-3c1a", "A.example", "/", json!({}))] }),
+                "message_invalid",
+            ),
+            (
+                json!({ "url": "https://a.example/f", "incognito": false, "cookies": [record("sid", "canary-value-3c1a", "a.example", "private", json!({}))] }),
+                "message_invalid",
+            ),
+            (
+                json!({ "url": "https://a.example/f", "incognito": false, "cookies": [record(&"n".repeat(4097), "canary-value-3c1a", "a.example", "/", json!({}))] }),
+                "message_invalid",
+            ),
+            (
+                json!({ "url": "https://a.example/f", "incognito": false, "cookies": [record("sid", &"v".repeat(4097), "a.example", "/", json!({}))] }),
+                "message_invalid",
+            ),
+            (
+                json!({ "url": "https://a.example/f", "incognito": false, "cookies": [record("sid", "canary-value-3c1a", "a.example", &format!("/{}", "p".repeat(1024)), json!({}))] }),
+                "message_invalid",
+            ),
+            (
+                json!({ "url": "https://a.example/f", "incognito": false, "cookies": (0..201).map(|number| record(&format!("c{number}"), "canary-value-3c1a", "a.example", "/", json!({}))).collect::<Vec<_>>() }),
+                "message_invalid",
+            ),
+            (
+                json!({ "url": "https://a.example/f", "incognito": false, "cookies": (0..5).map(|number| record(&format!("c{number}"), &"v".repeat(4000), "a.example", "/", json!({}))).collect::<Vec<_>>() }),
+                "message_invalid",
+            ),
+            (
+                json!({ "url": "https://a.example/f", "incognito": false, "user_agent": "" }),
+                "message_invalid",
+            ),
+            (
+                json!({ "url": "https://a.example/f", "incognito": false, "user_agent": "u".repeat(1025) }),
+                "message_invalid",
+            ),
+            (
+                json!({ "url": "https://a.example/f", "incognito": false, "user_agent": "Mozilla/5.0 (caf\u{e9})" }),
+                "message_invalid",
+            ),
+            (
+                json!({ "url": "https://a.example/f", "incognito": false, "user_agent": "Mozilla/5.0\n(x)" }),
+                "message_invalid",
+            ),
         ] {
             let refused = parsed(capture(item.clone())).unwrap_err();
             assert_eq!(refused.reason, reason, "{item}: {}", refused.message);
             assert_eq!(refused.id.as_deref(), Some("x"));
-            // The words name the field, never the value.
+            // The words name the field, never the value: not the address, not a cookie.
             assert!(!refused.message.contains("example.org"), "{}", refused.message);
+            assert!(!refused.message.contains("canary-value"), "{}", refused.message);
+            assert!(!refused.message.contains("Mozilla"), "{}", refused.message);
         }
+        // Two hundred records whose header is 16 KiB to the byte pass, with the largest user
+        // agent; one byte more of either is refused above.
+        let at_the_limit = capture(json!({
+            "url": "https://a.example/f", "incognito": false,
+            "cookies": (0..200).map(|number| record(&format!("c{number:03}"), &"v".repeat(16 * 1024 / 200 - 4 - 3), "a.example", "/", json!({}))).collect::<Vec<_>>(),
+            "user_agent": "u".repeat(1024)
+        }));
+        assert!(parsed(at_the_limit).is_ok());
         // The largest name, the largest kind, the largest size and the largest address pass.
         let largest = capture(json!({
             "url": format!("https://example.org/{}", "a".repeat(16 * 1024 - 20)),

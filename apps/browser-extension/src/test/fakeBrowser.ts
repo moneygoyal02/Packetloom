@@ -1,12 +1,16 @@
 import type { BrowserName } from "@dlm/protocol";
 
 import type {
+  ActiveTab,
   BrowserApi,
+  BrowserCookie,
   BrowserDownload,
   Decision,
   DownloadState,
   MenuClick,
   MenuEntry,
+  PartitionKey,
+  SessionApi,
   StorageArea,
 } from "../browser/api";
 
@@ -40,6 +44,7 @@ export class FakeBrowser implements BrowserApi {
 
   readonly kept = new MemoryArea();
   readonly forNow = new MemoryArea();
+  readonly session = new FakeSession();
 
   private download: ((download: BrowserDownload) => Promise<Decision>) | undefined;
   private menu: ((click: MenuClick) => Promise<void>) | undefined;
@@ -112,6 +117,133 @@ export class FakeBrowser implements BrowserApi {
   /** The messages of one type that were handed to the bridge. */
   sentOf(type: string): Record<string, unknown>[] {
     return this.sent.filter((message) => message.type === type);
+  }
+}
+
+/** A cookie of the fake browser's jar: as the browser tells of one, with its store and partition. */
+export interface JarCookie extends BrowserCookie {
+  /** The store the cookie is in; the default store where it names none. */
+  readonly storeId?: string | undefined;
+  /** The site the cookie is partitioned under; unpartitioned where it names none. */
+  readonly partition?: string | undefined;
+}
+
+/**
+ * The browser's session as the fake browser keeps it: the grants, which a test gives or the
+ * extension asks for; a jar of cookies, which the fake answers from by host, path and the
+ * secure attribute as a browser would (expiry is the browser's and is not played); the tabs.
+ * Every call is recorded, with what it was given.
+ */
+export class FakeSession implements SessionApi {
+  /** The origins granted with the permission to read cookies. */
+  granted: string[] = [];
+  /** Whether the browser's prompt says yes to a request. */
+  prompt = true;
+  /** The cookies the browser holds. */
+  jar: JarCookie[] = [];
+  /** The tab the user looks at. */
+  active: ActiveTab | undefined;
+  /** The partition key of each tab, where the browser can say one. */
+  readonly partitions = new Map<number, PartitionKey>();
+  /** Whether the browser can say the partition key of a tab at all. */
+  canPartition = true;
+  /** The store of private windows, where one is open. */
+  privateStore: string | undefined;
+  userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Fake/1.0";
+  /** Every call, in order, with its arguments as JSON. */
+  readonly calls: string[] = [];
+
+  grantedOrigins(): Promise<readonly string[]> {
+    this.calls.push("grantedOrigins");
+    return Promise.resolve([...this.granted]);
+  }
+
+  request(origins: readonly string[]): Promise<boolean> {
+    this.calls.push(`request ${JSON.stringify(origins)}`);
+    if (!this.prompt) {
+      return Promise.resolve(false);
+    }
+    for (const origin of origins) {
+      if (!this.granted.includes(origin)) {
+        this.granted.push(origin);
+      }
+    }
+    return Promise.resolve(true);
+  }
+
+  remove(origins: readonly string[], cookiesToo: boolean): Promise<void> {
+    this.calls.push(`remove ${JSON.stringify(origins)}${cookiesToo ? " and cookies" : ""}`);
+    this.granted = this.granted.filter((origin) => !origins.includes(origin));
+    return Promise.resolve();
+  }
+
+  contains(origin: string): Promise<boolean> {
+    this.calls.push(`contains ${origin}`);
+    return Promise.resolve(this.granted.includes(origin));
+  }
+
+  cookiesFor(
+    url: string,
+    storeId: string | undefined,
+    partitionKey?: PartitionKey,
+  ): Promise<readonly BrowserCookie[]> {
+    this.calls.push(
+      `cookiesFor ${url} store=${storeId ?? "default"} partition=${partitionKey?.topLevelSite ?? "none"}`,
+    );
+    const address = new URL(url);
+    const host = address.hostname.toLowerCase();
+    const secure = address.protocol === "https:";
+    const matches = (cookie: JarCookie): boolean => {
+      if ((cookie.storeId ?? undefined) !== storeId) {
+        return false;
+      }
+      if ((cookie.partition ?? undefined) !== partitionKey?.topLevelSite) {
+        return false;
+      }
+      const domain = cookie.domain.replace(/^\./u, "").toLowerCase();
+      const domainMatches = cookie.hostOnly
+        ? host === domain
+        : host === domain || host.endsWith(`.${domain}`);
+      const pathMatches =
+        address.pathname === cookie.path ||
+        (address.pathname.startsWith(cookie.path) &&
+          (cookie.path.endsWith("/") || address.pathname[cookie.path.length] === "/"));
+      return domainMatches && pathMatches && (!cookie.secure || secure);
+    };
+    return Promise.resolve(
+      this.jar.filter(matches).map((cookie) => ({
+        name: cookie.name,
+        value: cookie.value,
+        domain: cookie.domain,
+        hostOnly: cookie.hostOnly,
+        path: cookie.path,
+        secure: cookie.secure,
+        sameSite: cookie.sameSite,
+      })),
+    );
+  }
+
+  partitionKeyOf(tabId: number): Promise<PartitionKey | undefined> {
+    this.calls.push(`partitionKeyOf ${tabId}`);
+    if (!this.canPartition || tabId < 0) {
+      return Promise.resolve(undefined);
+    }
+    return Promise.resolve(this.partitions.get(tabId));
+  }
+
+  privateStoreId(): Promise<string | undefined> {
+    this.calls.push("privateStoreId");
+    return Promise.resolve(this.privateStore);
+  }
+
+  activeTab(): Promise<ActiveTab | undefined> {
+    this.calls.push("activeTab");
+    return Promise.resolve(this.active);
+  }
+
+  /** The calls of one kind, in order. */
+  callsOf(kind: string): string[] {
+    return this.calls.filter((call) => call.startsWith(kind));
   }
 }
 

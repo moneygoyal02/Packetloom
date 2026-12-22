@@ -48,6 +48,79 @@ export interface BrowserApi {
 
   /** The extension was installed or updated: the moment to put its entries into the menu. */
   onInstalled(handler: () => void): void;
+
+  /**
+   * The browser's session, for the hosts the user granted (Phase 8, subphase 8B;
+   * docs/phase-8-plan.md, section 4.1): the grant, its record, and the cookies of one address.
+   */
+  readonly session: SessionApi;
+}
+
+/**
+ * What the extension may ask of the browser about the user's session, and no more: a grant for
+ * a host, which the browser gives only in the handler of a click and after its own prompt; the
+ * list of grants, which is the browser's own record; the cookies the browser would send to one
+ * address, read at the moment of a capture and handed to the bridge in the one message; and the
+ * browser's name for itself. Nothing read here is kept anywhere.
+ */
+export interface SessionApi {
+  /** The origins the user granted, as patterns, from the browser's own record. */
+  grantedOrigins(): Promise<readonly string[]>;
+  /**
+   * Asks the browser for the permission to read cookies on these origins. The browser asks the
+   * user, and allows the asking in the handler of a click alone. Resolves with whether the
+   * permission is held afterwards.
+   */
+  request(origins: readonly string[]): Promise<boolean>;
+  /** Gives these origins back, and the permission to read cookies with them when `cookiesToo`. */
+  remove(origins: readonly string[], cookiesToo: boolean): Promise<void>;
+  /** Whether the permission to read cookies is held for this origin pattern. */
+  contains(origin: string): Promise<boolean>;
+  /**
+   * The cookies the browser would send to `url`: from the store named, or from the browser's
+   * default store; under `partitionKey` alone where one is given, and unpartitioned otherwise.
+   */
+  cookiesFor(
+    url: string,
+    storeId: string | undefined,
+    partitionKey?: PartitionKey,
+  ): Promise<readonly BrowserCookie[]>;
+  /**
+   * The partition key of the page in a tab, where the browser can say one; `undefined` where it
+   * cannot (Firefox, and a Chromium browser before 132).
+   */
+  partitionKeyOf(tabId: number): Promise<PartitionKey | undefined>;
+  /** The store of the cookies of private windows, where the browser has one open. */
+  privateStoreId(): Promise<string | undefined>;
+  /** The tab the user is looking at, in the window the user is in. */
+  activeTab(): Promise<ActiveTab | undefined>;
+  /** The browser's own user agent, as it sends it. */
+  readonly userAgent: string;
+}
+
+/** A cookie as the browser tells of it. */
+export interface BrowserCookie {
+  readonly name: string;
+  readonly value: string;
+  /** As the browser holds it: with a leading dot for a cookie set with a `Domain` attribute. */
+  readonly domain: string;
+  readonly hostOnly: boolean;
+  readonly path: string;
+  readonly secure: boolean;
+  /** The `SameSite` attribute; Chromium says `unspecified` for a cookie set without one. */
+  readonly sameSite?: string | undefined;
+}
+
+/** The partition a cookie is kept under (CHIPS): the site of the top-level page. */
+export interface PartitionKey {
+  readonly topLevelSite?: string | undefined;
+}
+
+export interface ActiveTab {
+  readonly id: number;
+  /** The address of the page, where the browser lets the extension read it. */
+  readonly url?: string | undefined;
+  readonly incognito: boolean;
 }
 
 export type DownloadState = "in_progress" | "interrupted" | "complete";

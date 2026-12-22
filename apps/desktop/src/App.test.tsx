@@ -114,10 +114,11 @@ describe("App", () => {
 
     expect(within(panel).getByText("/data/dlm.sqlite3")).toBeInTheDocument();
     // The capabilities as the engine lists them: the queues, the limits, the scheduler and the
-    // categories among them since Phase 6 (6B, 6C, 6D, 6E).
+    // categories among them since Phase 6 (6B, 6C, 6D, 6E), the browser since Phase 7 and the
+    // session since Phase 8 (8B).
     expect(
       within(panel).getByText(
-        "settings, downloads, queues, limits, scheduler, categories, browser",
+        "settings, downloads, queues, limits, scheduler, categories, browser, session",
       ),
     ).toBeInTheDocument();
     expect(within(panel).getByText("9.9.9")).toBeInTheDocument();

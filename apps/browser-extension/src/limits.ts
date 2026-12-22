@@ -12,6 +12,17 @@ export const FILE_NAME_BYTES = 255;
 export const MIME_BYTES = 255;
 /** The most links one offer holds. */
 export const MOST_LINKS = 1_000;
+/** The most cookies a capture carries (Phase 8, subphase 8B). */
+export const COOKIES_MOST = 200;
+/** The longest name and the longest value of a cookie, in bytes. */
+export const COOKIE_NAME_BYTES = 4 * 1024;
+export const COOKIE_VALUE_BYTES = 4 * 1024;
+/** The longest path of a cookie, in bytes. */
+export const COOKIE_PATH_BYTES = 1024;
+/** The longest `Cookie` header the records of a capture may make, in bytes. */
+export const COOKIE_HEADER_BYTES = 16 * 1024;
+/** The longest user agent, in bytes. */
+export const USER_AGENT_BYTES = 1024;
 
 const encoder = new TextEncoder();
 

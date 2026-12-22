@@ -22,7 +22,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use download_engine::{Credentials, DownloadId};
+use download_engine::{BrowserSession, Credentials, DownloadId, address_parts};
+use ipc_protocol::CookieRecord;
 use storage::{Database, SecretKey};
 
 use super::{Faults, Service};
@@ -79,6 +80,37 @@ pub(super) fn to_be_stored(credentials: &Credentials) -> storage::Credentials {
     storage::Credentials::new(credentials.username(), credentials.password())
 }
 
+/// The browser's session as a capture brings it (Phase 8, subphase 8B): the cookies the
+/// browser would have sent to the address, as records, and the browser's user agent. What the
+/// engine is given of it is a [`BrowserSession`] for the host of the download; what the
+/// database is given is sealed. Nothing of it is printed.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct SessionParts {
+    pub(super) cookies: Vec<CookieRecord>,
+    pub(super) user_agent: Option<String>,
+}
+
+impl std::fmt::Debug for SessionParts {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "SessionParts({} cookies)", self.cookies.len())
+    }
+}
+
+impl SessionParts {
+    /// The session for the download of an address whose host is `host`, as the engine keeps it.
+    pub(super) fn for_host(&self, host: &str) -> BrowserSession {
+        BrowserSession::for_host(host, self.cookies.clone(), self.user_agent.clone())
+    }
+
+    /// The session as the database seals it.
+    pub(super) fn to_be_stored(session: &BrowserSession) -> storage::Session {
+        storage::Session {
+            user_agent: session.user_agent().map(str::to_owned),
+            cookies: session.records().to_vec(),
+        }
+    }
+}
+
 /// What a start does first with the secrets of the run before, where no key opens them:
 /// every sealed secret is removed, of the downloads and of the engine. Nobody can read them.
 ///
@@ -109,23 +141,59 @@ impl Service {
         if !self.database.has_key() {
             return;
         }
-        match self.database.open_download_secrets().await {
-            Ok(found) => {
-                for (id, credentials) in &found.opened {
-                    self.engine.keep_credentials(
-                        DownloadId::new(*id),
-                        Credentials::new(credentials.user.as_str(), credentials.password.as_str()),
-                    );
-                }
-                if !found.removed.is_empty() {
-                    tracing::warn!(
-                        downloads = ?found.removed,
-                        "stored credentials did not open under the key that is kept and were removed"
-                    );
-                }
-            }
+        let found = match self.database.open_download_secrets().await {
+            Ok(found) => found,
             Err(error) => {
                 let _ = self.faults.internal("opening the stored credentials", &error);
+                return;
+            }
+        };
+        if !found.removed.is_empty() {
+            tracing::warn!(
+                downloads = ?found.removed,
+                "stored credentials did not open under the key that is kept and were removed"
+            );
+        }
+        // A session is kept for the host of its download's address, which its row says.
+        let with_a_session: Vec<i64> = found
+            .opened
+            .iter()
+            .filter(|(_, secret)| secret.session.is_some())
+            .map(|(id, _)| *id)
+            .collect();
+        let hosts: std::collections::HashMap<i64, String> = if with_a_session.is_empty() {
+            std::collections::HashMap::new()
+        } else {
+            match self.database.download_rows(with_a_session).await {
+                Ok(rows) => rows
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|row| address_parts(&row.url).map(|parts| (row.id, parts.host)))
+                    .collect(),
+                Err(error) => {
+                    let _ = self
+                        .faults
+                        .internal("reading the downloads whose session is stored", &error);
+                    std::collections::HashMap::new()
+                }
+            }
+        };
+        for (id, secret) in &found.opened {
+            let download = DownloadId::new(*id);
+            if secret.credentials.is_given() {
+                self.engine.keep_credentials(
+                    download,
+                    Credentials::new(
+                        secret.credentials.user.as_str(),
+                        secret.credentials.password.as_str(),
+                    ),
+                );
+            }
+            if let (Some(session), Some(host)) = (&secret.session, hosts.get(id)) {
+                self.engine.keep_session(
+                    download,
+                    BrowserSession::for_host(host, session.cookies.clone(), session.user_agent.clone()),
+                );
             }
         }
     }

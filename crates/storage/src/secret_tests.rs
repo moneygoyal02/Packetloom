@@ -9,12 +9,14 @@ use rusqlite::Connection;
 
 use crate::{
     Credentials, Database, DownloadPatch, Durability, EngineSecret, ForgottenSecrets, NewDownload,
-    OpenedSecrets, RequestedBy, SECRET_FIELD_LIMIT, SecretKey, StorageError,
+    OpenedSecrets, RequestedBy, SECRET_FIELD_LIMIT, Secret, SecretKey, Session, StorageError,
 };
 
 // Values that exist nowhere but in these tests, so that finding one anywhere says where it went.
 const USER: &str = "canary-user-9c41";
 const PASSWORD: &str = "canary-password-5e07";
+const COOKIE: &str = "canary-cookie-3b8d";
+const AGENT: &str = "Canary/1.0 (agent 6a2f)";
 
 fn scratch_database() -> (test_support::TempDir, PathBuf) {
     let folder = test_support::scratch_dir();
@@ -136,7 +138,7 @@ async fn a_secret_is_stored_sealed_with_its_download_and_opens_under_the_key() {
     assert_eq!(
         database.open_download_secrets().await.unwrap(),
         OpenedSecrets {
-            opened: vec![(1, canary())],
+            opened: vec![(1, Secret::of_credentials(canary()))],
             removed: vec![],
         }
     );
@@ -161,7 +163,7 @@ async fn a_secret_is_stored_sealed_with_its_download_and_opens_under_the_key() {
     let database = open_with(&path, &key);
     assert_eq!(
         database.open_download_secrets().await.unwrap().opened,
-        [(1, canary())]
+        [(1, Secret::of_credentials(canary()))]
     );
 }
 
@@ -268,7 +270,7 @@ async fn a_sealed_secret_that_is_moved_to_another_row_does_not_open_there() {
     assert_eq!(
         database.open_download_secrets().await.unwrap(),
         OpenedSecrets {
-            opened: vec![(1, canary())],
+            opened: vec![(1, Secret::of_credentials(canary()))],
             removed: vec![2, 3],
         }
     );
@@ -415,7 +417,7 @@ async fn a_secret_is_stored_replaced_and_taken_away_by_the_write_that_says_so() 
     );
     assert_eq!(
         database.open_download_secrets().await.unwrap().opened,
-        [(id, canary())]
+        [(id, Secret::of_credentials(canary()))]
     );
     let first = raw(&path)
         .query_row("SELECT nonce, ciphertext FROM download_secrets", [], |row| {
@@ -429,7 +431,7 @@ async fn a_secret_is_stored_replaced_and_taken_away_by_the_write_that_says_so() 
     assert!(database.store_download_secret(id, other.clone()).await.unwrap());
     assert_eq!(
         database.open_download_secrets().await.unwrap().opened,
-        [(id, other.clone())]
+        [(id, Secret::of_credentials(other.clone()))]
     );
     assert!(database.store_download_secret(id, canary()).await.unwrap());
     let again = raw(&path)
@@ -452,7 +454,7 @@ async fn a_secret_is_stored_replaced_and_taken_away_by_the_write_that_says_so() 
     );
     assert_eq!(
         database.open_download_secrets().await.unwrap().opened,
-        [(id, canary())]
+        [(id, Secret::of_credentials(canary()))]
     );
 
     // Taken away.
@@ -538,7 +540,7 @@ async fn a_secret_goes_with_its_download_when_it_is_completed_or_removed() {
     );
     assert_eq!(
         database.open_download_secrets().await.unwrap().opened,
-        [(kept, canary())]
+        [(kept, Secret::of_credentials(canary()))]
     );
 }
 
@@ -595,6 +597,190 @@ async fn the_secret_of_the_engine_is_stored_under_its_name_replaced_and_removed(
 }
 
 #[tokio::test]
+async fn a_browsers_session_is_sealed_with_its_download_beside_a_user_and_a_password_and_goes_with_them() {
+    let (folder, path) = scratch_database();
+    let key = key(1);
+    let database = open_with(&path, &key);
+    let session = Session {
+        user_agent: Some(AGENT.to_owned()),
+        cookies: vec![
+            ipc_protocol::CookieRecord {
+                name: "sid".to_owned(),
+                value: COOKIE.to_owned(),
+                domain: "files.example".to_owned(),
+                host_only: true,
+                path: "/".to_owned(),
+                secure: true,
+            },
+            ipc_protocol::CookieRecord {
+                name: "theme".to_owned(),
+                value: "dark".to_owned(),
+                domain: "example".to_owned(),
+                host_only: false,
+                path: "/files".to_owned(),
+                secure: false,
+            },
+        ],
+    };
+
+    // A session alone, stored in the write that records the download.
+    let rows = database
+        .add_downloads_with_secrets(
+            vec![plain("https://files.example/private.iso")],
+            vec![Some(Secret::of_session(session.clone()))],
+        )
+        .await
+        .unwrap();
+    let id = rows[0].id;
+    let record = database.download(id).await.unwrap().unwrap();
+    assert_eq!((record.credentials_stored, record.session_stored), (false, true));
+    assert_eq!(
+        database.open_download_secrets().await.unwrap().opened,
+        [(id, Secret::of_session(session.clone()))]
+    );
+    // One row, in the second form: the cookie's fields are in it, sealed, and nothing of them is
+    // anywhere in the folder as given.
+    assert_eq!(sealed_rows(&path, "download_secrets", "download_id").len(), 1);
+    for needle in [COOKIE.as_bytes(), AGENT.as_bytes(), key.expose().as_slice()] {
+        assert!(!folder_holds(folder.path(), needle));
+    }
+    assert!(folder_holds(folder.path(), b"private.iso"));
+
+    // A user and a password stored afterwards go beside the session; a session stored anew
+    // takes the place of the session, and they stay.
+    assert!(database.store_download_secret(id, canary()).await.unwrap());
+    let record = database.download(id).await.unwrap().unwrap();
+    assert_eq!((record.credentials_stored, record.session_stored), (true, true));
+    assert_eq!(
+        database.open_download_secrets().await.unwrap().opened,
+        [(
+            id,
+            Secret {
+                credentials: canary(),
+                session: Some(session.clone()),
+            }
+        )]
+    );
+    let renewed = Session {
+        user_agent: None,
+        cookies: session.cookies[..1].to_vec(),
+    };
+    assert!(
+        database
+            .store_download_session(id, renewed.clone())
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        database.open_download_secrets().await.unwrap().opened,
+        [(
+            id,
+            Secret {
+                credentials: canary(),
+                session: Some(renewed.clone()),
+            }
+        )]
+    );
+    assert!(!database.store_download_session(99, renewed).await.unwrap());
+
+    // Every state but the last leaves the session where it is: the download may ask again
+    // with it. The write that says the download is complete takes the whole secret with it.
+    for state in [
+        DownloadState::Paused,
+        DownloadState::Failed,
+        DownloadState::NeedsAttention,
+        DownloadState::Queued,
+    ] {
+        database
+            .update_download(id, DownloadPatch::new().status(state), Durability::Full)
+            .await
+            .unwrap();
+        let record = database.download(id).await.unwrap().unwrap();
+        assert_eq!(
+            (record.credentials_stored, record.session_stored),
+            (true, true),
+            "{state}"
+        );
+    }
+    database
+        .update_download(
+            id,
+            DownloadPatch::new().status(DownloadState::Completed),
+            Durability::Full,
+        )
+        .await
+        .unwrap();
+    let record = database.download(id).await.unwrap().unwrap();
+    assert_eq!((record.credentials_stored, record.session_stored), (false, false));
+    assert!(sealed_rows(&path, "download_secrets", "download_id").is_empty());
+
+    // Without a key, that a row is there is all that is said of it: as a user and a password.
+    let other = database
+        .add_downloads_with_secrets(
+            vec![plain("https://files.example/other.iso")],
+            vec![Some(Secret::of_session(session.clone()))],
+        )
+        .await
+        .unwrap()[0]
+        .id;
+    database.close();
+    let without_key = Database::open(&path).unwrap();
+    let record = without_key.download(other).await.unwrap().unwrap();
+    assert_eq!((record.credentials_stored, record.session_stored), (true, false));
+    without_key.close();
+    for needle in [COOKIE.as_bytes(), AGENT.as_bytes(), key.expose().as_slice()] {
+        assert!(!folder_holds(folder.path(), needle));
+    }
+}
+
+#[tokio::test]
+async fn a_session_larger_than_a_sealed_row_holds_is_refused_and_nothing_is_written() {
+    let (_folder, path) = scratch_database();
+    let database = open_with(&path, &key(1));
+    let heavy = Session {
+        user_agent: None,
+        cookies: (0..20)
+            .map(|number| ipc_protocol::CookieRecord {
+                name: format!("c{number}"),
+                value: "v".repeat(ipc_protocol::limits::COOKIE_VALUE_BYTES),
+                domain: "files.example".to_owned(),
+                host_only: true,
+                path: "/".to_owned(),
+                secure: true,
+            })
+            .collect(),
+    };
+    let refused = database
+        .add_downloads_with_secrets(
+            vec![plain("https://files.example/a.iso")],
+            vec![Some(Secret::of_session(heavy.clone()))],
+        )
+        .await;
+    match refused {
+        Err(StorageError::TooLong { column, .. }) => assert_eq!(column, "ciphertext"),
+        other => panic!("{other:?}"),
+    }
+    assert!(database.downloads().await.unwrap().is_empty());
+    assert!(sealed_rows(&path, "download_secrets", "download_id").is_empty());
+
+    // Stored afterwards for a download that is on record: refused the same, and what was
+    // stored stays as it was.
+    let id = database
+        .add_downloads_with_credentials(vec![plain("https://files.example/a.iso")], vec![Some(canary())])
+        .await
+        .unwrap()[0]
+        .id;
+    match database.store_download_session(id, heavy).await {
+        Err(StorageError::TooLong { column, .. }) => assert_eq!(column, "ciphertext"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        database.open_download_secrets().await.unwrap().opened,
+        [(id, Secret::of_credentials(canary()))]
+    );
+}
+
+#[tokio::test]
 async fn a_user_or_a_password_beyond_the_limit_is_refused_and_nothing_is_written() {
     let (_folder, path) = scratch_database();
     let database = open_with(&path, &key(1));
@@ -628,7 +814,7 @@ async fn a_user_or_a_password_beyond_the_limit_is_refused_and_nothing_is_written
         .unwrap();
     assert_eq!(
         database.open_download_secrets().await.unwrap().opened,
-        [(1, at_the_limit)]
+        [(1, Secret::of_credentials(at_the_limit))]
     );
     assert_eq!(
         sealed_rows(&path, "download_secrets", "download_id"),
@@ -708,7 +894,7 @@ async fn a_snapshot_holds_a_secret_as_the_database_holds_it_sealed_and_nothing_o
         let from_the_snapshot = open_with(&restored, with);
         let secrets = from_the_snapshot.open_download_secrets().await.unwrap();
         if opens {
-            assert_eq!(secrets.opened, [(1, canary())]);
+            assert_eq!(secrets.opened, [(1, Secret::of_credentials(canary()))]);
             assert_eq!(
                 from_the_snapshot
                     .engine_secret(EngineSecret::Proxy)

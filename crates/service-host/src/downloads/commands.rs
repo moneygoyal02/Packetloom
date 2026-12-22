@@ -1050,6 +1050,8 @@ impl Service {
         // Which queues hold their downloads back, as it is now: the rows are read beside.
         let held = self.queues.held_back();
         let unheard = self.captures.unheard();
+        // Which downloads go with a browser's session, as it is now (Phase 8, subphase 8B).
+        let with_sessions = self.engine.with_sessions();
         self.beside(async move {
             let answer = match database.list_downloads(query_of(params)).await {
                 Ok(window) => {
@@ -1057,7 +1059,13 @@ impl Service {
                         .rows
                         .iter()
                         .filter(|row| !unheard.contains(&unsigned(row.id)))
-                        .map(|row| rows::summary(row, |queue, id| held.holds(queue, id)))
+                        .map(|row| {
+                            rows::summary(
+                                row,
+                                |queue, id| held.holds(queue, id),
+                                |id| with_sessions.contains(&number(id)),
+                            )
+                        })
                         .collect();
                     let left_out = u64::try_from(window.rows.len() - rows.len()).unwrap_or(u64::MAX);
                     encode(ListResult {
@@ -1102,6 +1110,7 @@ impl Service {
         let database = Arc::clone(&self.database);
         let faults = self.faults.clone();
         let held = self.queues.held_back();
+        let with_sessions = self.engine.with_sessions();
         self.beside(async move {
             let entries = usize::try_from(params.history_entries()).unwrap_or(usize::MAX);
             let read = async {
@@ -1109,9 +1118,12 @@ impl Service {
                     return Ok(None);
                 };
                 let history = database.download_events(record.row.id, entries).await?;
-                Ok::<_, storage::StorageError>(Some(rows::detail(&record, &history, |queue, id| {
-                    held.holds(queue, id)
-                })))
+                Ok::<_, storage::StorageError>(Some(rows::detail(
+                    &record,
+                    &history,
+                    |queue, id| held.holds(queue, id),
+                    |id| with_sessions.contains(&number(id)),
+                )))
             };
             let answer = match read.await {
                 Ok(Some(detail)) => encode(detail),

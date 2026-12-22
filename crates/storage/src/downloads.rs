@@ -20,7 +20,7 @@ use std::collections::BTreeSet;
 
 use crate::StorageError;
 use crate::events::{self, EventKind, Occasion, StateChange};
-use crate::secrets::{self, Credentials, Seal, SecretChange};
+use crate::secrets::{self, Credentials, Seal, Secret, SecretChange, Session};
 use crate::{categories, queues};
 
 /// The limit in bytes of every column of `downloads` that takes text from outside
@@ -275,6 +275,9 @@ pub struct DownloadRecord {
     /// Whether a user and a password are stored for the download, sealed. That they are is all
     /// a record says of them (docs/phase-5a-plan.md, section 4.6).
     pub credentials_stored: bool,
+    /// Whether the browser's session is stored for the download, sealed (Phase 8, subphase
+    /// 8B). That it is, is all a record says of it.
+    pub session_stored: bool,
 }
 
 /// What the start of an engine found of the run before it (docs/database.md, section 8).
@@ -346,11 +349,21 @@ impl DownloadPatch {
     /// ([`StorageError::NoKey`]). Nothing of them is written anywhere else.
     #[must_use]
     pub fn credentials(mut self, credentials: Credentials) -> Self {
-        self.secret = Some(SecretChange::Store(credentials));
+        self.secret = Some(SecretChange::StoreCredentials(credentials));
         self
     }
 
-    /// What is stored of a user and a password for the download goes with this write.
+    /// The browser's session for the download (Phase 8): sealed and stored in the transaction
+    /// of this patch in place of the session that was stored, beside a user and a password
+    /// that were; or the patch is not written at all, where the database has no key.
+    #[must_use]
+    pub fn session(mut self, session: Session) -> Self {
+        self.secret = Some(SecretChange::StoreSession(session));
+        self
+    }
+
+    /// What is stored for the download, a user and a password and a session alike, goes with
+    /// this write.
     #[must_use]
     pub fn without_credentials(mut self) -> Self {
         self.secret = Some(SecretChange::Remove);
@@ -861,14 +874,14 @@ fn written(transaction: &Transaction<'_>, id: i64) -> Result<DownloadRow, Storag
 /// whose download was the newest and has been removed, in this run or in an earlier one.
 ///
 /// **A download and its secret are on record together, or neither is.** Each download whose
-/// place in `credentials` holds a user and a password has them sealed by `sealer` and stored
-/// with it, in the same transaction. A place that holds nothing, or that is not there, is a
-/// download without a secret; a secret where there is nothing to seal it with refuses the
-/// whole call ([`StorageError::NoKey`]).
+/// place in `secrets` holds a secret (a user and a password, the browser's session, or both)
+/// has it sealed by `sealer` and stored with it, in the same transaction. A place that holds
+/// nothing, or that is not there, is a download without a secret; a secret where there is
+/// nothing to seal it with refuses the whole call ([`StorageError::NoKey`]).
 pub(crate) fn add(
     connection: &mut Connection,
     new: &[NewDownload],
-    credentials: &[Option<Credentials>],
+    secrets: &[Option<Secret>],
     sealer: Option<&dyn Seal>,
     now: i64,
 ) -> Result<Vec<DownloadRow>, StorageError> {
@@ -884,8 +897,8 @@ pub(crate) fn add(
             })?;
             let place = places.give(&transaction, one.queue)?;
             insert(&transaction, id, one, place, now)?;
-            if let Some(Some(credentials)) = credentials.get(index) {
-                secrets::store_for_download(&transaction, sealer, id, credentials)?;
+            if let Some(Some(secret)) = secrets.get(index) {
+                secrets::store_for_download(&transaction, sealer, id, secret)?;
             }
             rows.push(written(&transaction, id)?);
         }
@@ -948,12 +961,8 @@ fn apply(
     }
 
     // The secret of the download, with the same write.
-    match &patch.secret {
-        Some(SecretChange::Store(credentials)) => {
-            secrets::store_for_download(transaction, sealer, id, credentials)?;
-        }
-        Some(SecretChange::Remove) => secrets::remove_for_download(transaction, id)?,
-        None => {}
+    if let Some(change) = &patch.secret {
+        secrets::change_for_download(transaction, sealer, id, change)?;
     }
     // A download that is complete asks no server anything any more: what was stored for it
     // goes in the write that says so, whoever makes that write
@@ -1261,7 +1270,13 @@ pub(crate) fn row(connection: &Connection, id: i64) -> Result<Option<DownloadRow
 }
 
 /// The record of one download, with the parts of its file. `None` if there is no such download.
-pub(crate) fn load(connection: &Connection, id: i64) -> Result<Option<DownloadRecord>, StorageError> {
+/// With `sealer`, what is stored of its secret is said by its kinds; without one, as a row that
+/// is there.
+pub(crate) fn load(
+    connection: &Connection,
+    sealer: Option<&dyn Seal>,
+    id: i64,
+) -> Result<Option<DownloadRecord>, StorageError> {
     let Some(row) = row(connection, id)? else {
         return Ok(None);
     };
@@ -1286,11 +1301,12 @@ pub(crate) fn load(connection: &Connection, id: i64) -> Result<Option<DownloadRe
             completed: unsigned("completed_bytes", completed)?,
         });
     }
-    let credentials_stored = secrets::is_stored_for_download(connection, id)?;
+    let stored = secrets::stored_for_download(connection, sealer, id)?;
     Ok(Some(DownloadRecord {
         row,
         segments,
-        credentials_stored,
+        credentials_stored: stored.credentials,
+        session_stored: stored.session,
     }))
 }
 

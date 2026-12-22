@@ -195,6 +195,8 @@ const CAPABILITIES: &[Capability] = &[
     Capability::Categories,
     // Phase 7, subphase 7D: the words of the browser's bridge.
     Capability::Browser,
+    // Phase 8, subphase 8B: a capture goes with the browser's session.
+    Capability::Session,
 ];
 
 struct Session {
@@ -1572,7 +1574,8 @@ mod tests {
                     Capability::Limits,
                     Capability::Scheduler,
                     Capability::Categories,
-                    Capability::Browser
+                    Capability::Browser,
+                    Capability::Session
                 ]
             );
 

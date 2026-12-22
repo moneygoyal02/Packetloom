@@ -50,6 +50,18 @@
         Edge: that many downloads begun in Edge, each timed from the browser's request for the
         file, by the server's clock, to the engine's first request and to the engine's answer,
         by the moment of its log.
+      - The browser's session (Phase 8, subphase 8B; docs/phase-8-plan.md, section 4.1), last in
+        each browser's part: the host of the server is granted the session, in Edge and Brave
+        from the popup of the extension, opened as a tab and clicked through the debugging
+        protocol as a user clicks, with the browser's own prompt answered through UI Automation;
+        in Firefox by the record of grants in its profile, which Firefox reads when the add-on
+        starts, so it is started again on the same profile. A download behind the login is then
+        taken: the engine asks with the cookie of the browser's sign-in and completes the file.
+        One whose server wants more of the browser than its session, the headers of its
+        navigation, stays with the browser, with nothing on record or on the disk. Afterwards
+        the value of the cookie, which exists nowhere but in
+        the test server, is looked for in every file the run left, the WebView's and the
+        extension's among them, and found in none.
       - Links handed to the bridge, as the browser's menu hands them, open the window's dialog
         for many addresses with them, and nothing is added.
       - When the program has quit, every key of the user's hive this run wrote is gone, what was
@@ -557,6 +569,9 @@ function Start-TestFirefox {
         "toolkit.telemetry.reportingpolicy.firstRun"            = $false
         "dom.security.https_first"                              = $false
         "app.update.disabledForTesting"                         = $true
+        # Started again on the same profile after a forced end (Phase 8, subphase 8B): no page
+        # that offers to restore the session.
+        "browser.sessionstore.resume_from_crash"                = $false
     }
     $lines = foreach ($name in $preferences.Keys) {
         $value = $preferences[$name]
@@ -870,6 +885,226 @@ function Measure-Captures {
         $taken -eq $Count -and $late -eq 0) "$said; written to $(Hide-UserFolder $output)"
 }
 
+# --- The browser's session (Phase 8, subphase 8B) ---------------------------------------------------
+# The host of the test server is granted the browser's session, as a user grants it from the
+# popup of the extension. A browser built on Chromium is sent the click through its debugging
+# protocol, as a user's click, and shows its own prompt, which is answered through UI Automation,
+# the way the program's own buttons are pressed. Firefox reads the grants of an add-on from a
+# record in its profile when the add-on starts: the record is written and Firefox is started
+# again on the same profile. Nothing else of the browsers is driven for it.
+
+# One request of the debugging protocol of a browser built on Chromium, on the socket of a
+# target, and its answer. The events the target sends meanwhile are passed over.
+function Invoke-Cdp {
+    param(
+        [Parameter(Mandatory)][string]$SocketAddress,
+        [Parameter(Mandatory)][string]$Method,
+        [hashtable]$With = @{}
+    )
+    $socket = New-Object System.Net.WebSockets.ClientWebSocket
+    $token = [Threading.CancellationToken]::None
+    try {
+        # The tasks of the socket say nothing when they are done: what they hand back is not output.
+        $null = $socket.ConnectAsync([Uri]$SocketAddress, $token).GetAwaiter().GetResult()
+        $request = @{ id = 1; method = $Method; params = $With } | ConvertTo-Json -Depth 8 -Compress
+        $bytes = [Text.Encoding]::UTF8.GetBytes($request)
+        $null = $socket.SendAsync([ArraySegment[byte]]::new($bytes), [Net.WebSockets.WebSocketMessageType]::Text, $true, $token).GetAwaiter().GetResult()
+        $buffer = New-Object byte[] 65536
+        for ($message = 0; $message -lt 200; $message++) {
+            $text = ""
+            do {
+                $result = $socket.ReceiveAsync([ArraySegment[byte]]::new($buffer), $token).GetAwaiter().GetResult()
+                $text += [Text.Encoding]::UTF8.GetString($buffer, 0, $result.Count)
+            } while (-not $result.EndOfMessage)
+            $parsed = $text | ConvertFrom-Json
+            if ($null -ne $parsed.PSObject.Properties["id"] -and $parsed.id -eq 1) {
+                if ($null -ne $parsed.PSObject.Properties["error"]) {
+                    throw "$Method was refused by the browser: $($parsed.error | ConvertTo-Json -Compress)"
+                }
+                return $parsed.result
+            }
+        }
+        throw "$Method was not answered by the browser"
+    } finally {
+        $socket.Dispose()
+    }
+}
+
+# A JavaScript expression evaluated in a target, and what it came to, as text.
+function Invoke-CdpExpression {
+    param([Parameter(Mandatory)][string]$SocketAddress, [Parameter(Mandatory)][string]$Expression)
+    $answer = Invoke-Cdp -SocketAddress $SocketAddress -Method "Runtime.evaluate" -With @{ expression = $Expression; awaitPromise = $true; returnByValue = $true }
+    if ($null -ne $answer.PSObject.Properties["exceptionDetails"]) {
+        throw "the expression failed in the browser: $($answer.exceptionDetails | ConvertTo-Json -Compress -Depth 4)"
+    }
+    return "$($answer.result.value)"
+}
+
+# The button named `Name` in a window of the processes of a browser of the run, or $null.
+function Find-BrowserButton {
+    param([Parameter(Mandatory)]$Browser, [Parameter(Mandatory)][string]$Name)
+    $automation = [System.Windows.Automation.AutomationElement]
+    $isButton = New-Object System.Windows.Automation.AndCondition(
+        (New-Object System.Windows.Automation.PropertyCondition($automation::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)),
+        (New-Object System.Windows.Automation.PropertyCondition($automation::NameProperty, $Name)))
+    foreach ($process in @(Get-TestBrowserProcesses -Browser $Browser)) {
+        $ofProcess = New-Object System.Windows.Automation.PropertyCondition($automation::ProcessIdProperty, [int]$process.ProcessId)
+        $windows = $null
+        try {
+            $windows = $automation::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, $ofProcess)
+        } catch {
+            continue
+        }
+        foreach ($window in $windows) {
+            try {
+                $found = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $isButton)
+            } catch {
+                $found = $null
+            }
+            if ($null -ne $found) {
+                return $found
+            }
+        }
+    }
+    return $null
+}
+
+# The names of the buttons in the windows of a browser of the run, for a check that failed.
+function Get-BrowserButtonNames {
+    param([Parameter(Mandatory)]$Browser)
+    $automation = [System.Windows.Automation.AutomationElement]
+    $isButton = New-Object System.Windows.Automation.PropertyCondition($automation::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+    $names = New-Object System.Collections.Generic.List[string]
+    foreach ($process in @(Get-TestBrowserProcesses -Browser $Browser)) {
+        $ofProcess = New-Object System.Windows.Automation.PropertyCondition($automation::ProcessIdProperty, [int]$process.ProcessId)
+        try {
+            foreach ($window in $automation::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, $ofProcess)) {
+                foreach ($button in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $isButton)) {
+                    $name = "$($button.Current.Name)"
+                    if ($name -and -not $names.Contains($name)) {
+                        $names.Add($name)
+                    }
+                }
+            }
+        } catch {
+            continue
+        }
+    }
+    return ($names -join " | ")
+}
+
+# Grants the session on the host of the server in a browser built on Chromium, from the popup
+# of the extension: the popup is opened as a tab, its button for the host of the last download
+# captured without the session is clicked as a user clicks, and the browser's prompt is
+# answered with its own button. Says what the extension holds afterwards, as the browser's
+# record of its permissions, or throws.
+function Grant-SessionInChromium {
+    param([Parameter(Mandatory)]$Browser, [Parameter(Mandatory)][string]$HostName)
+    $popup = Invoke-RestMethod -Method Put -Uri "$($Browser.Debugging)/json/new?$($script:ExtensionOrigin)popup.html" -TimeoutSec 10
+    $socket = "$($popup.webSocketDebuggerUrl)"
+    try {
+        $null = Invoke-RestMethod -Uri "$($Browser.Debugging)/json/activate/$($popup.id)" -TimeoutSec 10 -ErrorAction SilentlyContinue
+        # The popup names the host once it has asked the application and read what it kept.
+        $button = "allow-without"
+        $shown = Wait-Until -TimeoutMilliseconds 15000 -IntervalMilliseconds 250 -Condition {
+            $text = Invoke-CdpExpression -SocketAddress $socket -Expression "(function () { var b = document.getElementById('$button'); return b && !b.hidden ? b.textContent : ''; })()"
+            if ($text -eq "Use my session on $HostName") { $text }
+        }
+        if (-not $shown) {
+            $texts = Invoke-CdpExpression -SocketAddress $socket -Expression "Array.prototype.map.call(document.querySelectorAll('p, button'), function (e) { return e.hidden ? '' : e.textContent; }).filter(Boolean).join(' | ')"
+            throw "the popup does not offer the session on ${HostName}: $texts"
+        }
+        $place = Invoke-CdpExpression -SocketAddress $socket -Expression "(function () { var r = document.getElementById('$button').getBoundingClientRect(); return JSON.stringify({ x: r.left + r.width / 2, y: r.top + r.height / 2 }); })()" | ConvertFrom-Json
+        $x = [Math]::Round([double]$place.x)
+        $y = [Math]::Round([double]$place.y)
+        $null = Invoke-Cdp -SocketAddress $socket -Method "Input.dispatchMouseEvent" -With @{ type = "mousePressed"; x = $x; y = $y; button = "left"; clickCount = 1 }
+        $null = Invoke-Cdp -SocketAddress $socket -Method "Input.dispatchMouseEvent" -With @{ type = "mouseReleased"; x = $x; y = $y; button = "left"; clickCount = 1 }
+        # The browser's own prompt: its button that allows, pressed as a screen reader presses one.
+        # The prompt is found again and pressed again while the permission is not held: a button
+        # found while the prompt is still being shown may refuse the press, or go stale.
+        $plain = "http" + "://$HostName/*"
+        $isHeld = {
+            $answer = Invoke-CdpExpression -SocketAddress $socket -Expression "chrome.permissions.contains({ permissions: ['cookies'], origins: ['$plain'] }).then(function (r) { return String(r); })"
+            $answer -eq "true"
+        }
+        $allow = Wait-Until -TimeoutMilliseconds 15000 -IntervalMilliseconds 250 -Condition {
+            Find-BrowserButton -Browser $Browser -Name "Allow"
+        }
+        if ($null -eq $allow) {
+            throw "the browser showed no prompt with a button named Allow; its buttons: $(Get-BrowserButtonNames -Browser $Browser)"
+        }
+        $pressed = 0
+        $refused = ""
+        $deadline = [DateTime]::UtcNow.AddMilliseconds((Get-Patient 15000))
+        $held = & $isHeld
+        while (-not $held -and [DateTime]::UtcNow -lt $deadline) {
+            if ($null -ne $allow) {
+                try {
+                    $allow.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                    $pressed += 1
+                } catch {
+                    $refused = "$_"
+                }
+            }
+            Start-Sleep -Milliseconds 500
+            $held = & $isHeld
+            if (-not $held) {
+                $allow = Find-BrowserButton -Browser $Browser -Name "Allow"
+            }
+        }
+        if (-not $held) {
+            throw "the permission was not granted within the wait; the button was pressed $pressed time(s)$(if ($refused) { "; the last press was refused: $refused" })"
+        }
+        return Invoke-CdpExpression -SocketAddress $socket -Expression "chrome.permissions.getAll().then(function (p) { return JSON.stringify(p); })"
+    } finally {
+        Close-BrowserTab -Browser $Browser -Id "$($popup.id)"
+    }
+}
+
+# Writes the record of grants Firefox reads for an add-on when it starts into a profile: the
+# permission to read cookies, on these origins.
+function Write-FirefoxGrants {
+    param([Parameter(Mandatory)][string]$ProfileFolder, [Parameter(Mandatory)][string[]]$Origins)
+    $record = @{ $script:ExtensionIdFirefox = @{ permissions = @("cookies"); origins = $Origins } } | ConvertTo-Json -Depth 4 -Compress
+    [IO.File]::WriteAllText((Join-Path $ProfileFolder "extension-preferences.json"), $record, (New-Object System.Text.UTF8Encoding($false)))
+}
+
+# The files below a folder that hold a text, read as bytes: for the scan of what a run leaves.
+# Files that cannot be read are counted apart. The text is ASCII, so the bytes are read as
+# Latin-1, in which every byte is one character, and searched as text.
+function Find-TextInFiles {
+    param([Parameter(Mandatory)][string[]]$Folders, [Parameter(Mandatory)][string]$Text, [string[]]$Skip = @())
+    $latin1 = [Text.Encoding]::GetEncoding(28591)
+    $looked = 0
+    $bytes = [long]0
+    $notRead = New-Object System.Collections.Generic.List[string]
+    $found = New-Object System.Collections.Generic.List[string]
+    foreach ($folder in $Folders) {
+        if (-not (Test-Path -LiteralPath $folder)) {
+            continue
+        }
+        foreach ($file in @(Get-ChildItem -LiteralPath $folder -Recurse -File -Force -ErrorAction SilentlyContinue)) {
+            $skipped = $false
+            foreach ($pattern in $Skip) {
+                if ($file.FullName -like $pattern) { $skipped = $true }
+            }
+            if ($skipped) { continue }
+            $looked += 1
+            try {
+                $content = [IO.File]::ReadAllBytes($file.FullName)
+            } catch {
+                $notRead.Add($file.FullName)
+                continue
+            }
+            $bytes += $content.Length
+            if ($latin1.GetString($content).IndexOf($Text, [StringComparison]::Ordinal) -ge 0) {
+                $found.Add($file.FullName)
+            }
+        }
+    }
+    return [pscustomobject]@{ Looked = $looked; Bytes = $bytes; NotRead = $notRead.ToArray(); Found = $found.ToArray() }
+}
+
 $checks = New-CheckList
 Add-PatienceCheck $checks $PSBoundParameters
 $ownBefore = Get-OwnFolderState
@@ -1159,6 +1394,76 @@ try {
             Measure-Captures -Browser $browser -Count $Measure
         }
 
+        # --- The browser's session (Phase 8, subphase 8B) ---------------------------------------
+        # The host of the server is granted: from the popup in a browser built on Chromium, by the
+        # record of grants in Firefox, which is started again to read it. Until here every capture
+        # went without the session, M2's among them, and the popup names the host of the last of
+        # them. Nothing of the window is read from here to the end of the browser's part.
+        $hostOfTheServer = "127.0.0.1"
+        $patterns = @(("http" + "://$hostOfTheServer/*"), ("https" + "://$hostOfTheServer/*"))
+        $granted = $null
+        $why = ""
+        try {
+            if ($isFirefox) {
+                Stop-TestBrowser -Browser $browser
+                $null = $running.Remove($browser)
+                Write-FirefoxGrants -ProfileFolder $browser.Profile -Origins $patterns
+                $browser = Start-TestFirefox -Program $one.Program -Folder $folders
+                $running.Add($browser)
+                if ($browser.Addon -eq $script:ExtensionIdFirefox) {
+                    $granted = "the record of grants written to the profile, and the add-on installed again on it"
+                }
+            } else {
+                $granted = Grant-SessionInChromium -Browser $browser -HostName $hostOfTheServer
+            }
+        } catch {
+            $why = "$_"
+        }
+        Add-Check $checks "${label}: the host of the server is granted the browser's session$(if ($isFirefox) { ', by the record of grants the profile holds' } else { ' from the popup of the extension, through the browser''s own prompt' })" (
+            $null -ne $granted) "$(if ($null -ne $granted) { $granted } else { $why })"
+
+        if ($null -ne $granted) {
+            # Taken with the session: the server gives the engine the file behind the login, since
+            # the engine asks with the cookie of the browser's sign-in, as the browser did.
+            $name = "signed-in-$mark.zip"
+            $null = Open-BrowserTab -Browser $browser -Address "$base/browser/go/login/$name"
+            $row = Wait-Until -TimeoutMilliseconds 30000 -IntervalMilliseconds 250 -Condition {
+                Get-EngineRows -Text $name | Where-Object { $_.file_name -eq $name -and $_.state -eq "completed" } | Select-Object -First 1
+            }
+            $file = Join-Path $destination $name
+            $digest = ""
+            if (Test-Path -LiteralPath $file) {
+                $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant()
+            }
+            # Nothing of this download in the browser's folder, which holds what the cases before
+            # left to the browser.
+            $erased = Wait-Until -TimeoutMilliseconds 5000 -IntervalMilliseconds 250 -Condition {
+                @(Get-ChildItem -LiteralPath $browser.Downloads -File -ErrorAction SilentlyContinue |
+                        Where-Object { $_.Name.StartsWith($name) }).Count -eq 0
+            }
+            $asked = Get-PathRequests -Server $server -Path "/browser/login/$name"
+            $from = if ($null -ne $row) { "$($row.origin.browser)" } else { "" }
+            Add-Check $checks "${label}: a download behind the login is taken with the browser's session: the engine asks with the cookie of the sign-in and completes the file with the server's digest, and the browser's own download is cancelled and erased" (
+                $null -ne $row -and $digest -eq "$($server.Info.sha256)" -and $from -eq $mark -and $erased -and
+                $asked.Browser -ge 2 -and $asked.Engine -eq 0) "state $(if ($null -ne $row) { $row.state } else { 'not on record' }), from $from; digest $digest; erased from the browser's folder: $([bool]$erased); asked with the cookie $($asked.Browser) time(s), without it $($asked.Engine)"
+
+            # Refused with the session: a server that wants more of the browser than its session,
+            # the headers of its navigation, refuses the engine with the cookie as without it; the
+            # download stays with the browser, which completes it, with nothing on record or on
+            # the disk.
+            $name = "fingerprint-$mark.zip"
+            $null = Open-BrowserTab -Browser $browser -Address "$base/browser/go/fingerprint/$name"
+            $kept = Wait-BrowserDownload -Browser $browser -Name $name -Size $fileSize
+            $clean = Wait-Until -TimeoutMilliseconds 10000 -IntervalMilliseconds 250 -Condition {
+                @(Get-EngineRows -Text $name).Count -eq 0 -and @(Get-RunFilesNamed -Name $name).Count -eq 0
+            }
+            $asked = Get-PathRequests -Server $server -Path "/browser/fingerprint/$name"
+            # The engine asks twice on a 403, the second time with the referrer, as it does for
+            # any download; both with the session, and both refused.
+            Add-Check $checks "${label}: a download whose server wants more of the browser than its session, the headers of its navigation, stays with the browser, which completes it; the engine asked with the session and was refused, and nothing of it is on record or on the disk" (
+                $kept -and $clean -and $asked.Browser -ge 2 -and $asked.Browser -le 3 -and $asked.Engine -eq 0) "kept by the browser: $([bool]$kept); asked with the cookie $($asked.Browser) time(s) (the browser once, the engine the rest), without it $($asked.Engine); on record: $(@(Get-EngineRows -Text $name).Count); files of the engine: $(@(Get-RunFilesNamed -Name $name).Count)"
+        }
+
         Stop-TestBrowser -Browser $browser
         $left = @(Get-TestBrowserProcesses -Browser $browser).Count
         Add-Check $checks "${label} is ended, it alone: no process of its profile is left" ($left -eq 0) "left: $left"
@@ -1199,6 +1504,24 @@ try {
     $exit = Request-ProgramQuit
     $gone = Wait-Until -TimeoutMilliseconds 15000 -Condition { $program.HasExited }
     Add-Check $checks "the program quits in order" ($exit -eq 0 -and $gone) "exit code of the request $exit"
+
+    # --- Nothing of the cookie is left anywhere (Phase 8, subphase 8B) ----------------------------
+    # The value of the cookie of the sign-in, which exists nowhere but in the test server, is in
+    # no file of the run: not in the engine's folders (its database read as bytes, its log, its
+    # snapshots), not in the WebView's files, not in what the extension keeps in the profiles of
+    # the browsers. The browsers' own jars hold it, as a jar does, and are not looked through.
+    # Looked through once the program has quit, so that the database is whole in its file and
+    # the WebView's files are closed.
+    $cookieValue = "signed-in-canary-c4f9e2a7"
+    $profilesOfTheRun = @(Get-ChildItem -LiteralPath $folders -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "*-profile" } | ForEach-Object { $_.FullName })
+    $jars = @("*\Cookies", "*\Cookies-journal", "*\Network\Cookies*", "*\cookies.sqlite*", "*\sessionstore-backups\*", "*\sessionCheckpoints.json", "*\Safe Browsing*", "*\Cache\*", "*\Code Cache\*", "*\cache2\*", "*\startupCache\*")
+    $scan = Find-TextInFiles -Folders (@($folders) + $profilesOfTheRun) -Text $cookieValue -Skip $jars
+    # The control: the name of a download every driven browser handed over is on record, in
+    # the data folder, where the scan looks.
+    $control = Find-TextInFiles -Folders @((Join-Path $folders "data")) -Text "/browser/plain/taken-"
+    Add-Check $checks "the cookie of the sign-in is in no file the run left: not in the engine's folders, not in the WebView's files, not in what the extension keeps in the browsers' profiles; what the scan looks through holds the address of a download that was taken" (
+        $scan.Found.Count -eq 0 -and $scan.Looked -gt 0 -and ($driven.Count -eq 0 -or $control.Found.Count -gt 0)) "$($scan.Looked) files, $($scan.Bytes) bytes looked through; found: $($scan.Found.Count)$(if ($scan.Found.Count -gt 0) { ' in ' + (($scan.Found | ForEach-Object { Hide-UserFolder $_ }) -join ', ') }); not read: $($scan.NotRead.Count)$(if ($scan.NotRead.Count -gt 0) { ' (' + (($scan.NotRead | ForEach-Object { Split-Path -Leaf $_ }) -join ', ') + ')' }); the control is in $($control.Found.Count) file(s)"
+
 } catch {
     Add-Check $checks "the test ran to its end" $false "$_"
     $shown = $null
