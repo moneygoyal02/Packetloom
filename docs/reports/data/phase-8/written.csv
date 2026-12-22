@@ -1,0 +1,2 @@
+at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
+2026-12-22T16:43:39,plan,8plan-check-architecture,0,65,4.2,193.9,58
