@@ -3,8 +3,9 @@ use serde_json::Value;
 
 use crate::downloads::vocabulary;
 use crate::{
-    AnswerKind, AttentionKind, Category, DownloadSummary, EventEnvelope, InForce, ModeChanged, OnComplete,
-    PROTOCOL_VERSION, Queue, Schedule, Settings, UrlsOffered,
+    AnswerKind, AttentionKind, Category, DownloadSummary, EventEnvelope, InForce, MediaOffered, ModeChanged,
+    OnComplete, PROTOCOL_VERSION, Playlist, Queue, Schedule, Settings, ToolProgress, ToolsResult,
+    UrlsOffered,
 };
 
 /// Event names as they appear on the wire.
@@ -30,6 +31,12 @@ pub mod event {
     pub const CATEGORY_REMOVED: &str = "category.removed";
     // Phase 7, subphase 7D: the links a browser offers, for the window's dialog (D118).
     pub const BROWSER_URLS_OFFERED: &str = "browser.urls_offered";
+    // Phase 8, subphase 8A (docs/phase-8-plan.md, section 4.6): the media a browser offers,
+    // the tools as they stand, and a playlist as it changes.
+    pub const BROWSER_MEDIA_OFFERED: &str = "browser.media_offered";
+    pub const TOOLS_PROGRESS: &str = "tools.progress";
+    pub const TOOLS_CHANGED: &str = "tools.changed";
+    pub const MEDIA_PLAYLIST_UPDATED: &str = "media.playlist.updated";
 }
 
 /// A group of events a client can subscribe to.
@@ -47,9 +54,14 @@ pub enum Topic {
     /// A queue, a schedule or a category was added, changed or removed, or a schedule fired
     /// (docs/phase-6-plan.md, section 4.7).
     Queues,
-    /// What a browser offers the window: links for its dialog (Phase 7, subphase 7D). The
-    /// shell follows it; a page need not.
+    /// What a browser offers the window: links for its dialog (Phase 7, subphase 7D), and
+    /// since Phase 8 the media of a page. The shell follows it; a page need not.
     Browser,
+    /// The tools of the media manager (Phase 8): a fetch's progress, and the tools as they
+    /// stand after a change.
+    Tools,
+    /// The playlists of the media manager (Phase 8): a playlist as it changes.
+    Media,
 }
 
 impl Topic {
@@ -60,6 +72,8 @@ impl Topic {
         Self::Progress,
         Self::Queues,
         Self::Browser,
+        Self::Tools,
+        Self::Media,
     ];
 
     /// The topic as it appears on the wire.
@@ -70,6 +84,8 @@ impl Topic {
             Self::Progress => "progress",
             Self::Queues => "queues",
             Self::Browser => "browser",
+            Self::Tools => "tools",
+            Self::Media => "media",
         }
     }
 }
@@ -234,6 +250,15 @@ pub enum Event {
     CategoryRemoved(Category),
     /// A browser offers links for the window's dialog (Phase 7, subphase 7D; D118).
     UrlsOffered(UrlsOffered),
+    /// A browser offers the media of a page for the window's Media dialog (Phase 8).
+    MediaOffered(MediaOffered),
+    /// A fetch of a tool came further.
+    ToolsProgress(ToolProgress),
+    /// The tools changed: one was fetched, removed or named.
+    ToolsChanged(ToolsResult),
+    /// A playlist was imported, selected, queued, refreshed or removed. For a removal the
+    /// playlist is as it was.
+    PlaylistUpdated(Playlist),
 }
 
 impl Event {
@@ -259,6 +284,10 @@ impl Event {
             Self::CategoryUpdated(_) => event::CATEGORY_UPDATED,
             Self::CategoryRemoved(_) => event::CATEGORY_REMOVED,
             Self::UrlsOffered(_) => event::BROWSER_URLS_OFFERED,
+            Self::MediaOffered(_) => event::BROWSER_MEDIA_OFFERED,
+            Self::ToolsProgress(_) => event::TOOLS_PROGRESS,
+            Self::ToolsChanged(_) => event::TOOLS_CHANGED,
+            Self::PlaylistUpdated(_) => event::MEDIA_PLAYLIST_UPDATED,
         }
     }
 
@@ -285,7 +314,9 @@ impl Event {
             | Self::CategoryAdded(_)
             | Self::CategoryUpdated(_)
             | Self::CategoryRemoved(_) => Some(Topic::Queues),
-            Self::UrlsOffered(_) => Some(Topic::Browser),
+            Self::UrlsOffered(_) | Self::MediaOffered(_) => Some(Topic::Browser),
+            Self::ToolsProgress(_) | Self::ToolsChanged(_) => Some(Topic::Tools),
+            Self::PlaylistUpdated(_) => Some(Topic::Media),
         }
     }
 
@@ -311,6 +342,10 @@ impl Event {
             | Self::CategoryUpdated(category)
             | Self::CategoryRemoved(category) => serde_json::to_value(category),
             Self::UrlsOffered(offered) => serde_json::to_value(offered),
+            Self::MediaOffered(offered) => serde_json::to_value(offered),
+            Self::ToolsProgress(progress) => serde_json::to_value(progress),
+            Self::ToolsChanged(tools) => serde_json::to_value(tools),
+            Self::PlaylistUpdated(playlist) => serde_json::to_value(playlist),
         };
         EventEnvelope {
             v: PROTOCOL_VERSION,
@@ -432,5 +467,26 @@ pub const EVENTS: &[EventSpec] = &[
         name: event::BROWSER_URLS_OFFERED,
         payload: "UrlsOffered",
         topic: Some(Topic::Browser),
+    },
+    // Phase 8, subphase 8A (docs/phase-8-plan.md, section 4.6).
+    EventSpec {
+        name: event::BROWSER_MEDIA_OFFERED,
+        payload: "MediaOffered",
+        topic: Some(Topic::Browser),
+    },
+    EventSpec {
+        name: event::TOOLS_PROGRESS,
+        payload: "ToolProgress",
+        topic: Some(Topic::Tools),
+    },
+    EventSpec {
+        name: event::TOOLS_CHANGED,
+        payload: "ToolsResult",
+        topic: Some(Topic::Tools),
+    },
+    EventSpec {
+        name: event::MEDIA_PLAYLIST_UPDATED,
+        payload: "Playlist",
+        topic: Some(Topic::Media),
     },
 ];

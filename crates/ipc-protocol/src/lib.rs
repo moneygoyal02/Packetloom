@@ -17,6 +17,7 @@ mod events;
 mod handshake;
 mod info;
 pub mod limits;
+mod media;
 mod methods;
 mod queues;
 mod records;
@@ -29,8 +30,9 @@ pub use adding::{
 };
 pub use bridge::{
     AddUrlsParams, AddUrlsResult, BridgeStatus, BrowserName, BrowserParams, BrowserRegistration,
-    BrowsersResult, CaptureItem, CaptureParams, CaptureRefusal, CaptureResult, DownloadOrigin, MIME_BYTES,
-    URL_BYTES, UrlsOffered, address as browser_address, file_name as browser_file_name,
+    BrowsersResult, CaptureItem, CaptureParams, CaptureRefusal, CaptureResult, CookieRecord, DownloadOrigin,
+    MIME_BYTES, URL_BYTES, UrlsOffered, address as browser_address, file_name as browser_file_name,
+    session_records, user_agent as browser_user_agent,
 };
 pub use categories::{
     CategoriesResult, Category, CategoryClear, CreateCategoryParams, NAME_RULE_FIELDS, UpdateCategoryParams,
@@ -55,6 +57,16 @@ pub use events::{
 };
 pub use handshake::{Capability, ClientInfo, HelloParams, HelloResult, Role, negotiate};
 pub use info::{EngineInfo, PathsInfo};
+pub use media::{
+    CheckToolParams, FORMAT_ID_BYTES, FormatShape, InstallToolParams, JsRuntime, JsRuntimeChoice,
+    MEDIA_URLS_MOST, MediaEnqueueParams, MediaFormat, MediaItem, MediaKind, MediaOffered, MediaProbeParams,
+    MediaProbeResult, MediaRow, MediaThumbnailParams, OFFER_TITLE_BYTES, OfferMediaParams,
+    PLAYLIST_ITEMS_MOST, Playlist, PlaylistImportParams, PlaylistItem, PlaylistItemState,
+    PlaylistItemsParams, PlaylistItemsResult, PlaylistPolicy, PlaylistPreview, PlaylistSelectParams,
+    PlaylistsResult, ProbeKind, RemoveToolParams, TOOL_VERSION_BYTES, Thumbnail, ThumbnailKind, Tool,
+    ToolCheck, ToolPin, ToolProgress, ToolSource, ToolState, ToolsResult, TransferWay, UseOwnToolParams,
+    format_id,
+};
 pub use methods::{Command, METHODS, MethodSpec, method, role_allows};
 pub use queues::{
     CreateQueueParams, DeleteQueueParams, IdParams, Nothing, Queue, QueueClear, QueueCounts, QueueMove,
@@ -68,8 +80,8 @@ pub use schedules::{
 pub use settings::{
     BrowserRules, BrowserSettings, BrowserSettingsPatch, ChangedSource, CloseButton, ColumnSetting,
     EngineSettings, EngineSettingsPatch, GeneralSettings, GeneralSettingsPatch, HistoryRetention, InForce,
-    InterfaceSettings, InterfaceSettingsPatch, NamedProxy, ProxyChange, ProxyChoice, Settings, SettingsClear,
-    SettingsPatch, Theme,
+    InterfaceSettings, InterfaceSettingsPatch, MediaSettings, MediaSettingsPatch, NamedProxy, ProxyChange,
+    ProxyChoice, Settings, SettingsClear, SettingsPatch, Theme,
 };
 
 /// The protocol version this build speaks.

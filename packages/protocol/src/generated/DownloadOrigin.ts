@@ -9,4 +9,10 @@ export type DownloadOrigin = { "kind": "browser",
 /**
  * Which browser, where the record says.
  */
-browser?: BrowserName, };
+browser?: BrowserName,
+/**
+ * The download uses the browser's session (Phase 8, subphase 8A): its cookies and
+ * user agent are sealed with it. That it does is all that is said of them. Left out
+ * where it does not.
+ */
+session?: boolean, };

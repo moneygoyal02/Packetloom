@@ -85,6 +85,7 @@ fn the_settings_of_the_engine_have_the_documented_shape() {
         interface: None,
         in_force: None,
         browser: None,
+        media: None,
     };
     assert_eq!(to_json(&first), FIRST);
     assert_eq!(read_and_written::<Settings>(FIRST), first);
@@ -116,6 +117,7 @@ fn the_settings_of_the_engine_have_the_documented_shape() {
         interface: None,
         in_force: None,
         browser: None,
+        media: None,
     };
     assert_eq!(to_json(&everything), EVERYTHING);
     assert_eq!(read_and_written::<Settings>(EVERYTHING), everything);
@@ -679,6 +681,7 @@ fn the_general_part_of_a_patch_is_applied_by_the_types_and_the_part_of_the_engin
         interface: None,
         in_force: None,
         browser: None,
+        media: None,
     };
     let patch = patch_of(json!({
         "general": { "theme": "dark" },
@@ -739,6 +742,7 @@ fn what_the_interface_remembers_has_the_documented_shape() {
         }),
         in_force: None,
         browser: None,
+        media: None,
     };
     let text = FIRST.replacen(
         r#""snapshots":true,"background":false}}"#,

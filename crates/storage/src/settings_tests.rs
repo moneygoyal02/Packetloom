@@ -10,8 +10,9 @@ use ipc_protocol::{
     AttentionKind, BrowserRules, BrowserSettings, BrowserSettingsPatch, ChangedSource, ColumnSetting,
     ConflictPolicy, Credentials as GivenCredentials, DownloadState, EngineSettings, EngineSettingsPatch,
     ErrorCode, GeneralSettings, GeneralSettingsPatch, HistoryRetention, InterfaceSettings,
-    InterfaceSettingsPatch, ListColumn, ListOrder, ListSort, NamedProxy, Priority, ProxyChange, ProxyChoice,
-    ResourceMode, Settings, SettingsClear, SettingsPatch, Theme,
+    InterfaceSettingsPatch, JsRuntimeChoice, ListColumn, ListOrder, ListSort, MediaSettings,
+    MediaSettingsPatch, NamedProxy, PlaylistPolicy, Priority, ProxyChange, ProxyChoice, ResourceMode,
+    Settings, SettingsClear, SettingsPatch, Theme,
 };
 use rusqlite::Connection;
 
@@ -47,6 +48,7 @@ fn told_nothing() -> Settings {
         interface: None,
         in_force: None,
         browser: None,
+        media: None,
     }
 }
 
@@ -57,6 +59,7 @@ fn for_the_engine(engine: EngineSettingsPatch) -> SettingsPatch {
         engine: Some(engine),
         interface: None,
         browser: None,
+        media: None,
     }
 }
 
@@ -139,6 +142,7 @@ async fn the_settings_of_the_engine_are_what_is_stored_and_for_the_rest_what_hol
         }),
         interface: None,
         browser: None,
+        media: None,
     };
     let written = database
         .update_settings_over(everything, told_nothing())
@@ -171,6 +175,7 @@ async fn the_settings_of_the_engine_are_what_is_stored_and_for_the_rest_what_hol
         interface: None,
         in_force: None,
         browser: None,
+        media: None,
     };
     assert_eq!(written, expected);
 
@@ -219,6 +224,7 @@ async fn the_settings_of_the_engine_are_what_is_stored_and_for_the_rest_what_hol
         interface: None,
         in_force: None,
         browser: None,
+        media: None,
     };
     assert_eq!(
         database.load_settings_over(other_defaults.clone()).await.unwrap(),
@@ -233,6 +239,7 @@ async fn the_settings_of_the_engine_are_what_is_stored_and_for_the_rest_what_hol
             interface: None,
             in_force: None,
             browser: None,
+            media: None,
         }
     );
 
@@ -521,6 +528,7 @@ async fn a_value_longer_than_its_row_takes_is_refused_and_nothing_of_the_patch_i
         }),
         interface: None,
         browser: None,
+        media: None,
     };
     let refused = database
         .update_settings_over(patch, told_nothing())
@@ -583,6 +591,7 @@ async fn without_a_key_no_user_and_no_password_of_a_proxy_is_stored_and_nothing_
         }),
         interface: None,
         browser: None,
+        media: None,
     };
     let refused = database
         .update_settings_over(patch, told_nothing())
@@ -991,6 +1000,7 @@ fn for_the_interface(interface: InterfaceSettingsPatch) -> SettingsPatch {
         engine: None,
         interface: Some(interface),
         browser: None,
+        media: None,
     }
 }
 
@@ -1157,6 +1167,7 @@ async fn what_the_interface_remembers_is_stored_in_rows_of_its_own_and_left_out_
             ..InterfaceSettingsPatch::default()
         }),
         browser: None,
+        media: None,
     };
     let written = database
         .update_settings_over(all_three, told_nothing())
@@ -1245,6 +1256,7 @@ async fn what_the_browser_is_held_to_is_stored_in_two_rows_and_read_where_the_de
     // Whoever serves a browser says what holds for a setting that was never set.
     let with_a_browser = Settings {
         browser: Some(BrowserSettings::default()),
+        media: None,
         ..told_nothing()
     };
     let rules = BrowserRules {
@@ -1264,6 +1276,7 @@ async fn what_the_browser_is_held_to_is_stored_in_two_rows_and_read_where_the_de
                     enabled: Some(false),
                     rules: Some(rules.clone()),
                 }),
+                media: None,
             },
             with_a_browser.clone(),
         )
@@ -1298,6 +1311,7 @@ async fn what_the_browser_is_held_to_is_stored_in_two_rows_and_read_where_the_de
                     enabled: Some(true),
                     rules: None,
                 }),
+                media: None,
             },
             with_a_browser.clone(),
         )
@@ -1396,4 +1410,110 @@ async fn what_is_stored_for_the_interface_and_is_not_what_a_request_could_set_is
             .iter()
             .any(|(key, value)| key == "interface.zoom" && value == "2")
     );
+}
+
+#[tokio::test]
+async fn the_settings_of_the_media_manager_are_stored_in_three_rows_and_the_acknowledgement_is_a_moment() {
+    let (_folder, path) = scratch_database();
+    let database = Database::open(&path).unwrap();
+    // Whoever serves the media manager says what holds for a setting that was never set.
+    let with_media = Settings {
+        media: Some(MediaSettings::default()),
+        ..told_nothing()
+    };
+    let for_the_media = |media: MediaSettingsPatch| SettingsPatch {
+        general: None,
+        engine: None,
+        interface: None,
+        browser: None,
+        media: Some(media),
+    };
+    assert_eq!(
+        database
+            .load_settings_over(with_media.clone())
+            .await
+            .unwrap()
+            .media,
+        Some(MediaSettings::default())
+    );
+
+    // The acknowledgement is recorded as the moment it was given, by the clock the update
+    // was given; the runtime and the policy as their words.
+    let before = unix_now();
+    let written = database
+        .update_settings_over(
+            for_the_media(MediaSettingsPatch {
+                acknowledged: Some(true),
+                js_runtime: Some(JsRuntimeChoice::Node),
+                playlist_policy: Some(PlaylistPolicy::AudioOnly),
+            }),
+            with_media.clone(),
+        )
+        .await
+        .unwrap();
+    let media = written.media.unwrap();
+    let moment = media.acknowledged.unwrap();
+    assert!(moment >= before && moment <= unix_now(), "{moment}");
+    assert_eq!(media.js_runtime, JsRuntimeChoice::Node);
+    assert_eq!(media.playlist_policy, PlaylistPolicy::AudioOnly);
+    assert_eq!(
+        rows(&path),
+        [
+            ("media.acknowledged", moment.to_string().as_str()),
+            ("media.js_runtime", r#""node""#),
+            ("media.playlist_policy", r#""audio_only""#),
+        ]
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+    );
+
+    // Each row is read by itself: the acknowledgement is taken back alone, and the rest stays;
+    // a patch that says nothing of it leaves the moment as it was.
+    let written = database
+        .update_settings_over(
+            for_the_media(MediaSettingsPatch {
+                acknowledged: Some(false),
+                js_runtime: None,
+                playlist_policy: None,
+            }),
+            with_media.clone(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        written.media,
+        Some(MediaSettings {
+            acknowledged: None,
+            js_runtime: JsRuntimeChoice::Node,
+            playlist_policy: PlaylistPolicy::AudioOnly,
+        })
+    );
+    assert_eq!(rows(&path).len(), 2);
+
+    // Whoever serves no media manager is told nothing of the rows.
+    assert_eq!(
+        database.load_settings_over(told_nothing()).await.unwrap().media,
+        None
+    );
+    // A word another build wrote is not taken; the rows beside it are read.
+    write_row(&path, "media.js_runtime", r#""rhino""#);
+    write_row(&path, "media.acknowledged", r#""yesterday""#);
+    assert_eq!(
+        database.load_settings_over(with_media).await.unwrap().media,
+        Some(MediaSettings {
+            acknowledged: None,
+            js_runtime: JsRuntimeChoice::Auto,
+            playlist_policy: PlaylistPolicy::AudioOnly,
+        })
+    );
+}
+
+/// Milliseconds since 1970, as the database records a moment.
+fn unix_now() -> u64 {
+    u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap()
 }

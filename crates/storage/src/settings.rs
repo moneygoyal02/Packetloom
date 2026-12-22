@@ -15,7 +15,8 @@
 
 use ipc_protocol::{
     BrowserSettings, ColumnSetting, EngineSettings, EngineSettingsPatch, InterfaceSettings,
-    InterfaceSettingsPatch, ProxyChange, ProxyChoice, Settings, SettingsClear, SettingsPatch, limits,
+    InterfaceSettingsPatch, MediaSettings, ProxyChange, ProxyChoice, Settings, SettingsClear, SettingsPatch,
+    limits,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::de::DeserializeOwned;
@@ -49,6 +50,11 @@ const KEY_INTERFACE_GROUPS: &str = "interface.groups";
 // the browser, and the rules a capture is held to, as one value.
 const KEY_BROWSER_ENABLED: &str = "browser.enabled";
 const KEY_BROWSER_RULES: &str = "browser.rules";
+// Phase 8, subphase 8A (docs/phase-8-plan.md, section 2.13): the settings of the media manager.
+// The acknowledgement is the moment it was given, in milliseconds since 1970.
+const KEY_MEDIA_ACKNOWLEDGED: &str = "media.acknowledged";
+const KEY_MEDIA_JS_RUNTIME: &str = "media.js_runtime";
+const KEY_MEDIA_PLAYLIST_POLICY: &str = "media.playlist_policy";
 
 /// The longest value of a setting as it is written, in bytes (docs/database.md, section 3.1).
 pub(crate) const VALUE_LIMIT: usize = 64 * 1024;
@@ -107,6 +113,12 @@ pub(crate) fn load(connection: &Connection, defaults: Settings) -> Result<Settin
                 // browser asks for none.
                 if let Some(browser) = settings.browser.as_mut() {
                     read_of_the_browser(&key, &value, browser);
+                }
+            }
+            KEY_MEDIA_ACKNOWLEDGED | KEY_MEDIA_JS_RUNTIME | KEY_MEDIA_PLAYLIST_POLICY => {
+                // The same for the media manager.
+                if let Some(media) = settings.media.as_mut() {
+                    read_of_the_media(&key, &value, media);
                 }
             }
             _ => {
@@ -228,6 +240,20 @@ fn read_of_the_browser(key: &str, value: &str, browser: &mut BrowserSettings) {
     }
 }
 
+/// One row of the settings of the media manager, read into them.
+fn read_of_the_media(key: &str, value: &str, media: &mut MediaSettings) {
+    match key {
+        KEY_MEDIA_ACKNOWLEDGED => {
+            let mut moment: Option<u64> = None;
+            read_into(key, value, &mut moment);
+            media.acknowledged = moment;
+        }
+        KEY_MEDIA_JS_RUNTIME => read_into(key, value, &mut media.js_runtime),
+        KEY_MEDIA_PLAYLIST_POLICY => read_into(key, value, &mut media.playlist_policy),
+        _ => {}
+    }
+}
+
 /// Writes what `patch` says in a single transaction and returns the resulting settings, read as
 /// [`load`] reads them.
 ///
@@ -271,6 +297,26 @@ pub(crate) fn update(
         }
         if let Some(rules) = &browser.rules {
             changes.push((KEY_BROWSER_RULES, Some(serde_json::to_string(rules)?)));
+        }
+    }
+    if let Some(media) = &patch.media {
+        match media.acknowledged {
+            // Acknowledged now, by the clock the update was given; a row that goes takes the
+            // acknowledgement back.
+            Some(true) => changes.push((
+                KEY_MEDIA_ACKNOWLEDGED,
+                Some(serde_json::to_string(
+                    &u64::try_from(now_milliseconds).unwrap_or(0),
+                )?),
+            )),
+            Some(false) => changes.push((KEY_MEDIA_ACKNOWLEDGED, None)),
+            None => {}
+        }
+        if let Some(runtime) = media.js_runtime {
+            changes.push((KEY_MEDIA_JS_RUNTIME, Some(serde_json::to_string(&runtime)?)));
+        }
+        if let Some(policy) = media.playlist_policy {
+            changes.push((KEY_MEDIA_PLAYLIST_POLICY, Some(serde_json::to_string(&policy)?)));
         }
     }
     for (key, value) in &changes {

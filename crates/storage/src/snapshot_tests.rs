@@ -128,6 +128,7 @@ async fn fill(database: &Database) {
         }),
         interface: None,
         browser: None,
+        media: None,
     };
     database.update_settings(settings).await.unwrap();
 }

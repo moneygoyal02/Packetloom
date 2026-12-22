@@ -218,6 +218,7 @@ impl Bench {
                 engine: Some(engine),
                 interface: None,
                 browser: None,
+                media: None,
             }))
             .await;
         assert!(answer.ok, "{answer:?}");

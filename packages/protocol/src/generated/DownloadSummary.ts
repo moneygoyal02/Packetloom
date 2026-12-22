@@ -4,6 +4,7 @@ import type { DownloadOrigin } from "./DownloadOrigin";
 import type { DownloadState } from "./DownloadState";
 import type { ErrorCode } from "./ErrorCode";
 import type { IntegrityLevel } from "./IntegrityLevel";
+import type { MediaRow } from "./MediaRow";
 import type { Priority } from "./Priority";
 import type { RangeSupport } from "./RangeSupport";
 
@@ -95,4 +96,10 @@ speed_limit?: number,
  * Where the download came from, where it did not come from the user's own hand: captured
  * from a browser (Phase 7, subphase 7D). Left out for a download the user added.
  */
-origin?: DownloadOrigin, };
+origin?: DownloadOrigin,
+/**
+ * What is on record of the media the download is, for the Videos and Music views
+ * (Phase 8, subphase 8A; docs/phase-8-plan.md, section 4.6). Left out for a download that
+ * is no media, and by an engine without the media manager.
+ */
+media?: MediaRow, };

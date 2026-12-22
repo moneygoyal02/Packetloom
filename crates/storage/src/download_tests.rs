@@ -11,8 +11,8 @@ use rusqlite::Connection;
 
 use crate::{
     CATEGORY_TEXT_LIMITS, Database, DownloadPatch, DownloadRow, Durability, LATEST_SCHEMA_VERSION,
-    NewDownload, QUEUE_NAME_LIMIT, Recovered, ReferenceDigest, RequestedBy, SCHEDULE_TEXT_LIMITS, SegmentRow,
-    StorageError, TEXT_LIMITS,
+    MEDIA_TEXT_LIMITS, NewDownload, QUEUE_NAME_LIMIT, Recovered, ReferenceDigest, RequestedBy,
+    SCHEDULE_TEXT_LIMITS, SegmentRow, StorageError, TEXT_LIMITS,
 };
 
 fn scratch_database() -> (test_support::TempDir, PathBuf) {
@@ -692,7 +692,10 @@ fn every_column_that_takes_text_or_bytes_has_a_limit_or_takes_one_of_a_few_words
             "engine_secrets",
             "event_kinds",
             "events",
+            "media_metadata",
             "numbers_given",
+            "playlist_items",
+            "playlists",
             "queues",
             "schedule_queues",
             "schedules",
@@ -746,6 +749,7 @@ fn every_column_that_takes_text_or_bytes_has_a_limit_or_takes_one_of_a_few_words
                     "categories" => Some(CATEGORY_TEXT_LIMITS),
                     "schedules" => Some(SCHEDULE_TEXT_LIMITS),
                     "queues" => Some(&[("name", QUEUE_NAME_LIMIT)]),
+                    "media_metadata" | "playlists" | "playlist_items" => Some(MEDIA_TEXT_LIMITS),
                     _ => None,
                 };
                 if let Some(limits) = named_in_the_code
@@ -850,8 +854,10 @@ async fn a_database_of_the_first_version_gains_the_tables_and_keeps_its_settings
     // The tables of Phase 4C, the word Phase 4D added to one of their lists, and what Phase 5A
     // added: the history, the tables of secrets and the table of words; with the fifth
     // version, numbers of downloads that are given once; and with the sixth, of Phase 5B, the
-    // kinds of an entry of the history as a table of words, with the word for a note.
-    assert_eq!(LATEST_SCHEMA_VERSION, 8);
+    // kinds of an entry of the history as a table of words, with the word for a note; the
+    // seventh brought the queues, the schedules and the categories, the eighth the browser of
+    // a download, and the ninth, of Phase 8, the three tables of the media manager.
+    assert_eq!(LATEST_SCHEMA_VERSION, 9);
     assert_eq!(database.load_settings().await.unwrap().general.theme, Theme::Dark);
     let id = database
         .add_download(plain("http://example.org/a"))
@@ -918,6 +924,7 @@ async fn a_database_that_fails_its_check_is_moved_aside_and_a_new_one_is_made() 
             engine: None,
             interface: None,
             browser: None,
+            media: None,
         })
         .await
         .unwrap();

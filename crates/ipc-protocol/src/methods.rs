@@ -2,12 +2,14 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::{
-    AddBatchParams, AddParams, AddUrlsParams, BrowserParams, CaptureParams, ComputeDigestParams,
-    CreateCategoryParams, CreateQueueParams, CreateScheduleParams, DeleteQueueParams, ErrorBody,
-    FetchChecksumParams, GetParams, HelloParams, IdParams, IdsParams, ListParams, ProbeParams,
-    RefreshUrlParams, RemoveParams, ReorderQueueParams, ResolveParams, Role, SetModeParams, SettingsPatch,
+    AddBatchParams, AddParams, AddUrlsParams, BrowserParams, CaptureParams, CheckToolParams,
+    ComputeDigestParams, CreateCategoryParams, CreateQueueParams, CreateScheduleParams, DeleteQueueParams,
+    ErrorBody, FetchChecksumParams, GetParams, HelloParams, IdParams, IdsParams, InstallToolParams,
+    ListParams, MediaEnqueueParams, MediaProbeParams, MediaThumbnailParams, OfferMediaParams,
+    PlaylistImportParams, PlaylistItemsParams, PlaylistSelectParams, ProbeParams, RefreshUrlParams,
+    RemoveParams, RemoveToolParams, ReorderQueueParams, ResolveParams, Role, SetModeParams, SettingsPatch,
     ShutdownParams, TopicsParams, UpdateCategoryParams, UpdateParams, UpdateQueueParams,
-    UpdateScheduleParams,
+    UpdateScheduleParams, UseOwnToolParams,
 };
 
 /// Method names as they appear on the wire.
@@ -61,6 +63,26 @@ pub mod method {
     pub const BROWSERS_LIST: &str = "browsers.list";
     pub const BROWSERS_REGISTER: &str = "browsers.register";
     pub const BROWSERS_UNREGISTER: &str = "browsers.unregister";
+    // Phase 8, subphase 8A (docs/phase-8-plan.md, section 4.6): the tools of the media manager,
+    // served from subphase 8C; the media manager, served from 8D to 8F; and the media a browser
+    // offers, for the role `browser`, served from 8G. Until the subphase that serves a word,
+    // every host answers it with `unsupported`.
+    pub const TOOLS_LIST: &str = "tools.list";
+    pub const TOOLS_INSTALL: &str = "tools.install";
+    pub const TOOLS_REMOVE: &str = "tools.remove";
+    pub const TOOLS_USE_OWN: &str = "tools.use_own";
+    pub const TOOLS_CHECK: &str = "tools.check";
+    pub const MEDIA_PROBE: &str = "media.probe";
+    pub const MEDIA_ENQUEUE: &str = "media.enqueue";
+    pub const MEDIA_THUMBNAIL: &str = "media.thumbnail";
+    pub const MEDIA_PLAYLIST_IMPORT: &str = "media.playlist.import";
+    pub const MEDIA_PLAYLIST_LIST: &str = "media.playlist.list";
+    pub const MEDIA_PLAYLIST_ITEMS: &str = "media.playlist.items";
+    pub const MEDIA_PLAYLIST_SELECT: &str = "media.playlist.select";
+    pub const MEDIA_PLAYLIST_ENQUEUE: &str = "media.playlist.enqueue";
+    pub const MEDIA_PLAYLIST_REFRESH: &str = "media.playlist.refresh";
+    pub const MEDIA_PLAYLIST_DELETE: &str = "media.playlist.delete";
+    pub const BRIDGE_OFFER_MEDIA: &str = "bridge.offer_media";
 }
 
 /// One row of the method table: who may call a method, and the names of its parameter and result
@@ -192,6 +214,44 @@ pub const METHODS: &[MethodSpec] = &[
         Some("BrowserParams"),
         "BrowsersResult",
     ),
+    // Phase 8, subphase 8A: the tools and the media manager (docs/phase-8-plan.md, §4.6).
+    full_control(method::TOOLS_LIST, None, "ToolsResult"),
+    full_control(method::TOOLS_INSTALL, Some("InstallToolParams"), "ToolsResult"),
+    full_control(method::TOOLS_REMOVE, Some("RemoveToolParams"), "ToolsResult"),
+    full_control(method::TOOLS_USE_OWN, Some("UseOwnToolParams"), "ToolsResult"),
+    full_control(method::TOOLS_CHECK, Some("CheckToolParams"), "ToolCheck"),
+    full_control(method::MEDIA_PROBE, Some("MediaProbeParams"), "MediaProbeResult"),
+    full_control(
+        method::MEDIA_ENQUEUE,
+        Some("MediaEnqueueParams"),
+        "DownloadSummary",
+    ),
+    full_control(method::MEDIA_THUMBNAIL, Some("MediaThumbnailParams"), "Thumbnail"),
+    full_control(
+        method::MEDIA_PLAYLIST_IMPORT,
+        Some("PlaylistImportParams"),
+        "Playlist",
+    ),
+    full_control(method::MEDIA_PLAYLIST_LIST, None, "PlaylistsResult"),
+    full_control(
+        method::MEDIA_PLAYLIST_ITEMS,
+        Some("PlaylistItemsParams"),
+        "PlaylistItemsResult",
+    ),
+    full_control(
+        method::MEDIA_PLAYLIST_SELECT,
+        Some("PlaylistSelectParams"),
+        "Playlist",
+    ),
+    full_control(method::MEDIA_PLAYLIST_ENQUEUE, Some("IdParams"), "Playlist"),
+    full_control(method::MEDIA_PLAYLIST_REFRESH, Some("IdParams"), "Playlist"),
+    full_control(method::MEDIA_PLAYLIST_DELETE, Some("IdParams"), "Nothing"),
+    MethodSpec {
+        name: method::BRIDGE_OFFER_MEDIA,
+        params: Some("OfferMediaParams"),
+        result: "AddUrlsResult",
+        roles: BROWSER_ONLY,
+    },
 ];
 
 /// True when `role` may call `method_name`. Unknown methods are never allowed.
@@ -252,6 +312,22 @@ pub enum Command {
     BrowsersList,
     BrowsersRegister(BrowserParams),
     BrowsersUnregister(BrowserParams),
+    ToolsList,
+    ToolsInstall(InstallToolParams),
+    ToolsRemove(RemoveToolParams),
+    ToolsUseOwn(UseOwnToolParams),
+    ToolsCheck(CheckToolParams),
+    MediaProbe(MediaProbeParams),
+    MediaEnqueue(MediaEnqueueParams),
+    MediaThumbnail(MediaThumbnailParams),
+    MediaPlaylistImport(PlaylistImportParams),
+    MediaPlaylistList,
+    MediaPlaylistItems(PlaylistItemsParams),
+    MediaPlaylistSelect(PlaylistSelectParams),
+    MediaPlaylistEnqueue(IdParams),
+    MediaPlaylistRefresh(IdParams),
+    MediaPlaylistDelete(IdParams),
+    BridgeOfferMedia(OfferMediaParams),
 }
 
 impl Command {
@@ -320,6 +396,38 @@ impl Command {
             method::BROWSERS_UNREGISTER => {
                 checked(params, BrowserParams::validate).map(Self::BrowsersUnregister)
             }
+            method::TOOLS_LIST => no_parameters(params).map(|()| Self::ToolsList),
+            method::TOOLS_INSTALL => checked(params, InstallToolParams::validate).map(Self::ToolsInstall),
+            method::TOOLS_REMOVE => checked(params, RemoveToolParams::validate).map(Self::ToolsRemove),
+            method::TOOLS_USE_OWN => checked(params, UseOwnToolParams::validate).map(Self::ToolsUseOwn),
+            method::TOOLS_CHECK => typed(params).map(Self::ToolsCheck),
+            method::MEDIA_PROBE => checked(params, MediaProbeParams::validate).map(Self::MediaProbe),
+            method::MEDIA_ENQUEUE => checked(params, MediaEnqueueParams::validate).map(Self::MediaEnqueue),
+            method::MEDIA_THUMBNAIL => {
+                checked(params, MediaThumbnailParams::validate).map(Self::MediaThumbnail)
+            }
+            method::MEDIA_PLAYLIST_IMPORT => {
+                checked(params, PlaylistImportParams::validate).map(Self::MediaPlaylistImport)
+            }
+            method::MEDIA_PLAYLIST_LIST => no_parameters(params).map(|()| Self::MediaPlaylistList),
+            method::MEDIA_PLAYLIST_ITEMS => {
+                checked(params, PlaylistItemsParams::validate).map(Self::MediaPlaylistItems)
+            }
+            method::MEDIA_PLAYLIST_SELECT => {
+                checked(params, PlaylistSelectParams::validate).map(Self::MediaPlaylistSelect)
+            }
+            method::MEDIA_PLAYLIST_ENQUEUE => {
+                checked(params, IdParams::validate).map(Self::MediaPlaylistEnqueue)
+            }
+            method::MEDIA_PLAYLIST_REFRESH => {
+                checked(params, IdParams::validate).map(Self::MediaPlaylistRefresh)
+            }
+            method::MEDIA_PLAYLIST_DELETE => {
+                checked(params, IdParams::validate).map(Self::MediaPlaylistDelete)
+            }
+            method::BRIDGE_OFFER_MEDIA => {
+                checked(params, OfferMediaParams::validate).map(Self::BridgeOfferMedia)
+            }
             other => Err(ErrorBody::unknown_method(other)),
         }
     }
@@ -371,6 +479,22 @@ impl Command {
             Self::BrowsersList => method::BROWSERS_LIST,
             Self::BrowsersRegister(_) => method::BROWSERS_REGISTER,
             Self::BrowsersUnregister(_) => method::BROWSERS_UNREGISTER,
+            Self::ToolsList => method::TOOLS_LIST,
+            Self::ToolsInstall(_) => method::TOOLS_INSTALL,
+            Self::ToolsRemove(_) => method::TOOLS_REMOVE,
+            Self::ToolsUseOwn(_) => method::TOOLS_USE_OWN,
+            Self::ToolsCheck(_) => method::TOOLS_CHECK,
+            Self::MediaProbe(_) => method::MEDIA_PROBE,
+            Self::MediaEnqueue(_) => method::MEDIA_ENQUEUE,
+            Self::MediaThumbnail(_) => method::MEDIA_THUMBNAIL,
+            Self::MediaPlaylistImport(_) => method::MEDIA_PLAYLIST_IMPORT,
+            Self::MediaPlaylistList => method::MEDIA_PLAYLIST_LIST,
+            Self::MediaPlaylistItems(_) => method::MEDIA_PLAYLIST_ITEMS,
+            Self::MediaPlaylistSelect(_) => method::MEDIA_PLAYLIST_SELECT,
+            Self::MediaPlaylistEnqueue(_) => method::MEDIA_PLAYLIST_ENQUEUE,
+            Self::MediaPlaylistRefresh(_) => method::MEDIA_PLAYLIST_REFRESH,
+            Self::MediaPlaylistDelete(_) => method::MEDIA_PLAYLIST_DELETE,
+            Self::BridgeOfferMedia(_) => method::BRIDGE_OFFER_MEDIA,
         }
     }
 }

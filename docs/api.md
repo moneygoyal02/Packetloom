@@ -139,12 +139,13 @@ A way to the engine that says who is at its other end gives one role and no othe
 | `categories.list`, `.create`, `.update`, `.delete` | Categories | 6 |
 | `limits.set` | Global, queue and download speed limits | 6 |
 | `stats.get` | One sample of the resource monitor | 10 |
-| `events.subscribe`, `events.unsubscribe` | Topics: `downloads`, `progress`, `queues`, `stats`, `media`, `browser` | 4 |
-| `media.probe`, `media.playlist` | Metadata and available formats from a media source | 8 |
-| `media.enqueue` | Queue selected formats or playlist items | 8 |
+| `events.subscribe`, `events.unsubscribe` | Topics: `downloads`, `progress`, `queues`, `stats`, `media`, `browser`, `tools` | 4 |
+| `media.probe`, `media.enqueue`, `media.thumbnail` | Metadata and the formats of a media source, as the source reports them; one of them queued; its thumbnail. Declared in subphase 8A (section 1.21), served from 8D and 8E (this row read "`media.probe`, `media.playlist`" and "`media.enqueue`" until 8A) | 8 |
+| `media.playlist.import`, `.list`, `.items`, `.select`, `.enqueue`, `.refresh`, `.delete` | A playlist imported in its order, its items selected and queued, the playlist refreshed. Declared in 8A, served from 8F | 8 |
 | `media.convert`, `media.jobs.list`, `media.jobs.cancel` | User-requested processing | 9 |
-| `tools.status`, `tools.install`, `tools.update` | External tools (yt-dlp, FFmpeg, JS runtime) | 8 |
-| `bridge.capture`, `bridge.add_urls`, `bridge.status` | Browser hand-off; served since subphase 7D (section 1.19) | 7 |
+| `tools.list`, `tools.install`, `tools.remove`, `tools.use_own`, `tools.check` | External tools (yt-dlp, the JavaScript runtime, FFmpeg, FFprobe): found, fetched on request, removed, the user's own copy named, a newer release asked about. Declared in 8A, served from 8C (this row read "`tools.status`, `tools.install`, `tools.update`" until 8A) | 8 |
+| `bridge.capture`, `bridge.add_urls`, `bridge.status` | Browser hand-off; served since subphase 7D (section 1.19). Since subphase 8A a capture may carry the browser's session, sealed with the download from 8B (section 2.2) | 7 |
+| `bridge.offer_media` | The media of a page a browser offers for the window's Media dialog, for the role `browser`; declared in 8A, served from 8G (section 1.21) | 8 |
 | `browsers.list`, `browsers.register`, `browsers.unregister` | How the browsers of the user stand to the bridge, and the registration of the bridge with one of them; served since subphase 7F (section 1.20) | 7 |
 
 Parameters and results are specified as Rust types when each method is implemented; this table fixes the surface and its order of delivery. Phase numbers follow `roadmap.md` §4; a bare 4 or 5 means the first part of that phase in which the method is needed.
@@ -164,6 +165,9 @@ Decided on 2026-12-11 with the plan of Phase 5B (`phase-5b-plan.md`; `roadmap.md
 | `attention.required` | A download needs a decision | Per occurrence |
 | `queue.updated`, `schedule.fired` | Queue or scheduler changes | Per change |
 | `browser.urls_offered` | A browser offers links for the window's dialog, through the bridge (subphase 7D; section 1.19); under the topic `browser`, for the role `ui` | Per offer |
+| `browser.media_offered` | A browser offers the media of a page for the window's Media dialog (declared in subphase 8A, sent from 8G; section 1.21); under `browser` | Per offer |
+| `tools.progress`, `tools.changed` | A fetch of a tool came further; the tools changed (declared in 8A, sent from 8C); under the topic `tools` | At most 2 per second; per change |
+| `media.playlist.updated` | A playlist was imported, selected, queued, refreshed or removed (declared in 8A, sent from 8F); under the topic `media` | At most 2 per second |
 | `media.job.updated` | Media job stage or progress | At most 2 per second |
 | `engine.stats` | Resource monitor is open | 1 per second |
 | `engine.mode_changed` | Mode switched | Per change |
@@ -791,6 +795,34 @@ Built in subphase 7F of Phase 7 (`phase-7-plan.md` §4.9 and §16; `roadmap.md`,
 
 **What was tried.** The sixth run of the end-to-end tests (`scripts/desktop-e2e-browsers.ps1`) registers the bridge from the Browsers page with each browser of the machine and removes it, with the keys of the hive read before and after, and drives Edge and Brave through the extension (`architecture.md` §9.7). The front-door tests of `service-host` take the three words through the roles, an engine without a bridge, the four browsers with none there, a registration refused for a browser that is not there and for a bridge that is not there, one made twice and removed, against places of the test's own. The tests of `platform-services` hold the manifest to its fields for each browser, each system to its places, a name of a host that could lead elsewhere to its refusal, and on Windows the registry itself: a registration made, read, taken over from another copy, and removed, with the keys counted before and after, below a key of the tests' own in the user's hive that is removed with them.
 
+### 1.21 The words of Phase 8, as declared in subphase 8A
+
+Declared in subphase 8A of Phase 8 (`phase-8-plan.md` §4.6; `roadmap.md`, D131 to D143), every one pinned to the character by the wire tests and generated into `packages/protocol`, so that the protocol changes once and the rebuilds it costs are paid once. Protocol version 1 stays. **Until the subphase that serves a word, every host answers it with `unsupported`, after its parameters and the role were judged, and lists no capability for it**, as the words of Phase 6 were answered before their subphases (section 1.12): the tools from 8C, under the capability `tools`; the media manager from 8D to 8F, under `media`; the media a browser offers from 8G. The desktop's fake engine refuses them the same way (`apps/desktop/src/test/fakeEngine.ts`, `NOT_SERVED_YET`), so that the pages built against the words find the engine honest.
+
+| Word | Role | Parameters | Answer |
+|---|---|---|---|
+| `tools.list` | `ui`, `cli` | none | `ToolsResult`: a `ToolState` for each of `yt_dlp`, `js_runtime`, `ffmpeg` and `ffprobe` (found, its path, its version, where it came from, which runtime it is, whether it is older than the floor, the pinned release), the tools folder and its size |
+| `tools.install` | the same | `tool`; `version` for a newer release `tools.check` named, else the pin | `ToolsResult`, once the fetch is done; `tools.progress` meanwhile |
+| `tools.remove` | the same | `tool`, `version`: a version the program fetched | `ToolsResult` |
+| `tools.use_own` | the same | `tool`, `path`: the user's own copy, absolute | `ToolsResult` |
+| `tools.check` | the same | `tool` | `ToolCheck`: the latest release the project names, whether it is newer, what is installed |
+| `media.probe` | the same | `url` | `MediaProbeResult`: `kind` `single` with a `MediaItem` (title, creator, duration in whole seconds, kind, whether a thumbnail is named, how many chapters, and its `MediaFormat`s: the source's name, the shape `file`, `video_only`, `audio_only` or `pair`, container, resolution, codecs, size and whether it is an estimate, bitrate, whether it would be transferred `native` or `delegated`, a note), or `playlist` with a `PlaylistPreview` |
+| `media.enqueue` | the same | `url`; `format` by the source's name, or none for the best file; `audio_only`; and what the Add dialog gives a download: `folder`, `file_name`, `queue`, `category`, `priority`, `speed_limit`, `start_paused` | `DownloadSummary` |
+| `media.thumbnail` | the same | `download` or `playlist`, one of the two | `Thumbnail`: `kind` (`jpeg`, `png`, `webp`) and `bytes` as base64 |
+| `media.playlist.import` | the same | `url` | `Playlist` |
+| `media.playlist.list` | the same | none | `PlaylistsResult` |
+| `media.playlist.items` | the same | `id`, `offset`, `length` (at most 500, a window of a list) | `PlaylistItemsResult`: `id`, `total`, the `PlaylistItem`s of the window in the playlist's order, each with its position, address, title, creator, duration, whether selected, its state (`new`, `queued`, `completed`, `failed`, `unavailable`) and its download |
+| `media.playlist.select` | the same | `id`, `positions` (at most 5,000; left out for every item), `selected` | `Playlist` |
+| `media.playlist.enqueue`, `.refresh` | the same | `id` | `Playlist` |
+| `media.playlist.delete` | the same | `id` | `Nothing` |
+| `bridge.offer_media` | `browser` | `browser`, `page`, `title` (at most 255 bytes), `urls` (at most 100, each of `http` or `https`) | `AddUrlsResult`: offered to the window, or `no_window` |
+
+`Playlist` is `id`, `url`, `extractor`, `title`, `creator`, the counts `count`, `selected`, `completed`, `failed` and `queued`, `has_thumbnail`, `imported_at` and `refreshed_at`. The events: `tools.progress` (`ToolProgress`: `tool`, `version`, `bytes`, `total`) and `tools.changed` (`ToolsResult`) under the topic `tools`; `media.playlist.updated` (`Playlist`) under `media`; `browser.media_offered` (`MediaOffered`: `browser`, `page`, `title`, `urls`) under `browser`, for the role `ui`. Every limit is held by `ipc-protocol` before anything is done, and a refusal names the field and never its value: a version is 1 to 64 bytes of letters, digits, dots, dashes and underscores; the name of a format 1 to 64 bytes of letters, digits, `_`, `.`, `+`, `/` and `-`, never a dash first, so that no name reaches the tool as an option; a path is held to the length of a folder and holds no control character; an address is one of `http` or `https`.
+
+**Three more things the words of 8A declare.** The row of a download (`DownloadSummary`) gains an optional `media`, a `MediaRow` of at most four fields (`title`, `kind`, `duration`, `resolution`) for a download with metadata, for the Videos and Music views; the origin of a captured download gains an optional `session: true` (section 2.2); and the settings gain a part `media` (`MediaSettings`: `acknowledged`, the moment in milliseconds since 1970 when the user acknowledged the Media page's words, left out until they have; `js_runtime`: `auto`, `deno`, `node` or `quickjs`; `playlist_policy`: `best_file` or `audio_only`), with its patch (`acknowledged: true` records the moment by the engine's clock, `false` takes it back). An engine without the media manager leaves the part out and refuses a patch for it as `unsupported`; an empty patch for it changes nothing. The capabilities `session`, `tools` and `media` are in the vocabulary, and no host lists one before the subphase that earns it. One type of Phase 5A changed its form in Rust and not on the wire: `BatchItem::Added` boxes its row, since the row grew.
+
+**The storage of 8A** is the ninth migration (`database.md` §3.8): `media_metadata`, `playlists` and `playlist_items`, with the queries the subphases to come build on, and three rows of `settings` for the part `media`.
+
 ## 2. Native-messaging protocol
 
 As built in subphase 7D of Phase 7 (`crates/browser-bridge`, the program `packetloom-bridge`; `phase-7-plan.md` §4.6; `roadmap.md`, D118 and D125). The extension of subphase 7E speaks it (`apps/browser-extension`; `architecture.md` §9.6): `status`, `capture` and `add_urls`, each as one message with a wait of its own, 1,500 ms for the first two and six seconds for the third; `ping` is the bridge's and is asked by nobody yet.
@@ -838,7 +870,7 @@ The reasons without the engine's answer: `app_not_running` where nothing serves 
 
 The reasons of the bridge's own refusals (`ok: false`): `message_invalid` (section 2.3: not JSON, no object, not one of the four types, a field the type does not have or of the wrong type, `v` not `1`, an `id` that is none, no link in `add_urls`, a kind or a size beyond its limit), `message_too_large`, `url_invalid`, `name_invalid`, `too_many_urls`, `caller_refused` (section 2.4) and `test_run_invalid` (section 2.5). Where the input ends before a message there is nothing to answer: the bridge writes nothing and ends with `1`; otherwise it ends with `0`, whatever the answer said.
 
-Optional fields `cookies` and `user_agent` are not in this version: the optional permission that would carry them waits for Phase 8 (`roadmap.md`, D121), and a message that carries them is refused as any message with a field the type does not have.
+**The browser's session** (Phase 8, subphase 8A; `phase-8-plan.md` §2.2 and §4.2; `roadmap.md`, D132). Two optional fields of the `item` of a `capture` are in the protocol since 8A: `cookies`, a list of records (`name`, `value`, `domain`, `host_only`, `path`, `secure`), and `user_agent`, the browser's own. Until 8A they were reserved, and a message that carried them was refused as one with a field the type does not have; the bridge program still refuses them so until subphase 8B, which takes them from the extension, where the user granted the host, and hands them to the engine. The engine seals them with the download from 8B under the capability `session`, sends the cookies that match a request's address to the host they were given for and to no other, and says `session: true` in the origin of the row; **a host that does not list `session` refuses a capture that carries them as `unsupported`**, before anything is put on record and before any request is made, so that the session goes nowhere and the browser keeps the download. Nothing prints them: `{:?}` of the types that carry them says `<hidden>`.
 
 ### 2.3 Limits enforced by the bridge
 
@@ -851,6 +883,9 @@ Optional fields `cookies` and `user_agent` are not in this version: the optional
 | `mime` | at most 255 bytes without control characters: `message_invalid` |
 | `size` | a whole number up to 2^53 − 1: `message_invalid` |
 | `urls` per `add_urls` | 1 to 1,000: `too_many_urls` beyond, `message_invalid` for none |
+| `cookies` (since subphase 8A, in `ipc-protocol`; held by the bridge from 8B) | at most 200 records; a name of 1 to 4 KiB of the characters of a cookie's name, a value of at most 4 KiB of those of a value, a domain that is a host name in lower case of at most 253 bytes without a dot first or last, a path of 1 KiB beginning with `/`; the `Cookie` header they make at most 16 KiB; written out at most 384 KiB: `message_invalid` naming the field |
+| `user_agent` (the same) | 1 KiB of printable ASCII |
+| `offer_media` (declared in 8A, taken by the bridge from 8G) | `page` an address; `title` at most 255 bytes without a control character; `urls` at most 100, each an address |
 | Rate | 20 messages at once, 300 a minute sustained, held by the engine at its browser door across every connection together (section 1.2), since the bridge is started afresh for every message |
 
 The bridge holds the message to these before it opens a connection, with the same functions the engine judges the request by (`ipc-protocol`, `bridge.rs`); the engine judges the request again. The request the bridge sends is built from the validated fields and nothing else, in the shape of the protocol's own types (`CaptureParams`, `AddUrlsParams`): nothing of the message as it came reaches the engine.

@@ -77,6 +77,14 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../migrations/0008_browser.sql"),
         then: None,
     },
+    // Phase 8, subphase 8A (docs/roadmap.md, D131 to D143): the media manager's three tables,
+    // as docs/database.md wrote them down in Phase 2; `downloads` changes nothing, and no row of
+    // any table changes.
+    Migration {
+        version: 9,
+        sql: include_str!("../migrations/0009_media.sql"),
+        then: None,
+    },
 ];
 
 /// The fourth migration writes every name a second time, in the form the lists compare
@@ -110,7 +118,7 @@ fn fold_the_names(transaction: &Transaction<'_>) -> Result<(), StorageError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: u32 = 8;
+pub const LATEST_SCHEMA_VERSION: u32 = 9;
 
 pub(crate) fn current_version(connection: &Connection) -> Result<u32, StorageError> {
     Ok(connection.pragma_query_value(None, "user_version", |row| row.get(0))?)
@@ -1300,7 +1308,6 @@ mod tests {
 
     #[test]
     fn the_eighth_migration_adds_the_browser_of_a_download_and_keeps_every_row_of_each_earlier_version() {
-        assert_eq!(LATEST_SCHEMA_VERSION, 8);
         for version in 1..=7 {
             let mut connection = database_of_an_earlier_build(version.min(6));
             // What the seventh version makes of it is what the eighth has to keep.
@@ -1324,7 +1331,7 @@ mod tests {
                 "SELECT sql FROM sqlite_schema WHERE name <> 'downloads' ORDER BY name",
             );
 
-            apply(&mut connection).unwrap();
+            apply_up_to(&mut connection, 8).unwrap();
             assert_eq!(current_version(&connection).unwrap(), 8, "from version {version}");
 
             // Every table is there as it was, and every row of every table with every value it
@@ -1818,5 +1825,202 @@ mod tests {
             [["1"]]
         );
         assert!(rows(&connection, "PRAGMA foreign_key_check").is_empty());
+    }
+    #[test]
+    fn the_ninth_migration_adds_the_tables_of_the_media_manager_and_keeps_every_row_of_each_earlier_version()
+    {
+        assert_eq!(LATEST_SCHEMA_VERSION, 9);
+        for version in 1..=8 {
+            let mut connection = database_of_an_earlier_build(version.min(6));
+            // What the eighth version makes of it is what the ninth has to keep.
+            apply_up_to(&mut connection, 8).unwrap();
+            if version == 8 {
+                // A download a build of the eighth version captured, with its browser.
+                connection
+                    .execute_batch(
+                        "INSERT INTO downloads (id, url, filename, destination, status, created_at, updated_at, url_hash,
+                                                queue_id, queue_position, origin, browser)
+                           VALUES (200, 'http://files.example/captured.bin', '', 'C:\\Downloads', 'queued', 1, 1, 1, 1, 60,
+                                   'captured', 'edge');",
+                    )
+                    .unwrap();
+            }
+            let tables: Vec<String> = rows(
+                &connection,
+                "SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name",
+            )
+            .into_iter()
+            .map(|row| row[0].trim_matches('\'').to_owned())
+            .collect();
+            let everything = |connection: &Connection| -> Vec<Vec<Vec<String>>> {
+                tables
+                    .iter()
+                    .map(|table| rows(connection, &format!("SELECT * FROM {table} ORDER BY 1")))
+                    .collect()
+            };
+            let before = everything(&connection);
+            let schema_before = rows(
+                &connection,
+                "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name",
+            );
+
+            apply(&mut connection).unwrap();
+            assert_eq!(current_version(&connection).unwrap(), 9, "from version {version}");
+
+            // Every table that was there is as it was, in every row and every value, and in
+            // what was written to make it; three tables and one index are new (and the two
+            // indexes SQLite makes by itself for what is UNIQUE, which have no text).
+            assert_eq!(everything(&connection), before, "from version {version}");
+            let schema_after = rows(
+                &connection,
+                "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name",
+            );
+            for written in &schema_before {
+                assert!(
+                    schema_after.contains(written),
+                    "from version {version}: {written:?}"
+                );
+            }
+            assert_eq!(
+                schema_after.len(),
+                schema_before.len() + 4,
+                "from version {version}"
+            );
+            let new_tables: Vec<String> = rows(
+                &connection,
+                "SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name",
+            )
+            .into_iter()
+            .map(|row| row[0].trim_matches('\'').to_owned())
+            .filter(|name| !tables.contains(name))
+            .collect();
+            assert_eq!(
+                new_tables,
+                ["media_metadata", "playlist_items", "playlists"],
+                "from version {version}"
+            );
+            assert_eq!(rows(&connection, "PRAGMA integrity_check"), [["'ok'"]]);
+            assert!(rows(&connection, "PRAGMA foreign_key_check").is_empty());
+            for table in ["media_metadata", "playlists", "playlist_items"] {
+                assert_eq!(
+                    rows(&connection, &format!("SELECT count(*) FROM {table}")),
+                    [["0"]],
+                    "{table}, from version {version}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_tables_of_the_ninth_migration_refuse_what_they_must() {
+        let mut connection = database_at(3);
+        connection.execute_batch(SETTINGS).unwrap();
+        fill(&connection);
+        apply(&mut connection).unwrap();
+
+        // The metadata of a download is one row for the download, gone with it, with the kind
+        // a word and every text held to its length.
+        for (statement, taken) in [
+            (
+                "INSERT INTO media_metadata (download_id, title, media_kind) VALUES (12, 'A film', 'video')",
+                true,
+            ),
+            (
+                "INSERT INTO media_metadata (download_id, title) VALUES (12, 'A second row for the same download')",
+                false,
+            ),
+            ("INSERT INTO media_metadata (download_id) VALUES (9999)", false),
+            (
+                "INSERT INTO media_metadata (download_id, media_kind) VALUES (9, 'picture')",
+                false,
+            ),
+            (
+                "INSERT INTO media_metadata (download_id, title) VALUES (9, printf('%.1025c', 't'))",
+                false,
+            ),
+            (
+                "INSERT INTO media_metadata (download_id, chapters) VALUES (9, printf('%.65537c', 'c'))",
+                false,
+            ),
+            (
+                "INSERT INTO media_metadata (download_id, duration) VALUES (9, -1)",
+                false,
+            ),
+            (
+                "INSERT INTO media_metadata (download_id, duration, media_kind) VALUES (9, 12, 'audio')",
+                true,
+            ),
+        ] {
+            assert_eq!(connection.execute_batch(statement).is_ok(), taken, "{statement}");
+        }
+        // Download 12 goes (it is the child of 9, which stays); its metadata goes with it.
+        connection
+            .execute_batch("DELETE FROM downloads WHERE id = 12")
+            .unwrap();
+        assert_eq!(
+            rows(&connection, "SELECT download_id FROM media_metadata ORDER BY 1"),
+            [["9"]]
+        );
+
+        // A playlist has a source and a moment; its items have one place each, a word for where
+        // they stand, and a download that goes leaves them without one.
+        for (statement, taken) in [
+            (
+                "INSERT INTO playlists (id, source_url, imported_at) VALUES (1, 'https://media.example/list', 1000)",
+                true,
+            ),
+            (
+                "INSERT INTO playlists (id, source_url) VALUES (2, 'https://media.example/x')",
+                false,
+            ),
+            (
+                "INSERT INTO playlists (id, source_url, imported_at) VALUES (3, '', 1)",
+                false,
+            ),
+            (
+                "INSERT INTO playlist_items (playlist_id, position, source_url, download_id) VALUES (1, 0, 'https://media.example/a', 9)",
+                true,
+            ),
+            (
+                "INSERT INTO playlist_items (playlist_id, position, source_url) VALUES (1, 0, 'https://media.example/b')",
+                false,
+            ),
+            (
+                "INSERT INTO playlist_items (playlist_id, position, source_url) VALUES (1, 1, 'https://media.example/b')",
+                true,
+            ),
+            (
+                "INSERT INTO playlist_items (playlist_id, position, source_url, state) VALUES (1, 2, 'https://media.example/c', 'lost')",
+                false,
+            ),
+            (
+                "INSERT INTO playlist_items (playlist_id, position, source_url, selected) VALUES (1, 2, 'https://media.example/c', 2)",
+                false,
+            ),
+            (
+                "INSERT INTO playlist_items (playlist_id, position, source_url) VALUES (1, -1, 'https://media.example/c')",
+                false,
+            ),
+            (
+                "INSERT INTO playlist_items (playlist_id, position, source_url) VALUES (77, 0, 'https://media.example/c')",
+                false,
+            ),
+        ] {
+            assert_eq!(connection.execute_batch(statement).is_ok(), taken, "{statement}");
+        }
+        connection
+            .execute_batch("DELETE FROM downloads WHERE id = 9")
+            .unwrap();
+        assert_eq!(
+            rows(
+                &connection,
+                "SELECT position, download_id FROM playlist_items ORDER BY position"
+            ),
+            [["0", "NULL"], ["1", "NULL"]]
+        );
+        connection
+            .execute_batch("DELETE FROM playlists WHERE id = 1")
+            .unwrap();
+        assert_eq!(rows(&connection, "SELECT count(*) FROM playlist_items"), [["0"]]);
     }
 }

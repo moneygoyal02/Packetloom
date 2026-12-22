@@ -71,6 +71,7 @@ impl InForce {
             interface: None,
             in_force: None,
             browser: Some(BrowserSettings::default()),
+            media: None,
         }
     }
 
@@ -190,6 +191,7 @@ pub(super) async fn at_a_start(database: &Database, config: &mut EngineConfig, f
         interface: None,
         in_force: None,
         browser: Some(BrowserSettings::default()),
+        media: None,
     };
     let (mut now, browser) = match database.load_settings_over(defaults).await {
         Ok(settings) => (
@@ -287,6 +289,7 @@ impl Service {
             // section 4.3).
             in_force: self.holds.in_force(),
             browser: Some(self.settings.browser.clone()),
+            media: None,
         })
     }
 
@@ -338,6 +341,12 @@ impl Service {
     pub(super) async fn set_settings(&mut self, mut patch: SettingsPatch) -> Result<Value, ErrorBody> {
         if patch.is_empty() {
             return encode(self.settings_now().await?);
+        }
+        // The settings of the media manager (Phase 8, subphase 8A): the words exist, and no
+        // host serves them before the media manager does (subphase 8D); until then they are
+        // refused as the words of Phase 6 were before their subphases.
+        if patch.media.as_ref().is_some_and(|media| !media.is_empty()) {
+            return Err(ErrorBody::unsupported("settings.set with media"));
         }
         let way = match patch.engine.as_mut() {
             Some(engine) => self.read_as_the_engine_reads(engine).await?,

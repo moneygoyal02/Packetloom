@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AnswerKind, AttentionKind, ConflictPolicy, DigestOrigin, DownloadOrigin, DownloadState, ErrorCode,
-    HistoryKind, IdentityStrength, IntegrityLevel, NoteKind, Priority, RangeSupport,
+    HistoryKind, IdentityStrength, IntegrityLevel, MediaRow, NoteKind, Priority, RangeSupport,
 };
 
 /// A download as a list shows it: a row of `downloads.list`, what `downloads.add`,
@@ -82,6 +82,11 @@ pub struct DownloadSummary {
     /// from a browser (Phase 7, subphase 7D). Left out for a download the user added.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<DownloadOrigin>,
+    /// What is on record of the media the download is, for the Videos and Music views
+    /// (Phase 8, subphase 8A; docs/phase-8-plan.md, section 4.6). Left out for a download that
+    /// is no media, and by an engine without the media manager.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<MediaRow>,
 }
 
 /// A part of a file that is on the disk for sure.

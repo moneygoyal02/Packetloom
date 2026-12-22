@@ -384,8 +384,9 @@ impl fmt::Debug for AddBatchParams {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum BatchItem {
-    /// The download is on record.
-    Added { download: DownloadSummary },
+    /// The download is on record. Boxed since Phase 8, where the row grew with the media of a
+    /// download, so that a batch's answer stays small where most of its items are refusals.
+    Added { download: Box<DownloadSummary> },
     /// The address would be taken. The batch was only checked, and nothing was added.
     Accepted,
     /// Nothing was added for this address, and this is why. An address that a download on

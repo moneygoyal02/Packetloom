@@ -94,4 +94,8 @@ pub enum StorageError {
 
     #[error("there is no download number {0}")]
     NoSuchDownload(i64),
+
+    /// Phase 8: a playlist was named that is not on record.
+    #[error("there is no playlist number {0}")]
+    NoSuchPlaylist(i64),
 }

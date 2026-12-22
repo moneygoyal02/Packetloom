@@ -18,7 +18,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::adding::{Credentials, NotShown};
 use crate::downloads::vocabulary;
-use crate::{ErrorBody, ListColumn, ListOrder, ListSort, ResourceMode, limits};
+use crate::{
+    ErrorBody, JsRuntimeChoice, ListColumn, ListOrder, ListSort, PlaylistPolicy, ResourceMode, limits,
+};
 
 /// Every setting the application has. A setting is added here only when it has an effect.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -41,6 +43,57 @@ pub struct Settings {
     /// section 4.7). An engine that serves no browser leaves the field out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser: Option<BrowserSettings>,
+    /// The settings of the media manager (Phase 8, subphase 8A; docs/phase-8-plan.md, section
+    /// 2.13). An engine without the media manager leaves the field out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<MediaSettings>,
+}
+
+/// The settings of the media manager: whether the user acknowledged what the media features
+/// are for, which JavaScript runtime yt-dlp is given, and how a playlist's items are queued.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, optional_fields))]
+#[serde(deny_unknown_fields)]
+pub struct MediaSettings {
+    /// When the user acknowledged the Media page's words, in milliseconds since 1970. Left out
+    /// until they have: until then `media.probe`, `media.enqueue` and the words of the
+    /// playlists answer `not_acknowledged`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acknowledged: Option<u64>,
+    pub js_runtime: JsRuntimeChoice,
+    pub playlist_policy: PlaylistPolicy,
+}
+
+impl Default for MediaSettings {
+    fn default() -> Self {
+        Self {
+            acknowledged: None,
+            js_runtime: JsRuntimeChoice::Auto,
+            playlist_policy: PlaylistPolicy::BestFile,
+        }
+    }
+}
+
+/// What is to change of the settings of the media manager. A field that is left out stays as
+/// it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, optional_fields))]
+#[serde(deny_unknown_fields)]
+pub struct MediaSettingsPatch {
+    /// `true` records the acknowledgement now, with the engine's clock; `false` takes it back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acknowledged: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub js_runtime: Option<JsRuntimeChoice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playlist_policy: Option<PlaylistPolicy>,
+}
+
+impl MediaSettingsPatch {
+    /// True when applying the patch would change nothing.
+    pub const fn is_empty(&self) -> bool {
+        self.acknowledged.is_none() && self.js_runtime.is_none() && self.playlist_policy.is_none()
+    }
 }
 
 /// Whether downloads are captured from the browser, and the rules a capture is held to: the
@@ -438,6 +491,10 @@ pub struct SettingsPatch {
     /// browser refuses it as `unsupported`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser: Option<BrowserSettingsPatch>,
+    /// What is to change of the settings of the media manager. An engine without it refuses
+    /// the patch as `unsupported`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<MediaSettingsPatch>,
 }
 
 /// What is to change of the settings of the browser. A field that is left out stays as it is;
@@ -748,6 +805,7 @@ impl SettingsPatch {
                 .as_ref()
                 .is_none_or(InterfaceSettingsPatch::is_empty)
             && self.browser.as_ref().is_none_or(BrowserSettingsPatch::is_empty)
+            && self.media.as_ref().is_none_or(MediaSettingsPatch::is_empty)
     }
 }
 

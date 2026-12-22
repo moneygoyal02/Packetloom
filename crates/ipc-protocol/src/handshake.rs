@@ -43,6 +43,19 @@ pub enum Capability {
     /// `browser`, the settings `browser.*`, the origin of a download in its row, and the
     /// event `browser.urls_offered`.
     Browser,
+    /// The browser's session (Phase 8, subphase 8B; docs/phase-8-plan.md, section 2.2): the
+    /// fields `cookies` and `user_agent` of a capture are taken and sealed with the download,
+    /// and `origin.session` says so in its row. An engine that does not list it refuses a
+    /// capture that carries them.
+    Session,
+    /// The tools of the media manager (Phase 8, subphase 8C): the methods `tools.*` and the
+    /// topic `tools`. An engine that does not list it answers them with `unsupported`.
+    Tools,
+    /// The media manager (Phase 8, subphases 8D to 8F): the methods `media.*`, the settings
+    /// `media.*`, `media` in the row of a download, the topic `media`, and `bridge.offer_media`
+    /// for the role `browser` with the event `browser.media_offered`. An engine that does not
+    /// list it answers them with `unsupported`.
+    Media,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

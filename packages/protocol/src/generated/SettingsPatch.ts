@@ -3,6 +3,7 @@ import type { BrowserSettingsPatch } from "./BrowserSettingsPatch";
 import type { EngineSettingsPatch } from "./EngineSettingsPatch";
 import type { GeneralSettingsPatch } from "./GeneralSettingsPatch";
 import type { InterfaceSettingsPatch } from "./InterfaceSettingsPatch";
+import type { MediaSettingsPatch } from "./MediaSettingsPatch";
 
 /**
  * A partial update. Fields that are absent keep their current value.
@@ -21,4 +22,9 @@ interface?: InterfaceSettingsPatch,
  * What is to change of what the browser's bridge is held to. An engine that serves no
  * browser refuses it as `unsupported`.
  */
-browser?: BrowserSettingsPatch, };
+browser?: BrowserSettingsPatch,
+/**
+ * What is to change of the settings of the media manager. An engine without it refuses
+ * the patch as `unsupported`.
+ */
+media?: MediaSettingsPatch, };

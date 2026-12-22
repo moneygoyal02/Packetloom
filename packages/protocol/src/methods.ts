@@ -12,6 +12,7 @@ import type { CaptureParams } from "./generated/CaptureParams";
 import type { CaptureResult } from "./generated/CaptureResult";
 import type { CategoriesResult } from "./generated/CategoriesResult";
 import type { Category } from "./generated/Category";
+import type { CheckToolParams } from "./generated/CheckToolParams";
 import type { ChecksumText } from "./generated/ChecksumText";
 import type { ComputeDigestParams } from "./generated/ComputeDigestParams";
 import type { ComputedDigest } from "./generated/ComputedDigest";
@@ -32,10 +33,23 @@ import type { HelloResult } from "./generated/HelloResult";
 import type { IdParams } from "./generated/IdParams";
 import type { IdsParams } from "./generated/IdsParams";
 import type { IdsResult } from "./generated/IdsResult";
+import type { InstallToolParams } from "./generated/InstallToolParams";
 import type { ListParams } from "./generated/ListParams";
 import type { ListResult } from "./generated/ListResult";
+import type { MediaEnqueueParams } from "./generated/MediaEnqueueParams";
+import type { MediaOffered } from "./generated/MediaOffered";
+import type { MediaProbeParams } from "./generated/MediaProbeParams";
+import type { MediaProbeResult } from "./generated/MediaProbeResult";
+import type { MediaThumbnailParams } from "./generated/MediaThumbnailParams";
 import type { ModeChanged } from "./generated/ModeChanged";
 import type { Nothing } from "./generated/Nothing";
+import type { OfferMediaParams } from "./generated/OfferMediaParams";
+import type { Playlist } from "./generated/Playlist";
+import type { PlaylistImportParams } from "./generated/PlaylistImportParams";
+import type { PlaylistItemsParams } from "./generated/PlaylistItemsParams";
+import type { PlaylistItemsResult } from "./generated/PlaylistItemsResult";
+import type { PlaylistSelectParams } from "./generated/PlaylistSelectParams";
+import type { PlaylistsResult } from "./generated/PlaylistsResult";
 import type { ProbeParams } from "./generated/ProbeParams";
 import type { ProbeResult } from "./generated/ProbeResult";
 import type { ProgressData } from "./generated/ProgressData";
@@ -43,6 +57,7 @@ import type { Queue } from "./generated/Queue";
 import type { QueuesResult } from "./generated/QueuesResult";
 import type { RefreshUrlParams } from "./generated/RefreshUrlParams";
 import type { RemoveParams } from "./generated/RemoveParams";
+import type { RemoveToolParams } from "./generated/RemoveToolParams";
 import type { ReorderQueueParams } from "./generated/ReorderQueueParams";
 import type { ResolveParams } from "./generated/ResolveParams";
 import type { Schedule } from "./generated/Schedule";
@@ -53,6 +68,10 @@ import type { Settings } from "./generated/Settings";
 import type { SettingsPatch } from "./generated/SettingsPatch";
 import type { ShutdownParams } from "./generated/ShutdownParams";
 import type { ShutdownResult } from "./generated/ShutdownResult";
+import type { Thumbnail } from "./generated/Thumbnail";
+import type { ToolCheck } from "./generated/ToolCheck";
+import type { ToolProgress } from "./generated/ToolProgress";
+import type { ToolsResult } from "./generated/ToolsResult";
 import type { TopicsParams } from "./generated/TopicsParams";
 import type { TopicsResult } from "./generated/TopicsResult";
 import type { UpdateCategoryParams } from "./generated/UpdateCategoryParams";
@@ -60,6 +79,7 @@ import type { UpdateParams } from "./generated/UpdateParams";
 import type { UpdateQueueParams } from "./generated/UpdateQueueParams";
 import type { UpdateScheduleParams } from "./generated/UpdateScheduleParams";
 import type { UrlsOffered } from "./generated/UrlsOffered";
+import type { UseOwnToolParams } from "./generated/UseOwnToolParams";
 import type { Topic } from "./generated/Topic";
 
 export const PROTOCOL_VERSION = 1;
@@ -202,6 +222,22 @@ export interface MethodMap {
   "browsers.list": { params: null; result: BrowsersResult };
   "browsers.register": { params: BrowserParams; result: BrowsersResult };
   "browsers.unregister": { params: BrowserParams; result: BrowsersResult };
+  "tools.list": { params: null; result: ToolsResult };
+  "tools.install": { params: InstallToolParams; result: ToolsResult };
+  "tools.remove": { params: RemoveToolParams; result: ToolsResult };
+  "tools.use_own": { params: UseOwnToolParams; result: ToolsResult };
+  "tools.check": { params: CheckToolParams; result: ToolCheck };
+  "media.probe": { params: MediaProbeParams; result: MediaProbeResult };
+  "media.enqueue": { params: MediaEnqueueParams; result: DownloadSummary };
+  "media.thumbnail": { params: MediaThumbnailParams; result: Thumbnail };
+  "media.playlist.import": { params: PlaylistImportParams; result: Playlist };
+  "media.playlist.list": { params: null; result: PlaylistsResult };
+  "media.playlist.items": { params: PlaylistItemsParams; result: PlaylistItemsResult };
+  "media.playlist.select": { params: PlaylistSelectParams; result: Playlist };
+  "media.playlist.enqueue": { params: IdParams; result: Playlist };
+  "media.playlist.refresh": { params: IdParams; result: Playlist };
+  "media.playlist.delete": { params: IdParams; result: Nothing };
+  "bridge.offer_media": { params: OfferMediaParams; result: AddUrlsResult };
 }
 
 /** Payload of every event the engine can send. */
@@ -226,6 +262,10 @@ export interface EventMap {
   "category.updated": Category;
   "category.removed": Category;
   "browser.urls_offered": UrlsOffered;
+  "browser.media_offered": MediaOffered;
+  "tools.progress": ToolProgress;
+  "tools.changed": ToolsResult;
+  "media.playlist.updated": Playlist;
 }
 
 /**
@@ -253,4 +293,8 @@ export const EVENT_TOPICS: { readonly [E in keyof EventMap]: Topic | null } = {
   "category.updated": "queues",
   "category.removed": "queues",
   "browser.urls_offered": "browser",
+  "browser.media_offered": "browser",
+  "tools.progress": "tools",
+  "tools.changed": "tools",
+  "media.playlist.updated": "media",
 };

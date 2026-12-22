@@ -117,6 +117,36 @@ pub const BROWSER_SITES: usize = 256;
 /// The longest host name a rule names, in bytes: what a name of the DNS can be.
 pub const SITE_BYTES: usize = 253;
 
+/// The most cookies a capture carries of the browser's session (Phase 8, subphase 8A;
+/// docs/phase-8-plan.md, section 2.2, point 6).
+pub const COOKIES_MOST: usize = 200;
+
+/// The longest name of a cookie, in bytes.
+pub const COOKIE_NAME_BYTES: usize = 4 * 1024;
+
+/// The longest value of a cookie, in bytes.
+pub const COOKIE_VALUE_BYTES: usize = 4 * 1024;
+
+/// The longest path of a cookie, in bytes.
+pub const COOKIE_PATH_BYTES: usize = 1024;
+
+/// The longest `Cookie` header the records of a capture make together, in bytes: the names,
+/// the values and what joins them.
+pub const COOKIE_HEADER_BYTES: usize = 16 * 1024;
+
+/// The longest the records of a capture are when they are written out, in bytes, counted as
+/// the sum of their texts with a fixed allowance for each record's form: what 200 records
+/// under the limits above cannot reach (about 285 KiB), and well inside the bridge's 1 MiB
+/// message and the 4 MiB frame.
+pub const COOKIES_WRITTEN_BYTES: usize = 384 * 1024;
+
+/// The allowance for the form of one record, in bytes, when the records are counted against
+/// [`COOKIES_WRITTEN_BYTES`]: the names of its six fields, the quotes and the punctuation.
+pub const COOKIE_RECORD_FORM_BYTES: usize = 80;
+
+/// The longest user agent a capture carries, in bytes.
+pub const USER_AGENT_BYTES: usize = 1024;
+
 /// A number on the wire is exact as a JavaScript number (docs/api.md, section 1.3).
 pub(crate) fn whole(field: &str, value: u64) -> Result<(), ErrorBody> {
     if value > MAX_SAFE_INTEGER {

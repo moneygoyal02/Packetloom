@@ -324,6 +324,8 @@ fn the_topics_are_stable_strings() {
         (Topic::Progress, "progress"),
         (Topic::Queues, "queues"),
         (Topic::Browser, "browser"),
+        (Topic::Tools, "tools"),
+        (Topic::Media, "media"),
     ];
     assert_eq!(
         expected.iter().map(|(topic, _)| *topic).collect::<Vec<_>>(),
@@ -411,6 +413,7 @@ fn settings_have_the_documented_shape_and_defaults() {
         engine: None,
         interface: None,
         browser: None,
+        media: None,
     };
     assert_eq!(to_json(&patch), r#"{"general":{"theme":"dark"}}"#);
 
@@ -428,6 +431,7 @@ fn an_empty_patch_is_recognised() {
             engine: None,
             interface: Some(InterfaceSettingsPatch::default()),
             browser: None,
+            media: None,
         }
         .is_empty()
     );
@@ -440,6 +444,7 @@ fn an_empty_patch_is_recognised() {
             engine: None,
             interface: None,
             browser: None,
+            media: None,
         }
         .is_empty()
     );
@@ -735,6 +740,23 @@ fn valid_parameters(name: &str) -> Value {
         method::BRIDGE_ADD_URLS => json!({ "browser": "firefox", "urls": ["https://files.example/a.zip"] }),
         // Subphase 7F: the registration with the browsers.
         method::BROWSERS_REGISTER | method::BROWSERS_UNREGISTER => json!({ "browser": "brave" }),
+        // Phase 8, subphase 8A: the tools and the media manager (docs/phase-8-plan.md, §4.6).
+        method::TOOLS_INSTALL | method::TOOLS_CHECK => json!({ "tool": "yt_dlp" }),
+        method::TOOLS_REMOVE => json!({ "tool": "yt_dlp", "version": "2026.12.12" }),
+        method::TOOLS_USE_OWN => json!({ "tool": "ffmpeg", "path": "D:\\Tools\\ffmpeg.exe" }),
+        method::MEDIA_PROBE | method::MEDIA_PLAYLIST_IMPORT => {
+            json!({ "url": "https://media.example/watch?v=1" })
+        }
+        method::MEDIA_ENQUEUE => json!({ "url": "https://media.example/watch?v=1", "format": "22" }),
+        method::MEDIA_THUMBNAIL => json!({ "download": 17 }),
+        method::MEDIA_PLAYLIST_ITEMS => json!({ "id": 3, "length": 50 }),
+        method::MEDIA_PLAYLIST_SELECT => json!({ "id": 3, "positions": [0, 2], "selected": false }),
+        method::MEDIA_PLAYLIST_ENQUEUE | method::MEDIA_PLAYLIST_REFRESH | method::MEDIA_PLAYLIST_DELETE => {
+            json!({ "id": 3 })
+        }
+        method::BRIDGE_OFFER_MEDIA => json!({
+            "browser": "edge", "page": "https://media.example/page", "urls": ["https://cdn.media.example/a.mp4"]
+        }),
         _ => Value::Null,
     }
 }
@@ -825,7 +847,24 @@ fn the_tables_name_every_method_and_every_event_once() {
             // Phase 7, subphase 7F (docs/phase-7-plan.md, section 16).
             "browsers.list",
             "browsers.register",
-            "browsers.unregister"
+            "browsers.unregister",
+            // Phase 8, subphase 8A (docs/phase-8-plan.md, section 4.6).
+            "tools.list",
+            "tools.install",
+            "tools.remove",
+            "tools.use_own",
+            "tools.check",
+            "media.probe",
+            "media.enqueue",
+            "media.thumbnail",
+            "media.playlist.import",
+            "media.playlist.list",
+            "media.playlist.items",
+            "media.playlist.select",
+            "media.playlist.enqueue",
+            "media.playlist.refresh",
+            "media.playlist.delete",
+            "bridge.offer_media"
         ]
     );
     // Section 1.7, with the topic each event is sent under.
@@ -862,7 +901,12 @@ fn the_tables_name_every_method_and_every_event_once() {
             ("category.updated", "Category", Some(Topic::Queues)),
             ("category.removed", "Category", Some(Topic::Queues)),
             // Phase 7, subphase 7D: the links a browser offers, for the shell.
-            ("browser.urls_offered", "UrlsOffered", Some(Topic::Browser))
+            ("browser.urls_offered", "UrlsOffered", Some(Topic::Browser)),
+            // Phase 8, subphase 8A (docs/phase-8-plan.md, section 4.6).
+            ("browser.media_offered", "MediaOffered", Some(Topic::Browser)),
+            ("tools.progress", "ToolProgress", Some(Topic::Tools)),
+            ("tools.changed", "ToolsResult", Some(Topic::Tools)),
+            ("media.playlist.updated", "Playlist", Some(Topic::Media))
         ]
     );
 }
@@ -915,12 +959,14 @@ fn the_handshake_enforces_its_limits() {
 
 #[test]
 fn the_browser_role_can_only_shake_hands_and_speak_the_words_of_the_bridge() {
-    // The browser's bridge shakes hands and asks the three things of its own (Phase 7,
-    // subphase 7D), and nothing else; those three are its alone (docs/api.md, section 1.5).
+    // The browser's bridge shakes hands and asks the things of its own (Phase 7, subphase 7D;
+    // the media of a page since Phase 8), and nothing else; those are its alone (docs/api.md,
+    // section 1.5).
     let of_the_bridge = [
         method::BRIDGE_CAPTURE,
         method::BRIDGE_ADD_URLS,
         method::BRIDGE_STATUS,
+        method::BRIDGE_OFFER_MEDIA,
     ];
     for spec in METHODS {
         let for_the_browser = spec.name == method::ENGINE_HELLO || of_the_bridge.contains(&spec.name);

@@ -100,10 +100,30 @@ type Answers = { [M in MethodName]?: (params: MethodMap[M]["params"]) => MethodM
  * until then it answered each with `unsupported`, and so did this fake, so that a page built
  * against the words found the engine honest. The subphase that served a word took it out of
  * this list and answered it below: the queues since 6B, the limits since 6C, the schedules
- * since 6D, the categories since 6E, and the checksum file since 6G, with which the list is
+ * since 6D, the categories since 6E, and the checksum file since 6G, with which the list was
  * empty. It stays, with `notServed`, for a test of a page on an engine of an earlier build.
+ *
+ * The words of Phase 8 (docs/phase-8-plan.md, section 4.6) fill it again since subphase 8A:
+ * the tools, served from 8C, and the media manager, served from 8D to 8F; the media a browser
+ * offers is the bridge's word, which no page asks. Each is taken out as its subphase serves it.
  */
-const NOT_SERVED_YET: readonly MethodName[] = [];
+const NOT_SERVED_YET: readonly MethodName[] = [
+  "tools.list",
+  "tools.install",
+  "tools.remove",
+  "tools.use_own",
+  "tools.check",
+  "media.probe",
+  "media.enqueue",
+  "media.thumbnail",
+  "media.playlist.import",
+  "media.playlist.list",
+  "media.playlist.items",
+  "media.playlist.select",
+  "media.playlist.enqueue",
+  "media.playlist.refresh",
+  "media.playlist.delete",
+];
 
 /**
  * The rules of the browser as the engine writes them on the wire: what holds its default is

@@ -22,6 +22,7 @@ fn theme_patch(theme: Theme) -> SettingsPatch {
         engine: None,
         interface: None,
         browser: None,
+        media: None,
     }
 }
 
@@ -53,6 +54,7 @@ async fn settings_survive_closing_and_reopening() {
         engine: None,
         interface: None,
         browser: None,
+        media: None,
     };
     let after_update = database.update_settings(patch).await.unwrap();
     assert_eq!(after_update.general.theme, Theme::Dark);
@@ -78,6 +80,7 @@ async fn a_patch_changes_only_the_fields_it_names() {
         engine: None,
         interface: None,
         browser: None,
+        media: None,
     };
     let settings = database.update_settings(patch).await.unwrap();
 
@@ -190,7 +193,10 @@ fn the_schema_contains_only_the_expected_tables_and_binary_columns_only_for_seal
             "engine_secrets",
             "event_kinds",
             "events",
+            "media_metadata",
             "numbers_given",
+            "playlist_items",
+            "playlists",
             "queues",
             "schedule_queues",
             "schedules",

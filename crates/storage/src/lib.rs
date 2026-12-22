@@ -27,6 +27,7 @@ mod error;
 mod events;
 mod health;
 mod lists;
+mod media;
 mod migrations;
 mod queues;
 mod schedules;
@@ -39,7 +40,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use ipc_protocol::{AttentionKind, ErrorCode, Priority, Settings, SettingsPatch};
+use ipc_protocol::{AttentionKind, ErrorCode, PlaylistItemState, Priority, Settings, SettingsPatch};
 use tokio::sync::mpsc;
 
 pub use categories::{CATEGORY_TEXT_LIMITS, CategoryPatch, CategoryRow, NewCategory};
@@ -53,6 +54,10 @@ pub use events::{EVENT_DETAILS_LIMIT, EventKind, EventRetention, EventRow, Occas
 pub use health::Opened;
 pub use lists::{
     LIST_TEXT_LIMIT, LIST_WINDOW_LIMIT, ListOrder, ListQuery, ListSort, ListWindow, StateCounts,
+};
+pub use media::{
+    MEDIA_TEXT_LIMITS, MediaMetadataRow, NewPlaylist, NewPlaylistItem, PLAYLIST_ITEMS_LIMIT, PlaylistCounts,
+    PlaylistItemRow, PlaylistRow,
 };
 pub use migrations::LATEST_SCHEMA_VERSION;
 pub use queues::{
@@ -587,6 +592,179 @@ impl Database {
             .await
     }
 
+    // --- The media manager (Phase 8, subphase 8A; docs/phase-8-plan.md, sections 4.6 to 4.9) ---
+
+    /// Writes what is known of the media a download is, in place of what was written before.
+    /// The download must be on record ([`StorageError::NoSuchDownload`]).
+    pub async fn write_media_metadata(&self, metadata: MediaMetadataRow) -> Result<(), StorageError> {
+        self.writer
+            .call(move |connection| media::write_metadata(connection, &metadata))
+            .await
+    }
+
+    /// What is recorded of the media one download is. `None` where nothing is.
+    pub async fn media_metadata(&self, download_id: i64) -> Result<Option<MediaMetadataRow>, StorageError> {
+        self.reader
+            .call(move |connection| media::metadata_of(connection, download_id))
+            .await
+    }
+
+    /// What is recorded of the media of each download named, for those that have a row.
+    pub async fn media_metadata_of_many(
+        &self,
+        download_ids: Vec<i64>,
+    ) -> Result<Vec<MediaMetadataRow>, StorageError> {
+        self.reader
+            .call(move |connection| media::metadata_of_many(connection, &download_ids))
+            .await
+    }
+
+    /// Writes where the thumbnail of a download is kept, or that there is none. `false` where
+    /// the download has no metadata.
+    pub async fn set_media_thumbnail(
+        &self,
+        download_id: i64,
+        path: Option<String>,
+    ) -> Result<bool, StorageError> {
+        self.writer
+            .call(move |connection| media::set_thumbnail(connection, download_id, path.as_deref()))
+            .await
+    }
+
+    /// Records a playlist with its items, in the order given, every item selected and new.
+    pub async fn add_playlist(
+        &self,
+        new: NewPlaylist,
+        items: Vec<NewPlaylistItem>,
+    ) -> Result<PlaylistRow, StorageError> {
+        self.writer
+            .call(move |connection| media::add_playlist(connection, &new, &items))
+            .await
+    }
+
+    /// Every playlist, the newest import first.
+    pub async fn list_playlists(&self) -> Result<Vec<PlaylistRow>, StorageError> {
+        self.reader.call(|connection| media::playlists(connection)).await
+    }
+
+    /// The row of one playlist. `None` for a number that names none.
+    pub async fn playlist(&self, id: i64) -> Result<Option<PlaylistRow>, StorageError> {
+        self.reader
+            .call(move |connection| media::playlist(connection, id))
+            .await
+    }
+
+    /// Writes the entries of a playlist as its source lists them now (`media::refresh_playlist`
+    /// says what each keeps). `None` for a number that names no playlist.
+    pub async fn refresh_playlist(
+        &self,
+        id: i64,
+        title: Option<String>,
+        creator: Option<String>,
+        items: Vec<NewPlaylistItem>,
+        refreshed_at: i64,
+    ) -> Result<Option<PlaylistRow>, StorageError> {
+        self.writer
+            .call(move |connection| {
+                media::refresh_playlist(
+                    connection,
+                    id,
+                    title.as_deref(),
+                    creator.as_deref(),
+                    &items,
+                    refreshed_at,
+                )
+            })
+            .await
+    }
+
+    /// Takes a playlist off the record with its items; the downloads made of them stay.
+    /// Returns the row as it was; `None` for a number that names none.
+    pub async fn remove_playlist(&self, id: i64) -> Result<Option<PlaylistRow>, StorageError> {
+        self.writer
+            .call(move |connection| media::remove_playlist(connection, id))
+            .await
+    }
+
+    /// Writes where the thumbnail of a playlist is kept. `false` for a number that names none.
+    pub async fn set_playlist_thumbnail(&self, id: i64, path: Option<String>) -> Result<bool, StorageError> {
+        self.writer
+            .call(move |connection| media::set_playlist_thumbnail(connection, id, path.as_deref()))
+            .await
+    }
+
+    /// One window of a playlist's items, in the playlist's order, from `offset`, at most
+    /// `length`, which is held to a window of a list ([`StorageError::WindowTooLong`]).
+    pub async fn playlist_items(
+        &self,
+        id: i64,
+        offset: u64,
+        length: u32,
+    ) -> Result<Vec<PlaylistItemRow>, StorageError> {
+        if length > LIST_WINDOW_LIMIT {
+            return Err(StorageError::WindowTooLong {
+                limit: LIST_WINDOW_LIMIT,
+                length,
+            });
+        }
+        self.reader
+            .call(move |connection| media::items_of(connection, id, offset, u64::from(length)))
+            .await
+    }
+
+    /// The item a download was made of, where one was.
+    pub async fn playlist_item_of_download(
+        &self,
+        download_id: i64,
+    ) -> Result<Option<PlaylistItemRow>, StorageError> {
+        self.reader
+            .call(move |connection| media::item_of_download(connection, download_id))
+            .await
+    }
+
+    /// The first selected item of a playlist that is still new: the next the line queues.
+    pub async fn next_playlist_item_to_queue(
+        &self,
+        id: i64,
+    ) -> Result<Option<PlaylistItemRow>, StorageError> {
+        self.reader
+            .call(move |connection| media::next_item_to_queue(connection, id))
+            .await
+    }
+
+    /// Selects or deselects the items at the positions named, or every item where none is.
+    /// Returns how many rows changed.
+    pub async fn select_playlist_items(
+        &self,
+        id: i64,
+        positions: Option<Vec<u64>>,
+        selected: bool,
+    ) -> Result<u64, StorageError> {
+        self.writer
+            .call(move |connection| media::select_items(connection, id, positions.as_deref(), selected))
+            .await
+    }
+
+    /// Writes where an item stands, and the download that was made of it. `false` for a
+    /// number that names no item.
+    pub async fn set_playlist_item_state(
+        &self,
+        item_id: i64,
+        state: PlaylistItemState,
+        download_id: Option<i64>,
+    ) -> Result<bool, StorageError> {
+        self.writer
+            .call(move |connection| media::set_item_state(connection, item_id, state, download_id))
+            .await
+    }
+
+    /// How the items of a playlist stand, counted.
+    pub async fn playlist_counts(&self, id: i64) -> Result<PlaylistCounts, StorageError> {
+        self.reader
+            .call(move |connection| media::playlist_counts(connection, id))
+            .await
+    }
+
     /// Every schedule, in the order they were made, each with its queues.
     pub async fn list_schedules(&self) -> Result<Vec<ScheduleRow>, StorageError> {
         self.reader.call(|connection| schedules::list(connection)).await
@@ -778,6 +956,8 @@ mod download_tests;
 mod event_tests;
 #[cfg(test)]
 mod list_tests;
+#[cfg(test)]
+mod media_tests;
 #[cfg(test)]
 mod queue_tests;
 #[cfg(test)]

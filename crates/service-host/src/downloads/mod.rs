@@ -1125,15 +1125,34 @@ impl Service {
             // record is answered later, by the engine's first request for it (subphase 7F).
             Command::BridgeCapture(params) => self.capture(params, respond).await,
             Command::BridgeStatus => respond.answer(self.bridge_status()),
-            // The router answers these itself: nothing of them is this task's to do.
+            // The router answers these itself: nothing of them is this task's to do. And the
+            // words of Phase 8 (subphase 8A; docs/phase-8-plan.md, section 5), which this
+            // service knows and does not serve yet: the tools from subphase 8C, the media
+            // manager from 8D to 8F, each with its capability listed from then on.
             other @ (Command::EngineHello(_)
             | Command::EngineInfo
             | Command::EventsSubscribe(_)
             | Command::EventsUnsubscribe(_)
             | Command::BridgeAddUrls(_)
+            | Command::BridgeOfferMedia(_)
             | Command::BrowsersList
             | Command::BrowsersRegister(_)
-            | Command::BrowsersUnregister(_)) => {
+            | Command::BrowsersUnregister(_)
+            | Command::ToolsList
+            | Command::ToolsInstall(_)
+            | Command::ToolsRemove(_)
+            | Command::ToolsUseOwn(_)
+            | Command::ToolsCheck(_)
+            | Command::MediaProbe(_)
+            | Command::MediaEnqueue(_)
+            | Command::MediaThumbnail(_)
+            | Command::MediaPlaylistImport(_)
+            | Command::MediaPlaylistList
+            | Command::MediaPlaylistItems(_)
+            | Command::MediaPlaylistSelect(_)
+            | Command::MediaPlaylistEnqueue(_)
+            | Command::MediaPlaylistRefresh(_)
+            | Command::MediaPlaylistDelete(_)) => {
                 respond.answer(Err(ErrorBody::unsupported(other.method())));
             }
         }
@@ -1156,6 +1175,7 @@ impl Service {
                 }),
                 interface: None,
                 browser: None,
+                media: None,
             };
             self.set_settings(of_the_mode).await?;
         }

@@ -160,6 +160,7 @@ fn settings_at_first() -> Settings {
         // Capture on, every kind and size, no site left out, no private window (Phase 7,
         // subphase 7D).
         browser: Some(BrowserSettings::default()),
+        media: None,
     }
 }
 
@@ -275,6 +276,24 @@ const BEFORE_THE_DOWNLOADS: &[&str] = &[
     method::BROWSERS_LIST,
     method::BROWSERS_REGISTER,
     method::BROWSERS_UNREGISTER,
+    // The words of Phase 8 (subphase 8A) are not served yet, and have a test of their own
+    // below, `the_words_of_phase_8_are_refused_as_unsupported_until_they_are_served`.
+    method::TOOLS_LIST,
+    method::TOOLS_INSTALL,
+    method::TOOLS_REMOVE,
+    method::TOOLS_USE_OWN,
+    method::TOOLS_CHECK,
+    method::MEDIA_PROBE,
+    method::MEDIA_ENQUEUE,
+    method::MEDIA_THUMBNAIL,
+    method::MEDIA_PLAYLIST_IMPORT,
+    method::MEDIA_PLAYLIST_LIST,
+    method::MEDIA_PLAYLIST_ITEMS,
+    method::MEDIA_PLAYLIST_SELECT,
+    method::MEDIA_PLAYLIST_ENQUEUE,
+    method::MEDIA_PLAYLIST_REFRESH,
+    method::MEDIA_PLAYLIST_DELETE,
+    method::BRIDGE_OFFER_MEDIA,
 ];
 
 /// Parameters that each of the other methods of the protocol takes.
@@ -311,8 +330,128 @@ fn parameters_of(method_name: &str) -> Value {
         method::SCHEDULES_DELETE | method::CATEGORIES_DELETE => json!({ "id": 3 }),
         method::CATEGORIES_CREATE => json!({ "name": "Podcasts", "extensions": ["mp3"] }),
         method::CATEGORIES_UPDATE => json!({ "id": 4, "sort_order": 9 }),
+        // The words of Phase 8 (docs/phase-8-plan.md, section 4.6).
+        method::TOOLS_LIST | method::MEDIA_PLAYLIST_LIST => Value::Null,
+        method::TOOLS_INSTALL | method::TOOLS_CHECK => json!({ "tool": "yt_dlp" }),
+        method::TOOLS_REMOVE => json!({ "tool": "yt_dlp", "version": "2026.12.12" }),
+        method::TOOLS_USE_OWN => json!({ "tool": "ffmpeg", "path": "D:\\Tools\\ffmpeg.exe" }),
+        method::MEDIA_PROBE | method::MEDIA_PLAYLIST_IMPORT => {
+            json!({ "url": "https://media.example/watch?v=1" })
+        }
+        method::MEDIA_ENQUEUE => json!({ "url": "https://media.example/watch?v=1", "format": "22" }),
+        method::MEDIA_THUMBNAIL => json!({ "download": 1 }),
+        method::MEDIA_PLAYLIST_ITEMS => json!({ "id": 3, "length": 50 }),
+        method::MEDIA_PLAYLIST_SELECT => json!({ "id": 3, "selected": false }),
+        method::MEDIA_PLAYLIST_ENQUEUE | method::MEDIA_PLAYLIST_REFRESH | method::MEDIA_PLAYLIST_DELETE => {
+            json!({ "id": 3 })
+        }
+        method::BRIDGE_OFFER_MEDIA => json!({ "browser": "edge", "page": "https://media.example/page" }),
         other => panic!("{other} is not a method this test knows parameters for"),
     }
+}
+
+/// The words of Phase 8 are in the protocol before the service serves them (docs/phase-8-plan.md,
+/// section 5, 8A), as the words of Phase 6 were: each is refused as a method this build does not
+/// serve, after its parameters and the role were judged, and the handshake lists no capability
+/// for them, so that a page built against the words finds the engine honest. The subphases that
+/// serve them take each out of the list and put its capability into the handshake: the tools in
+/// 8C, the media manager in 8D to 8F, the media a browser offers in 8G.
+#[test]
+fn the_words_of_phase_8_are_refused_as_unsupported_until_they_are_served() {
+    let folder = test_support::scratch_dir();
+    let host = start_in(folder.path());
+    let client = host.connect();
+    let browser = host.connect();
+    let of_the_window = [
+        method::TOOLS_LIST,
+        method::TOOLS_INSTALL,
+        method::TOOLS_REMOVE,
+        method::TOOLS_USE_OWN,
+        method::TOOLS_CHECK,
+        method::MEDIA_PROBE,
+        method::MEDIA_ENQUEUE,
+        method::MEDIA_THUMBNAIL,
+        method::MEDIA_PLAYLIST_IMPORT,
+        method::MEDIA_PLAYLIST_LIST,
+        method::MEDIA_PLAYLIST_ITEMS,
+        method::MEDIA_PLAYLIST_SELECT,
+        method::MEDIA_PLAYLIST_ENQUEUE,
+        method::MEDIA_PLAYLIST_REFRESH,
+        method::MEDIA_PLAYLIST_DELETE,
+    ];
+
+    run(async {
+        let hello: HelloResult = result_of(hello_as(&client, "ui").await);
+        assert_eq!(hello.capabilities, capabilities());
+        assert!(!hello.capabilities.contains(&Capability::Session));
+        assert!(!hello.capabilities.contains(&Capability::Tools));
+        assert!(!hello.capabilities.contains(&Capability::Media));
+        assert!(hello_as(&browser, "browser").await.ok);
+
+        for (id, method_name) in (10_u64..).zip(of_the_window) {
+            // Judged for its parameters first: a request that is wrong learns of its own
+            // mistake, and one that is right is told that the word is not served.
+            let wrong = call(&client, id, method_name, json!({ "nonsense": true })).await;
+            assert_eq!(error_code(&wrong), ErrorCode::BadRequest, "{method_name}");
+            let right = call(&client, id, method_name, parameters_of(method_name)).await;
+            assert_eq!(error_code(&right), ErrorCode::Unsupported, "{method_name}");
+            assert_eq!(right.id, id);
+            // The browser's bridge may ask none of them.
+            let forbidden = call(&browser, id, method_name, parameters_of(method_name)).await;
+            assert_eq!(
+                error_code(&forbidden),
+                ErrorCode::ForbiddenForRole,
+                "{method_name}"
+            );
+        }
+        // The media a browser offers is the bridge's word alone, and is not served yet either.
+        let offered = call(
+            &browser,
+            40,
+            method::BRIDGE_OFFER_MEDIA,
+            parameters_of(method::BRIDGE_OFFER_MEDIA),
+        )
+        .await;
+        assert_eq!(error_code(&offered), ErrorCode::Unsupported);
+        let not_the_windows = call(
+            &client,
+            41,
+            method::BRIDGE_OFFER_MEDIA,
+            parameters_of(method::BRIDGE_OFFER_MEDIA),
+        )
+        .await;
+        assert_eq!(error_code(&not_the_windows), ErrorCode::ForbiddenForRole);
+
+        // The settings of the media manager: not in the settings, and a patch for them is
+        // refused as not served; a patch that says nothing of them changes nothing.
+        let settings = call(&client, 42, method::SETTINGS_GET, Value::Null).await;
+        assert!(settings.ok);
+        assert!(settings.result.unwrap().get("media").is_none());
+        let patched = call(
+            &client,
+            43,
+            method::SETTINGS_SET,
+            json!({ "media": { "acknowledged": true } }),
+        )
+        .await;
+        assert_eq!(error_code(&patched), ErrorCode::Unsupported);
+        let nothing = call(&client, 44, method::SETTINGS_SET, json!({ "media": {} })).await;
+        assert!(nothing.ok, "{nothing:?}");
+
+        // A capture that carries the browser's session is a capture: the fields are taken by
+        // the protocol, and until subphase 8B seals them, a host puts the download on record
+        // without them and says nothing of a session in its row (`origin.session` left out).
+        // Asked of the host with a server in `tests/downloads.rs`; here the shape alone.
+        let topics = call(
+            &client,
+            45,
+            method::EVENTS_SUBSCRIBE,
+            json!({ "topics": ["tools", "media"] }),
+        )
+        .await;
+        assert!(topics.ok, "the topics of Phase 8 can be followed: {topics:?}");
+    });
+    host.shutdown();
 }
 
 /// The methods that came with the downloads are held to the handshake, to their parameters and

@@ -670,7 +670,7 @@ fn all_added(batch: &AddBatchResult) -> Vec<DownloadSummary> {
         .items
         .iter()
         .map(|item| match item {
-            BatchItem::Added { download } => download.clone(),
+            BatchItem::Added { download } => (**download).clone(),
             other => panic!("an address was not added: {other:?}"),
         })
         .collect()
@@ -859,6 +859,7 @@ fn a_download_that_is_added_runs_to_its_end_and_its_file_is_the_servers() {
                 category: Some(1),
                 speed_limit: None,
                 origin: None,
+                media: None,
             }
         );
         assert!(added.added_at >= before && added.added_at <= now_in_milliseconds());
@@ -3136,6 +3137,7 @@ fn the_next_run_is_balanced_again(lab: &Lab) {
             }),
             interface: None,
             browser: None,
+            media: None,
         };
         database.update_settings(balanced).await.unwrap();
     });
@@ -6181,6 +6183,7 @@ fn settings_at_first() -> Settings {
         in_force: None,
         // The rules of the browser's bridge since Phase 7, subphase 7D: on, and open.
         browser: Some(BrowserSettings::default()),
+        media: None,
     }
 }
 
@@ -6265,6 +6268,7 @@ fn the_settings_of_the_engine_are_said_changed_and_kept_for_the_next_run() {
             interface: None,
             in_force: None,
             browser: Some(BrowserSettings::default()),
+            media: None,
         };
         assert_eq!(changed, expected);
         // Whoever follows the settings is told the mode, as `engine.set_mode` tells it, and
@@ -8980,6 +8984,7 @@ fn where_the_settings_say_none_no_snapshot_is_made_and_those_that_are_there_stay
             }),
             interface: None,
             browser: None,
+            media: None,
         };
         database.update_settings(none).await.unwrap();
     });
@@ -11414,7 +11419,8 @@ fn a_capture_is_taken_once_the_engines_own_first_request_shows_the_file_and_is_t
         assert_eq!(
             row.origin,
             Some(DownloadOrigin::Browser {
-                browser: Some(BrowserName::Edge)
+                browser: Some(BrowserName::Edge),
+                session: None,
             })
         );
         // From there on it is a download as any other: to its end, and the file is the server's.
@@ -11442,6 +11448,61 @@ fn a_capture_is_taken_once_the_engines_own_first_request_shows_the_file_and_is_t
             (false, Some(CaptureRefusal::AlreadyOnRecord), Some(id))
         );
         assert_eq!(requests_for(&server, "/files/archive.zip").len(), 4);
+    });
+    host.shutdown();
+}
+
+/// The browser's session (Phase 8, subphase 8A): the words take the cookies and the user agent
+/// of a capture, and a build that does not seal them (that is subphase 8B's, with the capability
+/// `session`) refuses the capture as not served, before anything is put on record and before
+/// any request is made, so that the session goes nowhere and the browser keeps the download.
+#[test]
+fn a_capture_that_carries_a_session_is_refused_by_a_build_that_does_not_seal_it_and_nothing_is_asked() {
+    let content = Content::new(9710, SPAN);
+    let server = slow_server(content);
+    let lab = Lab::new();
+    let host = lab.start_for_captures();
+
+    run(async {
+        let mut ui = Session::connect(&host, &["downloads"]).await;
+        let _: Settings = ui
+            .ok(
+                method::SETTINGS_SET,
+                json!({ "engine": { "download_folder": lab.folder() } }),
+            )
+            .await;
+        let bridge = Bridge::connect(&host).await;
+        let url = server.url("/files/archive.zip");
+        let mut item = an_archive(&url, content.len());
+        item["cookies"] = json!([{
+            "name": "sid", "value": "s3cr3t", "domain": "127.0.0.1", "host_only": true, "path": "/", "secure": false
+        }]);
+        item["user_agent"] = json!("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Edge/159");
+
+        let response = bridge
+            .call(
+                method::BRIDGE_CAPTURE,
+                json!({ "browser": "edge", "item": item.clone() }),
+            )
+            .await;
+        assert!(!response.ok, "{response:?}");
+        let error = response.error.unwrap();
+        assert_eq!(error.code, ErrorCode::Unsupported);
+        assert!(
+            !error.message.contains("s3cr3t") && !error.message.contains("Edge/159"),
+            "{error:?}"
+        );
+        // Nothing on record, nothing asked of the server, nobody told of a download.
+        let list: ListResult = ui.ok(method::DOWNLOADS_LIST, json!({ "length": 50 })).await;
+        assert_eq!(list.matching, 0);
+        assert!(requests_for(&server, "/files/archive.zip").is_empty());
+        assert!(ui.hear_within(Duration::from_millis(300)).await.is_none());
+
+        // The same item without the session is a capture as any other.
+        item.as_object_mut().unwrap().remove("cookies");
+        item.as_object_mut().unwrap().remove("user_agent");
+        let (taken, _) = bridge.capture(item).await;
+        assert!(taken.accepted, "{taken:?}");
     });
     host.shutdown();
 }

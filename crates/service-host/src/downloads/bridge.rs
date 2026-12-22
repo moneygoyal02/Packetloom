@@ -270,6 +270,14 @@ impl Service {
     pub(super) async fn capture(&mut self, params: CaptureParams, respond: Responder) {
         let since = Instant::now();
         let CaptureParams { browser, item } = params;
+        // The browser's session (Phase 8, subphase 8A): the words take it, and this build
+        // seals nothing of it yet (subphase 8B, with the capability `session` listed). A
+        // capture that carries one is refused as not served, so that the session goes nowhere
+        // and the browser keeps the download; nothing of it is kept or printed.
+        if item.has_session() {
+            respond.answer(Err(ErrorBody::unsupported("bridge.capture with a session")));
+            return;
+        }
         let settings = &self.settings.browser;
         let left = if !settings.enabled {
             Some(CaptureRefusal::CaptureDisabled)
@@ -671,6 +679,8 @@ mod tests {
             mime: None,
             size: None,
             incognito: false,
+            cookies: None,
+            user_agent: None,
         }
     }
 

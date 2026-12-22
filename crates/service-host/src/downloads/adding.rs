@@ -397,7 +397,7 @@ impl Service {
         self.must_have_the_category(&given)?;
         self.must_have_a_folder(&given)?;
         match self.add_all(vec![url], &given, false).await?.pop() {
-            Some(BatchItem::Added { download }) => Ok(download),
+            Some(BatchItem::Added { download }) => Ok(*download),
             Some(BatchItem::Refused { error }) => Err(error),
             Some(BatchItem::Accepted) | None => Err(self.faults.internal(
                 "downloads.add",
@@ -635,7 +635,7 @@ impl Service {
             .into_iter()
             .map(|place| match place.map(|index| added.get(index)) {
                 Ok(Some(row)) => BatchItem::Added {
-                    download: self.summary(row),
+                    download: Box::new(self.summary(row)),
                 },
                 Ok(None) => BatchItem::Refused {
                     error: self

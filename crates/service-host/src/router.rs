@@ -447,6 +447,11 @@ impl Router {
             Command::BrowsersUnregister(params) => {
                 respond.answer(self.browsers(Asked::Unregister(params.browser)));
             }
+            // Phase 8, subphase 8A: the media a browser offers go to the window as the links of
+            // `bridge.add_urls` do, from subphase 8G; until then the word is refused, as every
+            // word of this phase is until the subphase that serves it (docs/phase-8-plan.md,
+            // section 5).
+            Command::BridgeOfferMedia(_) => respond.answer(Err(ErrorBody::unsupported(method::BRIDGE_OFFER_MEDIA))),
             // The methods of the download service. Each is named here, so that a method that
             // is added to the protocol has to be given its place.
             of_the_service @ (Command::EngineSetMode(_)
@@ -489,7 +494,25 @@ impl Router {
             // Phase 7, subphase 7D: a capture is a download put on record by the rules the
             // service holds, and the status is those rules.
             | Command::BridgeCapture(_)
-            | Command::BridgeStatus) => self.hand_over(of_the_service, role, respond),
+            | Command::BridgeStatus
+            // Phase 8, subphase 8A: the tools and the media manager are the service's, which
+            // answers each with `unsupported` until the subphase that serves it (the tools in
+            // 8C, the media manager in 8D to 8F).
+            | Command::ToolsList
+            | Command::ToolsInstall(_)
+            | Command::ToolsRemove(_)
+            | Command::ToolsUseOwn(_)
+            | Command::ToolsCheck(_)
+            | Command::MediaProbe(_)
+            | Command::MediaEnqueue(_)
+            | Command::MediaThumbnail(_)
+            | Command::MediaPlaylistImport(_)
+            | Command::MediaPlaylistList
+            | Command::MediaPlaylistItems(_)
+            | Command::MediaPlaylistSelect(_)
+            | Command::MediaPlaylistEnqueue(_)
+            | Command::MediaPlaylistRefresh(_)
+            | Command::MediaPlaylistDelete(_)) => self.hand_over(of_the_service, role, respond),
         }
     }
 

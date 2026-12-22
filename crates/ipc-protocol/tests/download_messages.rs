@@ -65,6 +65,7 @@ fn plain_row() -> DownloadSummary {
         category: None,
         speed_limit: None,
         origin: None,
+        media: None,
     }
 }
 
@@ -93,6 +94,7 @@ fn full_row() -> DownloadSummary {
         category: None,
         speed_limit: None,
         origin: None,
+        media: None,
     }
 }
 
@@ -141,6 +143,7 @@ fn the_row_of_a_list_says_its_queue_its_place_its_limit_and_its_category() {
         category: Some(3),
         speed_limit: Some(65_536),
         origin: None,
+        media: None,
         ..plain_row()
     };
     const OF_PHASE_6: &str = concat!(
@@ -674,7 +677,7 @@ fn the_answer_to_a_batch_says_what_became_of_each_address() {
     let result = AddBatchResult {
         items: vec![
             BatchItem::Added {
-                download: plain_row(),
+                download: Box::new(plain_row()),
             },
             BatchItem::Accepted,
             BatchItem::Refused {
@@ -1425,7 +1428,7 @@ fn what_the_engine_has_nothing_to_say_for_is_left_out_and_never_null() {
         to_json(&ErrorBody::not_found(1)),
         to_json(&AddBatchResult {
             items: vec![BatchItem::Added {
-                download: plain_row(),
+                download: Box::new(plain_row()),
             }],
         }),
         to_json(&ListResult {

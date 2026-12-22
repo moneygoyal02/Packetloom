@@ -46,7 +46,10 @@ vocabulary! {
 }
 
 /// One download as the browser hands it over (`api.md` §2.2, the `item` of `capture`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// `{:?}` prints neither the cookies nor the user agent: the session of the browser is a
+/// secret of the download from the moment it is read (docs/phase-8-plan.md, section 4.2).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, optional_fields))]
 #[serde(deny_unknown_fields)]
 pub struct CaptureItem {
@@ -70,6 +73,194 @@ pub struct CaptureItem {
     pub size: Option<u64>,
     /// Whether the download is of a private window.
     pub incognito: bool,
+    /// The cookies the browser would send to the address, where the user granted the host
+    /// (Phase 8, subphase 8A; docs/phase-8-plan.md, section 2.2): at most 200 records, whose
+    /// header form is at most 16 KiB. The engine seals them with the download and sends them
+    /// to the host they were given for and to no other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cookies: Option<Vec<CookieRecord>>,
+    /// The browser's own user agent, at most 1 KiB of printable ASCII, sent with every request
+    /// that carries the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_agent: Option<String>,
+}
+
+impl std::fmt::Debug for CaptureItem {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("CaptureItem")
+            .field("url", &self.url)
+            .field("final_url", &self.final_url)
+            .field("referrer", &self.referrer)
+            .field("filename", &self.filename)
+            .field("mime", &self.mime)
+            .field("size", &self.size)
+            .field("incognito", &self.incognito)
+            .field(
+                "cookies",
+                &self
+                    .cookies
+                    .as_ref()
+                    .map(|records| format!("<hidden: {} records>", records.len())),
+            )
+            .field("user_agent", &self.user_agent.as_ref().map(|_| "<hidden>"))
+            .finish()
+    }
+}
+
+/// One cookie of the browser's session, as the extension read it from the browser
+/// (docs/phase-8-plan.md, sections 4.1 and 4.2). The engine matches a request's address against
+/// `domain`, `host_only`, `path` and `secure` by the rules of RFC 6265 before it sends the
+/// cookie, and sends it to no host the records were not given for.
+///
+/// `{:?}` prints nothing of it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(deny_unknown_fields)]
+pub struct CookieRecord {
+    pub name: String,
+    pub value: String,
+    /// The host the cookie belongs to, in lower case, without a leading or a trailing dot. An
+    /// address of IP matches a host by equality alone.
+    pub domain: String,
+    /// The cookie was set without a `Domain` attribute: it matches its host and no subdomain.
+    pub host_only: bool,
+    /// Beginning with `/`.
+    pub path: String,
+    /// Sent over HTTPS alone.
+    pub secure: bool,
+}
+
+impl std::fmt::Debug for CookieRecord {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("CookieRecord(..)")
+    }
+}
+
+impl CookieRecord {
+    /// What one record is held to (docs/phase-8-plan.md, section 4.2): a name of cookie
+    /// characters, a value of the same with spaces allowed, a domain that is a host name, a
+    /// path that begins with `/`, each within its length.
+    ///
+    /// # Errors
+    ///
+    /// `bad_request` naming the field, as `item.cookies.name`, and never its value.
+    pub fn validate(&self) -> Result<(), ErrorBody> {
+        limits::text("item.cookies.name", &self.name, limits::COOKIE_NAME_BYTES)?;
+        if !self.name.bytes().all(is_a_cookie_name_byte) {
+            return Err(ErrorBody::bad_request(
+                "item.cookies.name must be made of the characters of a cookie's name",
+            ));
+        }
+        limits::text_within("item.cookies.value", &self.value, limits::COOKIE_VALUE_BYTES)?;
+        if !self.value.bytes().all(is_a_cookie_value_byte) {
+            return Err(ErrorBody::bad_request(
+                "item.cookies.value must be made of the characters of a cookie's value",
+            ));
+        }
+        cookie_domain("item.cookies.domain", &self.domain)?;
+        limits::text("item.cookies.path", &self.path, limits::COOKIE_PATH_BYTES)?;
+        if !self.path.starts_with('/') || !self.path.bytes().all(is_a_cookie_value_byte) {
+            return Err(ErrorBody::bad_request(
+                "item.cookies.path must begin with / and hold no control character and no semicolon",
+            ));
+        }
+        Ok(())
+    }
+
+    /// How many bytes the record takes in a `Cookie` header: `name=value` and the `; ` that
+    /// joins it to the next.
+    pub fn header_bytes(&self) -> usize {
+        self.name.len() + 1 + self.value.len() + 2
+    }
+
+    /// How many bytes the record is counted as when the records are written out.
+    pub fn written_bytes(&self) -> usize {
+        self.name.len()
+            + self.value.len()
+            + self.domain.len()
+            + self.path.len()
+            + limits::COOKIE_RECORD_FORM_BYTES
+    }
+}
+
+/// A byte of a cookie's name: printable ASCII other than a space, a semicolon, an equals sign
+/// and a comma.
+fn is_a_cookie_name_byte(byte: u8) -> bool {
+    byte.is_ascii_graphic() && !matches!(byte, b';' | b'=' | b',')
+}
+
+/// A byte of a cookie's value or path: printable ASCII or a space, other than a semicolon.
+fn is_a_cookie_value_byte(byte: u8) -> bool {
+    (byte.is_ascii_graphic() || byte == b' ') && byte != b';'
+}
+
+/// The domain of a cookie record: 1 to 253 bytes of lower-case letters, digits, dots, dashes
+/// and, for an address of IPv6, colons; no dot first or last, no empty label.
+fn cookie_domain(field: &str, domain: &str) -> Result<(), ErrorBody> {
+    limits::text(field, domain, limits::SITE_BYTES)?;
+    let well_formed = domain
+        .bytes()
+        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'-' | b':'))
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+        && !domain.contains("..");
+    if !well_formed {
+        return Err(ErrorBody::bad_request(format!(
+            "{field} must be a host name in lower case, without a dot first or last"
+        )));
+    }
+    Ok(())
+}
+
+/// The records of a session, together: at most [`limits::COOKIES_MOST`], a header of at most
+/// [`limits::COOKIE_HEADER_BYTES`], written out at most [`limits::COOKIES_WRITTEN_BYTES`], each
+/// record right by itself.
+///
+/// # Errors
+///
+/// `bad_request` naming the field.
+pub fn session_records(field: &str, records: &[CookieRecord]) -> Result<(), ErrorBody> {
+    if records.len() > limits::COOKIES_MOST {
+        return Err(ErrorBody::bad_request(format!(
+            "{field} must hold at most {} records",
+            limits::COOKIES_MOST
+        )));
+    }
+    let mut header = 0usize;
+    let mut written = 0usize;
+    for record in records {
+        record.validate()?;
+        header += record.header_bytes();
+        written += record.written_bytes();
+    }
+    if header > limits::COOKIE_HEADER_BYTES {
+        return Err(ErrorBody::bad_request(format!(
+            "{field} must make a header of at most {} bytes",
+            limits::COOKIE_HEADER_BYTES
+        )));
+    }
+    if written > limits::COOKIES_WRITTEN_BYTES {
+        return Err(ErrorBody::bad_request(format!(
+            "{field} must be at most {} bytes written out",
+            limits::COOKIES_WRITTEN_BYTES
+        )));
+    }
+    Ok(())
+}
+
+/// A user agent as a browser names itself: 1 to [`limits::USER_AGENT_BYTES`] bytes of
+/// printable ASCII and spaces.
+///
+/// # Errors
+///
+/// `bad_request` naming the field.
+pub fn user_agent(field: &str, value: &str) -> Result<(), ErrorBody> {
+    limits::text(field, value, limits::USER_AGENT_BYTES)?;
+    if !value.bytes().all(|byte| byte.is_ascii_graphic() || byte == b' ') {
+        return Err(ErrorBody::bad_request(format!("{field} must be printable ASCII")));
+    }
+    Ok(())
 }
 
 /// The longest kind of file, as a server states it, that is taken.
@@ -101,7 +292,18 @@ impl CaptureItem {
         if let Some(size) = self.size {
             limits::whole("item.size", size)?;
         }
+        if let Some(records) = &self.cookies {
+            session_records("item.cookies", records)?;
+        }
+        if let Some(agent) = &self.user_agent {
+            user_agent("item.user_agent", agent)?;
+        }
         Ok(())
+    }
+
+    /// Whether the item carries the browser's session: cookies, a user agent, or both.
+    pub fn has_session(&self) -> bool {
+        self.cookies.as_ref().is_some_and(|records| !records.is_empty()) || self.user_agent.is_some()
     }
 }
 
@@ -335,6 +537,11 @@ pub enum DownloadOrigin {
         /// Which browser, where the record says.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         browser: Option<BrowserName>,
+        /// The download uses the browser's session (Phase 8, subphase 8A): its cookies and
+        /// user agent are sealed with it. That it does is all that is said of them. Left out
+        /// where it does not.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<bool>,
     },
 }
 
@@ -351,6 +558,19 @@ mod tests {
             mime: None,
             size: None,
             incognito: false,
+            cookies: None,
+            user_agent: None,
+        }
+    }
+
+    fn record(name: &str, value: &str, domain: &str, path: &str) -> CookieRecord {
+        CookieRecord {
+            name: name.to_owned(),
+            value: value.to_owned(),
+            domain: domain.to_owned(),
+            host_only: true,
+            path: path.to_owned(),
+            secure: true,
         }
     }
 
@@ -449,10 +669,21 @@ mod tests {
 
     #[test]
     fn an_item_with_a_field_the_bridge_does_not_know_is_refused() {
-        let with_cookies = serde_json::json!({
+        // Until Phase 8 `cookies` was such a field; it is taken now, as records and not as a
+        // header's text (docs/phase-8-plan.md, section 2.2, point 6).
+        let header_text = serde_json::json!({
             "url": "https://example.org/file.zip", "incognito": false, "cookies": "a=b"
         });
-        assert!(serde_json::from_value::<CaptureItem>(with_cookies).is_err());
+        assert!(serde_json::from_value::<CaptureItem>(header_text).is_err());
+        let with_a_record = serde_json::json!({
+            "url": "https://example.org/file.zip", "incognito": false,
+            "cookies": [{ "name": "a", "value": "b", "domain": "example.org", "host_only": true, "path": "/", "secure": false }]
+        });
+        assert!(serde_json::from_value::<CaptureItem>(with_a_record).is_ok());
+        let unknown = serde_json::json!({
+            "url": "https://example.org/file.zip", "incognito": false, "authorization": "Bearer x"
+        });
+        assert!(serde_json::from_value::<CaptureItem>(unknown).is_err());
         let without_the_flag = serde_json::json!({ "url": "https://example.org/file.zip" });
         assert!(serde_json::from_value::<CaptureItem>(without_the_flag).is_err());
     }
@@ -495,10 +726,157 @@ mod tests {
         );
         assert_eq!(
             serde_json::to_value(DownloadOrigin::Browser {
-                browser: Some(BrowserName::Edge)
+                browser: Some(BrowserName::Edge),
+                session: None,
             })
             .unwrap(),
             serde_json::json!({ "kind": "browser", "browser": "edge" })
         );
+        assert_eq!(
+            serde_json::to_value(DownloadOrigin::Browser {
+                browser: Some(BrowserName::Edge),
+                session: Some(true),
+            })
+            .unwrap(),
+            serde_json::json!({ "kind": "browser", "browser": "edge", "session": true })
+        );
+    }
+
+    #[test]
+    fn a_session_is_held_to_its_records_and_printed_by_nothing() {
+        let mut captured = item("https://files.example.org/private.zip");
+        captured.cookies = Some(vec![
+            record("sid", "abc123", "files.example.org", "/"),
+            record("theme", "dark light", "example.org", "/files"),
+        ]);
+        captured.user_agent = Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Edge/159".to_owned());
+        assert!(captured.validate().is_ok());
+        assert!(captured.has_session());
+        assert!(!item("https://files.example.org/public.zip").has_session());
+
+        let printed = format!("{captured:?}");
+        assert!(printed.contains("<hidden: 2 records>"), "{printed}");
+        assert!(printed.contains("user_agent: Some(\"<hidden>\")"), "{printed}");
+        assert!(
+            !printed.contains("abc123") && !printed.contains("Edge/159"),
+            "{printed}"
+        );
+        assert_eq!(
+            format!("{:?}", record("sid", "abc123", "a.example", "/")),
+            "CookieRecord(..)"
+        );
+
+        // The records are written out as the extension writes them, and read back.
+        let wire = serde_json::to_value(&captured).unwrap();
+        assert_eq!(
+            wire["cookies"][0],
+            serde_json::json!({
+                "name": "sid", "value": "abc123", "domain": "files.example.org",
+                "host_only": true, "path": "/", "secure": true
+            })
+        );
+        assert_eq!(serde_json::from_value::<CaptureItem>(wire).unwrap(), captured);
+
+        // Each record is held to its form, and the refusal names the field and never the value.
+        let refused_as = |records: Vec<CookieRecord>| {
+            let mut wrong = item("https://files.example.org/private.zip");
+            wrong.cookies = Some(records);
+            let refused = wrong.validate().unwrap_err();
+            assert!(!refused.message.contains("abc123"), "{refused:?}");
+            refused.message
+        };
+        assert!(refused_as(vec![record("", "abc123", "a.example", "/")]).starts_with("item.cookies.name"));
+        assert!(refused_as(vec![record("s=d", "abc123", "a.example", "/")]).starts_with("item.cookies.name"));
+        assert!(refused_as(vec![record("s d", "abc123", "a.example", "/")]).starts_with("item.cookies.name"));
+        assert!(
+            refused_as(vec![record("sid", "abc;123", "a.example", "/")]).starts_with("item.cookies.value")
+        );
+        assert!(
+            refused_as(vec![record("sid", "abc\n123", "a.example", "/")]).starts_with("item.cookies.value")
+        );
+        assert!(
+            refused_as(vec![record("sid", &"v".repeat(4097), "a.example", "/")])
+                .starts_with("item.cookies.value")
+        );
+        for domain in [
+            ".example.org",
+            "example.org.",
+            "Example.org",
+            "a..b",
+            "",
+            "a b",
+            &"d".repeat(254),
+        ] {
+            assert!(
+                refused_as(vec![record("sid", "abc123", domain, "/")]).starts_with("item.cookies.domain"),
+                "{domain:?}"
+            );
+        }
+        assert!(refused_as(vec![record("sid", "abc123", "a.example", "")]).starts_with("item.cookies.path"));
+        assert!(
+            refused_as(vec![record("sid", "abc123", "a.example", "files")]).starts_with("item.cookies.path")
+        );
+        assert!(
+            refused_as(vec![record("sid", "abc123", "a.example", "/a;b")]).starts_with("item.cookies.path")
+        );
+        assert!(
+            refused_as(vec![record(
+                "sid",
+                "abc123",
+                "a.example",
+                &format!("/{}", "p".repeat(1024))
+            )])
+            .starts_with("item.cookies.path")
+        );
+        // An address of IP and a port-less IPv6 are hosts too.
+        assert!(
+            item_with(vec![record("sid", "abc123", "127.0.0.1", "/")])
+                .validate()
+                .is_ok()
+        );
+        assert!(
+            item_with(vec![record("sid", "abc123", "::1", "/")])
+                .validate()
+                .is_ok()
+        );
+        // An empty value is a cookie.
+        assert!(
+            item_with(vec![record("sid", "", "a.example", "/")])
+                .validate()
+                .is_ok()
+        );
+
+        // Together: at most two hundred, a header of at most 16 KiB.
+        let many = |count: usize| {
+            (0..count)
+                .map(|index| record(&format!("c{index}"), "v", "a.example", "/"))
+                .collect::<Vec<_>>()
+        };
+        assert!(item_with(many(200)).validate().is_ok());
+        assert!(refused_as(many(201)).starts_with("item.cookies must hold at most 200"));
+        let heavy = (0..5)
+            .map(|index| record(&format!("c{index}"), &"v".repeat(4000), "a.example", "/"))
+            .collect::<Vec<_>>();
+        assert!(refused_as(heavy).starts_with("item.cookies must make a header of at most 16384"));
+
+        // The user agent is printable ASCII of at most a kibibyte.
+        let mut agent = item("https://files.example.org/private.zip");
+        for wrong in ["", "Mozilla/5.0\n", "Mozilla \u{20ac}", &"a".repeat(1025)] {
+            agent.user_agent = Some((*wrong).to_owned());
+            assert!(
+                agent
+                    .validate()
+                    .unwrap_err()
+                    .message
+                    .starts_with("item.user_agent"),
+                "{wrong:?}"
+            );
+        }
+    }
+
+    fn item_with(records: Vec<CookieRecord>) -> CaptureItem {
+        let mut captured = item("https://files.example.org/private.zip");
+        captured.cookies = Some(records);
+        captured
     }
 }

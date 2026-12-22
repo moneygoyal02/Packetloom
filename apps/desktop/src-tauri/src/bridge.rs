@@ -18,7 +18,9 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use ipc_protocol::{ErrorBody, EventEnvelope, RequestEnvelope, ResponseEnvelope, ShutdownMode, method};
+use ipc_protocol::{
+    ErrorBody, ErrorCode, EventEnvelope, RequestEnvelope, ResponseEnvelope, ShutdownMode, method,
+};
 use serde_json::{Value, json};
 use service_host::EngineClient;
 use service_host::endpoint::RemoteClient;
@@ -99,9 +101,33 @@ impl Bridge {
                     if is_hello && !response.ok {
                         self.end_session(window);
                     }
+                    // An answer that the engine is not running came over a session the engine
+                    // ended under the window: the reader of its connection may not have seen
+                    // the end yet when the request was sent, so that the session passed for
+                    // one that is there (the seventy-eighth run of the workflow saw that
+                    // moment on Linux). The link is told here, so that `engine_is_running`
+                    // says what the window was just told, and the session ends, so that the
+                    // next request opens a new one.
+                    if !response.ok
+                        && response
+                            .error
+                            .as_ref()
+                            .is_some_and(|error| error.code == ErrorCode::EngineUnavailable)
+                    {
+                        if let Some(link) = &self.link {
+                            link.lost();
+                        }
+                        self.end_session(window);
+                    }
                     response
                 }
-                None => ResponseEnvelope::failure(envelope.id, ErrorBody::engine_unavailable()),
+                None => {
+                    // A session the engine ended, which was found to be gone, stays in the
+                    // map until it is replaced; where no new one could be opened it is ended
+                    // here, so that a window's session is either one that is there or none.
+                    self.end_session(window);
+                    ResponseEnvelope::failure(envelope.id, ErrorBody::engine_unavailable())
+                }
             },
         };
         encode(&response)
@@ -267,7 +293,7 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
-    use ipc_protocol::{ErrorCode, PROTOCOL_VERSION, event, method};
+    use ipc_protocol::{PROTOCOL_VERSION, event, method};
     use serde_json::json;
 
     use super::*;
@@ -377,10 +403,18 @@ mod tests {
         engine.end();
 
         // The session the window had ended with the engine; a new one cannot be opened, since
-        // this bridge may start nothing.
+        // this bridge may start nothing. Whether the session's own reader had seen the end
+        // before the request was sent, or the request went out on the dead session and was
+        // answered by the client itself, the window is told the same, the link is told that
+        // the engine is gone, and the session is ended by the bridge (the seventy-eighth run
+        // of the workflow found the second ordering on Linux).
         let response = call(&bridge, "main", 2, method::SETTINGS_GET, Value::Null);
         assert_eq!(code_of(&response), ErrorCode::EngineUnavailable);
         assert_eq!(response["id"], 2);
+        assert!(!bridge.engine_is_running());
+        assert!(!bridge.end_session("main"), "the bridge ended the session itself");
+        let again = call(&bridge, "main", 3, method::SETTINGS_GET, Value::Null);
+        assert_eq!(code_of(&again), ErrorCode::EngineUnavailable);
         assert!(!bridge.engine_is_running());
         bridge.shut_down();
     }

@@ -77,6 +77,9 @@ pub(crate) fn summary(row: &DownloadRow, held: impl Fn(i64, u64) -> bool) -> Dow
         speed_limit: row.speed_limit.map(exact),
         // Where it came from, where not from the user's own hand (Phase 7, subphase 7D).
         origin: origin_of(row),
+        // What is on record of the media it is (Phase 8): said from subphase 8D, where the
+        // media manager writes it; no row says it before.
+        media: None,
     }
 }
 
@@ -92,6 +95,9 @@ fn origin_of(row: &DownloadRow) -> Option<DownloadOrigin> {
                     .copied()
                     .find(|known| known.as_str() == name)
             }),
+            // Whether the download uses the browser's session is said from subphase 8B, where
+            // the session is sealed with the download; no row says it before.
+            session: None,
         }),
     }
 }

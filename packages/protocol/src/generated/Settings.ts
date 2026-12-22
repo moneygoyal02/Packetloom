@@ -4,6 +4,7 @@ import type { EngineSettings } from "./EngineSettings";
 import type { GeneralSettings } from "./GeneralSettings";
 import type { InForce } from "./InForce";
 import type { InterfaceSettings } from "./InterfaceSettings";
+import type { MediaSettings } from "./MediaSettings";
 
 /**
  * Every setting the application has. A setting is added here only when it has an effect.
@@ -27,4 +28,9 @@ in_force?: InForce,
  * What the browser's bridge is held to (Phase 7, subphase 7D; docs/phase-7-plan.md,
  * section 4.7). An engine that serves no browser leaves the field out.
  */
-browser?: BrowserSettings, };
+browser?: BrowserSettings,
+/**
+ * The settings of the media manager (Phase 8, subphase 8A; docs/phase-8-plan.md, section
+ * 2.13). An engine without the media manager leaves the field out.
+ */
+media?: MediaSettings, };

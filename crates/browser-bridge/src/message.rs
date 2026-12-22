@@ -237,6 +237,11 @@ pub fn parse(bytes: &[u8]) -> Result<Message, Refusal> {
                     mime: item.mime,
                     size: item.size,
                     incognito: item.incognito,
+                    // The session of the browser (Phase 8, subphase 8A): the bridge's message
+                    // takes the two fields in subphase 8B; until then a message that carries
+                    // them is refused as one with a field the bridge does not know.
+                    cookies: None,
+                    user_agent: None,
                 },
             };
             // And the protocol's own check of the same, which the engine makes again.
