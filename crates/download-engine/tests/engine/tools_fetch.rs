@@ -5,8 +5,10 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::common::{Lab, assert_headers_are_the_documented_ones};
-use download_engine::{BypassList, Credentials, ErrorCode, Proxy, ProxySetting, RequestOrigin};
+use crate::common::{Lab, assert_headers_are_the_documented_ones, lab_following};
+use download_engine::{
+    BypassList, Credentials, EnvironmentSetting, ErrorCode, Proxy, ProxySetting, RequestOrigin, SystemProxy,
+};
 use test_support::{Content, FileResource, Reply, TestServer, hex, sha256_of};
 
 #[tokio::test]
@@ -242,7 +244,12 @@ async fn an_address_for_a_probe_is_judged_without_a_sign_in_and_off_the_local_ne
 
 #[tokio::test]
 async fn the_proxy_a_tool_is_given_is_the_settings_without_its_sign_in_or_nothing() {
-    let mut lab = Lab::new();
+    // The test names the setting itself. In a run through a proxy the engines of a lab are given
+    // the proxy of the run in its place, which has a sign-in: the eighty-sixth run answered the
+    // first question below with `proxy_needs_sign_in` on every proxy suite.
+    let mut lab = Lab::new().directly(
+        "the test is about the proxy setting it names itself, and the proxy of the run, which has a sign-in, would stand in its place",
+    );
     lab.config.proxy = ProxySetting::Direct;
     assert_eq!(
         lab.engine()
@@ -285,4 +292,32 @@ async fn the_proxy_a_tool_is_given_is_the_settings_without_its_sign_in_or_nothin
         .unwrap_err();
     assert_eq!(refused.code, ErrorCode::ProxyNeedsSignIn);
     assert!(!format!("{refused:?}").contains("secret"));
+
+    // The system's setting is followed for a tool as for a download: what it names for the
+    // kind of the address, given without a sign-in or refused for having one.
+    let (mut lab, _, system) = lab_following(SystemProxy::from_environment(&EnvironmentSetting {
+        https_proxy: Some("http://user:secret@proxy.example:3128"),
+        http_proxy: Some("http://proxy.example:3128"),
+        ..EnvironmentSetting::default()
+    }));
+    let engine = lab.engine();
+    assert_eq!(
+        engine
+            .proxy_for_tool("http://cdn.example/a.mp4")
+            .unwrap()
+            .as_deref(),
+        Some("http://proxy.example:3128")
+    );
+    let refused = engine.proxy_for_tool("https://other.example/x").unwrap_err();
+    assert_eq!(refused.code, ErrorCode::ProxyNeedsSignIn);
+    assert!(!format!("{refused:?}").contains("secret"));
+    assert_eq!(system.times_read(), 2);
+    // Told to connect directly, the engine asks the system nothing: what the environment names,
+    // sign-in or none, is not the setting.
+    lab.config.proxy = ProxySetting::Direct;
+    assert_eq!(
+        lab.engine().proxy_for_tool("https://other.example/x").unwrap(),
+        None
+    );
+    assert_eq!(system.times_read(), 2);
 }

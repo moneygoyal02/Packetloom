@@ -60,3 +60,5 @@ at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2026-12-23T18:18:01,8D,8d-interface-checks-and-tests,0,141,2.5,1329.9,82
 2026-12-23T18:22:52,8D,8d-uncounted-dev-builds-and-tests-estimated,0,0,3000.0,3000.0,0
 2026-12-23T18:23:09,8D,8d-ipc-protocol-tests,0,4,0.1,0.7,9
+2026-12-23T19:25:25,8D,8d-fix-tools-fetch-through-the-proxies,0,13,131.4,76.5,18
+2026-12-23T19:28:05,8D,8d-fix-fmt-clippy-architecture,0,24,140.7,108.6,90

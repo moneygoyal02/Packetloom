@@ -154,7 +154,7 @@ CREATE TABLE media_metadata (
   duration       REAL,                                  -- seconds
   format         TEXT,                                  -- container: mp4, webm, mkv, m4a, ...
   resolution     TEXT,                                  -- e.g. 1920x1080; NULL for audio
-  thumbnail_path TEXT,
+  thumbnail_path TEXT,                                  -- since 8D the address of the picture, never a path of a file (section 3.8)
   media_kind     TEXT    NOT NULL DEFAULT 'video' CHECK (media_kind IN ('video', 'audio')),  -- added
   source_page    TEXT,                                  -- added
   extractor      TEXT,                                  -- added
@@ -222,7 +222,7 @@ CREATE TABLE playlists (
   title          TEXT,
   creator        TEXT,
   item_count     INTEGER NOT NULL DEFAULT 0,
-  thumbnail_path TEXT,
+  thumbnail_path TEXT,                                  -- since 8D the address of the picture, never a path of a file (section 3.8)
   imported_at    INTEGER NOT NULL,
   refreshed_at   INTEGER
 ) STRICT;

@@ -133,7 +133,7 @@ Each failure shows a specific message, what the app did automatically, and the a
 
 ### 4.8 Media
 
-1. Pasting a media page URL shows title, creator, thumbnail, duration and the formats and resolutions that are actually available, with sizes where the source provides them.
+1. Pasting a media page URL shows title, creator, thumbnail, duration and the formats and resolutions that are actually available, with sizes where the source provides them. As built in Phase 8, subphase 8D (`api.md` §1.23; D147, point 5): the Media dialog looks the page up on the user's click and shows the title, the creator, the duration, the kind and the formats as the source reports them; the thumbnail is fetched once the item is on record (subphase 8E), by `media.thumbnail` into the cache, and shown in the details of the download. The views of the media are the lists of the built-in categories Video and Audio.
 2. Containers: MP4, WebM, MKV where available. Audio: MP3, M4A, WAV, FLAC, AAC, Opus where the installed FFmpeg supports the target.
 3. Conversion happens only when the user asks. Where the source already matches the requested format, streams are copied without re-encoding.
 4. Playlists: import metadata; show name, creator and item count; list tracks in original order; select, select all or exclude; queue the selection; track completed items; continue an interrupted playlist.

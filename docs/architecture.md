@@ -489,7 +489,7 @@ URL -> media.probe -> title, creator, thumbnail, duration, real format list
     -> transfer (native engine or delegated, section 10.3)
     -> merge / remux by stream copy if the selection needs it
     -> optional conversion, only when the user asked for it
-    -> completed item in Videos or Music with stored metadata
+    -> completed item in the Video or Audio category with stored metadata
 ```
 
 - The format list is exactly what the source reports. Sizes marked approximate by the source are shown as approximate.
