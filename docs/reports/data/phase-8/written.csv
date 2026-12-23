@@ -33,3 +33,5 @@ at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2026-12-22T23:11:04,8B,8b-e2e-browsers,1,390,331.8,1398.3,248
 2026-12-22T23:19:43,8B,8b-e2e-browsers,1,97,299.9,716.7,218
 2026-12-22T23:22:22,8B,8b-e2e-browsers,0,92,307.6,442.9,238
+2026-12-23T09:22:34,8B,8b-fix-e2e-browsers,1,76,278.4,368.8,201
+2026-12-23T09:24:10,8B,8b-fix-e2e-browsers,0,90,313.9,581.7,234

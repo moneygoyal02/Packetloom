@@ -279,13 +279,16 @@ async fn nothing_that_identifies_a_user_to_a_server_is_put_on_record() {
     let server = file_server(content);
     let (lab, records) = recording();
     // Credentials in the address, a query that the server needs, and a page with credentials
-    // of its own.
+    // of its own. Each is a word that exists nowhere else: the folder of the test is named by
+    // chance, with six letters or digits, and the eighty-first run of the workflow saw `bob` in
+    // one such name, on record where no secret was.
     let url = format!(
-        "http://alice:s3cret@files.test:{}/private.bin?token=abc",
+        "http://alice-canary-0b3d:s3cret-canary-7a1e@files.test:{}/private.bin?token=abc",
         server.port()
     );
     let mut request = lab.request(&url);
-    request.referrer = Some("https://bob:hidden@pages.test/list?page=2#top".to_owned());
+    request.referrer =
+        Some("https://bob-canary-91c4:hidden-canary-62ab@pages.test/list?page=2#top".to_owned());
 
     let run = lab.run(request).await;
 
@@ -305,7 +308,12 @@ async fn nothing_that_identifies_a_user_to_a_server_is_put_on_record() {
     );
     // And nowhere else: not in the record as it is, and not in any write that was made.
     let everything = format!("{record:?} {:?}", records.writes());
-    for secret in ["s3cret", "alice", "hidden", "bob"] {
+    for secret in [
+        "s3cret-canary-7a1e",
+        "alice-canary-0b3d",
+        "hidden-canary-62ab",
+        "bob-canary-91c4",
+    ] {
         assert!(!everything.contains(secret), "{secret} is on record");
     }
     assert_private(&run.report, &[&server]);

@@ -61,7 +61,7 @@
 //! | `/reset` | The file, aborted before its first byte |
 //! | `/slow` | The file at one mebibyte per second |
 //! | `/browser/go/<case>/<name>` | A web page that signs the browser in, with a cookie, and sends it to `/browser/<case>/<name>` a second later |
-//! | `/browser/<case>/<name>` | With the cookie of that page: the file, as an attachment named `<name>`; for `dribble` at 256 KiB/s; for `fingerprint` only to a request that carries the headers of a browser's navigation (`Sec-Fetch-Mode: navigate`), and 403 to any other, cookie or not. Without it, by `<case>`: `plain` and `dribble` the same, at full speed; `login` 401; `page` a web page of a sign-in, with status 200; `slow` the file, its answer three seconds late |
+//! | `/browser/<case>/<name>` | With the cookie of that page: the file, as an attachment named `<name>`; for `dribble` and `login-dribble` at 256 KiB/s; for `fingerprint` only to a request that carries the headers of a browser's navigation (`Sec-Fetch-Mode: navigate`), and 403 to any other, cookie or not. Without it, by `<case>`: `plain` and `dribble` the same, at full speed; `login` and `login-dribble` 401; `page` a web page of a sign-in, with status 200; `slow` the file, its answer three seconds late |
 //! | anything else | The file, with the range support chosen on the command line |
 //!
 //! The paths below `/browser/` are for the browser tests of the end-to-end script (Phase 7,
@@ -234,7 +234,7 @@ fn for_a_browser(file: &FileResource, request: &Request, rest: &str) -> Reply {
     if is_signed_in(request) {
         // Firefox begins a download before its extension is asked: the browser's own transfer
         // of `dribble` lasts long enough to be under way still when the engine has answered.
-        return if case == "dribble" {
+        return if case == "dribble" || case == "login-dribble" {
             as_a_file().throttled(256 * 1024)
         } else {
             as_a_file()
@@ -242,7 +242,9 @@ fn for_a_browser(file: &FileResource, request: &Request, rest: &str) -> Reply {
     }
     match case {
         "plain" | "dribble" => as_a_file(),
-        "login" => Reply::empty(401).with_header("WWW-Authenticate", "Basic realm=\"files\""),
+        "login" | "login-dribble" => {
+            Reply::empty(401).with_header("WWW-Authenticate", "Basic realm=\"files\"")
+        }
         "page" => Reply::web_page(200, "Sign in to go on"),
         "slow" => as_a_file().delayed(Duration::from_secs(3)),
         _ => Reply::empty(404),

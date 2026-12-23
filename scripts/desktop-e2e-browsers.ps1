@@ -1359,16 +1359,26 @@ try {
         # while capture was off leaves the next download to the browser without a word to the
         # bridge, which in Firefox, whose cases follow each other quickly, the run once saw.
         # A bridge that answers nothing: the browser keeps the download after the extension's wait.
+        # Firefox begins the download before its extension is asked and finishes a file of this
+        # size at once, so the silent host is waited for after the file: the extension starts it
+        # a moment after the download begins, and the eighty-first run read the count too early.
         Set-HostKey -Browser $one.Name -Manifest $silentOne
         $name = "silent-$mark.zip"
         $asking = [Diagnostics.Stopwatch]::StartNew()
         $null = Open-BrowserTab -Browser $browser -Address "$base/browser/go/plain/$name"
         $kept = Wait-BrowserDownload -Browser $browser -Name $name -Size $fileSize
         $took = $asking.ElapsedMilliseconds
+        $startedSilent = Wait-Until -TimeoutMilliseconds 10000 -IntervalMilliseconds 100 -Condition {
+            $count = @(Get-Content -LiteralPath $silentCalls -ErrorAction SilentlyContinue).Count
+            if ($count -ge 1) { $count }
+        }
+        $hostAfter = $asking.ElapsedMilliseconds
+        if ($null -eq $startedSilent) {
+            $startedSilent = 0
+        }
         $asked = Get-PathRequests -Server $server -Path "/browser/plain/$name"
-        $startedSilent = @(Get-Content -LiteralPath $silentCalls -ErrorAction SilentlyContinue).Count
         Add-Check $checks "${label}: a bridge that answers nothing, which the browser started, leaves the download with the browser after the extension's wait, and the engine asks nothing" (
-            $kept -and $startedSilent -ge 1 -and $asked.Engine -eq 0 -and @(Get-EngineRows -Text $name).Count -eq 0) "kept: $([bool]$kept) after $took ms from the opening of the page (which sends the browser on after one second); the silent host was started $startedSilent time(s) in all; asked by the engine $($asked.Engine)"
+            $kept -and $startedSilent -ge 1 -and $asked.Engine -eq 0 -and @(Get-EngineRows -Text $name).Count -eq 0) "kept: $([bool]$kept) after $took ms from the opening of the page (which sends the browser on after one second); the silent host was started $startedSilent time(s) in all, seen started after $hostAfter ms; asked by the engine $($asked.Engine)"
         Remove-Item -LiteralPath $silentCalls -ErrorAction SilentlyContinue
         Set-HostKey -Browser $one.Name -Manifest $ourManifest
 
@@ -1424,9 +1434,12 @@ try {
 
         if ($null -ne $granted) {
             # Taken with the session: the server gives the engine the file behind the login, since
-            # the engine asks with the cookie of the browser's sign-in, as the browser did.
+            # the engine asks with the cookie of the browser's sign-in, as the browser did. Firefox
+            # begins its own download before the extension is asked, so its file comes to it
+            # slowly, as the taken case's does, and is still under way when the engine has answered.
+            $signedCase = if ($isFirefox) { "login-dribble" } else { "login" }
             $name = "signed-in-$mark.zip"
-            $null = Open-BrowserTab -Browser $browser -Address "$base/browser/go/login/$name"
+            $null = Open-BrowserTab -Browser $browser -Address "$base/browser/go/$signedCase/$name"
             $row = Wait-Until -TimeoutMilliseconds 30000 -IntervalMilliseconds 250 -Condition {
                 Get-EngineRows -Text $name | Where-Object { $_.file_name -eq $name -and $_.state -eq "completed" } | Select-Object -First 1
             }
@@ -1441,7 +1454,7 @@ try {
                 @(Get-ChildItem -LiteralPath $browser.Downloads -File -ErrorAction SilentlyContinue |
                         Where-Object { $_.Name.StartsWith($name) }).Count -eq 0
             }
-            $asked = Get-PathRequests -Server $server -Path "/browser/login/$name"
+            $asked = Get-PathRequests -Server $server -Path "/browser/$signedCase/$name"
             $from = if ($null -ne $row) { "$($row.origin.browser)" } else { "" }
             Add-Check $checks "${label}: a download behind the login is taken with the browser's session: the engine asks with the cookie of the sign-in and completes the file with the server's digest, and the browser's own download is cancelled and erased" (
                 $null -ne $row -and $digest -eq "$($server.Info.sha256)" -and $from -eq $mark -and $erased -and
