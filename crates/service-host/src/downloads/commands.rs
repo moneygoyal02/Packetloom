@@ -1052,6 +1052,8 @@ impl Service {
         let unheard = self.captures.unheard();
         // Which downloads go with a browser's session, as it is now (Phase 8, subphase 8B).
         let with_sessions = self.engine.with_sessions();
+        // What the rows say of the media a download is, as it is now (subphase 8D).
+        let media = self.media.rows();
         self.beside(async move {
             let answer = match database.list_downloads(query_of(params)).await {
                 Ok(window) => {
@@ -1064,6 +1066,7 @@ impl Service {
                                 row,
                                 |queue, id| held.holds(queue, id),
                                 |id| with_sessions.contains(&number(id)),
+                                |id| media.get(&id).cloned(),
                             )
                         })
                         .collect();
@@ -1111,6 +1114,7 @@ impl Service {
         let faults = self.faults.clone();
         let held = self.queues.held_back();
         let with_sessions = self.engine.with_sessions();
+        let media = self.media.rows();
         self.beside(async move {
             let entries = usize::try_from(params.history_entries()).unwrap_or(usize::MAX);
             let read = async {
@@ -1123,6 +1127,7 @@ impl Service {
                     &history,
                     |queue, id| held.holds(queue, id),
                     |id| with_sessions.contains(&number(id)),
+                    |id| media.get(&id).cloned(),
                 )))
             };
             let answer = match read.await {

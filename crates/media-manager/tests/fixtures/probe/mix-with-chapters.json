@@ -1,0 +1,48 @@
+{
+ "id": "mix-2026",
+ "title": "Three hours of rain: a mix",
+ "channel": "Open Sounds",
+ "duration": 10800.75,
+ "webpage_url": "https://sounds.example/mixes/2026",
+ "extractor": "opensounds",
+ "_type": "video",
+ "thumbnail": "https://sounds.example/art/mix-2026.jpg",
+ "chapters": [
+  {
+   "start_time": 0.0,
+   "end_time": 3600.4,
+   "title": "Drizzle"
+  },
+  {
+   "start_time": 3600.4,
+   "end_time": 7200.9,
+   "title": "Downpour\n(with thunder)"
+  },
+  {
+   "start_time": 7200.9,
+   "end_time": 10800.75,
+   "title": "Clearing"
+  },
+  {
+   "start_time": "not a time",
+   "end_time": 1,
+   "title": "Not a chapter"
+  }
+ ],
+ "formats": [
+  {
+   "format_id": "http_mp3_320",
+   "ext": "mp3",
+   "protocol": "https",
+   "vcodec": "none",
+   "acodec": "mp3",
+   "tbr": 320.0,
+   "filesize": 432000000,
+   "url": "https://cdn.sounds.example/mix-2026/320.mp3",
+   "http_headers": {
+    "User-Agent": "Mozilla/5.0",
+    "Accept-Encoding": "identity"
+   }
+  }
+ ]
+}

@@ -1,11 +1,12 @@
 //! The two fetches of the tools (Phase 8, subphase 8C; docs/phase-8-plan.md, section 4.4): a
 //! release's asset to a file, hashed as it arrives and capped; and one request of a `latest`
-//! address that follows nothing.
+//! address that follows nothing. And the two judgements the probe asks of the engine (subphase
+//! 8D, section 4.7): an address a tool may be handed, and the proxy a tool is given for it.
 
 use std::sync::{Arc, Mutex};
 
 use crate::common::{Lab, assert_headers_are_the_documented_ones};
-use download_engine::{ErrorCode, RequestOrigin};
+use download_engine::{BypassList, Credentials, ErrorCode, Proxy, ProxySetting, RequestOrigin};
 use test_support::{Content, FileResource, Reply, TestServer, hex, sha256_of};
 
 #[tokio::test]
@@ -179,4 +180,109 @@ async fn the_latest_address_is_asked_once_and_its_redirect_reported_and_not_foll
     assert_headers_are_the_documented_ones(&server);
     server.assert_downloads_only();
     assert!(lab.files().is_empty());
+}
+
+#[tokio::test]
+async fn an_address_for_a_probe_is_judged_without_a_sign_in_and_off_the_local_network() {
+    let lab = Lab::new();
+    let engine = lab.engine();
+    // Taken as given, its fragment left out.
+    assert_eq!(
+        engine
+            .probe_address("https://media.example/watch?v=1#t=10")
+            .unwrap(),
+        "https://media.example/watch?v=1"
+    );
+    assert_eq!(
+        engine.probe_address("http://cdn.example/a.mp4").unwrap(),
+        "http://cdn.example/a.mp4"
+    );
+    // Refused: a sign-in in the address (never an argument of a program), another scheme, no
+    // address at all.
+    let signed = engine
+        .probe_address("https://user:secret@media.example/x")
+        .unwrap_err();
+    assert_eq!(signed.code, ErrorCode::UrlInvalid);
+    assert!(!format!("{signed:?}").contains("secret"));
+    assert_eq!(
+        engine.probe_address("ftp://media.example/x").unwrap_err().code,
+        ErrorCode::UrlInvalid
+    );
+    assert_eq!(
+        engine.probe_address("not an address").unwrap_err().code,
+        ErrorCode::UrlInvalid
+    );
+    // Refused: the local network, written as an address or as this machine's name. The lab's
+    // engine, like the product's, takes the loopback address for what it is.
+    for local in [
+        "http://127.0.0.1:8080/clip.mp4",
+        "http://10.0.0.7/clip.mp4",
+        "http://192.168.1.20/clip.mp4",
+        "http://[::1]/clip.mp4",
+        "http://localhost/clip.mp4",
+        "http://LOCALHOST:9/clip.mp4",
+    ] {
+        assert_eq!(
+            engine.probe_address(local).unwrap_err().code,
+            ErrorCode::UrlBlocked,
+            "{local}"
+        );
+    }
+    // A test whose server plays a public host says so with the classifier of the hooks, as the
+    // service's tests do: the loopback address is then public, and no other.
+    let mut public = Lab::new();
+    public.environment.hooks.classifier = Some(download_engine::testing::public_loopback());
+    let engine = public.engine();
+    assert!(engine.probe_address("http://127.0.0.1:8080/clip.mp4").is_ok());
+    assert_eq!(
+        engine.probe_address("http://10.0.0.7/clip.mp4").unwrap_err().code,
+        ErrorCode::UrlBlocked
+    );
+}
+
+#[tokio::test]
+async fn the_proxy_a_tool_is_given_is_the_settings_without_its_sign_in_or_nothing() {
+    let mut lab = Lab::new();
+    lab.config.proxy = ProxySetting::Direct;
+    assert_eq!(
+        lab.engine()
+            .proxy_for_tool("https://media.example/watch?v=1")
+            .unwrap(),
+        None
+    );
+
+    let plain = Proxy::parse("http://proxy.example:3128").unwrap();
+    lab.config.proxy = ProxySetting::Named {
+        proxy: plain.clone(),
+        bypass: BypassList::parse("media.example").unwrap(),
+    };
+    let engine = lab.engine();
+    assert_eq!(
+        engine
+            .proxy_for_tool("https://other.example/x")
+            .unwrap()
+            .as_deref(),
+        Some("http://proxy.example:3128")
+    );
+    // The list of exceptions covers the host: the tool goes to the source.
+    assert_eq!(
+        engine.proxy_for_tool("https://media.example/watch?v=1").unwrap(),
+        None
+    );
+    assert_eq!(
+        engine.proxy_for_tool("nonsense").unwrap_err().code,
+        ErrorCode::UrlInvalid
+    );
+
+    // A proxy with a sign-in is never given to a tool, and the refusal names no secret.
+    lab.config.proxy = ProxySetting::Named {
+        proxy: plain.with_credentials(Credentials::new("user", "secret")),
+        bypass: BypassList::none(),
+    };
+    let refused = lab
+        .engine()
+        .proxy_for_tool("https://other.example/x")
+        .unwrap_err();
+    assert_eq!(refused.code, ErrorCode::ProxyNeedsSignIn);
+    assert!(!format!("{refused:?}").contains("secret"));
 }

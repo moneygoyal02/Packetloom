@@ -8,11 +8,39 @@ import {
 
 import { DEFAULT_QUERY } from "../state/listStore";
 
+/**
+ * The columns of the views of media (Phase 8, subphase 8D; docs/phase-8-plan.md, section 4.7),
+ * from what is on record of the media a download is. Shown in the lists of the built-in
+ * categories Video and Audio and nowhere else; no setting remembers them, and none sorts.
+ */
+export type MediaColumn = "title" | "creator" | "duration" | "resolution";
+
+/** Every column the table can draw: the columns of the list, and those of the views of media. */
+export type ColumnId = ListColumn | MediaColumn;
+
 /** One column of the table, as it is drawn. */
 export interface Column {
-  readonly id: ListColumn;
+  readonly id: ColumnId;
   /** How wide it is, in the pixels the page measures in. */
   readonly width: number;
+}
+
+/** The columns of a view of media, in their order, each as wide as it is by itself. */
+export const MEDIA_COLUMNS: readonly Column[] = [
+  { id: "title", width: 240 },
+  { id: "creator", width: 140 },
+  { id: "duration", width: 80 },
+  { id: "resolution", width: 90 },
+];
+
+/**
+ * The columns a view of media shows: those of the list that are shown, with the columns of the
+ * media after the name, where the list shows the name, and first otherwise.
+ */
+export function withMediaColumns(columns: readonly Column[]): Column[] {
+  const after = columns.findIndex((column) => column.id === "name");
+  const at = after === -1 ? 0 : after + 1;
+  return [...columns.slice(0, at), ...MEDIA_COLUMNS, ...columns.slice(at)];
 }
 
 /**
@@ -74,7 +102,7 @@ function within(width: number): number {
  * What the list is sorted by when the head of a column is pressed. The engine sorts, and has
  * five keys; a column without one cannot be sorted by.
  */
-export const SORT_OF: { readonly [C in ListColumn]?: ListSort } = {
+export const SORT_OF: { readonly [C in ColumnId]?: ListSort } = {
   name: "name",
   size: "size",
   state: "state",

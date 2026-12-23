@@ -135,6 +135,7 @@ impl Bench {
             tools_dir: folder.path().join("tools"),
             tool_fetcher: None,
             tool_search_path: Some(std::ffi::OsString::new()),
+            thumbnails_dir: folder.path().join("thumbnails"),
         };
         tokio::spawn(run(setup, router, inbox));
         Self {

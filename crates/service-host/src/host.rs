@@ -264,6 +264,7 @@ impl ServiceHost {
                 tools_dir: config.paths.tools_dir(),
                 tool_fetcher,
                 tool_search_path,
+                thumbnails_dir: config.paths.thumbnails_dir(),
             };
             runtime.spawn(crate::downloads::run(setup, router.clone(), asked));
             let service = router::Service {

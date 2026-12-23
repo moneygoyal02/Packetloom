@@ -16,7 +16,7 @@ use download_engine::name_from_address;
 use download_engine::naming::{hides_an_executable, runs_when_opened};
 use ipc_protocol::{
     BrowserName, DownloadCounts, DownloadDetail, DownloadOrigin, DownloadState, DownloadSummary, FilePart,
-    HistoryEntry, MAX_SAFE_INTEGER, ReferenceDigest,
+    HistoryEntry, MAX_SAFE_INTEGER, MediaRow, ReferenceDigest,
 };
 use storage::{DownloadRecord, DownloadRow, EventRow, RequestedBy, StateCounts};
 
@@ -54,6 +54,7 @@ pub(crate) fn summary(
     row: &DownloadRow,
     held: impl Fn(i64, u64) -> bool,
     with_session: impl Fn(u64) -> bool,
+    media: impl Fn(u64) -> Option<MediaRow>,
 ) -> DownloadSummary {
     let id = unsigned(row.id);
     DownloadSummary {
@@ -83,9 +84,9 @@ pub(crate) fn summary(
         speed_limit: row.speed_limit.map(exact),
         // Where it came from, where not from the user's own hand (Phase 7, subphase 7D).
         origin: origin_of(row, with_session(id)),
-        // What is on record of the media it is (Phase 8): said from subphase 8D, where the
-        // media manager writes it; no row says it before.
-        media: None,
+        // What is on record of the media it is (Phase 8, subphase 8D), which the service
+        // keeps beside the rows: nothing for a download that is no media.
+        media: media(id),
     }
 }
 
@@ -128,10 +129,11 @@ pub(crate) fn detail(
     history: &[EventRow],
     held: impl Fn(i64, u64) -> bool,
     with_session: impl Fn(u64) -> bool,
+    media: impl Fn(u64) -> Option<MediaRow>,
 ) -> DownloadDetail {
     let row = &record.row;
     DownloadDetail {
-        download: summary(row, held, with_session),
+        download: summary(row, held, with_session, media),
         // A part is on record with the gap behind it. What a client is told of is the part.
         parts: record
             .segments
@@ -209,6 +211,11 @@ mod tests {
         false
     }
 
+    /// No download is media.
+    fn no_media(_id: u64) -> Option<MediaRow> {
+        None
+    }
+
     fn row() -> DownloadRow {
         DownloadRow {
             id: 17,
@@ -259,7 +266,7 @@ mod tests {
 
     #[test]
     fn a_download_that_was_just_added_says_what_is_known_and_leaves_the_rest_out() {
-        let said = summary(&row(), nothing_held, no_session);
+        let said = summary(&row(), nothing_held, no_session, no_media);
         assert_eq!(
             serde_json::to_value(&said).unwrap(),
             serde_json::json!({
@@ -286,7 +293,7 @@ mod tests {
     #[test]
     fn a_download_that_waits_for_its_queue_says_so_and_no_other_does() {
         // The queue of the row holds it back: it is `queued`, and the queue is idle.
-        let held = summary(&row(), |queue, id| queue == 1 && id == 17, no_session);
+        let held = summary(&row(), |queue, id| queue == 1 && id == 17, no_session, no_media);
         assert_eq!(held.held_by_queue, Some(true));
         assert!(
             serde_json::to_string(&held)
@@ -295,14 +302,17 @@ mod tests {
         );
         // The same queue, which holds every other download back: this one the user started
         // by hand.
-        let asking = summary(&row(), |queue, id| queue == 1 && id != 17, no_session);
+        let asking = summary(&row(), |queue, id| queue == 1 && id != 17, no_session, no_media);
         assert_eq!(asking.held_by_queue, None);
         // A download that is not `queued` waits for no queue, whatever its queue does.
         let at_rest = DownloadRow {
             status: DownloadState::Paused,
             ..row()
         };
-        assert_eq!(summary(&at_rest, |_, _| true, no_session).held_by_queue, None);
+        assert_eq!(
+            summary(&at_rest, |_, _| true, no_session, no_media).held_by_queue,
+            None
+        );
         let detailed = detail(
             &DownloadRecord {
                 row: row(),
@@ -313,6 +323,7 @@ mod tests {
             &[],
             |_, _| true,
             no_session,
+            no_media,
         );
         assert_eq!(detailed.download.held_by_queue, Some(true));
     }
@@ -331,7 +342,9 @@ mod tests {
                 ..row()
             };
             assert_eq!(
-                summary(&unnamed, nothing_held, no_session).file_name.as_deref(),
+                summary(&unnamed, nothing_held, no_session, no_media)
+                    .file_name
+                    .as_deref(),
                 Some(name)
             );
         }
@@ -342,7 +355,9 @@ mod tests {
             ..row()
         };
         assert_eq!(
-            summary(&named, nothing_held, no_session).file_name.as_deref(),
+            summary(&named, nothing_held, no_session, no_media)
+                .file_name
+                .as_deref(),
             Some("Minutes.docx")
         );
     }
@@ -364,7 +379,7 @@ mod tests {
             next_retry_at: Some(1_796_556_060_000),
             ..row()
         };
-        let said = summary(&waiting, nothing_held, no_session);
+        let said = summary(&waiting, nothing_held, no_session, no_media);
         assert_eq!(said.file_name.as_deref(), Some("film (1).mkv"));
         assert_eq!(
             (said.total_size, said.downloaded_size),
@@ -396,7 +411,7 @@ mod tests {
             integrity: IntegrityLevel::HashVerified,
             ..row()
         };
-        let said = summary(&completed, nothing_held, no_session);
+        let said = summary(&completed, nothing_held, no_session, no_media);
         assert_eq!(
             (said.completed_at, said.integrity),
             (Some(1_796_556_090_000), IntegrityLevel::HashVerified)
@@ -414,7 +429,7 @@ mod tests {
             completed_at: Some(i64::MAX),
             ..row()
         };
-        let said = summary(&odd, nothing_held, no_session);
+        let said = summary(&odd, nothing_held, no_session, no_media);
         assert_eq!(
             (
                 said.id,
@@ -496,7 +511,7 @@ mod tests {
             event(4, HistoryKind::State, Some(r#"{"state":"levitating"}"#)),
         ];
 
-        let said = detail(&record, &history, nothing_held, no_session);
+        let said = detail(&record, &history, nothing_held, no_session, no_media);
         assert_eq!(said.download.id, 17);
         assert_eq!(
             said.parts,
@@ -561,7 +576,7 @@ mod tests {
             credentials_stored: true,
             ..record
         };
-        assert!(detail(&with_a_secret, &history, nothing_held, no_session).credentials_stored);
+        assert!(detail(&with_a_secret, &history, nothing_held, no_session, no_media).credentials_stored);
     }
 
     #[test]
@@ -609,7 +624,7 @@ mod tests {
             event(10, HistoryKind::Noted, Some(r#"{"note":"something_new"}"#)),
         ];
 
-        let said = detail(&record, &history, nothing_held, no_session).history;
+        let said = detail(&record, &history, nothing_held, no_session, no_media).history;
         let nothing = |id: u64, kind: HistoryKind| HistoryEntry {
             at: 1_796_556_000_000 + id,
             kind,
@@ -671,7 +686,7 @@ mod tests {
                 credentials_stored: false,
                 session_stored: false,
             };
-            let said = detail(&record, &[], nothing_held, no_session);
+            let said = detail(&record, &[], nothing_held, no_session, no_media);
             (said.runs_when_opened, said.hides_an_executable)
         };
         for (name, runs, hides) in [
@@ -704,7 +719,7 @@ mod tests {
             credentials_stored: false,
             session_stored: false,
         };
-        let written = serde_json::to_value(detail(&record, &[], nothing_held, no_session)).unwrap();
+        let written = serde_json::to_value(detail(&record, &[], nothing_held, no_session, no_media)).unwrap();
         assert_eq!(written["runs_when_opened"], serde_json::json!(false));
         assert_eq!(written["hides_an_executable"], serde_json::json!(false));
     }

@@ -7,6 +7,7 @@ import { CommandRunner } from "./commandRunner";
 import { CountsStore } from "./countsStore";
 import { GROUP_STATES, countOf, isAtWork } from "./groups";
 import { ListStore, sameDownloads, textThatFinds } from "./listStore";
+import { Thumbnails } from "./media";
 import { Mover } from "./moving";
 import { nameOf } from "./names";
 import { ProgressStore } from "./progressStore";
@@ -67,6 +68,8 @@ export class DownloadsData {
   readonly schedules: RecordStore<Schedule>;
   readonly categories: RecordStore<Category>;
   readonly moving: Mover;
+  /** The thumbnails of the media the downloads are, kept in memory (Phase 8, subphase 8D). */
+  readonly thumbnails: Thumbnails;
 
   private readonly connection: EngineConnection;
   private readonly visibility: Visibility;
@@ -106,6 +109,7 @@ export class DownloadsData {
     this.schedules = new RecordStore(connection, mayRead, SCHEDULES);
     this.categories = new RecordStore(connection, mayRead, CATEGORIES);
     this.moving = new Mover(connection);
+    this.thumbnails = new Thumbnails(connection);
     this.list.window.subscribe((now, before) => {
       // Another group, another text, another queue or another category is another set of
       // downloads. What was selected of the one before may not be in it, and a command must
@@ -290,6 +294,7 @@ export class DownloadsData {
       this.connection.on("download.removed", (row) => {
         this.detail.removed(row.id);
         this.selection.removed(row.id);
+        this.thumbnails.forget(row.id);
         this.list.removed();
         this.counts.stale();
         this.queues.stale();

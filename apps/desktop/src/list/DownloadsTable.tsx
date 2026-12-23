@@ -1,4 +1,4 @@
-import type { DownloadSummary, ListColumn, ListOrder, ListSort, Queue } from "@dlm/protocol";
+import type { DownloadSummary, ListOrder, ListSort, Queue } from "@dlm/protocol";
 import {
   useEffect,
   useLayoutEffect,
@@ -19,7 +19,7 @@ import type { ProgressStore } from "../state/progressStore";
 import type { RecordStore } from "../state/recordStore";
 import { isSelected, MOST_SELECTED, type SelectionStore } from "../state/selectionStore";
 import { strings } from "../strings";
-import { SORT_OF, sortAfter, type Column } from "./columns";
+import { SORT_OF, sortAfter, type Column, type ColumnId } from "./columns";
 import { DownloadRow, PendingRow, ROW_HEIGHT, rowElementId } from "./DownloadRow";
 
 /** How high the row of the column heads is, in pixels. */
@@ -51,7 +51,7 @@ function positionOf(target: EventTarget): number | null {
 }
 
 /** The name the head of a column has in the document. */
-export function headElementId(column: ListColumn): string {
+export function headElementId(column: ColumnId): string {
   return `downloads-head-${column}`;
 }
 

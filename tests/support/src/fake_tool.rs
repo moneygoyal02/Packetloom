@@ -15,7 +15,9 @@
 //! What stands beside the program decides what it says: a file `says.txt` beside it is printed
 //! for `--version` instead of the tool's usual line, and `exit.txt` holds the code it ends
 //! with, so that a copy that is too old, or one that is broken, can be made without another
-//! program.
+//! program. A file `probe.json` beside it is what it prints for `--dump-single-json` (the
+//! probe of subphase 8D); without one it says, as the tool says of an address it does not know,
+//! that the address is unsupported, and ends with code 1.
 
 use std::io::Write;
 
@@ -71,6 +73,9 @@ fn tool_stem() -> Option<String> {
 /// - `fake:args`: every argument, one a line, then exit 0.
 ///
 /// `--version` and `-version` print the tool's version line, or `says.txt` beside the program.
+/// `--dump-single-json` prints `probe.json` beside the program, or fails as the tool fails for
+/// an address it does not know; `fake:sleep:<ms>` and `fake:spew:<bytes>` as the address hold
+/// for a probe too, since the address is looked at first.
 pub fn act(arguments: &[String]) -> Option<i32> {
     let stem = tool_stem()?;
     let beside = |name: &str| -> Option<String> {
@@ -115,6 +120,22 @@ pub fn act(arguments: &[String]) -> Option<i32> {
         }
         let _ = stdout.flush();
         return Some(exit_code);
+    }
+    // A probe of an address that is no command of the stand-in: what stands beside the program.
+    if command.is_empty() && arguments.iter().any(|argument| argument == "--dump-single-json") {
+        return Some(match beside("probe.json") {
+            Some(document) => {
+                let _ = stdout.write_all(document.as_bytes());
+                let _ = stdout.flush();
+                exit_code
+            }
+            None => {
+                let mut stderr = std::io::stderr().lock();
+                let _ = writeln!(stderr, "ERROR: [generic] Unsupported URL: {address}");
+                let _ = stderr.flush();
+                if exit_code == 0 { 1 } else { exit_code }
+            }
+        });
     }
     match command {
         "stderr" => {

@@ -24,7 +24,13 @@ async function openPanel(
   engine.answers["downloads.compute_digest"] = () => ({ id: row.id, digest: "sha-256:result" });
   const { downloads } = await startedPageData(engine);
   downloads.detail.open(row.id);
-  render(<DetailPanel store={downloads.detail} pickFolder={async () => "/chosen"} />);
+  render(
+    <DetailPanel
+      store={downloads.detail}
+      pickFolder={async () => "/chosen"}
+      thumbnails={downloads.thumbnails}
+    />,
+  );
   await screen.findByText("Saved parts");
   return { engine, row, downloads };
 }
@@ -213,4 +219,34 @@ it.each(["paused", "completed"] as const)("opens only by number when %s", async 
   }
   click("Open folder");
   await waitFor(() => expect(calls.at(-1)).toEqual([row.id, "folder"]));
+});
+
+it("shows what is on record of the media a download is, with its picture asked for once (Phase 8, subphase 8D)", async () => {
+  const media = {
+    title: "A walk through the old town (4K)",
+    creator: "Town Archive",
+    kind: "video" as const,
+    duration: 754,
+    resolution: "640x360",
+  };
+  const { engine, row, downloads } = await openPanel();
+  expect(screen.queryByRole("heading", { name: "Media" })).toBeNull();
+  engine.thumbnails.set(row.id, { kind: "jpeg", bytes: "/9j/4AAQ" });
+  // The media manager records what the download is (subphase 8E): the row is told again
+  // with its media, and the panel shows it.
+  act(() => {
+    engine.change(row.id, { media });
+  });
+  await screen.findByRole("heading", { name: "Media" });
+  expect(screen.getByText("A walk through the old town (4K)")).toBeVisible();
+  expect(screen.getByText("Town Archive")).toBeVisible();
+  expect(screen.getByText("12:34")).toBeVisible();
+  expect(screen.getByText("640x360")).toBeVisible();
+  const picture = await screen.findByRole("img", { name: "The picture of the item" });
+  expect(picture).toHaveAttribute("src", "data:image/jpeg;base64,/9j/4AAQ");
+  await waitFor(() => expect(engine.count("media.thumbnail")).toBe(1));
+  // Kept by the page: shown again, nothing is asked again.
+  expect(downloads.thumbnails.shown(row.id)).toBe("data:image/jpeg;base64,/9j/4AAQ");
+  await downloads.thumbnails.ask(row.id);
+  expect(engine.count("media.thumbnail")).toBe(1);
 });

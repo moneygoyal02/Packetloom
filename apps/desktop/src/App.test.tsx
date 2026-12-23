@@ -118,7 +118,7 @@ describe("App", () => {
     // session and the tools since Phase 8 (8B, 8C).
     expect(
       within(panel).getByText(
-        "settings, downloads, queues, limits, scheduler, categories, browser, session, tools",
+        "settings, downloads, queues, limits, scheduler, categories, browser, session, tools, media",
       ),
     ).toBeInTheDocument();
     expect(within(panel).getByText("9.9.9")).toBeInTheDocument();
@@ -254,6 +254,72 @@ describe("App", () => {
     await screen.findByText(/Engine: connected/);
 
     expect(document.documentElement.dataset.theme).toBe("dark");
+  });
+});
+
+describe("the media manager in the window (Phase 8, subphase 8D)", () => {
+  it("offers Add media where the engine serves the media manager, which opens the Media dialog, and not elsewhere", async () => {
+    const user = userEvent.setup();
+    const { downloads } = renderApp();
+    await untilTheDownloadsAreRead(downloads);
+    await user.click(screen.getByRole("button", { name: "Add media" }));
+    const dialog = screen.getByRole("dialog", { name: "Add media" });
+    // Not acknowledged yet: the words of the Media page stand in the dialog, with the keys on
+    // their button, and the address waits.
+    expect(within(dialog).getByRole("button", { name: "I understand" })).toHaveFocus();
+    expect(within(dialog).getByRole("textbox", { name: "Address of the page" })).toBeDisabled();
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Add media" })).not.toBeInTheDocument();
+    });
+  });
+
+  it("offers no Add media on an engine without the media manager", async () => {
+    const engine = new FakeEngine();
+    engine.info = {
+      ...engine.info,
+      capabilities: engine.info.capabilities.filter((capability) => capability !== "media"),
+    };
+    const { downloads } = renderApp(engine);
+    await untilTheDownloadsAreRead(downloads);
+    expect(screen.getByRole("button", { name: "Add" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add media" })).not.toBeInTheDocument();
+  });
+
+  it("shows the columns of the media in the list of the category Video, and not in the list of every category", async () => {
+    const user = userEvent.setup();
+    const engine = new FakeEngine();
+    engine.seed(1, () => ({
+      file_name: "old-town.mp4",
+      category: 2,
+      media: {
+        title: "A walk through the old town (4K)",
+        creator: "Town Archive",
+        kind: "video",
+        duration: 754,
+        resolution: "640x360",
+      },
+    }));
+    const { downloads } = renderApp(engine);
+    await untilTheDownloadsAreRead(downloads);
+    const heads = () =>
+      within(screen.getAllByRole("row")[0] ?? screen.getByRole("grid"))
+        .getAllByRole("columnheader")
+        .map((head) => head.textContent);
+    expect(heads()).not.toContain("Title");
+    const views = within(screen.getByRole("navigation", { name: "Views" }));
+    await user.selectOptions(views.getByRole("combobox", { name: "Category" }), "Video");
+    await untilTheDownloadsAreRead(downloads);
+    await waitFor(() => {
+      expect(heads().slice(0, 5)).toEqual(["Name", "Title", "Creator", "Duration", "Resolution"]);
+    });
+    expect(
+      screen.getByRole("gridcell", { name: "A walk through the old town (4K)" }),
+    ).toBeInTheDocument();
+    await user.selectOptions(views.getByRole("combobox", { name: "Category" }), "Every category");
+    await waitFor(() => {
+      expect(heads()).not.toContain("Title");
+    });
   });
 });
 

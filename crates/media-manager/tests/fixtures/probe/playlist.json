@@ -1,0 +1,32 @@
+{
+ "id": "PL-town-walks",
+ "title": "Town walks",
+ "uploader": "Town Archive",
+ "webpage_url": "https://media.example/playlist?list=PL-town-walks",
+ "extractor": "youtube:tab",
+ "_type": "playlist",
+ "playlist_count": 3,
+ "entries": [
+  {
+   "_type": "url",
+   "id": "a1b2c3d4e5f",
+   "url": "https://media.example/watch?v=a1b2c3d4e5f",
+   "title": "A walk through the old town (4K)",
+   "duration": 754
+  },
+  {
+   "_type": "url",
+   "id": "b2c3d4e5f6a",
+   "url": "https://media.example/watch?v=b2c3d4e5f6a",
+   "title": "The harbour at dawn",
+   "duration": 421
+  },
+  {
+   "_type": "url",
+   "id": "c3d4e5f6a7b",
+   "url": "https://media.example/watch?v=c3d4e5f6a7b",
+   "title": "Market day",
+   "duration": null
+  }
+ ]
+}

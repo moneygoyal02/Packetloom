@@ -13,3 +13,5 @@ apps/desktop/src-tauri/gen/
 *.md
 docs/reports/data/
 xtask/baselines/
+# The fixtures of the tests: what a tool printed, kept as it was printed or written
+crates/*/tests/fixtures/

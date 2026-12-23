@@ -20,7 +20,7 @@
 serde          # message encoding
 serde_core     # part of serde
 serde_derive   # derive macros for serde; runs at build time
-serde_json     # JSON encoding
+serde_json     # JSON encoding; and the reading of what a probe of the media manager prints (media-manager, src/media/reader.rs; Phase 8, subphase 8D)
 itoa           # number formatting for serde_json
 zmij           # number formatting for serde_json
 memchr         # byte search for serde_json
@@ -107,7 +107,7 @@ winapi-util   # console support for termcolor on Windows
 # checksums gives; MD5, SHA-1 and the two CRC-32 are there because servers state them of their files
 # (docs/roadmap.md, D53). Arithmetic on bytes that are handed to them: none of these crates can open
 # a connection, read a file or start a program
-sha2           # SHA-256 and SHA-512
+sha2           # SHA-256 and SHA-512; media-manager names the file of a thumbnail in its cache by the SHA-256 of the thumbnail's address (src/media/thumbnails.rs; Phase 8, subphase 8D)
 md-5           # MD5, which `Content-MD5`, `x-goog-hash` and Azure's blob header state. It shows that a file arrived as it was sent, and nothing against somebody who means to deceive
 sha1           # SHA-1, which `Digest` and `x-amz-checksum-sha1` state. The same holds of it
 crc            # CRC-32 and CRC-32C, which `x-goog-hash` and `x-amz-checksum-crc32`/`-crc32c` state

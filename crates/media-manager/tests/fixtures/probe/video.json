@@ -1,0 +1,166 @@
+{
+ "id": "a1b2c3d4e5f",
+ "title": "A walk through the old town\u0000 (4K)",
+ "uploader": "Town Archive",
+ "channel": "Town Archive",
+ "duration": 754.42,
+ "webpage_url": "https://media.example/watch?v=a1b2c3d4e5f",
+ "original_url": "https://media.example/watch?v=a1b2c3d4e5f",
+ "extractor": "youtube",
+ "extractor_key": "Youtube",
+ "_type": "video",
+ "thumbnails": [
+  {
+   "id": "0",
+   "url": "https://i.example/vi/a1b2c3d4e5f/default.jpg",
+   "width": 120,
+   "height": 90
+  },
+  {
+   "id": "1",
+   "url": "https://i.example/vi/a1b2c3d4e5f/mqdefault.jpg",
+   "width": 320,
+   "height": 180
+  },
+  {
+   "id": "2",
+   "url": "https://i.example/vi/a1b2c3d4e5f/hqdefault.jpg",
+   "width": 480,
+   "height": 360
+  },
+  {
+   "id": "3",
+   "url": "https://i.example/vi/a1b2c3d4e5f/maxresdefault.jpg",
+   "width": 1920,
+   "height": 1080
+  }
+ ],
+ "thumbnail": "https://i.example/vi/a1b2c3d4e5f/maxresdefault.jpg",
+ "formats": [
+  {
+   "format_id": "139",
+   "ext": "m4a",
+   "protocol": "https",
+   "vcodec": "none",
+   "acodec": "mp4a.40.5",
+   "filesize": 4612345,
+   "tbr": 48.9,
+   "format_note": "low",
+   "url": "https://r1---sn.example/videoplayback?id=139&n=abc",
+   "http_headers": {
+    "User-Agent": "Mozilla/5.0",
+    "Accept": "*/*"
+   }
+  },
+  {
+   "format_id": "140",
+   "ext": "m4a",
+   "protocol": "https",
+   "vcodec": "none",
+   "acodec": "mp4a.40.2",
+   "filesize": 12218834,
+   "tbr": 129.5,
+   "format_note": "medium",
+   "url": "https://r1---sn.example/videoplayback?id=140&n=abc",
+   "http_headers": {
+    "User-Agent": "Mozilla/5.0",
+    "Accept": "*/*"
+   }
+  },
+  {
+   "format_id": "18",
+   "ext": "mp4",
+   "protocol": "https",
+   "vcodec": "avc1.42001E",
+   "acodec": "mp4a.40.2",
+   "width": 640,
+   "height": 360,
+   "filesize": 54310011,
+   "tbr": 575.5,
+   "format_note": "360p",
+   "url": "https://r1---sn.example/videoplayback?id=18&n=abc",
+   "http_headers": {
+    "User-Agent": "Mozilla/5.0",
+    "Accept": "*/*"
+   }
+  },
+  {
+   "format_id": "136",
+   "ext": "mp4",
+   "protocol": "https",
+   "vcodec": "avc1.4d401f",
+   "acodec": "none",
+   "width": 1280,
+   "height": 720,
+   "filesize_approx": 98765432,
+   "tbr": 1043.2,
+   "format_note": "720p",
+   "url": "https://r1---sn.example/videoplayback?id=136&n=abc",
+   "http_headers": {
+    "User-Agent": "Mozilla/5.0",
+    "Accept": "*/*"
+   }
+  },
+  {
+   "format_id": "137",
+   "ext": "mp4",
+   "protocol": "https",
+   "vcodec": "avc1.640028",
+   "acodec": "none",
+   "width": 1920,
+   "height": 1080,
+   "filesize": 198765432,
+   "tbr": 2104.7,
+   "format_note": "1080p",
+   "url": "https://r1---sn.example/videoplayback?id=137&n=abc",
+   "http_headers": {
+    "User-Agent": "Mozilla/5.0",
+    "Accept": "*/*"
+   }
+  },
+  {
+   "format_id": "hls-2176",
+   "ext": "mp4",
+   "protocol": "m3u8_native",
+   "vcodec": "avc1.640028",
+   "acodec": "mp4a.40.2",
+   "width": 1920,
+   "height": 1080,
+   "tbr": 2176.0,
+   "url": "https://manifest.example/hls/playlist.m3u8",
+   "format_note": "1080p"
+  },
+  {
+   "format_id": "-o evil",
+   "ext": "mp4",
+   "protocol": "https",
+   "url": "https://r1---sn.example/videoplayback?id=evil"
+  },
+  {
+   "format_id": "sb0",
+   "ext": "mhtml",
+   "protocol": "mhtml",
+   "vcodec": "none",
+   "acodec": "none",
+   "format_note": "storyboard",
+   "fragments": [
+    {
+     "url": "https://i.example/sb/0.jpg"
+    },
+    {
+     "url": "https://i.example/sb/1.jpg"
+    }
+   ]
+  }
+ ],
+ "requested_formats": [
+  {
+   "format_id": "137",
+   "ext": "mp4"
+  },
+  {
+   "format_id": "140",
+   "ext": "m4a"
+  }
+ ]
+}

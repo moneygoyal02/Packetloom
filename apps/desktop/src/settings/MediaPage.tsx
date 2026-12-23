@@ -70,8 +70,9 @@ export function MediaPage({ connection, media, served, proxySignedIn, onChange }
   );
 }
 
-/** The words the user acknowledges once, with the button, and the date once they have. */
-function Acknowledgement({
+/** The words the user acknowledges once, with the button, and the date once they have. Shown
+ * on the Media page, and in the Media dialog until they are acknowledged (subphase 8D). */
+export function Acknowledgement({
   media,
   onChange,
 }: {

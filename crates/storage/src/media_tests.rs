@@ -139,6 +139,20 @@ async fn the_metadata_of_a_download_is_read_back_written_over_and_gone_with_the_
     assert_eq!(found[0].download_id, id);
     assert!(!database.set_media_thumbnail(other, None).await.unwrap());
 
+    // The rows of the lists: the five fields of every download that is media, by number
+    // (subphase 8D).
+    database.write_media_metadata(metadata(other)).await.unwrap();
+    let rows = database.media_rows().await.unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].download_id, id);
+    assert_eq!(rows[0].title.as_deref(), Some("Another title"));
+    assert_eq!(rows[0].kind, MediaKind::Audio);
+    assert_eq!(rows[0].resolution, None);
+    assert_eq!(rows[0].duration, Some(1234));
+    assert_eq!(rows[1].download_id, other);
+    assert_eq!(rows[1].creator.as_deref(), Some("A weaver"));
+    assert_eq!(rows[1].resolution.as_deref(), Some("1920x1080"));
+
     // A download that is not on record takes no metadata; a download that goes takes its
     // metadata with it.
     assert!(matches!(
@@ -147,6 +161,7 @@ async fn the_metadata_of_a_download_is_read_back_written_over_and_gone_with_the_
     ));
     database.remove_downloads(vec![id]).await.unwrap();
     assert_eq!(database.media_metadata(id).await.unwrap(), None);
+    assert_eq!(database.media_rows().await.unwrap().len(), 1);
 }
 
 #[tokio::test]

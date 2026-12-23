@@ -189,7 +189,12 @@ export function DownloadsView({
         onConfirm={commands.confirm}
         onCancel={commands.cancel}
       />
-      <DetailPanel openItem={openItem} store={downloads.detail} pickFolder={pickFolder} />
+      <DetailPanel
+        openItem={openItem}
+        store={downloads.detail}
+        pickFolder={pickFolder}
+        thumbnails={downloads.thumbnails}
+      />
       <Announcements announcer={announcer} />
     </section>
   );

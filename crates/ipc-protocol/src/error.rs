@@ -39,6 +39,22 @@ pub enum ErrorCode {
     /// What was asked for does not go with what is on record: the address is one a download
     /// already has, or the download is not in a state in which that can be done to it.
     Conflict,
+    /// A word of the media manager was asked before the user acknowledged the Media page's
+    /// words (Phase 8, Decision M; `media.acknowledged` of the settings).
+    NotAcknowledged,
+    /// The tool the word needs is not found: not fetched, not named by the user, not on the
+    /// user's `PATH`; the message names the tool. Reserved by `api.md` §1.8 since Phase 5A,
+    /// carried since subphase 8D of Phase 8.
+    ToolMissing,
+    /// The tool ran and did not do what was asked: it ended with a code that is not 0, or
+    /// printed what cannot be read as its answer; the message says which, with the last line
+    /// of its standard error, addresses and paths left out.
+    ToolFailed,
+    /// The tool printed more than the word's cap allows, and was ended.
+    OutputTooLarge,
+    /// The proxy of the settings has a sign-in, which is never given to a tool (Phase 8,
+    /// Decision F): the word is refused while that proxy is set.
+    ProxyNeedsSignIn,
 
     /// The connection was lost, reset or refused, or the body ended early.
     NetReset,
@@ -122,6 +138,11 @@ impl ErrorCode {
         Self::PathInvalid,
         Self::NotFound,
         Self::Conflict,
+        Self::NotAcknowledged,
+        Self::ToolMissing,
+        Self::ToolFailed,
+        Self::OutputTooLarge,
+        Self::ProxyNeedsSignIn,
         Self::NetReset,
         Self::NetOffline,
         Self::NetDns,
@@ -168,6 +189,11 @@ impl ErrorCode {
             Self::PathInvalid => "path_invalid",
             Self::NotFound => "not_found",
             Self::Conflict => "conflict",
+            Self::NotAcknowledged => "not_acknowledged",
+            Self::ToolMissing => "tool_missing",
+            Self::ToolFailed => "tool_failed",
+            Self::OutputTooLarge => "output_too_large",
+            Self::ProxyNeedsSignIn => "proxy_needs_sign_in",
             Self::NetReset => "net_reset",
             Self::NetOffline => "net_offline",
             Self::NetDns => "net_dns",

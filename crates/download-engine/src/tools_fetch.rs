@@ -10,7 +10,10 @@ use std::path::Path;
 
 use ipc_protocol::{DigestAlgorithm, ErrorCode};
 use network_manager::headers::ContentCoding;
-use network_manager::{Body, ConnectionManager, Hop, Request, RequestOrigin, fetch, parse_url, status_error};
+use network_manager::{
+    AddressClass, Body, ConnectionManager, Hop, ProxySetting, Request, RequestOrigin, SystemProxy, fetch,
+    parse_url, status_error,
+};
 use segment_manager::Hasher;
 
 use crate::asking::url_refusal;
@@ -156,6 +159,87 @@ fn too_large(cap: u64) -> Failure {
         ErrorCode::SizeLimit,
         format!("the file is larger than the {cap} bytes the release names"),
     )
+}
+
+/// Judges an address the media manager is to hand to a tool for a probe (Phase 8, subphase
+/// 8D; docs/phase-8-plan.md, section 4.7): read as a download's address is, with no sign-in in
+/// it (an argument of a program is no place for one, and the tool is given none), and not an
+/// address of the local network written as one (the tool resolves names itself and asks
+/// nobody; what a name resolves to is the tool's own request). The address as the tool is
+/// given it: its fragment left out, as a browser leaves it out.
+///
+/// # Errors
+///
+/// `url_invalid` for an address the engine does not accept, or one with a sign-in in it;
+/// `url_blocked` for an address of the local network written as one.
+pub(crate) fn probe_address(environment: &Environment, url: &str) -> Result<String, Failure> {
+    let parsed = parse_url(url).map_err(|error| url_refusal(&error))?;
+    if parsed.credentials.is_some() {
+        return Err(Failure::new(
+            ErrorCode::UrlInvalid,
+            "an address with a sign-in in it is not probed: a tool is given no sign-in",
+        ));
+    }
+    let literal = parsed.url.literal_address();
+    let host_is_local_by_name = parsed.url.host().eq_ignore_ascii_case("localhost");
+    if let Some(address) = literal {
+        #[cfg(feature = "testing")]
+        let class = match environment.hooks.classifier.as_ref() {
+            Some(classifier) => classifier(address),
+            None => network_manager::classify(address),
+        };
+        #[cfg(not(feature = "testing"))]
+        let class = {
+            let _ = environment;
+            network_manager::classify(address)
+        };
+        if class != AddressClass::Public {
+            return Err(Failure::new(
+                ErrorCode::UrlBlocked,
+                "an address of the local network is not probed",
+            ));
+        }
+    } else if host_is_local_by_name {
+        return Err(Failure::new(
+            ErrorCode::UrlBlocked,
+            "an address of this machine is not probed",
+        ));
+    }
+    Ok(parsed.url.as_str().to_owned())
+}
+
+/// What a tool is given of the proxy setting for a request of `url` (Phase 8, Decisions F
+/// and M): the proxy the setting in force names for that address, written without a user and
+/// a password, or nothing where the address goes to its source. A proxy with a sign-in is
+/// never given to a tool, since a tool is given no sign-in.
+///
+/// # Errors
+///
+/// `url_invalid` for an address the engine does not accept; `proxy_needs_sign_in` where the
+/// proxy in force has a sign-in; `proxy_setting` where the system's setting cannot be followed.
+pub(crate) fn proxy_for_tool(
+    config: &EngineConfig,
+    environment: &Environment,
+    url: &str,
+) -> Result<Option<String>, Failure> {
+    let parsed = parse_url(url).map_err(|error| url_refusal(&error))?;
+    let rules = match &config.proxy {
+        ProxySetting::System => match (environment.system_proxy)() {
+            SystemProxy::Follow { rules, .. } => *rules,
+            SystemProxy::CannotFollow { why } => {
+                return Err(Failure::new(ErrorCode::ProxySetting, why));
+            }
+        },
+        other => other.rules().unwrap_or_default(),
+    };
+    match rules.proxy_for(&parsed.url) {
+        None => Ok(None),
+        Some(proxy) if proxy.credentials().is_some() => Err(Failure::new(
+            ErrorCode::ProxyNeedsSignIn,
+            "the proxy of the settings has a sign-in, which is never given to a tool",
+        )),
+        Some(proxy) => Ok(Some(proxy.to_string())),
+    }
 }
 
 /// Sends one `GET` to `url` and follows nothing: the address the server redirects to, made

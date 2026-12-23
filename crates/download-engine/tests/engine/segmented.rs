@@ -525,9 +525,24 @@ async fn a_server_that_refuses_a_fourth_connection_is_left_with_three() {
         panic!("{:?}", finished.outcome);
     };
     assert_file_is(&completed.path, content);
-    // The server served its three, and nothing more ever reached it.
+    // The server served its three, and nothing beyond them ever reached it: never a fourth at
+    // once, and none turned away after it was taken in. A fourth may be served in the place of
+    // one of the three, after that one closed and the server listened again (a connection
+    // that broke is tried once more after the ordinary wait, as the attempts below allow), and
+    // the eighty-fifth run of Phase 8 saw one on a busy Windows runner: it is held to that,
+    // one at the most, and opened only once an earlier one had closed.
     assert_eq!(server.peak_connections(), 3);
-    assert_eq!(server.connections(), 3);
+    assert_eq!(server.turned_away(), 0);
+    let seen = server.connection_log();
+    assert!((3..=4).contains(&seen.len()), "{seen:?}");
+    if let Some(fourth) = seen.get(3) {
+        assert!(
+            seen[..3]
+                .iter()
+                .any(|earlier| earlier.closed.is_some_and(|closed| closed <= fourth.opened)),
+            "{seen:?}"
+        );
+    }
     // The download was given six connections, three more than the server takes. A connection
     // that was refused was not tried again in the five seconds the download took. One that
     // was reset had failed like any connection that breaks, was tried once more, and was

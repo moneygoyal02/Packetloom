@@ -56,8 +56,8 @@ pub use lists::{
     LIST_TEXT_LIMIT, LIST_WINDOW_LIMIT, ListOrder, ListQuery, ListSort, ListWindow, StateCounts,
 };
 pub use media::{
-    MEDIA_TEXT_LIMITS, MediaMetadataRow, NewPlaylist, NewPlaylistItem, PLAYLIST_ITEMS_LIMIT, PlaylistCounts,
-    PlaylistItemRow, PlaylistRow,
+    MEDIA_TEXT_LIMITS, MediaMetadataRow, MediaRowRecord, NewPlaylist, NewPlaylistItem, PLAYLIST_ITEMS_LIMIT,
+    PlaylistCounts, PlaylistItemRow, PlaylistRow,
 };
 pub use migrations::LATEST_SCHEMA_VERSION;
 pub use queues::{
@@ -665,6 +665,14 @@ impl Database {
     ) -> Result<Vec<MediaMetadataRow>, StorageError> {
         self.reader
             .call(move |connection| media::metadata_of_many(connection, &download_ids))
+            .await
+    }
+
+    /// What the rows of the lists say of every download that is media (Phase 8, subphase 8D):
+    /// read once at a start, and kept by the service beside the rows.
+    pub async fn media_rows(&self) -> Result<Vec<MediaRowRecord>, StorageError> {
+        self.reader
+            .call(|connection| media::rows_of_all(connection))
             .await
     }
 

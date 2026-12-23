@@ -1,0 +1,51 @@
+{
+ "id": "track-77",
+ "title": "Morning rain (field recording)",
+ "uploader": "Open Sounds",
+ "artist": "Open Sounds",
+ "duration": 183.0,
+ "webpage_url": "https://sounds.example/tracks/77",
+ "extractor": "opensounds",
+ "_type": "video",
+ "thumbnails": [
+  {
+   "url": "https://sounds.example/art/77-small.png",
+   "width": 100,
+   "height": 100
+  },
+  {
+   "url": "https://sounds.example/art/77-large.png",
+   "width": 500,
+   "height": 500
+  }
+ ],
+ "formats": [
+  {
+   "format_id": "http_mp3_128",
+   "ext": "mp3",
+   "protocol": "https",
+   "vcodec": "none",
+   "acodec": "mp3",
+   "abr": 128.0,
+   "tbr": 128.0,
+   "filesize": 2934211,
+   "url": "https://cdn.sounds.example/77/128.mp3",
+   "http_headers": {
+    "User-Agent": "Mozilla/5.0",
+    "Accept": "*/*",
+    "Accept-Language": "en-us,en;q=0.5",
+    "Referer": "https://sounds.example/"
+   }
+  },
+  {
+   "format_id": "hls_opus_64",
+   "ext": "opus",
+   "protocol": "m3u8_native",
+   "vcodec": "none",
+   "acodec": "opus",
+   "abr": 64.0,
+   "tbr": 64.0,
+   "url": "https://cdn.sounds.example/77/opus.m3u8"
+  }
+ ]
+}

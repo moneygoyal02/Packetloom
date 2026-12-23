@@ -417,7 +417,8 @@ impl Session {
                 Capability::Categories,
                 Capability::Browser,
                 Capability::Session,
-                Capability::Tools
+                Capability::Tools,
+                Capability::Media
             ]
         );
         if !topics.is_empty() {
@@ -1215,7 +1216,8 @@ fn a_change_of_mode_takes_no_place_away_and_gives_the_new_places_at_once() {
                 Capability::Categories,
                 Capability::Browser,
                 Capability::Session,
-                Capability::Tools
+                Capability::Tools,
+                Capability::Media
             ]
         );
         assert_eq!(info.speed_limit, None);

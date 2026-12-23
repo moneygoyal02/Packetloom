@@ -17,22 +17,28 @@ import {
 import { QuitDialog } from "./components/QuitDialog";
 import type { QuitQuestion, ShellBridge } from "./bridge/shell";
 import { StatusBar, type LimitInForce, type LimitRequest } from "./components/StatusBar";
-import { shownColumns } from "./list/columns";
+import { shownColumns, withMediaColumns } from "./list/columns";
 import { DownloadsView } from "./list/DownloadsView";
 import { GroupsNav } from "./list/GroupsNav";
 import { SearchField } from "./list/SearchField";
+import { MediaDialog, type MediaContext, type MediaOpening } from "./media/MediaDialog";
 import { browserName } from "./settings/BrowsersPage";
 import { SettingsDialog, type Page } from "./settings/SettingsDialog";
 import { MOST_ADDRESSES, readAddresses } from "./state/addresses";
 import type { AppStore } from "./state/appStore";
 import type { DownloadsData } from "./state/downloadsData";
 import { formatCount } from "./state/format";
+import { isMediaView } from "./state/media";
 import { nameOf } from "./state/names";
 import { strings } from "./strings";
 import { useAppliedTheme } from "./theme";
 
 /** The dialog that adds, where one is open, and what it was opened with. */
-type Adding = ({ readonly kind: "one" } & OneAddress) | ({ readonly kind: "many" } & ManyAddresses);
+type Adding =
+  | ({ readonly kind: "one" } & OneAddress)
+  | ({ readonly kind: "many" } & ManyAddresses)
+  // The Media dialog (Phase 8, subphase 8D).
+  | ({ readonly kind: "media" } & MediaOpening);
 
 function addressesOf(count: number): string {
   return strings.counted.addresses(count, formatCount(count));
@@ -189,10 +195,16 @@ export function App({
   const canAdd = info?.capabilities.includes("downloads") === true;
   const hasLimits = info?.capabilities.includes("limits") === true;
   const takesFromBrowsers = info?.capabilities.includes("browser") === true;
+  const servesMedia = info?.capabilities.includes("media") === true;
   // Which columns are shown, in which order and how wide, is what the interface remembers; a
-  // column it has not remembered stands where the page places it.
+  // column it has not remembered stands where the page places it. The list of the category
+  // Video or Audio shows the columns of the media beside them (Phase 8, subphase 8D).
   const remembered = settings?.interface?.columns;
-  const columns = useMemo(() => shownColumns(remembered), [remembered]);
+  const mediaView = isMediaView(shownCategory, categories.rows);
+  const columns = useMemo(
+    () => (mediaView ? withMediaColumns(shownColumns(remembered)) : shownColumns(remembered)),
+    [remembered, mediaView],
+  );
   const theClipboard = useMemo(() => clipboard ?? createClipboard(), [clipboard]);
 
   useEffect(() => {
@@ -361,6 +373,14 @@ export function App({
       store.getState().changeSettings({ engine: { download_folder: folder } }),
     records: downloads,
   };
+  const mediaContext: MediaContext = {
+    ...context,
+    acknowledge: () => store.getState().changeSettings({ media: { acknowledged: true } }),
+    openMediaPage: () => {
+      closeAdding();
+      setSettingsPage("media");
+    },
+  };
 
   return (
     <div className="flex h-full flex-col bg-surface text-content">
@@ -386,6 +406,17 @@ export function App({
             >
               {strings.toolbar.addMany}
             </button>
+            {servesMedia && (
+              <button
+                type="button"
+                className="rounded border border-line px-3 py-1"
+                onClick={() => {
+                  setAdding({ kind: "media", address: "" });
+                }}
+              >
+                {strings.toolbar.addMedia}
+              </button>
+            )}
           </div>
         )}
         <div className="ml-auto flex items-center gap-2">
@@ -470,6 +501,15 @@ export function App({
         {...context}
         opened={adding?.kind === "many" ? adding : null}
         onAdded={added}
+        onClose={closeAdding}
+      />
+      <MediaDialog
+        {...mediaContext}
+        opened={adding?.kind === "media" ? adding : null}
+        onAdded={(row) => {
+          closeAdding();
+          added([row]);
+        }}
         onClose={closeAdding}
       />
 

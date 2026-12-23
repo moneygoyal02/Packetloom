@@ -46,6 +46,7 @@ mod categories;
 mod checksums;
 mod chooser;
 mod commands;
+mod media;
 mod queue_commands;
 mod queues;
 mod rows;
@@ -120,6 +121,9 @@ pub(crate) struct Setup {
     pub(crate) tool_fetcher: Option<Arc<dyn media_manager::tools::Fetcher>>,
     /// The `PATH` the tools are looked for on: the process's own, unless a test gives another.
     pub(crate) tool_search_path: Option<std::ffi::OsString>,
+    /// The folder the thumbnails of the media manager are cached in (Phase 8, subphase 8D):
+    /// `thumbnails` in the data folder.
+    pub(crate) thumbnails_dir: std::path::PathBuf,
 }
 
 /// What the router hands to the service.
@@ -341,6 +345,9 @@ struct Service {
     broken: Option<ErrorBody>,
     /// The tools of the media manager ([`tools`]).
     tools: tools::Tools,
+    /// The media manager's probe and thumbnails, and what the rows say of the media a
+    /// download is ([`media`]).
+    media: media::Media,
 }
 
 /// Runs the service to its end: until the host ends, or a client has asked for the engine to
@@ -362,6 +369,7 @@ pub(crate) async fn run(
         tools_dir,
         tool_fetcher,
         tool_search_path,
+        thumbnails_dir,
     } = setup;
     let faults = Faults::default();
     // Asked for before anything is written: the first thing told is the first thing written.
@@ -388,8 +396,9 @@ pub(crate) async fn run(
             engine: engine.clone(),
         }),
     };
-    let tools = tools::Tools::new(tools_dir, fetcher, tool_search_path);
+    let tools = tools::Tools::new(tools_dir, Arc::clone(&fetcher), tool_search_path);
     tools.read_own_copies(&database).await;
+    let media = media::Media::new(thumbnails_dir, fetcher, &database, &faults).await;
     let mut service = Service {
         engine,
         database,
@@ -419,6 +428,7 @@ pub(crate) async fn run(
         say_idle,
         broken: None,
         tools,
+        media,
     };
     service.start_up().await;
     service.snapshot_at_a_start();
@@ -782,6 +792,7 @@ impl Service {
             }
             DownloadChange::Removed(row) => {
                 self.batch.forget(unsigned(row.id));
+                self.media.forget(unsigned(row.id));
                 let summary = self.summary(&row);
                 self.publish(Event::DownloadRemoved(summary));
             }
@@ -828,6 +839,7 @@ impl Service {
             row,
             |queue, id| self.queues.holds(queue, id),
             |id| self.engine.has_session(DownloadId::new(number(id))),
+            |id| self.media.row_of(id),
         )
     }
 
@@ -1163,10 +1175,15 @@ impl Service {
             Command::ToolsRemove(params) => self.tools_remove(params, respond),
             Command::ToolsUseOwn(params) => self.tools_use_own(params, respond),
             Command::ToolsCheck(params) => self.tools_check(params, respond),
+            // The media manager's probe and thumbnails (Phase 8, subphase 8D; docs/phase-8-plan.md,
+            // section 4.7): each waits for a program or a server, so each is answered beside
+            // this task.
+            Command::MediaProbe(params) => self.media_probe(params, respond),
+            Command::MediaThumbnail(params) => self.media_thumbnail(params, respond),
             // The router answers these itself: nothing of them is this task's to do. And the
             // words of Phase 8 (subphase 8A; docs/phase-8-plan.md, section 5), which this
-            // service knows and does not serve yet: the media manager from subphase 8D to 8F,
-            // with its capability listed from then on.
+            // service knows and does not serve yet: the transfers of the media manager from
+            // subphase 8E, the playlists from 8F.
             other @ (Command::EngineHello(_)
             | Command::EngineInfo
             | Command::EventsSubscribe(_)
@@ -1176,9 +1193,7 @@ impl Service {
             | Command::BrowsersList
             | Command::BrowsersRegister(_)
             | Command::BrowsersUnregister(_)
-            | Command::MediaProbe(_)
             | Command::MediaEnqueue(_)
-            | Command::MediaThumbnail(_)
             | Command::MediaPlaylistImport(_)
             | Command::MediaPlaylistList
             | Command::MediaPlaylistItems(_)
@@ -1270,14 +1285,17 @@ impl Service {
             say_ended,
             changes,
             tools,
+            media,
             ..
         } = self;
         // The router lets go of the database when it hears this, and answers everything from
         // then on as an engine that is not running.
         let _ = router.send(RouterMessage::EngineEnded);
-        // The tools fetch through a copy of the engine, which holds the records: let go of
-        // here, with the engine, and not at the end of this function, after the wait below.
+        // The tools and the media manager fetch through a copy of the engine, which holds the
+        // records: let go of here, with the engine, and not at the end of this function, after
+        // the wait below.
         drop(tools);
+        drop(media);
         drop(engine);
         drop(changes);
         // The database is closed by the last one to hold it. That is this task, once the

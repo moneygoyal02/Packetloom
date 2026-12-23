@@ -1,9 +1,18 @@
-import type { ColumnSetting, ListColumn } from "@dlm/protocol";
+import type { ColumnSetting } from "@dlm/protocol";
 import { describe, expect, it } from "vitest";
 
-import { COLUMNS, FIRST_ORDER, shownColumns, SORT_OF, sortAfter } from "./columns";
+import {
+  COLUMNS,
+  FIRST_ORDER,
+  MEDIA_COLUMNS,
+  shownColumns,
+  SORT_OF,
+  sortAfter,
+  withMediaColumns,
+  type ColumnId,
+} from "./columns";
 
-const ids = (columns: readonly { id: ListColumn }[]) => columns.map((column) => column.id);
+const ids = (columns: readonly { id: ColumnId }[]) => columns.map((column) => column.id);
 
 describe("the columns of the list", () => {
   it("are eleven, each once", () => {
@@ -157,5 +166,44 @@ describe("the sort of the list", () => {
       added: "descending",
       completed: "descending",
     });
+  });
+});
+
+describe("the columns of the views of media (Phase 8, subphase 8D)", () => {
+  it("are four, placed after the name, which no setting remembers and none sorts", () => {
+    expect(ids(MEDIA_COLUMNS)).toEqual(["title", "creator", "duration", "resolution"]);
+    expect(ids(withMediaColumns(shownColumns(undefined)))).toEqual([
+      "name",
+      "title",
+      "creator",
+      "duration",
+      "resolution",
+      "size",
+      "progress",
+      "speed",
+      "time_left",
+      "state",
+    ]);
+    for (const column of MEDIA_COLUMNS) {
+      expect(SORT_OF[column.id]).toBeUndefined();
+    }
+  });
+
+  it("stand first where the name is not shown", () => {
+    const withoutTheName: ColumnSetting[] = [
+      { id: "name", width: 200, shown: false },
+      { id: "state", width: 100, shown: true },
+    ];
+    expect(ids(withMediaColumns(shownColumns(withoutTheName)))).toEqual([
+      "title",
+      "creator",
+      "duration",
+      "resolution",
+      "state",
+      "size",
+      "progress",
+      "speed",
+      "time_left",
+    ]);
   });
 });

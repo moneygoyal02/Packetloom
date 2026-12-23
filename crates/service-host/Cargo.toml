@@ -65,3 +65,9 @@ workspace = true
 [[test]]
 name = "tools"
 harness = false
+
+# The probe and the thumbnails of the media manager: the same stand-in is the tool (Phase 8,
+# subphase 8D).
+[[test]]
+name = "media"
+harness = false

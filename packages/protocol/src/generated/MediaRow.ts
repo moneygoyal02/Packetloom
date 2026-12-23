@@ -2,10 +2,12 @@
 import type { MediaKind } from "./MediaKind";
 
 /**
- * What a row of the list says of a download that has metadata (docs/phase-8-plan.md, §4.6):
- * at most four fields, for the Videos and Music views.
+ * What a row of the list says of a download that has metadata (docs/phase-8-plan.md, §4.6 and
+ * §4.7): the title, the creator, the kind, the duration and the resolution, for the columns of
+ * the Videos and Music views. `creator` was added in subphase 8D, when the row was first
+ * served, for the column §4.7 names; §4.6 had counted four fields.
  */
-export type MediaRow = { title?: string, kind: MediaKind,
+export type MediaRow = { title?: string, creator?: string, kind: MediaKind,
 /**
  * In whole seconds.
  */

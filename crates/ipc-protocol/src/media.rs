@@ -691,13 +691,17 @@ impl PlaylistSelectParams {
     }
 }
 
-/// What a row of the list says of a download that has metadata (docs/phase-8-plan.md, §4.6):
-/// at most four fields, for the Videos and Music views.
+/// What a row of the list says of a download that has metadata (docs/phase-8-plan.md, §4.6 and
+/// §4.7): the title, the creator, the kind, the duration and the resolution, for the columns of
+/// the Videos and Music views. `creator` was added in subphase 8D, when the row was first
+/// served, for the column §4.7 names; §4.6 had counted four fields.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, optional_fields))]
 pub struct MediaRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creator: Option<String>,
     pub kind: MediaKind,
     /// In whole seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]

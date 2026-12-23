@@ -10,6 +10,8 @@ export const strings = {
     settings: "Settings",
     add: "Add",
     addMany: "Add many",
+    // The media manager's dialog (Phase 8, subphase 8D).
+    addMedia: "Add media",
   },
   groups: {
     all: "All",
@@ -55,6 +57,12 @@ export const strings = {
       connections: "Connections",
       address: "Address",
       queue: "Queue",
+      // The columns of the Videos and Music views (Phase 8, subphase 8D), from what is on
+      // record of the media a download is; shown in those views and nowhere else.
+      title: "Title",
+      creator: "Creator",
+      duration: "Duration",
+      resolution: "Resolution",
     },
     // What the cell of the queue says of a download whose queue holds it back.
     heldByQueue: (queue: string) => `${queue} (idle)`,
@@ -125,6 +133,17 @@ export const strings = {
     ranges: "Byte ranges",
     identity: "Source identity",
     identities: { none: "None", weak: "Weak", strong: "Strong" },
+    // What is on record of the media a download is (Phase 8, subphase 8D).
+    media: {
+      heading: "Media",
+      title: "Title",
+      creator: "Creator",
+      duration: "Duration",
+      resolution: "Resolution",
+      kind: "Kind",
+      kinds: { video: "Video", audio: "Audio" },
+      picture: "The picture of the item",
+    },
     partial: "Partial file",
     generation: "Restarts from zero",
     final: "Final address",
@@ -230,6 +249,12 @@ export const strings = {
       path_invalid: "Invalid path",
       not_found: "Not found",
       conflict: "Conflicting change",
+      // The refusals of the media manager (Phase 8, subphase 8D).
+      not_acknowledged: "The Media page's words have not been acknowledged",
+      tool_missing: "A tool is missing",
+      tool_failed: "The tool failed",
+      output_too_large: "The tool printed too much",
+      proxy_needs_sign_in: "The proxy has a sign-in, which no tool is given",
       net_reset: "Connection lost",
       net_offline: "Network offline",
       net_dns: "Server name not found",
@@ -452,6 +477,74 @@ export const strings = {
     adding: "Adding",
     notAdded: (reason: string) => `The download was not added. ${reason}`,
     added: (name: string) => `Added ${name}.`,
+  },
+  // The Media dialog (Phase 8, subphase 8D; docs/phase-8-plan.md, section 4.7): an address of
+  // a page is probed by yt-dlp, and the item is shown with its formats to choose from.
+  media: {
+    title: "Add media",
+    address: "Address of the page",
+    addressNote: "The address of a video or an audio page, beginning with http or https.",
+    addressMissing: "Give the address of a page first.",
+    probe: "Look it up",
+    probing: "Looking it up…",
+    notServed: "This engine has no media manager.",
+    notAcknowledged: "The words of the Media page are acknowledged first.",
+    toolMissing: (reason: string) => `yt-dlp is needed. ${reason}`,
+    openMediaPage: "Open the Media page",
+    notProbed: (reason: string) => `The page could not be looked up. ${reason}`,
+    item: {
+      heading: "What the page holds",
+      notAsked: "The page is looked up when its address is given.",
+      title: "Title",
+      creator: "Creator",
+      duration: "Duration",
+      kind: "Kind",
+      kinds: { video: "Video", audio: "Audio" },
+      source: (extractor: string) => `Found by the ${extractor} extractor.`,
+      chapters: (count: string) => `${count} chapters.`,
+      thumbnailLater: "The picture is fetched once the item is on record.",
+      notKnown: "Not known",
+    },
+    playlist: {
+      heading: "This address is a playlist",
+      of: (title: string, count: string) => `${title}: ${count} items.`,
+      untitled: (count: string) => `${count} items.`,
+      countNotKnown: "Its items are not counted.",
+      importLater:
+        "Playlists are imported by a later version of this program. The items can be added one by one meanwhile.",
+    },
+    formats: {
+      heading: "Formats",
+      choose: "The format to fetch",
+      none: "The source names no format that can be fetched.",
+      columns: {
+        format: "Format",
+        resolution: "Resolution",
+        container: "Container",
+        codecs: "Codecs",
+        size: "Size",
+        transfer: "Transferred by",
+      },
+      shapes: {
+        file: "picture and sound",
+        video_only: "picture alone (silent)",
+        audio_only: "sound alone",
+        pair: "picture and sound apart",
+      },
+      about: (size: string) => `about ${size}`,
+      transfers: { native: "this program", delegated: "yt-dlp" },
+      needsMerge: "needs FFmpeg: Phase 9",
+      cannotBeQueued:
+        "This pair of streams would have to be merged, which a later version does with FFmpeg: it cannot be queued yet.",
+      audioOnly: "Sound alone, whatever the format",
+      best: "The best file, as the source orders them",
+    },
+    cancel: "Cancel",
+    confirm: "Add",
+    adding: "Adding",
+    notAdded: (reason: string) => `The download was not added. ${reason}`,
+    notServedYet:
+      "Adding a media item is served by a later version of this program; the engine has been asked and said so.",
   },
   addMany: {
     title: "Add many downloads",

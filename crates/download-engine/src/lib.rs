@@ -647,6 +647,33 @@ impl Engine {
         let config = self.live.config();
         tools_fetch::redirect_target(&config, &self.environment, &self.connections, url, origin).await
     }
+
+    /// Judges an address the media manager is to hand to a tool for a probe (Phase 8,
+    /// subphase 8D; docs/phase-8-plan.md, section 4.7), and gives it as the tool is given it:
+    /// read as a download's address is, with no sign-in in it and no fragment, and not an
+    /// address of the local network written as one. Nothing is asked of any server.
+    ///
+    /// # Errors
+    ///
+    /// `url_invalid` for an address the engine does not accept, or one with a sign-in in it;
+    /// `url_blocked` for an address of the local network written as one.
+    pub fn probe_address(&self, url: &str) -> Result<String, Failure> {
+        tools_fetch::probe_address(&self.environment, url)
+    }
+
+    /// What a tool is given of the proxy setting for a request of `url` (Phase 8, Decisions F
+    /// and M): the proxy the setting in force names for that address, written without a user
+    /// and a password, or nothing where the address goes to its source.
+    ///
+    /// # Errors
+    ///
+    /// `url_invalid` for an address the engine does not accept; `proxy_needs_sign_in` where
+    /// the proxy in force has a sign-in, which is never given to a tool; `proxy_setting` where
+    /// the system's setting cannot be followed.
+    pub fn proxy_for_tool(&self, url: &str) -> Result<Option<String>, Failure> {
+        let config = self.live.config();
+        tools_fetch::proxy_for_tool(&config, &self.environment, url)
+    }
 }
 
 /// A download that has been started.

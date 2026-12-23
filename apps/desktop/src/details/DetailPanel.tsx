@@ -1,9 +1,10 @@
-import type { DownloadDetail, HistoryEntry } from "@dlm/protocol";
-import { useLayoutEffect, useRef, useState } from "react";
+import type { DownloadDetail, HistoryEntry, MediaRow } from "@dlm/protocol";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useStore } from "zustand";
 import type { OpenItem } from "../bridge/shell";
 import type { DetailStore } from "../state/detailStore";
 import { formatCount, formatBytes, formatMoment } from "../state/format";
+import { formatSeconds, type Thumbnails } from "../state/media";
 import { nameOf } from "../state/names";
 import { strings } from "../strings";
 import { Actions, Edit, button } from "./Actions";
@@ -15,9 +16,11 @@ interface Props {
   /** Opens the file of the download or its folder. Left out where the shell does not open any. */
   openItem?: OpenItem | undefined;
   pickFolder: PickFolder | undefined;
+  /** The thumbnails of the media the downloads are (Phase 8, subphase 8D). Left out: none shown. */
+  thumbnails?: Thumbnails | undefined;
 }
 
-export function DetailPanel({ store, pickFolder, openItem }: Props) {
+export function DetailPanel({ store, pickFolder, openItem, thumbnails }: Props) {
   const { id, detail, busy, failure, notice, problem } = useStore(store.state);
   const dialog = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
@@ -90,6 +93,9 @@ export function DetailPanel({ store, pickFolder, openItem }: Props) {
                 submit={(change) => void store.change(detail, change)}
               />
               <Opening detail={detail} openItem={openItem} />
+              {detail.download.media !== undefined && (
+                <Media id={id} media={detail.download.media} thumbnails={thumbnails} />
+              )}
               <Saved detail={detail} />
               <section className="rounded border border-line p-3">
                 <h3 className="font-semibold">{words.integrity}</h3>
@@ -146,6 +152,69 @@ export function DetailPanel({ store, pickFolder, openItem }: Props) {
         </div>
       </div>
     </dialog>
+  );
+}
+
+/**
+ * What is on record of the media the download is (Phase 8, subphase 8D): the title, the
+ * creator, the duration, the resolution and the kind, with the picture, asked for once this
+ * panel shows the download and kept in memory by the page.
+ */
+function Media({
+  id,
+  media,
+  thumbnails,
+}: {
+  id: number;
+  media: MediaRow;
+  thumbnails: Thumbnails | undefined;
+}) {
+  const [picture, setPicture] = useState<string | null | undefined>(() => thumbnails?.shown(id));
+  useEffect(() => {
+    if (thumbnails === undefined) {
+      return undefined;
+    }
+    let live = true;
+    void thumbnails.ask(id).then((had) => {
+      if (live) {
+        setPicture(had);
+      }
+    });
+    return () => {
+      live = false;
+    };
+  }, [id, thumbnails]);
+  const facts: [string, string][] = [
+    [words.media.title, media.title ?? words.unknown],
+    [words.media.creator, media.creator ?? words.unknown],
+    [
+      words.media.duration,
+      media.duration === undefined ? words.unknown : formatSeconds(media.duration),
+    ],
+    [words.media.resolution, media.resolution ?? words.unknown],
+    [words.media.kind, words.media.kinds[media.kind]],
+  ];
+  return (
+    <section className="rounded border border-line p-3">
+      <h3 className="font-semibold">{words.media.heading}</h3>
+      <div className="mt-2 flex gap-4">
+        {typeof picture === "string" && (
+          <img
+            src={picture}
+            alt={words.media.picture}
+            className="h-24 w-auto shrink-0 rounded object-contain"
+          />
+        )}
+        <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
+          {facts.map(([name, value]) => (
+            <div key={name} className="contents">
+              <dt className="text-content-muted">{name}</dt>
+              <dd>{value}</dd>
+            </div>
+          ))}
+        </dl>
+      </div>
+    </section>
   );
 }
 

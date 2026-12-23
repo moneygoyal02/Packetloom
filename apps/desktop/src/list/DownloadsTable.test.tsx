@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { formatMoment } from "../state/format";
 import { FakeEngine } from "../test/fakeEngine";
 import { startedPageData, untilRead } from "../test/pageData";
-import { COLUMNS, shownColumns } from "./columns";
+import { COLUMNS, shownColumns, withMediaColumns } from "./columns";
 import { ROW_HEIGHT } from "./DownloadRow";
 import { DownloadsTable, HEADER_HEIGHT, MOST_ROWS, ROWS_BESIDE } from "./DownloadsTable";
 
@@ -705,5 +705,39 @@ describe("selecting in the table", () => {
 
     expect(downloads.selection.state.getState().everything).toBe(true);
     expect(asked.said).toHaveBeenCalledWith(expect.stringMatching(/selected as a whole/));
+  });
+});
+
+describe("the columns of a view of media (Phase 8, subphase 8D)", () => {
+  it("show what is on record of the media a download is, after the name, and nothing for a download that is none", async () => {
+    const engine = new FakeEngine();
+    engine.seed(1, () => ({ file_name: "plain.bin" }));
+    engine.seed(1, () => ({
+      file_name: "old-town.mp4",
+      media: {
+        title: "A walk through the old town (4K)",
+        creator: "Town Archive",
+        kind: "video",
+        duration: 754,
+        resolution: "640x360",
+      },
+    }));
+    const { grid } = await renderTable(engine, withMediaColumns(shownColumns(undefined)));
+
+    expect(grid).toHaveAttribute("aria-colcount", "10");
+    const heads = within(screen.getAllByRole("row")[0] ?? grid)
+      .getAllByRole("columnheader")
+      .map((head) => head.textContent);
+    expect(heads.slice(0, 5)).toEqual(["Name", "Title", "Creator", "Duration", "Resolution"]);
+    // The heads of the media sort nothing.
+    expect(screen.queryByRole("button", { name: "Title" })).toBeNull();
+    expect(cells(rowAt(0)).slice(0, 5)).toEqual([
+      "old-town.mp4",
+      "A walk through the old town (4K)",
+      "Town Archive",
+      "12:34",
+      "640x360",
+    ]);
+    expect(cells(rowAt(1)).slice(0, 5)).toEqual(["plain.bin", "", "", "", ""]);
   });
 });

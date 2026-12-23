@@ -29,6 +29,7 @@ impl AppPaths {
     const KEY_FILE_NAME: &'static str = "secrets.key";
     const PARTIALS_FOLDER_NAME: &'static str = "partials";
     const TOOLS_FOLDER_NAME: &'static str = "tools";
+    const THUMBNAILS_FOLDER_NAME: &'static str = "thumbnails";
 
     pub fn database_file(&self) -> PathBuf {
         self.data_dir.join(Self::DATABASE_FILE_NAME)
@@ -56,6 +57,14 @@ impl AppPaths {
     /// run.
     pub fn tools_dir(&self) -> PathBuf {
         self.data_dir.join(Self::TOOLS_FOLDER_NAME)
+    }
+
+    /// Where the thumbnails of the media manager are cached (Phase 8, subphase 8D;
+    /// docs/phase-8-plan.md, section 4.7): `thumbnails` in the data folder, each file named by
+    /// the digest of its address, the oldest dropped beyond the cache's size. Created when a
+    /// thumbnail is first fetched.
+    pub fn thumbnails_dir(&self) -> PathBuf {
+        self.data_dir.join(Self::THUMBNAILS_FOLDER_NAME)
     }
 
     /// Creates the folder for partial files, for the current user only where the system has such a

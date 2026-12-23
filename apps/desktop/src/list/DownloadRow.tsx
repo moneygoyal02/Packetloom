@@ -1,4 +1,4 @@
-import type { DownloadSummary, ListColumn } from "@dlm/protocol";
+import type { DownloadSummary } from "@dlm/protocol";
 import { memo, type CSSProperties, type ReactNode } from "react";
 import { useStore } from "zustand";
 
@@ -11,11 +11,12 @@ import {
   formatRate,
 } from "../state/format";
 import type { ListStore } from "../state/listStore";
+import { formatSeconds } from "../state/media";
 import type { Numbers, ProgressStore } from "../state/progressStore";
 import { isSelected, type SelectionStore } from "../state/selectionStore";
 import { strings } from "../strings";
 import { connectionsOf, nameOf, progressOf, rateOf, secondsLeft } from "./cells";
-import type { Column } from "./columns";
+import type { Column, ColumnId } from "./columns";
 import { useKeyed } from "./useKeyed";
 
 /** How high a row is, in the pixels the page measures in. Every row has this height. */
@@ -143,7 +144,7 @@ const TEXT = "shrink-0 truncate px-2";
 const NUMBER = `${TEXT} text-right tabular-nums`;
 const NO_NAMES: ReadonlyMap<number, string> = new Map();
 
-const CELL_CLASSES: { readonly [C in ListColumn]: string } = {
+const CELL_CLASSES: { readonly [C in ColumnId]: string } = {
   name: TEXT,
   size: NUMBER,
   progress: "flex shrink-0 items-center gap-2 px-2",
@@ -155,6 +156,11 @@ const CELL_CLASSES: { readonly [C in ListColumn]: string } = {
   connections: NUMBER,
   address: TEXT,
   queue: TEXT,
+  // The columns of the views of media (Phase 8, subphase 8D).
+  title: TEXT,
+  creator: TEXT,
+  duration: NUMBER,
+  resolution: TEXT,
 };
 
 /**
@@ -162,12 +168,14 @@ const CELL_CLASSES: { readonly [C in ListColumn]: string } = {
  * than the column is wide: the whole name, and the whole address. A download that has no name
  * yet is called by the end of its address, and says the whole address there.
  */
-function tipOf(column: ListColumn, row: DownloadSummary): string | undefined {
+function tipOf(column: ColumnId, row: DownloadSummary): string | undefined {
   switch (column) {
     case "name":
       return row.file_name === undefined || row.file_name === "" ? row.url : row.file_name;
     case "address":
       return row.url;
+    case "title":
+      return row.media?.title;
     default:
       return undefined;
   }
@@ -175,7 +183,7 @@ function tipOf(column: ListColumn, row: DownloadSummary): string | undefined {
 
 /** What a cell says. A value that is not known is said by an empty cell, and by no made-up one. */
 export function textOf(
-  column: ListColumn,
+  column: ColumnId,
   row: DownloadSummary,
   numbers: Numbers | undefined,
   queueNames: ReadonlyMap<number, string>,
@@ -221,6 +229,16 @@ export function textOf(
       const name = queueNames.get(row.queue) ?? formatCount(row.queue);
       return row.held_by_queue === true ? strings.list.heldByQueue(name) : name;
     }
+    // What is on record of the media a download is (Phase 8, subphase 8D): nothing for a
+    // download that is no media.
+    case "title":
+      return row.media?.title ?? "";
+    case "creator":
+      return row.media?.creator ?? "";
+    case "duration":
+      return row.media?.duration === undefined ? "" : formatSeconds(row.media.duration);
+    case "resolution":
+      return row.media?.resolution ?? "";
   }
 }
 

@@ -27,6 +27,7 @@ import {
   type IdsResult,
   type ListParams,
   type ListResult,
+  type MediaProbeResult,
   type MethodMap,
   type MethodName,
   type ProbeResult,
@@ -41,6 +42,7 @@ import {
   type ScheduleFired,
   type Settings,
   type SettingsPatch,
+  type Thumbnail,
   type Tool,
   type ToolCheck,
   type ToolSource,
@@ -109,13 +111,12 @@ type Answers = { [M in MethodName]?: (params: MethodMap[M]["params"]) => MethodM
  * empty. It stays, with `notServed`, for a test of a page on an engine of an earlier build.
  *
  * The words of Phase 8 (docs/phase-8-plan.md, section 4.6) fill it again since subphase 8A:
- * the tools, served since 8C, and the media manager, served from 8D to 8F; the media a browser
- * offers is the bridge's word, which no page asks. Each is taken out as its subphase serves it.
+ * the tools, served since 8C, the probe and the thumbnails since 8D, and the rest of the media
+ * manager, served in 8E and 8F; the media a browser offers is the bridge's word, which no page
+ * asks. Each is taken out as its subphase serves it.
  */
 const NOT_SERVED_YET: readonly MethodName[] = [
-  "media.probe",
   "media.enqueue",
-  "media.thumbnail",
   "media.playlist.import",
   "media.playlist.list",
   "media.playlist.items",
@@ -412,6 +413,16 @@ export class FakeEngine implements Transport {
   ]);
   /** Paths of the user's own copies that do not answer `--version`, which `tools.use_own` refuses. */
   readonly toolsNotAnswering = new Set<string>();
+  /**
+   * What the tool says of each address a probe asks about (Phase 8, subphase 8D), or the
+   * refusal the probe ends in. An address that is not here is one the tool does not know, which
+   * it fails on as the engine words it.
+   */
+  readonly mediaSources = new Map<string, MediaProbeResult | Refusal>();
+  /** The thumbnails of the downloads on record, by number: what `media.thumbnail` answers. */
+  readonly thumbnails = new Map<number, Thumbnail>();
+  /** Every address `media.probe` was asked about, in order. */
+  readonly probed: string[] = [];
   /** Where the engine keeps fetched tools. */
   readonly toolsFolder = "/data/tools";
   toolsFolderBytes = 0;
@@ -447,9 +458,11 @@ export class FakeEngine implements Transport {
       "scheduler",
       "categories",
       "browser",
-      // Phase 8, subphase 8B: a capture goes with the browser's session; 8C: the tools.
+      // Phase 8, subphase 8B: a capture goes with the browser's session; 8C: the tools; 8D:
+      // the media manager's probe and thumbnails.
       "session",
       "tools",
+      "media",
     ],
     schema_version: 1,
     paths: {
@@ -704,6 +717,48 @@ export class FakeEngine implements Transport {
       }
       return result;
     },
+    // The media manager's probe and thumbnails (Phase 8, subphase 8D; docs/phase-8-plan.md,
+    // section 4.7): the acknowledgement first, then the tool, then what the tool says.
+    "media.probe": ({ url }) => {
+      if (this.settings.media?.acknowledged === undefined) {
+        throw new Refusal(
+          "not_acknowledged",
+          "the words of the Media page have not been acknowledged",
+        );
+      }
+      const ytDlp = this.toolsFound.get("yt_dlp");
+      if (ytDlp === undefined || ytDlp.too_old) {
+        throw new Refusal(
+          "tool_missing",
+          "yt-dlp is not installed: fetch it on the Media page, or name your own copy",
+        );
+      }
+      this.probed.push(url);
+      const said = this.mediaSources.get(url);
+      if (said === undefined) {
+        throw new Refusal(
+          "tool_failed",
+          'the tool ended with code 1, saying "ERROR: [generic] Unsupported URL: <address>"',
+        );
+      }
+      if (said instanceof Refusal) {
+        throw said;
+      }
+      return said;
+    },
+    "media.thumbnail": ({ download, playlist }) => {
+      if (download !== undefined && playlist !== undefined) {
+        throw new Refusal(
+          "bad_request",
+          "one of download and playlist must be named, and not both",
+        );
+      }
+      const thumbnail = download === undefined ? undefined : this.thumbnails.get(download);
+      if (thumbnail === undefined) {
+        throw new Refusal("not_found", "nothing on record names a thumbnail for that");
+      }
+      return thumbnail;
+    },
   };
 
   /** Every tool as it stands, as `tools.list` says it. */
@@ -830,6 +885,16 @@ export class FakeEngine implements Transport {
   /** The server of an address has a checksum file there, with this text. */
   serverHasChecksumFile(url: string, text: string): void {
     this.checksumFiles.set(url, text);
+  }
+
+  /** What the tool says of a media address when the engine probes it (Phase 8, subphase 8D). */
+  toolSays(url: string, said: MediaProbeResult): void {
+    this.mediaSources.set(url, said);
+  }
+
+  /** The probe of an address ends in a refusal, with the code and the words the engine gives it. */
+  probeRefuses(url: string, code: ErrorCode, message: string): void {
+    this.mediaSources.set(url, new Refusal(code, message));
   }
 
   // --- The downloads on record, and what a test does to them -------------------------------

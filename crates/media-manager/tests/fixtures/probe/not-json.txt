@@ -1,0 +1,1 @@
+ERROR: [generic] Unsupported URL: https://media.example/nothing

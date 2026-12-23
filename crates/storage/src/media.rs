@@ -105,6 +105,19 @@ pub struct PlaylistCounts {
     pub queued: u64,
 }
 
+/// What the row of a list says of a download that is media (Phase 8, subphase 8D): the
+/// five fields of the protocol's `MediaRow`, read of every download at a start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaRowRecord {
+    pub download_id: i64,
+    pub title: Option<String>,
+    pub creator: Option<String>,
+    pub kind: MediaKind,
+    /// In whole seconds.
+    pub duration: Option<i64>,
+    pub resolution: Option<String>,
+}
+
 /// The limits in bytes of the columns that take text from outside, as the tables have them.
 pub const MEDIA_TEXT_LIMITS: &[(&str, usize)] = &[
     ("title", 1024),
@@ -299,6 +312,39 @@ pub(crate) fn metadata_of_many(
         }
     }
     Ok(found)
+}
+
+/// What the rows of the lists say of every download that is media: the fields of the
+/// protocol's `MediaRow` and nothing more, read once at a start and kept by the service.
+pub(crate) fn rows_of_all(connection: &Connection) -> Result<Vec<MediaRowRecord>, StorageError> {
+    let mut statement = connection.prepare_cached(
+        "SELECT download_id, title, creator, media_kind, duration, resolution
+         FROM media_metadata ORDER BY download_id",
+    )?;
+    let rows = statement.query_map([], |row| {
+        let kind: String = row.get(3)?;
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, Option<String>>(1)?,
+            row.get::<_, Option<String>>(2)?,
+            kind,
+            row.get::<_, Option<i64>>(4)?,
+            row.get::<_, Option<String>>(5)?,
+        ))
+    })?;
+    let mut records = Vec::new();
+    for row in rows {
+        let (download_id, title, creator, kind, duration, resolution) = row?;
+        records.push(MediaRowRecord {
+            download_id,
+            title,
+            creator,
+            kind: word("media_kind", MediaKind::ALL, MediaKind::as_str, &kind)?,
+            duration,
+            resolution,
+        });
+    }
+    Ok(records)
 }
 
 /// Writes where the thumbnail of a download is kept, or that there is none. `false` where the
