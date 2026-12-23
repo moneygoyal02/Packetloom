@@ -537,20 +537,63 @@ async fn a_measurement_can_be_told_every_decision_and_a_download_is_told_only_th
     ] {
         assert!(told[0].contains(field), "{field}: {}", told[0]);
     }
-    // The addition is kept, and after that the download has what its mode allows.
-    assert!(told[1].contains("\"reason\":\"Kept { gain: "), "{told:?}");
+    // The addition is judged by the next decision. On a quiet machine it is kept at once: two
+    // connections at the server's limit against one. On a machine busy with other work the
+    // first epoch can be read too fast (the server sends its first piece at once and lets a
+    // sender that woke late catch up, and an epoch of 400 ms magnifies both) and the second
+    // too slow (the added connection spends part of its epoch being opened): then the
+    // controller, which judges by what it is told, takes the addition back, holds down,
+    // tries again and keeps it then (the eighty-fourth run of Phase 8: 365 KB/s read on one
+    // connection, 511 KB/s on two, a gain of 0.40 against the 0.60 Economy requires). Either
+    // way the first judgement is a judgement, an addition is kept, and after the last one
+    // kept the download has what its mode allows.
+    let judged = |note: &str, verdict: &str| note.contains(&format!("\"reason\":\"{verdict} {{ gain: "));
     assert!(
-        told[2..]
+        judged(told[1], "Kept") || judged(told[1], "TakenBack"),
+        "{told:?}"
+    );
+    let kept = told
+        .iter()
+        .rposition(|note| judged(note, "Kept"))
+        .unwrap_or_else(|| panic!("no addition was kept: {told:?}"));
+    if kept != 1 {
+        // Taken back only on a reading of the first epoch above the server's limit, which is
+        // its burst; then held down, and tried once more.
+        assert!(judged(told[1], "TakenBack"), "{told:?}");
+        assert!(field_of(told[0], "rate") > (256 * KIB) as f64, "{told:?}");
+        assert!(
+            told[2..kept - 1]
+                .iter()
+                .all(|note| note.contains("\"reason\":\"Steady(HoldDown)\"")),
+            "{told:?}"
+        );
+        assert!(told[kept - 1].ends_with("\"reason\":\"Trying\"}"), "{told:?}");
+    }
+    assert!(
+        told[kept + 1..]
             .iter()
             .all(|note| note.contains("\"target\":2,") && note.contains("\"reason\":\"Steady(")),
         "{told:?}"
     );
+    // The download is told exactly the decisions that changed its target, from the one
+    // connection it began on: one on a quiet machine, three where the addition was taken
+    // back and tried again.
+    let mut target_before = 1.0;
+    let mut changed = 0;
+    for note in &told {
+        let target = field_of(note, "target");
+        if target != target_before {
+            changed += 1;
+        }
+        target_before = target;
+    }
+    assert!(changed == 1 || changed == 3, "{told:?}");
     let changes = run
         .events
         .iter()
         .filter(|event| matches!(event, Event::Connections { .. }))
         .count();
-    assert_eq!(changes, 1, "{:?}", run.events);
+    assert_eq!(changes, changed, "{:?}\n{told:?}", run.events);
 
     // A download that nobody measures tells the change, and nothing of the decisions.
     let lab = adaptive(Mode::Economy);
@@ -563,6 +606,22 @@ async fn a_measurement_can_be_told_every_decision_and_a_download_is_told_only_th
         "{:?}",
         run.notes()
     );
+}
+
+/// A number of a narrated decision, by the name of its field.
+fn field_of(note: &str, field: &str) -> f64 {
+    let key = format!("\"{field}\":");
+    let start = note
+        .find(&key)
+        .map(|at| at + key.len())
+        .unwrap_or_else(|| panic!("no {field} in {note}"));
+    let digits: String = note[start..]
+        .chars()
+        .take_while(|character| character.is_ascii_digit() || matches!(character, '.' | '-'))
+        .collect();
+    digits
+        .parse()
+        .unwrap_or_else(|_| panic!("{field} is not a number in {note}"))
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -176,9 +176,11 @@ fn install_refusal(error: &InstallError) -> ErrorBody {
             "the file that arrived is not the one the project published: its digest differs",
         ),
         InstallError::Zip(error) => ErrorBody::new(ErrorCode::PartCorrupt, error.to_string()),
-        InstallError::NotAnswering => ErrorBody::new(
+        // With its reason (could not be started, a limit passed, the code it ended with, or
+        // what it printed instead), so that a broken copy is told apart from another program.
+        InstallError::NotAnswering(why) => ErrorBody::new(
             ErrorCode::PartCorrupt,
-            "the program that arrived did not say its version, and was removed",
+            format!("the program that arrived did not say its version ({why}), and was removed"),
         ),
         InstallError::Io(error) => ErrorBody::new(ErrorCode::FsPermission, error.to_string()),
     }
@@ -189,7 +191,9 @@ fn own_refusal(error: &OwnError) -> ErrorBody {
         OwnError::NotAbsolute | OwnError::NotAFile | OwnError::UnderTheToolsFolder => {
             ErrorBody::new(ErrorCode::PathInvalid, error.to_string())
         }
-        OwnError::NotTheProgram { .. } | OwnError::NotAnswering => ErrorBody::bad_request(error.to_string()),
+        OwnError::NotTheProgram { .. } | OwnError::NotAnswering(_) => {
+            ErrorBody::bad_request(error.to_string())
+        }
     }
 }
 

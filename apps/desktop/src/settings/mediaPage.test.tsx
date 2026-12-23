@@ -167,7 +167,7 @@ describe("the Media page", () => {
     await user.click(use);
     await waitFor(() => {
       expect(page().getByRole("alert")).toHaveTextContent(
-        "yt-dlp: the program did not say its version",
+        "yt-dlp: the program did not say its version: the program ended with code 2",
       );
     });
     await user.clear(path);

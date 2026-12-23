@@ -17,10 +17,10 @@ use ipc_protocol::{
 };
 
 use super::check::{self, CheckError};
-use super::fetch::{self, Fetcher, InstallError, Installed, OnProgress, Release};
-use super::find::{self, Found, is_too_old, program_name, runtime_of_name, version_in};
+use super::fetch::{self, Fetcher, InstallError, Installed, OnProgress, Release, Unanswered, ask_version};
+use super::find::{self, Found, is_too_old, program_name, runtime_of_name};
 use super::pins::pin_of;
-use super::run::{Argument, Limits, Run, execute, make_folders};
+use super::run::make_folders;
 use super::starter::Starter;
 
 /// Why the user's own copy was not accepted (`tools.use_own`).
@@ -34,8 +34,8 @@ pub enum OwnError {
     NotTheProgram { expected: String },
     #[error("the file is under the program's own tools folder")]
     UnderTheToolsFolder,
-    #[error("the program did not say its version")]
-    NotAnswering,
+    #[error("the program did not say its version: {0}")]
+    NotAnswering(#[source] Unanswered),
 }
 
 #[derive(Debug, Clone)]
@@ -162,10 +162,11 @@ impl Inventory {
             }
         };
         self.forget(path);
+        let (size, modified) = marks_of(path).ok_or(OwnError::NotAFile)?;
         let version = self
-            .version_of(tool, runtime, path)
+            .ask(tool, runtime, path, size, modified)
             .await
-            .ok_or(OwnError::NotAnswering)?;
+            .map_err(OwnError::NotAnswering)?;
         Ok(Found {
             tool,
             path: path.to_path_buf(),
@@ -179,11 +180,7 @@ impl Inventory {
     /// The version the program at `path` says, through the wrapper, cached by the file's size
     /// and time of modification; `None` for one that does not answer as the tool does.
     pub async fn version_of(&self, tool: Tool, runtime: Option<JsRuntime>, path: &Path) -> Option<String> {
-        let metadata = std::fs::metadata(path).ok()?;
-        if !metadata.is_file() {
-            return None;
-        }
-        let (size, modified) = (metadata.len(), metadata.modified().ok());
+        let (size, modified) = marks_of(path)?;
         {
             let known = self
                 .known
@@ -196,16 +193,21 @@ impl Inventory {
                 return entry.version.clone();
             }
         }
+        self.ask(tool, runtime, path, size, modified).await.ok()
+    }
+
+    /// Asks the program at `path` for its version through the wrapper and remembers the answer
+    /// under the file's `size` and `modified`: the version, or why there is none.
+    async fn ask(
+        &self,
+        tool: Tool,
+        runtime: Option<JsRuntime>,
+        path: &Path,
+        size: u64,
+        modified: Option<SystemTime>,
+    ) -> Result<String, Unanswered> {
         let _ = make_folders(&self.folder);
-        let run = Run::new(tool, path.to_path_buf(), self.folder.clone(), self.folder.clone())
-            .with(Argument::Version)
-            .within(Limits::VERSION);
-        let version = match execute(self.starter.as_ref(), &run).await {
-            Ok(outcome) if outcome.code == Some(0) => {
-                version_in(tool, runtime, &String::from_utf8_lossy(&outcome.stdout))
-            }
-            Ok(_) | Err(_) => None,
-        };
+        let asked = ask_version(self.starter.as_ref(), &self.folder, tool, runtime, path).await;
         self.known
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -214,10 +216,10 @@ impl Inventory {
                 Known {
                     size,
                     modified,
-                    version: version.clone(),
+                    version: asked.as_ref().ok().cloned(),
                 },
             );
-        version
+        asked
     }
 
     /// Forgets what was known of the program at `path`, so that it is asked again.
@@ -405,6 +407,15 @@ fn expected_names(tool: Tool) -> String {
     }
 }
 
+/// What a program's file is known by, for the cache of versions: its size and its time of
+/// modification. `None` for a path that is not a plain file.
+fn marks_of(path: &Path) -> Option<(u64, Option<SystemTime>)> {
+    let metadata = std::fs::metadata(path).ok()?;
+    metadata
+        .is_file()
+        .then(|| (metadata.len(), metadata.modified().ok()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::fetch::tests::{ScriptedStarter, TableFetcher, sha256_hex};
@@ -586,10 +597,21 @@ mod tests {
                 .await,
             Err(OwnError::UnderTheToolsFolder)
         ));
-        assert!(matches!(
-            inventory.judge_own(Tool::YtDlp, &mine.join(exe("yt-dlp"))).await,
-            Err(OwnError::NotAnswering)
-        ));
+        let not_answering = inventory
+            .judge_own(Tool::YtDlp, &mine.join(exe("yt-dlp")))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                not_answering,
+                OwnError::NotAnswering(Unanswered::Code { code: 2, .. })
+            ),
+            "{not_answering:?}"
+        );
+        assert_eq!(
+            not_answering.to_string(),
+            "the program did not say its version: the program ended with code 2"
+        );
         let deno = inventory
             .judge_own(Tool::JsRuntime, &mine.join(exe("deno")))
             .await

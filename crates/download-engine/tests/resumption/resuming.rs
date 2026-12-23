@@ -61,6 +61,14 @@ struct Stage {
 
 impl Stage {
     fn new(file: FileResource) -> Self {
+        Self::at(file, 1024 * KIB)
+    }
+
+    /// A stage whose server sends `bytes_per_second` while it is slow: for a download that is
+    /// to be paused with little on the disk, slow enough that what arrives between the moment
+    /// the test sees its bytes and the moment the pause takes hold stays small on a busy
+    /// machine too.
+    fn at(file: FileResource, bytes_per_second: u64) -> Self {
         let file = Arc::new(std::sync::Mutex::new(file));
         let slow = Arc::new(AtomicBool::new(true));
         let server = TestServer::start({
@@ -68,7 +76,7 @@ impl Stage {
             move |request| {
                 let reply = file.lock().unwrap().respond(request);
                 if slow.load(Ordering::SeqCst) {
-                    reply.throttled(1024 * KIB)
+                    reply.throttled(bytes_per_second)
                 } else {
                     reply
                 }
@@ -364,7 +372,10 @@ async fn with_parts_that_lie_apart_the_lowest_and_the_highest_are_compared_and_n
 #[tokio::test]
 async fn a_part_shorter_than_the_overlap_is_compared_as_far_as_it_reaches() {
     let content = Content::new(1033, 1024 * KIB);
-    let stage = Stage::new(FileResource::new(content).without_validators());
+    // At 64 KiB a second the pause, asked for at 8 KiB, lands well under the 64 KiB of the
+    // overlap: at a mebibyte a second it was a race against the pause's own latency, and on
+    // a busy machine the record held the 64 KiB exactly (the eighty-fourth run of Phase 8).
+    let stage = Stage::at(FileResource::new(content).without_validators(), 64 * KIB);
     let (mut lab, records) = lab();
     // Small blocks, so that a download can be paused with less than 64 KiB on the disk.
     lab.config.block_size = 4 * 1024;

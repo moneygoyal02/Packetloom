@@ -42,3 +42,9 @@ at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2026-12-23T12:43:08,8C,8c-workspace-tests,101,109,1172.2,1792.3,62
 2026-12-23T12:46:47,8C,8c-workspace-tests,0,203,1570.4,2353.9,111
 2026-12-23T14:55:00,8C,8c-fix-dev-builds-estimated-from-target-mtimes,0,0,1055.0,1055.0,0
+2026-12-23T15:42:11,8C,8c-fix2-media-manager-tests,0,16,106.2,122.7,38
+2026-12-23T15:42:42,8C,8c-fix2-stand-in-and-service-host-tools,0,52,421.1,618.8,44
+2026-12-23T15:45:56,8C,8c-fix2-engine-adaptive-and-resuming,0,50,350,358.4,20
+2026-12-23T15:48:06,8C,8c-fix2-fmt-clippy-architecture,1,5,0.1,11.6,8
+2026-12-23T15:48:26,8C,8c-fix2-clippy-architecture,0,57,363.1,392.9,105
+2026-12-23T15:53:17,8C,8c-fix2-uncounted-rebuilds-estimated,0,0,60.0,60.0,0

@@ -1,13 +1,16 @@
 //! A stand-in for the tools of the media manager (Phase 8, subphase 8C; docs/phase-8-plan.md,
 //! section 7): a test program that, copied under a tool's name (`yt-dlp.exe`, `deno.exe`,
-//! `node.exe`, `qjs.exe`, `ffmpeg.exe`, `ffprobe.exe`; without the suffix on other systems),
-//! behaves as that tool would when the wrapper asks it for its version, and does on command
-//! what a tool might do: print a great deal, go silent, print to its standard error, show the
-//! environment it was given, or end with a code.
+//! `node.exe`, `qjs.exe`, `ffmpeg.exe`, `ffprobe.exe`; with or without the suffix on every
+//! system, since the pinned assets are Windows programs and a test on another system fetches
+//! one under that name), behaves as that tool would when the wrapper asks it for its version,
+//! and does on command what a tool might do: print a great deal, go silent, print to its
+//! standard error, show the environment it was given, or end with a code.
 //!
 //! A test program whose `main` is its own (`harness = false`) calls [`act`] first: under a
-//! tool's name it acts and ends; under its own name it goes on to its checks. No real tool
-//! is fetched by any test, and no test of the workspace starts one.
+//! tool's name it acts and ends; under its own name it goes on to its checks. A copy that did
+//! not know its name would run the checks again as the tool, each check fetching and starting
+//! a copy of its own, until the wrapper's limit ended it (the eighty-fourth run of Phase 8).
+//! No real tool is fetched by any test, and no test of the workspace starts one.
 //!
 //! What stands beside the program decides what it says: a file `says.txt` beside it is printed
 //! for `--version` instead of the tool's usual line, and `exit.txt` holds the code it ends
@@ -37,15 +40,19 @@ pub fn usual_version_line(stem: &str) -> &'static str {
     }
 }
 
+/// The stem of a program's file name, if it is a tool's: `yt-dlp.exe`, `YT-DLP.EXE` and
+/// `yt-dlp` are all `yt-dlp`, on every system; `tools-1a2b3c` (a test program under its own
+/// name) is none.
+pub fn tool_stem_of(name: &str) -> Option<String> {
+    let lowered = name.to_ascii_lowercase();
+    let stem = lowered.strip_suffix(".exe").unwrap_or(&lowered);
+    TOOL_STEMS.contains(&stem).then(|| stem.to_owned())
+}
+
 /// The stem of this program's own name, if it is a tool's.
 fn tool_stem() -> Option<String> {
     let own = std::env::current_exe().ok()?;
-    let name = own.file_name()?.to_str()?.to_owned();
-    let stem = name
-        .strip_suffix(std::env::consts::EXE_SUFFIX)
-        .unwrap_or(&name)
-        .to_ascii_lowercase();
-    TOOL_STEMS.contains(&stem.as_str()).then_some(stem)
+    tool_stem_of(own.file_name()?.to_str()?)
 }
 
 /// Acts as a tool if this program runs under a tool's name: the exit code to end with. `None`

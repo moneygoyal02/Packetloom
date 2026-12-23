@@ -11,11 +11,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 
-use ipc_protocol::Tool;
+use ipc_protocol::{JsRuntime, Tool};
 
 use super::find::{is_version_text, tool_folder, version_in};
+use super::output::redacted;
 use super::pins::{self, pin_of};
-use super::run::{Argument, Limits, Run, execute};
+use super::run::{Argument, Limits, Run, RunError, execute};
 use super::starter::Starter;
 use super::zip;
 
@@ -178,10 +179,91 @@ pub enum InstallError {
     ChecksumMismatch,
     #[error("the asset could not be unpacked: {0}")]
     Zip(#[from] zip::ZipError),
-    #[error("the program that arrived did not say its version")]
-    NotAnswering,
+    #[error("the program that arrived did not say its version: {0}")]
+    NotAnswering(#[source] Unanswered),
     #[error("the tools folder could not be written: {0}")]
     Io(#[from] io::Error),
+}
+
+/// Why a program did not say its version when asked through the wrapper, so that a copy that
+/// is refused can be told apart from one that could not be started, one that hung, and one
+/// that is another program: each is answered and logged with its reason.
+#[derive(Debug)]
+pub enum Unanswered {
+    /// The run came to no outcome: the program could not be started, or it passed a limit of
+    /// the run and was ended.
+    Run(RunError),
+    /// The program ended with a code other than 0; `last` is the last line it printed to its
+    /// standard error, addresses and paths left out, or nothing.
+    Code { code: i32, last: String },
+    /// The program was ended by the system, which gave no code.
+    NoCode,
+    /// The program ended well and printed nothing.
+    Silent,
+    /// The program ended well, but what it printed is not read as the tool's version; `began`
+    /// is the first line, addresses and paths left out.
+    NotAVersion { began: String },
+}
+
+impl std::fmt::Display for Unanswered {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Run(error) => write!(formatter, "{error}"),
+            Self::Code { code, last } if last.is_empty() => {
+                write!(formatter, "the program ended with code {code}")
+            }
+            Self::Code { code, last } => {
+                write!(formatter, "the program ended with code {code}, saying {last:?}")
+            }
+            Self::NoCode => formatter.write_str("the program was ended by the system, with no code"),
+            Self::Silent => formatter.write_str("the program printed nothing"),
+            Self::NotAVersion { began } => write!(
+                formatter,
+                "what the program printed is not read as the tool's version: it began {began:?}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Unanswered {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Run(error) => Some(error),
+            Self::Code { .. } | Self::NoCode | Self::Silent | Self::NotAVersion { .. } => None,
+        }
+    }
+}
+
+/// The most characters of a program's output an error names.
+const EXCERPT: usize = 80;
+
+/// A line of a program's output as an error may name it: addresses, paths and names of files
+/// left out, control characters dropped, at most [`EXCERPT`] characters.
+fn excerpt(line: &str) -> String {
+    redacted(line.trim())
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(EXCERPT)
+        .collect()
+}
+
+/// The first line of `printed` that is not empty, as an excerpt.
+fn first_line_of(printed: &str) -> String {
+    printed
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .map(excerpt)
+        .unwrap_or_default()
+}
+
+/// The last line of `printed` that is not empty, as an excerpt.
+fn last_line_of(printed: &str) -> String {
+    printed
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .map(excerpt)
+        .unwrap_or_default()
 }
 
 /// The most entries a zip asset may list.
@@ -210,7 +292,10 @@ pub async fn install(
     let folder = release.folder(tools_folder);
     let program = release.program(tools_folder);
     if program.is_file() {
-        let said = ask_version(starter, tools_folder, release.tool, &program).await?;
+        super::run::make_folders(tools_folder)?;
+        let said = ask_version(starter, tools_folder, release.tool, None, &program)
+            .await
+            .map_err(InstallError::NotAnswering)?;
         return Ok(Installed {
             tool: release.tool,
             version: release.version.clone(),
@@ -274,11 +359,19 @@ async fn fetch_and_place(
         std::fs::rename(&part, program)?;
     }
     if !program.is_file() {
-        return Err(InstallError::NotAnswering);
+        return Err(InstallError::NotAnswering(Unanswered::Run(RunError::NotStarted(
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "the program is not where the asset put it",
+            ),
+        ))));
     }
     // A file the engine wrote is not one the system may run, on the systems that mark it so.
     platform_services::processes::mark_executable(program)?;
-    let said = ask_version(starter, tools_folder, release.tool, program).await?;
+    super::run::make_folders(tools_folder)?;
+    let said = ask_version(starter, tools_folder, release.tool, None, program)
+        .await
+        .map_err(InstallError::NotAnswering)?;
     Ok(Installed {
         tool: release.tool,
         version: release.version.clone(),
@@ -287,15 +380,21 @@ async fn fetch_and_place(
     })
 }
 
-/// Asks the program at `program` for its version through the wrapper: what it said, read as
-/// the tool says it, or [`InstallError::NotAnswering`].
+/// Asks the program at `program` for its version through the wrapper, with `tools_folder` as
+/// its working folder (made before, with [`super::run::make_folders`]): what it said, read as
+/// the tool says it (for the runtime, as `runtime` says it; Deno when none is named), or why
+/// there is no version.
+///
+/// # Errors
+///
+/// [`Unanswered`].
 pub async fn ask_version(
     starter: &dyn Starter,
     tools_folder: &Path,
     tool: Tool,
+    runtime: Option<JsRuntime>,
     program: &Path,
-) -> Result<String, InstallError> {
-    super::run::make_folders(tools_folder)?;
+) -> Result<String, Unanswered> {
     let run = Run::new(
         tool,
         program.to_path_buf(),
@@ -304,13 +403,24 @@ pub async fn ask_version(
     )
     .with(Argument::Version)
     .within(Limits::VERSION);
-    let outcome = execute(starter, &run)
-        .await
-        .map_err(|_| InstallError::NotAnswering)?;
-    if outcome.code != Some(0) {
-        return Err(InstallError::NotAnswering);
+    let outcome = execute(starter, &run).await.map_err(Unanswered::Run)?;
+    match outcome.code {
+        Some(0) => {}
+        Some(code) => {
+            return Err(Unanswered::Code {
+                code,
+                last: last_line_of(&outcome.stderr_tail),
+            });
+        }
+        None => return Err(Unanswered::NoCode),
     }
-    version_in(tool, None, &String::from_utf8_lossy(&outcome.stdout)).ok_or(InstallError::NotAnswering)
+    let printed = String::from_utf8_lossy(&outcome.stdout);
+    if printed.trim().is_empty() {
+        return Err(Unanswered::Silent);
+    }
+    version_in(tool, runtime, &printed).ok_or_else(|| Unanswered::NotAVersion {
+        began: first_line_of(&printed),
+    })
 }
 
 /// Removes the version `version` of `tool` that the program fetched: the folder
@@ -670,8 +780,73 @@ pub(crate) mod tests {
         release.sha256 = sha256_hex(&bytes);
         release.size = None;
         let refused = install(&fetcher, &starter, &tools, &release, &no_progress).await;
-        assert!(matches!(refused, Err(InstallError::NotAnswering)), "{refused:?}");
+        // The reason is carried: the code it ended with.
+        assert!(
+            matches!(
+                refused,
+                Err(InstallError::NotAnswering(Unanswered::Code { code: 2, .. }))
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "the program that arrived did not say its version: the program ended with code 2"
+        );
         assert!(!tools.join("yt_dlp").join("2026.12.12").exists());
+    }
+
+    /// Each way of not answering is told apart: another program that ends well, one that
+    /// prints nothing, and one that cannot be started; what was printed is named without
+    /// addresses or paths, and cut short.
+    #[tokio::test]
+    async fn why_a_program_did_not_say_its_version_is_told_with_what_it_printed_left_safe() {
+        let folder = test_support::scratch_dir();
+        let tools = folder.path().join("tools");
+        let program = tools.join("yt_dlp").join("2026.12.12").join("yt-dlp.exe");
+        std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+        std::fs::write(&program, b"a program").unwrap();
+        let long_line = format!(
+            "usage: see https://x.example/help or C:\\x\\y.exe {}",
+            "z".repeat(200)
+        );
+        let another = ScriptedStarter::default().answering("yt-dlp.exe", &format!("\n{long_line}\n"), 0);
+        let why = ask_version(&another, &tools, Tool::YtDlp, None, &program)
+            .await
+            .unwrap_err();
+        let Unanswered::NotAVersion { began } = &why else {
+            panic!("{why:?}");
+        };
+        assert!(began.starts_with("usage: see <address> or <path> z"), "{began}");
+        assert_eq!(began.chars().count(), EXCERPT);
+        assert!(why.to_string().starts_with(
+            "what the program printed is not read as the tool's version: it began \"usage: see <address>"
+        ));
+        let silent = ScriptedStarter::default().answering("yt-dlp.exe", " \n", 0);
+        let why = ask_version(&silent, &tools, Tool::YtDlp, None, &program)
+            .await
+            .unwrap_err();
+        assert!(matches!(why, Unanswered::Silent), "{why:?}");
+        assert_eq!(why.to_string(), "the program printed nothing");
+        let not_there = tools.join("yt_dlp").join("2026.12.12").join("missing.exe");
+        let why = ask_version(&silent, &tools, Tool::YtDlp, None, &not_there)
+            .await
+            .unwrap_err();
+        assert!(matches!(why, Unanswered::Run(RunError::NotStarted(_))), "{why:?}");
+        assert!(
+            why.to_string().starts_with("the tool could not be started: "),
+            "{why}"
+        );
+        // A code with the last line of the standard error, as the display shows it.
+        let with_last = Unanswered::Code {
+            code: 1,
+            last: "error while loading <file>".to_owned(),
+        };
+        assert_eq!(
+            with_last.to_string(),
+            "the program ended with code 1, saying \"error while loading <file>\""
+        );
+        assert_eq!(last_line_of("one\n\ntwo \n \n"), "two");
+        assert_eq!(first_line_of("\n \n"), "");
     }
 
     #[tokio::test]

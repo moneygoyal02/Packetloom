@@ -672,7 +672,11 @@ export class FakeEngine implements Transport {
           throw new Refusal("path_invalid", "the path is not absolute");
         }
         if (this.toolsNotAnswering.has(path)) {
-          throw new Refusal("bad_request", "the program did not say its version");
+          // As the engine words it since the fix after the eighty-fourth run: with why it did not.
+          throw new Refusal(
+            "bad_request",
+            "the program did not say its version: the program ended with code 2",
+          );
         }
         this.toolsFound.set(tool, {
           found: true,

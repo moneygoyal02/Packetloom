@@ -15,7 +15,7 @@ pub mod zip;
 pub use check::{CheckError, Latest, check as check_latest, release_of_location};
 pub use fetch::{
     FetchError, FetchFuture, Fetched, Fetcher, InstallError, Installed, LARGEST_ASSET, LONGEST_CHECKSUMS,
-    OnProgress, Release, ask_version, folder_bytes, install, remove_fetched,
+    OnProgress, Release, Unanswered, ask_version, folder_bytes, install, remove_fetched,
 };
 pub use find::{
     FetchedVersion, Found, Version, fetched_versions, floor_of, is_too_old, is_version_text, newest_fetched,
