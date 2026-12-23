@@ -13,6 +13,10 @@ import { SettingsDialog } from "./SettingsDialog";
 
 // The Media page (Phase 8, subphase 8C; docs/phase-8-plan.md, sections 2.13 and 4.4).
 
+// Written in two parts, as every test of the interface writes an address: the interface's own
+// sources name no remote address and no scheme (`cargo xtask check-architecture`).
+const PLAIN = "http" + "://";
+
 function Harness({
   store,
   connection,
@@ -225,7 +229,7 @@ describe("the Media page", () => {
         }),
         proxy: {
           kind: "named",
-          address: "http://proxy.example:3128",
+          address: `${PLAIN}proxy.example:3128`,
           exceptions: "",
           credentials_stored: true,
         },

@@ -194,18 +194,24 @@ fn the_tool_runs_in_a_fresh_environment_in_the_working_folder() {
         for name in names.system {
             assert!(value(name).is_some(), "{name}");
         }
+        for (name, fixed) in names.fixed {
+            assert_eq!(value(name).as_deref(), Some(*fixed), "{name}");
+        }
         // Nothing of this process's own session: its profile, its temporary folder, its
         // path, its user's name. What the system's variables hold may stand in others of
-        // ours (the drive of the system in `HOMEDRIVE`, say), and is passed over.
+        // ours (the drive of the system in `HOMEDRIVE`, say), and a value the wrapper fixes
+        // may be this process's own as well (`LANG` on a runner): both are passed over.
         let system_values: Vec<String> = names
             .system
             .iter()
             .filter_map(|name| std::env::var(name).ok())
             .collect();
+        let fixed_values: Vec<&str> = names.fixed.iter().map(|(_, value)| *value).collect();
         for (name, value_of_ours) in std::env::vars() {
             if names.system.contains(&name.as_str())
                 || value_of_ours.is_empty()
                 || system_values.contains(&value_of_ours)
+                || fixed_values.contains(&value_of_ours.as_str())
             {
                 continue;
             }

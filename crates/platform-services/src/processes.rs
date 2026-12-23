@@ -212,6 +212,8 @@ pub struct ToolEnvironmentNames {
     /// The variables of this process that are passed on as they are: what a program needs
     /// of the system, and nothing of the user.
     pub system: &'static [&'static str],
+    /// The variables set to a fixed value of this file's own, whatever this process has.
+    pub fixed: &'static [(&'static str, &'static str)],
 }
 
 /// The names on Windows: the root folder of the system and the system's drive are passed on,
@@ -223,15 +225,18 @@ pub const TOOL_ENVIRONMENT: ToolEnvironmentNames = ToolEnvironmentNames {
     home: "USERPROFILE",
     temporary: &["TEMP", "TMP"],
     system: &["SYSTEMROOT", "SystemDrive"],
+    fixed: &[],
 };
 
-/// The names on Linux and macOS: `HOME`, `TMPDIR`, and nothing of this process's own.
+/// The names on Linux and macOS: `HOME`, `TMPDIR`, a `LANG` of UTF-8 so that the tool reads
+/// and writes its names as the engine does, and nothing of this process's own.
 #[cfg(all(feature = "tools", not(windows)))]
 pub const TOOL_ENVIRONMENT: ToolEnvironmentNames = ToolEnvironmentNames {
     path: "PATH",
     home: "HOME",
     temporary: &["TMPDIR"],
     system: &[],
+    fixed: &[("LANG", "C.UTF-8")],
 };
 
 /// The environment of a tool at `program`, built fresh (docs/phase-8-plan.md, Decision F):
@@ -258,6 +263,9 @@ pub fn tool_environment(program: &Path, tools_folder: &Path) -> Vec<(OsString, O
         OsString::from(TOOL_ENVIRONMENT.home),
         home.clone().into_os_string(),
     ));
+    for (name, value) in TOOL_ENVIRONMENT.fixed {
+        environment.push((OsString::from(name), OsString::from(value)));
+    }
     #[cfg(windows)]
     {
         environment.push((
@@ -269,11 +277,33 @@ pub fn tool_environment(program: &Path, tools_folder: &Path) -> Vec<(OsString, O
             home.join("AppData").join("Local").into_os_string(),
         ));
     }
-    #[cfg(not(windows))]
-    {
-        environment.push(("LANG".into(), "C.UTF-8".into()));
-    }
     environment
+}
+
+/// Marks `program`, a tool the media manager fetched and verified, as one the system may run:
+/// on Linux and macOS the execute bit is set for the user who runs the program, beside the
+/// bits the file has; on Windows nothing is marked, since what runs is decided by the name.
+/// A file written by the engine has no such bit on Unix, and a program without it cannot be
+/// started (Phase 8, subphase 8C; the eighty-third run of the workflow).
+///
+/// # Errors
+///
+/// If the file's permissions cannot be read or written.
+#[cfg(feature = "tools")]
+pub fn mark_executable(program: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut permissions = std::fs::metadata(program)?.permissions();
+        permissions.set_mode(permissions.mode() | 0o100);
+        std::fs::set_permissions(program, permissions)?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = program;
+    }
+    Ok(())
 }
 
 /// Windows: no console window for the tool, which is a console program.

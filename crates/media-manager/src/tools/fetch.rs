@@ -276,6 +276,8 @@ async fn fetch_and_place(
     if !program.is_file() {
         return Err(InstallError::NotAnswering);
     }
+    // A file the engine wrote is not one the system may run, on the systems that mark it so.
+    platform_services::processes::mark_executable(program)?;
     let said = ask_version(starter, tools_folder, release.tool, program).await?;
     Ok(Installed {
         tool: release.tool,

@@ -632,17 +632,26 @@ mod tests {
     fn the_environment_is_built_fresh_and_points_the_tool_into_the_tools_folder() {
         use platform_services::processes::TOOL_ENVIRONMENT;
 
-        let environment = a_run().environment();
+        // Folders of this system's own form, under the folder the test runs in: the test's
+        // literal paths of Windows are text on another system, with no folder above the file.
+        let tools = std::env::current_dir().unwrap().join("tools");
+        let program = tools.join("yt-dlp").join("2026.12.12").join("yt-dlp.exe");
+        let run = Run::new(
+            Tool::YtDlp,
+            program.clone(),
+            tools.join("downloads"),
+            tools.clone(),
+        );
+        let environment = run.environment();
         let value = |name: &str| -> Option<String> {
             environment
                 .iter()
                 .find(|(candidate, _)| candidate == name)
                 .map(|(_, value)| value.to_string_lossy().into_owned())
         };
-        let tools = PathBuf::from(r"C:\tools");
         assert_eq!(
             value(TOOL_ENVIRONMENT.path).map(PathBuf::from),
-            Some(PathBuf::from(r"C:\tools\yt-dlp\2026.12.12"))
+            Some(program.parent().unwrap().to_path_buf())
         );
         assert_eq!(
             value(TOOL_ENVIRONMENT.home).map(PathBuf::from),
@@ -651,18 +660,24 @@ mod tests {
         for name in TOOL_ENVIRONMENT.temporary {
             assert_eq!(value(name).map(PathBuf::from), Some(tools.join("tmp")), "{name}");
         }
+        for (name, fixed) in TOOL_ENVIRONMENT.fixed {
+            assert_eq!(value(name).as_deref(), Some(*fixed), "{name}");
+        }
         // Nothing of this process's own but what the system needs: not its profile, not its
         // temporary folder, not its path, not its user's name. What the system's variables
-        // hold may stand in others of ours (the drive of the system in `HOMEDRIVE`, say).
+        // hold may stand in others of ours (the drive of the system in `HOMEDRIVE`, say), and
+        // a value the wrapper fixes may be this process's own as well (`LANG`).
         let system_values: Vec<String> = TOOL_ENVIRONMENT
             .system
             .iter()
             .filter_map(|name| std::env::var(name).ok())
             .collect();
+        let fixed_values: Vec<&str> = TOOL_ENVIRONMENT.fixed.iter().map(|(_, value)| *value).collect();
         for (name, ours) in std::env::vars() {
             if TOOL_ENVIRONMENT.system.contains(&name.as_str())
                 || ours.is_empty()
                 || system_values.contains(&ours)
+                || fixed_values.contains(&ours.as_str())
             {
                 continue;
             }
