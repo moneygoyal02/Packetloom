@@ -694,7 +694,8 @@ impl PlaylistSelectParams {
 /// What a row of the list says of a download that has metadata (docs/phase-8-plan.md, §4.6 and
 /// §4.7): the title, the creator, the kind, the duration and the resolution, for the columns of
 /// the Videos and Music views. `creator` was added in subphase 8D, when the row was first
-/// served, for the column §4.7 names; §4.6 had counted four fields.
+/// served, for the column §4.7 names; §4.6 had counted four fields. `delegated` was added in
+/// subphase 8E, for the row's state text "handled by yt-dlp" (§4.8).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, optional_fields))]
 pub struct MediaRow {
@@ -708,6 +709,10 @@ pub struct MediaRow {
     pub duration: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolution: Option<String>,
+    /// The transfer is handled by yt-dlp, not by the engine's own connections (§4.8): `true`
+    /// where it is, left out where it is not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegated: Option<bool>,
 }
 
 /// The parameters of `bridge.offer_media`: the media a page holds, found on the user's click

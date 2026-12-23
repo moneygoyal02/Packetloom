@@ -111,6 +111,31 @@ impl RequestedBy {
     }
 }
 
+/// What kind of source a download is of, which decides who runs it (Phase 8, subphase 8E;
+/// docs/phase-8-plan.md, section 4.8): an ordinary address, which the engine fetches; a media
+/// format's direct address, which the engine fetches as an ordinary download with the
+/// metadata of the media on record beside it; or a media page whose transfer is delegated to
+/// yt-dlp, run by the service. The column has named the three since the third migration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SourceKind {
+    #[default]
+    Http,
+    MediaNative,
+    MediaDelegated,
+}
+
+impl SourceKind {
+    pub const ALL: &'static [Self] = &[Self::Http, Self::MediaNative, Self::MediaDelegated];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Http => "http",
+            Self::MediaNative => "media_native",
+            Self::MediaDelegated => "media_delegated",
+        }
+    }
+}
+
 /// A priority as the number the table holds: a download waits behind those of a higher number
 /// (docs/roadmap.md, D51).
 const fn priority_number(priority: Priority) -> i64 {
@@ -189,6 +214,9 @@ pub struct NewDownload {
     /// subphase 7D): `chrome`, `edge`, `brave`, `firefox` or `other`. `None` for a download
     /// the user added.
     pub browser: Option<String>,
+    /// What kind of source the download is of (Phase 8, subphase 8E): `Http` for every download
+    /// but those the media manager adds.
+    pub source_kind: SourceKind,
 }
 
 /// A part of a file that is on the disk for sure, with the gap behind it.
@@ -264,6 +292,9 @@ pub struct DownloadRow {
     /// The browser a captured download came from (Phase 7, subphase 7D). `None` for a
     /// download the user added, and for one captured before the record said which.
     pub browser: Option<String>,
+    /// What kind of source the download is of (Phase 8, subphase 8E): who runs it, and whether
+    /// the metadata of a media item stands beside it.
+    pub source_kind: SourceKind,
 }
 
 /// A download as it is recorded, with the parts of its file.
@@ -479,6 +510,13 @@ impl DownloadPatch {
     #[must_use]
     pub fn part_path(self, path: Option<&str>) -> Self {
         self.set("part_path", optional_text(path))
+    }
+
+    /// What kind of source the download is of from here on (Phase 8, subphase 8E): a media
+    /// transfer the engine could not take natively is handed to the tool, once.
+    #[must_use]
+    pub fn source_kind(self, kind: SourceKind) -> Self {
+        self.set("source_kind", text(kind.as_str()))
     }
 
     #[must_use]
@@ -761,9 +799,10 @@ fn insert(
             "INSERT INTO downloads
                (id, url, filename, name_folded, destination, status, created_at, updated_at, url_hash,
                 referrer, conflict_policy, expected_digest, digest_origin, max_connections, origin,
-                size_cap, priority, queue_id, queue_position, category_id, speed_limit_bps, browser)
+                size_cap, priority, queue_id, queue_position, category_id, speed_limit_bps, browser,
+                source_kind)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20,
-                     ?21)",
+                     ?21, ?22)",
         )?
         .execute(params![
             id,
@@ -788,6 +827,7 @@ fn insert(
             new.speed_limit
                 .map(|limit| i64::try_from(limit).unwrap_or(i64::MAX)),
             new.browser,
+            new.source_kind.as_str(),
         ])?;
     // The record and the row that says it was added are there together, or neither is.
     events::insert(transaction, Some(id), EventKind::Added, None, now)?;
@@ -1085,7 +1125,7 @@ pub(crate) const COLUMNS: &str = "id, url, filename, base_name, destination, tot
      generation, max_connections, conflict_policy, expected_digest, digest_origin, actual_digest, \
      integrity, retry_count, next_retry_at, clean_stop, part_fingerprint, origin, size_cap, \
      volume_syncs, private_allowed, priority, queue_id, queue_position, category_id, speed_limit_bps, \
-     browser";
+     browser, source_kind";
 
 /// The place of a column in a row that was read with [`COLUMNS`]. It is worked out when the
 /// crate is built: a row is read by places, which costs nothing, where reading it by names
@@ -1165,6 +1205,7 @@ fn read_row(row: &Row<'_>) -> Result<DownloadRow, StorageError> {
     let digest_origin: Option<String> = row.get(const { place("digest_origin") })?;
     let max_connections: Option<i64> = row.get(const { place("max_connections") })?;
     let retry_count: i64 = row.get(const { place("retry_count") })?;
+    let source_kind: String = row.get(const { place("source_kind") })?;
 
     Ok(DownloadRow {
         id: row.get(const { place("id") })?,
@@ -1254,6 +1295,7 @@ fn read_row(row: &Row<'_>) -> Result<DownloadRow, StorageError> {
         speed_limit: optional_unsigned("speed_limit_bps", row.get(const { place("speed_limit_bps") })?)?
             .filter(|limit| *limit > 0),
         browser: row.get(const { place("browser") })?,
+        source_kind: word("source_kind", &source_kind, SourceKind::ALL, SourceKind::as_str)?,
     })
 }
 

@@ -242,6 +242,31 @@ async fn an_address_for_a_probe_is_judged_without_a_sign_in_and_off_the_local_ne
     );
 }
 
+/// A hold on one connection of the engine's budget, for a transfer the tool makes (subphase
+/// 8E): it counts as one connection while it is kept, and as none once it is dropped; an
+/// address the engine does not take is refused.
+#[tokio::test]
+async fn a_connection_is_held_for_a_transfer_of_the_tools_and_given_back_when_the_hold_is_dropped() {
+    let lab = Lab::new();
+    let engine = lab.engine();
+    assert_eq!(engine.connections().open(), 0);
+    let hold = engine
+        .hold_a_connection("https://media.example/watch?v=1")
+        .await
+        .unwrap();
+    assert_eq!(engine.connections().open(), 1);
+    let second = engine.hold_a_connection("https://other.example/x").await.unwrap();
+    assert_eq!(engine.connections().open(), 2);
+    drop(hold);
+    assert_eq!(engine.connections().open(), 1);
+    drop(second);
+    assert_eq!(engine.connections().open(), 0);
+    assert_eq!(
+        engine.hold_a_connection("nonsense").await.unwrap_err().code,
+        ErrorCode::UrlInvalid
+    );
+}
+
 #[tokio::test]
 async fn the_proxy_a_tool_is_given_is_the_settings_without_its_sign_in_or_nothing() {
     // The test names the setting itself. In a run through a proxy the engines of a lab are given

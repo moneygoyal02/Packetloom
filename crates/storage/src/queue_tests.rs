@@ -8,7 +8,8 @@ use ipc_protocol::{ConflictPolicy, OnComplete, Priority, Recurrence, ResourceMod
 
 use crate::{
     CategoryPatch, Database, DownloadPatch, Durability, Fired, Moved, NewCategory, NewDownload, NewQueue,
-    NewSchedule, QueueCounts, QueuePatch, QueueRow, ROWS_READ_BACK, RequestedBy, SchedulePatch, StorageError,
+    NewSchedule, QueueCounts, QueuePatch, QueueRow, ROWS_READ_BACK, RequestedBy, SchedulePatch, SourceKind,
+    StorageError,
 };
 
 fn scratch_database() -> (test_support::TempDir, PathBuf) {
@@ -35,6 +36,7 @@ fn download(url: &str, queue: Option<i64>) -> NewDownload {
         queue,
         category: None,
         browser: None,
+        source_kind: SourceKind::Http,
     }
 }
 

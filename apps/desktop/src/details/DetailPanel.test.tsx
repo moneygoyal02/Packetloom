@@ -242,6 +242,12 @@ it("shows what is on record of the media a download is, with its picture asked f
   expect(screen.getByText("Town Archive")).toBeVisible();
   expect(screen.getByText("12:34")).toBeVisible();
   expect(screen.getByText("640x360")).toBeVisible();
+  // Who makes the transfer (subphase 8E): the engine's own connections, or yt-dlp.
+  expect(screen.getByText("By the engine's own connections")).toBeVisible();
+  act(() => {
+    engine.change(row.id, { media: { ...media, delegated: true } });
+  });
+  await screen.findByText("Handled by yt-dlp");
   const picture = await screen.findByRole("img", { name: "The picture of the item" });
   expect(picture).toHaveAttribute("src", "data:image/jpeg;base64,/9j/4AAQ");
   await waitFor(() => expect(engine.count("media.thumbnail")).toBe(1));

@@ -361,8 +361,8 @@ fn parameters_of(method_name: &str) -> Value {
 /// serve, after its parameters and the role were judged, and the handshake lists no capability
 /// for them, so that a page built against the words finds the engine honest. The subphases that
 /// serve them take each out of the list and put its capability into the handshake: the tools in
-/// 8C (`tests/tools.rs`), the probe and the thumbnails in 8D (`tests/media.rs`), the transfers
-/// in 8E, the playlists in 8F, the media a browser offers in 8G.
+/// 8C (`tests/tools.rs`), the probe and the thumbnails in 8D and the transfers in 8E
+/// (`tests/media.rs`), the playlists in 8F, the media a browser offers in 8G.
 #[test]
 fn the_words_of_phase_8_are_refused_as_unsupported_until_they_are_served() {
     let folder = test_support::scratch_dir();
@@ -370,7 +370,6 @@ fn the_words_of_phase_8_are_refused_as_unsupported_until_they_are_served() {
     let client = host.connect();
     let browser = host.connect();
     let of_the_window = [
-        method::MEDIA_ENQUEUE,
         method::MEDIA_PLAYLIST_IMPORT,
         method::MEDIA_PLAYLIST_LIST,
         method::MEDIA_PLAYLIST_ITEMS,
@@ -387,8 +386,8 @@ fn the_words_of_phase_8_are_refused_as_unsupported_until_they_are_served() {
         assert!(hello.capabilities.contains(&Capability::Tools));
         assert!(hello.capabilities.contains(&Capability::Media));
         assert!(hello_as(&browser, "browser").await.ok);
-        // The tools are served (subphase 8C), and the probe and the thumbnails (8D): the
-        // browser's bridge may ask none of them.
+        // The tools are served (subphase 8C), the probe and the thumbnails (8D), and the
+        // transfers (8E): the browser's bridge may ask none of them.
         for (id, method_name) in (60_u64..).zip([
             method::TOOLS_LIST,
             method::TOOLS_INSTALL,
@@ -397,6 +396,7 @@ fn the_words_of_phase_8_are_refused_as_unsupported_until_they_are_served() {
             method::TOOLS_CHECK,
             method::MEDIA_PROBE,
             method::MEDIA_THUMBNAIL,
+            method::MEDIA_ENQUEUE,
         ]) {
             let wrong = call(&client, id, method_name, json!({ "nonsense": true })).await;
             assert_eq!(error_code(&wrong), ErrorCode::BadRequest, "{method_name}");

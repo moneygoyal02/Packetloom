@@ -270,7 +270,7 @@ impl Pipe {
 
 /// `packetloom-engine serve` or `packetloom-engine run` as a running program, and the loop as
 /// its client.
-struct Service {
+pub(super) struct Service {
     running: Running,
     way: Way,
     asked: u64,
@@ -282,6 +282,27 @@ impl Service {
     /// Starts the service on the folders of a set and shakes hands with it: `serve` on the
     /// data folder over its lines, or `run` on the root of the set over its endpoint.
     fn start(program: &Path, repository: &Path, folders: &Folders, endpoint: bool) -> Result<Self, String> {
+        Self::start_as(program, repository, folders, endpoint, &[])
+    }
+
+    /// Starts `serve` on the data folder over its lines, with `environment` set for the
+    /// process: round J gives the engine a `PATH` of the stand-in's folder alone.
+    pub(super) fn start_with_environment(
+        program: &Path,
+        repository: &Path,
+        folders: &Folders,
+        environment: &[(&str, &std::ffi::OsStr)],
+    ) -> Result<Self, String> {
+        Self::start_as(program, repository, folders, false, environment)
+    }
+
+    fn start_as(
+        program: &Path,
+        repository: &Path,
+        folders: &Folders,
+        endpoint: bool,
+        environment: &[(&str, &std::ffi::OsStr)],
+    ) -> Result<Self, String> {
         let (arguments, with_input) = if endpoint {
             (
                 vec!["run".to_owned(), "--folders".to_owned(), text(&folders.root())?],
@@ -293,7 +314,7 @@ impl Service {
                 true,
             )
         };
-        let mut running = process::start(program, &arguments, &[], repository, with_input)?;
+        let mut running = process::start(program, &arguments, environment, repository, with_input)?;
         let way = if endpoint {
             match Pipe::connect(&folders.root()) {
                 Ok(pipe) => Way::Endpoint(pipe),
@@ -340,9 +361,30 @@ impl Service {
         }
     }
 
+    /// Ends the service by force, at once, as a kill does: it runs no code of its own after
+    /// this. Returns when it is gone.
+    pub(super) fn end_by_force(&mut self) -> Result<(), String> {
+        self.running.end_by_force().map(|_| ())
+    }
+
+    /// Waits for the service to end by itself, after it was asked to end in order.
+    pub(super) fn wait_for_the_end(&mut self) -> Result<(), String> {
+        match self.running.wait(PATIENCE)? {
+            Some(0) => Ok(()),
+            Some(code) => Err(format!(
+                "the service ended with exit code {code} (in error: {:?})",
+                self.running.errors()
+            )),
+            None => {
+                let _ = self.running.end_by_force();
+                Err(format!("the service did not end within {} s", PATIENCE.as_secs()))
+            }
+        }
+    }
+
     /// Asks the service to end in order, as the shell does when it quits: by ending its input
     /// (`serve`), or with `engine.shutdown` (`run`). Returns when it is told, not when it has.
-    fn end_in_order(&mut self) -> Result<(), String> {
+    pub(super) fn end_in_order(&mut self) -> Result<(), String> {
         match &self.way {
             Way::Lines => {
                 self.running.end_input();
@@ -360,7 +402,7 @@ impl Service {
 
     /// Sends one request and returns its result. What the service says meanwhile without being
     /// asked is kept.
-    fn ask(&mut self, method: &str, params: Value) -> Result<Value, String> {
+    pub(super) fn ask(&mut self, method: &str, params: Value) -> Result<Value, String> {
         self.asked += 1;
         let id = self.asked;
         let mut request = json!({ "v": 1, "id": id, "method": method });
@@ -1596,7 +1638,7 @@ impl Set<'_> {
 
 /// How many starts of the service found that the run before had not closed the database, by
 /// what its log says: in `logs` below the data folder for `serve`, and beside it for `run`.
-fn found_open(folders: &Folders) -> u64 {
+pub(super) fn found_open(folders: &Folders) -> u64 {
     let logs = if folders.data.join("logs").is_dir() {
         folders.data.join("logs")
     } else {
@@ -1630,6 +1672,15 @@ fn is_the_services_own(data: &Path, path: &Path) -> bool {
         }
         _ => false,
     }
+}
+
+/// The files below the data folder that are not the service's own (round J).
+pub(super) fn strangers_in(folders: &Folders) -> Result<Vec<String>, String> {
+    Ok(files_below(&folders.data)?
+        .into_iter()
+        .filter(|path| !is_the_services_own(&folders.data, path))
+        .map(|path| path.display().to_string())
+        .collect())
 }
 
 /// What is wrong with what four completed downloads left in their folders, if anything is.

@@ -47,7 +47,7 @@ pub use categories::{CATEGORY_TEXT_LIMITS, CategoryPatch, CategoryRow, NewCatego
 pub use cipher::SecretKey;
 pub use downloads::{
     DownloadPatch, DownloadRecord, DownloadRow, Durability, NewDownload, Queued, Recovered, ReferenceDigest,
-    RequestedBy, SegmentRow, TEXT_LIMITS, text_limit,
+    RequestedBy, SegmentRow, SourceKind, TEXT_LIMITS, text_limit,
 };
 pub use error::StorageError;
 pub use events::{EVENT_DETAILS_LIMIT, EventKind, EventRetention, EventRow, Occasion, Said, StateChange};

@@ -16,7 +16,7 @@ use ipc_protocol::{
 };
 use rusqlite::Connection;
 
-use crate::{Database, DownloadPatch, Durability, NewDownload, RequestedBy, StorageError};
+use crate::{Database, DownloadPatch, Durability, NewDownload, RequestedBy, SourceKind, StorageError};
 
 fn scratch_database() -> (test_support::TempDir, PathBuf) {
     let folder = test_support::scratch_dir();
@@ -660,6 +660,7 @@ async fn the_downloads_that_wait_for_one_answer_are_found_together() {
                 queue: None,
                 category: None,
                 browser: None,
+                source_kind: SourceKind::Http,
             })
             .await
             .unwrap();

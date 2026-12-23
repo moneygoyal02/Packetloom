@@ -19,6 +19,9 @@ import { connectionsOf, nameOf, progressOf, rateOf, secondsLeft } from "./cells"
 import type { Column, ColumnId } from "./columns";
 import { useKeyed } from "./useKeyed";
 
+/** The states in which a transfer of the tool's is at work, and the row says so. */
+const AT_WORK: ReadonlySet<DownloadSummary["state"]> = new Set(["connecting", "downloading"]);
+
 /** How high a row is, in the pixels the page measures in. Every row has this height. */
 export const ROW_HEIGHT = 28;
 
@@ -209,7 +212,11 @@ export function textOf(
       return left === undefined ? "" : formatDuration(left);
     }
     case "state":
-      return strings.list.states[row.state];
+      // A transfer the tool makes says so beside its state while it is at work (Phase 8,
+      // subphase 8E; docs/phase-8-plan.md, section 4.8).
+      return row.media?.delegated === true && AT_WORK.has(row.state)
+        ? strings.list.handledByTool(strings.list.states[row.state])
+        : strings.list.states[row.state];
     case "added":
       return formatMoment(row.added_at);
     case "completed":

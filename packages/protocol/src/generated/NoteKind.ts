@@ -11,4 +11,4 @@
  * first run alone. What the engine only narrates, as what its controller decided, is in
  * its log and not here.
  */
-export type NoteKind = "server_digest_invalid" | "server_digest_algorithm" | "server_digest_of_a_part" | "server_digest_of_other_bytes" | "not_marked_as_downloaded" | "volume_cannot_sync" | "proxy_search_not_followed";
+export type NoteKind = "server_digest_invalid" | "server_digest_algorithm" | "server_digest_of_a_part" | "server_digest_of_other_bytes" | "not_marked_as_downloaded" | "volume_cannot_sync" | "proxy_search_not_followed" | "handed_to_tool";

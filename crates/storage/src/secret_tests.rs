@@ -9,7 +9,7 @@ use rusqlite::Connection;
 
 use crate::{
     Credentials, Database, DownloadPatch, Durability, EngineSecret, ForgottenSecrets, NewDownload,
-    OpenedSecrets, RequestedBy, SECRET_FIELD_LIMIT, Secret, SecretKey, Session, StorageError,
+    OpenedSecrets, RequestedBy, SECRET_FIELD_LIMIT, Secret, SecretKey, Session, SourceKind, StorageError,
 };
 
 // Values that exist nowhere but in these tests, so that finding one anywhere says where it went.
@@ -47,6 +47,7 @@ fn plain(url: &str) -> NewDownload {
         queue: None,
         category: None,
         browser: None,
+        source_kind: SourceKind::Http,
     }
 }
 

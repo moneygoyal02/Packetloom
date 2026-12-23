@@ -333,6 +333,8 @@ impl Service {
             self.engine.set_speed_limit(limit);
             self.limit = limit;
             changed = true;
+            // A delegated transfer starts its tool again under the new limit (subphase 8E).
+            self.tell_delegated_the_limits(None);
         }
         if changed {
             self.say_in_force();

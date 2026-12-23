@@ -24,7 +24,7 @@ use crate::events::{self, EventKind, EventRetention, Occasion, StateChange};
 use crate::lists::{self, Statement, Way};
 use crate::{
     Database, DownloadPatch, DownloadRow, Durability, LIST_TEXT_LIMIT, LIST_WINDOW_LIMIT, ListOrder,
-    ListQuery, ListSort, ListWindow, NewDownload, RequestedBy, SegmentRow, Snapshot, StateCounts,
+    ListQuery, ListSort, ListWindow, NewDownload, RequestedBy, SegmentRow, Snapshot, SourceKind, StateCounts,
     StorageError,
 };
 
@@ -775,6 +775,7 @@ fn wanted(url: &str, name: Option<&str>) -> NewDownload {
         queue: None,
         category: None,
         browser: None,
+        source_kind: SourceKind::Http,
     }
 }
 

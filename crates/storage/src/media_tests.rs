@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use ipc_protocol::{ConflictPolicy, MediaKind, PlaylistItemState, Priority};
 
 use crate::{
-    Database, MediaMetadataRow, NewDownload, NewPlaylist, NewPlaylistItem, PLAYLIST_ITEMS_LIMIT,
-    PlaylistCounts, RequestedBy, StorageError,
+    Database, DownloadPatch, Durability, MediaMetadataRow, NewDownload, NewPlaylist, NewPlaylistItem,
+    PLAYLIST_ITEMS_LIMIT, PlaylistCounts, RequestedBy, SourceKind, StorageError,
 };
 
 fn scratch_database() -> (test_support::TempDir, PathBuf) {
@@ -35,6 +35,7 @@ fn download(url: &str) -> NewDownload {
         queue: None,
         category: None,
         browser: None,
+        source_kind: SourceKind::Http,
     }
 }
 
@@ -152,6 +153,18 @@ async fn the_metadata_of_a_download_is_read_back_written_over_and_gone_with_the_
     assert_eq!(rows[1].download_id, other);
     assert_eq!(rows[1].creator.as_deref(), Some("A weaver"));
     assert_eq!(rows[1].resolution.as_deref(), Some("1920x1080"));
+    // Whether the transfer is the tool's is the download's own row's to say (subphase 8E).
+    assert!(!rows[0].delegated && !rows[1].delegated);
+    database
+        .update_download(
+            other,
+            DownloadPatch::new().source_kind(SourceKind::MediaDelegated),
+            Durability::Full,
+        )
+        .await
+        .unwrap();
+    let rows = database.media_rows().await.unwrap();
+    assert!(!rows[0].delegated && rows[1].delegated);
 
     // A download that is not on record takes no metadata; a download that goes takes its
     // metadata with it.

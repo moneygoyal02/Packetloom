@@ -12,7 +12,7 @@ use rusqlite::Connection;
 use crate::{
     CATEGORY_TEXT_LIMITS, Database, DownloadPatch, DownloadRow, Durability, LATEST_SCHEMA_VERSION,
     MEDIA_TEXT_LIMITS, NewDownload, QUEUE_NAME_LIMIT, Recovered, ReferenceDigest, RequestedBy,
-    SCHEDULE_TEXT_LIMITS, SegmentRow, StorageError, TEXT_LIMITS,
+    SCHEDULE_TEXT_LIMITS, SegmentRow, SourceKind, StorageError, TEXT_LIMITS,
 };
 
 fn scratch_database() -> (test_support::TempDir, PathBuf) {
@@ -44,6 +44,7 @@ fn plain(url: &str) -> NewDownload {
         queue: None,
         category: None,
         browser: None,
+        source_kind: SourceKind::Http,
     }
 }
 
@@ -76,6 +77,7 @@ async fn a_new_download_is_recorded_as_queued_with_what_was_asked_for() {
         queue: None,
         category: None,
         browser: None,
+        source_kind: SourceKind::Http,
     };
     let id = database.add_download(asked.clone()).await.unwrap();
     let record = database.download(id).await.unwrap().unwrap();
@@ -134,6 +136,8 @@ async fn a_new_download_is_recorded_as_queued_with_what_was_asked_for() {
     assert_eq!((row.error_code, row.attention_kind), (None, None));
     assert!(row.created_at > 0 && row.created_at == row.updated_at);
     assert!(record.segments.is_empty());
+    // An ordinary address, as every download is unless the media manager adds it.
+    assert_eq!(row.source_kind, SourceKind::Http);
 
     // A download without options has the defaults of the design.
     let second = database
@@ -149,6 +153,35 @@ async fn a_new_download_is_recorded_as_queued_with_what_was_asked_for() {
     assert_eq!((row.expected_digest, row.digest_origin), (None, None));
 
     assert!(database.download(second + 1).await.unwrap().is_none());
+
+    // The kind of source the media manager names is written with the download, read back, and
+    // changed by a patch where a native transfer is handed to the tool (Phase 8, subphase 8E).
+    let native = database
+        .add_download(NewDownload {
+            source_kind: SourceKind::MediaNative,
+            ..plain("https://cdn.example/clip.mp4")
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        row_of(&database, native).await.source_kind,
+        SourceKind::MediaNative
+    );
+    assert!(
+        database
+            .update_download(
+                native,
+                DownloadPatch::new().source_kind(SourceKind::MediaDelegated),
+                Durability::Full
+            )
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        row_of(&database, native).await.source_kind,
+        SourceKind::MediaDelegated
+    );
+    assert_eq!(SourceKind::ALL.len(), 3);
 }
 
 #[tokio::test]

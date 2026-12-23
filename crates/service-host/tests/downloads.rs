@@ -4445,6 +4445,7 @@ fn a_download_from_a_page_reaches_the_local_network_only_when_the_user_allows_it
             queue: None,
             category: None,
             browser: None,
+            source_kind: storage::SourceKind::Http,
         };
         let rows = database
             .add_downloads(vec![captured("allowed.bin"), captured("not-allowed.bin")])

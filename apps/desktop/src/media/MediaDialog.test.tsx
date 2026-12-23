@@ -223,9 +223,11 @@ describe("the Media dialog", () => {
     expect(screen.getByRole("textbox", { name: "Folder" })).toHaveValue(FOLDER);
     await user.click(formats.getByRole("radio", { name: /^18 \(picture and sound, 360p\)/ }));
     await user.click(page().getByRole("button", { name: "Add" }));
-    // Adding is served by subphase 8E: this engine says so, and so does the dialog.
+    // Added (subphase 8E): the engine puts the download on record with the item's row, the
+    // tool's since the source is one the engine does not fetch from itself, and the dialog
+    // hands the row on.
     await waitFor(() => {
-      expect(page().getByRole("alert")).toHaveTextContent(/served by a later version/);
+      expect(onAdded).toHaveBeenCalledTimes(1);
     });
     const enqueued = engine.requests.filter((request) => request.method === "media.enqueue");
     expect(enqueued).toHaveLength(1);
@@ -235,6 +237,32 @@ describe("the Media dialog", () => {
       audio_only: false,
       folder: FOLDER,
       category: 2,
+    });
+    const added = onAdded.mock.calls[0]?.[0] as DownloadSummary;
+    expect(added.media).toEqual({
+      kind: "video",
+      title: "A walk through the old town (4K)",
+      creator: "Town Archive",
+      duration: 754,
+      resolution: "640x360",
+      delegated: true,
+    });
+    expect(added.file_name).toBe("A walk through the old town (4K).mp4");
+    expect(page().queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("says that an engine of an earlier build serves no adding, and adds nothing", async () => {
+    const user = userEvent.setup();
+    const engine = engineReady();
+    engine.toolSays(PAGE, theVideo());
+    engine.notServed.add("media.enqueue");
+    const { onAdded } = await renderDialog(engine, PAGE);
+    await waitFor(() => {
+      expect(page().getByRole("button", { name: "Add" })).toBeInTheDocument();
+    });
+    await user.click(page().getByRole("button", { name: "Add" }));
+    await waitFor(() => {
+      expect(page().getByRole("alert")).toHaveTextContent(/served by a later version/);
     });
     expect(onAdded).not.toHaveBeenCalled();
   });

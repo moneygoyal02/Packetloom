@@ -57,12 +57,12 @@ pub use ipc_protocol::{
     IdentityStrength, IntegrityLevel, NoteKind, RangeSupport,
 };
 pub use limiter::{Limits, SharedLimit};
-use network_manager::LimitHandle;
 pub use network_manager::{
     BrowserSession, BypassError, BypassList, Ceilings, ConnectionCount, ConnectionManager, ConnectionRecord,
     Credentials, EnvironmentSetting, MAX_BYPASS_BYTES, MAX_PROXY_BYTES, Proxy, ProxyError, ProxyKind,
     ProxyRules, ProxySetting, RequestOrigin, Resolver, SystemProxy, TrustSummary, WindowsSetting,
 };
+use network_manager::{LimitHandle, parse_url};
 pub use placement::PARTIAL_EXTENSION;
 pub use platform_services::OriginMark;
 pub use records::{DownloadId, Records, Recovered};
@@ -673,6 +673,39 @@ impl Engine {
     pub fn proxy_for_tool(&self, url: &str) -> Result<Option<String>, Failure> {
         let config = self.live.config();
         tools_fetch::proxy_for_tool(&config, &self.environment, url)
+    }
+
+    /// Holds one connection of this engine's budget for a transfer the engine does not make
+    /// itself: the delegated transfer of a media item by the tool (Phase 8, subphase 8E;
+    /// docs/phase-8-plan.md, section 4.8), which counts as one connection to the host of
+    /// `url` for as long as the hold is kept, under the ceilings of the mode and of the host
+    /// as every connection does. Waits for room where there is none.
+    ///
+    /// # Errors
+    ///
+    /// `url_invalid` for an address the engine does not accept.
+    pub async fn hold_a_connection(&self, url: &str) -> Result<ConnectionHold, Failure> {
+        let parsed = parse_url(url).map_err(|error| asking::url_refusal(&error))?;
+        let origin = parsed.url.origin();
+        let slot = self.connections.register(1);
+        let permit = slot.acquire(&origin).await;
+        Ok(ConnectionHold {
+            _permit: permit,
+            _slot: slot,
+        })
+    }
+}
+
+/// One connection of the engine's budget, held for a transfer the engine does not make itself
+/// ([`Engine::hold_a_connection`]), and given back when this is dropped.
+pub struct ConnectionHold {
+    _permit: network_manager::Permit,
+    _slot: network_manager::DownloadSlot,
+}
+
+impl std::fmt::Debug for ConnectionHold {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("ConnectionHold")
     }
 }
 

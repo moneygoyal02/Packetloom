@@ -207,6 +207,9 @@ impl Service {
             self.give_back_the_places_of(id);
             self.queues.stopped(id);
         }
+        // The downloads of the engine share the queue's limit as it is; a delegated transfer
+        // of the queue starts its tool again where the limit changed (subphase 8E).
+        self.tell_delegated_the_limits(Some(id));
     }
 
     /// Tells every download at work of `queue` to give its place back.

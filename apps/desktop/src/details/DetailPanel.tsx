@@ -193,6 +193,10 @@ function Media({
     ],
     [words.media.resolution, media.resolution ?? words.unknown],
     [words.media.kind, words.media.kinds[media.kind]],
+    [
+      words.media.transfer,
+      media.delegated === true ? words.media.byTheTool : words.media.byTheEngine,
+    ],
   ];
   return (
     <section className="rounded border border-line p-3">

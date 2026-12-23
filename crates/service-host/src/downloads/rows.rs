@@ -18,7 +18,7 @@ use ipc_protocol::{
     BrowserName, DownloadCounts, DownloadDetail, DownloadOrigin, DownloadState, DownloadSummary, FilePart,
     HistoryEntry, MAX_SAFE_INTEGER, MediaRow, ReferenceDigest,
 };
-use storage::{DownloadRecord, DownloadRow, EventRow, RequestedBy, StateCounts};
+use storage::{DownloadRecord, DownloadRow, EventRow, RequestedBy, SourceKind, StateCounts};
 
 /// A number of a record as the protocol carries it. Every whole number of the protocol is
 /// exact as a JavaScript number; the engine takes no file whose size is not, so nothing on
@@ -85,8 +85,12 @@ pub(crate) fn summary(
         // Where it came from, where not from the user's own hand (Phase 7, subphase 7D).
         origin: origin_of(row, with_session(id)),
         // What is on record of the media it is (Phase 8, subphase 8D), which the service
-        // keeps beside the rows: nothing for a download that is no media.
-        media: media(id),
+        // keeps beside the rows: nothing for a download that is no media. Whether its transfer
+        // is the tool's is the row's own to say (subphase 8E), whatever was kept beside it.
+        media: media(id).map(|media| MediaRow {
+            delegated: (row.source_kind == SourceKind::MediaDelegated).then_some(true),
+            ..media
+        }),
     }
 }
 
@@ -261,6 +265,7 @@ mod tests {
             category_id: None,
             speed_limit: None,
             browser: None,
+            source_kind: SourceKind::Http,
         }
     }
 

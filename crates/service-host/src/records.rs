@@ -37,7 +37,7 @@ pub use storage::{
     Database, DownloadPatch, DownloadRow, Durability as DatabaseDurability, EventKind, EventRetention,
     EventRow, Occasion, Opened, Said, StateChange, StorageError,
 };
-use storage::{DownloadRecord, NewDownload, ReferenceDigest, RequestedBy, SegmentRow};
+use storage::{DownloadRecord, NewDownload, ReferenceDigest, RequestedBy, SegmentRow, SourceKind};
 use tokio::runtime::Handle;
 
 /// The records of an engine, kept in a database.
@@ -183,6 +183,7 @@ pub(crate) fn new_download(new: &NewRecord) -> NewDownload {
         // The browser a captured download came from is said by whoever adds it through the
         // service (Phase 7, subphase 7D): the engine knows no browser.
         browser: None,
+        source_kind: SourceKind::Http,
     }
 }
 

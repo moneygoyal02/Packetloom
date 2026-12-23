@@ -740,4 +740,34 @@ describe("the columns of a view of media (Phase 8, subphase 8D)", () => {
     ]);
     expect(cells(rowAt(1)).slice(0, 5)).toEqual(["plain.bin", "", "", "", ""]);
   });
+
+  it("say beside the state of a transfer yt-dlp makes that it is handled by yt-dlp, while it is at work (subphase 8E)", async () => {
+    const engine = new FakeEngine();
+    engine.seed(1, () => ({
+      file_name: "handed.mp4",
+      state: "downloading",
+      media: { kind: "video", title: "Handed", delegated: true },
+    }));
+    engine.seed(1, () => ({
+      file_name: "own.mp4",
+      state: "downloading",
+      media: { kind: "video", title: "Own" },
+    }));
+    engine.seed(1, () => ({
+      file_name: "done.mp4",
+      state: "completed",
+      media: { kind: "video", title: "Done", delegated: true },
+    }));
+    const { grid } = await renderTable(engine, shownColumns(undefined));
+    const stateAt = (index: number) => {
+      const heads = within(screen.getAllByRole("row")[0] ?? grid)
+        .getAllByRole("columnheader")
+        .map((head) => head.textContent);
+      return cells(rowAt(index))[heads.indexOf("State")];
+    };
+    // The newest first, as the list has them.
+    expect(stateAt(0)).toBe("Completed");
+    expect(stateAt(1)).toBe("Fetching");
+    expect(stateAt(2)).toBe("Fetching (handled by yt-dlp)");
+  });
 });

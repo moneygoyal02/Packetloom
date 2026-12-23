@@ -36,6 +36,7 @@
 //! loop cannot show that a record waits for the sync of what it describes. The power-cut model
 //! in the tests of the engine shows that (section 7.4).
 
+mod delegated;
 mod service;
 
 use std::ffi::OsStr;
@@ -52,7 +53,7 @@ const USAGE: &str = "\
 usage: cargo xtask kill-loop [--rounds <letters>] [--kills <n>] [--seed <n>] [--skip-build]
                              [--second-volume <folder>] [--results <file>]
 
---rounds <letters>        the rounds to run, as in `--rounds ACE`. All nine without it: A to I
+--rounds <letters>        the rounds to run, as in `--rounds ACE`. All ten without it: A to J
 --kills <n>               this many kills in each part of a round, in place of the number of the
                           plan: for a short run
 --seed <n>                the seed of the generator that picks the moments and the sizes. 4 without
@@ -169,6 +170,11 @@ struct Part {
     /// With `service`: the service is the engine process, `packetloom-engine run --folders`,
     /// reached at its endpoint as the desktop program reaches it (round I, Phase 7).
     endpoint: bool,
+    /// The download is a delegated transfer of the media manager, made by the stand-in for
+    /// yt-dlp on the engine's `PATH`, and it is the service that is ended by force (round J,
+    /// Phase 8; `delegated.rs`). The numbers of the part are the file's: its size, and the
+    /// range of the moment of the kill.
+    delegated: bool,
 }
 
 impl Part {
@@ -240,6 +246,7 @@ const PARTS: &[Part] = &[
         proxy: None,
         service: false,
         endpoint: false,
+        delegated: false,
     },
     Part {
         name: "B",
@@ -261,6 +268,7 @@ const PARTS: &[Part] = &[
         proxy: None,
         service: false,
         endpoint: false,
+        delegated: false,
     },
     Part {
         name: "C",
@@ -282,6 +290,7 @@ const PARTS: &[Part] = &[
         proxy: None,
         service: false,
         endpoint: false,
+        delegated: false,
     },
     Part {
         name: "D",
@@ -303,6 +312,7 @@ const PARTS: &[Part] = &[
         proxy: None,
         service: false,
         endpoint: false,
+        delegated: false,
     },
     Part {
         name: "E1",
@@ -324,6 +334,7 @@ const PARTS: &[Part] = &[
         proxy: None,
         service: false,
         endpoint: false,
+        delegated: false,
     },
     Part {
         name: "E2",
@@ -345,6 +356,7 @@ const PARTS: &[Part] = &[
         proxy: None,
         service: false,
         endpoint: false,
+        delegated: false,
     },
     Part {
         name: "F1",
@@ -366,6 +378,7 @@ const PARTS: &[Part] = &[
         proxy: None,
         service: false,
         endpoint: false,
+        delegated: false,
     },
     Part {
         name: "F2",
@@ -387,6 +400,7 @@ const PARTS: &[Part] = &[
         proxy: None,
         service: false,
         endpoint: false,
+        delegated: false,
     },
     Part {
         name: "G1",
@@ -409,6 +423,7 @@ const PARTS: &[Part] = &[
         proxy: Some(Through::HttpWithAccount),
         service: false,
         endpoint: false,
+        delegated: false,
     },
     Part {
         name: "G2",
@@ -430,6 +445,7 @@ const PARTS: &[Part] = &[
         proxy: Some(Through::Socks5),
         service: false,
         endpoint: false,
+        delegated: false,
     },
     Part {
         name: "H",
@@ -458,6 +474,7 @@ const PARTS: &[Part] = &[
         proxy: None,
         service: true,
         endpoint: false,
+        delegated: false,
     },
     Part {
         name: "I",
@@ -486,6 +503,32 @@ const PARTS: &[Part] = &[
         proxy: None,
         service: true,
         endpoint: true,
+        delegated: false,
+    },
+    Part {
+        name: "J",
+        what: "a delegated transfer (Phase 8): the engine process with the stand-in for yt-dlp on its PATH, ended by force mid-transfer",
+        measurement: false,
+        kills: 20,
+        // Mostly some seconds into the transfer, which takes some ten to twenty seconds at the
+        // stand-in's pace; now and then within the first half second, while the tool starts.
+        after: (0.2, 8.0),
+        when: When::AfterATime,
+        place: Place::Here,
+        server: &[],
+        download: &[],
+        both: &[],
+        tls: false,
+        digest: false,
+        megabytes: (24, 56),
+        per_connection: 3 * MIB,
+        // The checkpoint of a delegated transfer (crates/service-host/src/downloads/delegated.rs).
+        interval: Duration::from_secs(2),
+        ceiling: 1,
+        proxy: None,
+        service: true,
+        endpoint: false,
+        delegated: true,
     },
 ];
 
@@ -502,7 +545,7 @@ struct Request {
 
 fn parse(arguments: &[String]) -> Result<Request, String> {
     let mut request = Request {
-        rounds: vec!['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I'],
+        rounds: vec!['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'],
         kills: None,
         seed: 4,
         skip_build: false,
@@ -515,7 +558,7 @@ fn parse(arguments: &[String]) -> Result<Request, String> {
         match argument.as_str() {
             "--rounds" => {
                 let letters: Vec<char> = value()?.to_ascii_uppercase().chars().collect();
-                if letters.is_empty() || letters.iter().any(|letter| !('A'..='I').contains(letter)) {
+                if letters.is_empty() || letters.iter().any(|letter| !('A'..='J').contains(letter)) {
                     return Err(USAGE.to_owned());
                 }
                 request.rounds = letters;
@@ -567,6 +610,9 @@ struct Programs {
     plain: PathBuf,
     measurement: Option<PathBuf>,
     server: PathBuf,
+    /// The stand-in for yt-dlp of round J: the test program of the media manager's front door,
+    /// which acts as the tool under the tool's name (`test_support::fake_tool`).
+    stand_in: Option<PathBuf>,
 }
 
 /// What cargo built for `target`, as it says itself.
@@ -583,6 +629,32 @@ fn built(repository: &Path, arguments: &[&str], target: &str) -> Result<PathBuf,
         .ok_or_else(|| format!("cargo did not report the program {target}"))
 }
 
+/// The test program `test` of `package`, built and not run, as cargo says itself.
+fn built_test(repository: &Path, package: &str, test: &str) -> Result<PathBuf, String> {
+    let output = process::run_checked(
+        "cargo",
+        &[
+            "test",
+            "--locked",
+            "--package",
+            package,
+            "--test",
+            test,
+            "--no-run",
+            "--message-format",
+            "json",
+        ],
+        repository,
+    )?;
+    output
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|record| record["reason"] == "compiler-artifact" && record["target"]["name"] == test)
+        .filter_map(|record| record["executable"].as_str().map(PathBuf::from))
+        .next_back()
+        .ok_or_else(|| format!("cargo did not report the test program {test}"))
+}
+
 /// What a program says of itself with `--version`.
 fn version_of(program: &Path, repository: &Path) -> Result<String, String> {
     let program = program.to_str().ok_or("the path of a program is not text")?;
@@ -591,8 +663,15 @@ fn version_of(program: &Path, repository: &Path) -> Result<String, String> {
         .to_owned())
 }
 
-/// Builds the programs, or finds them where the last build left them.
-fn programs(repository: &Path, needs_measurement: bool, skip_build: bool) -> Result<Programs, String> {
+/// Builds the programs, or finds them where the last build left them. The stand-in of round J
+/// is built where that round is wanted, with or without `--skip-build`: a test program that is
+/// up to date is not built again.
+fn programs(
+    repository: &Path,
+    needs_measurement: bool,
+    needs_the_stand_in: bool,
+    skip_build: bool,
+) -> Result<Programs, String> {
     let suffix = std::env::consts::EXE_SUFFIX;
     let release = repository.join("target").join("release");
     let set_aside = release.join(format!("packetloom-engine-measurement{suffix}"));
@@ -655,10 +734,16 @@ fn programs(repository: &Path, needs_measurement: bool, skip_build: bool) -> Res
     } else {
         None
     };
+    let stand_in = if needs_the_stand_in {
+        Some(built_test(repository, "service-host", "media")?)
+    } else {
+        None
+    };
     Ok(Programs {
         plain,
         measurement,
         server,
+        stand_in,
     })
 }
 
@@ -1848,6 +1933,9 @@ impl Loop<'_> {
     }
 
     fn part(&mut self, part: &Part, kills: usize) -> Result<(), String> {
+        if part.delegated {
+            return delegated::round(self, part, kills);
+        }
         if part.service {
             return service::round(self, part, kills);
         }
@@ -2035,7 +2123,13 @@ pub fn run(repository: &Path, arguments: &[String]) -> Result<(), String> {
         .filter(|part| request.rounds.iter().any(|round| part.name.starts_with(*round)))
         .collect();
     let needs_measurement = chosen.iter().any(|part| part.measurement);
-    let programs = programs(repository, needs_measurement, request.skip_build)?;
+    let needs_the_stand_in = chosen.iter().any(|part| part.delegated);
+    let programs = programs(
+        repository,
+        needs_measurement,
+        needs_the_stand_in,
+        request.skip_build,
+    )?;
 
     let scratch = repository
         .join("target")
@@ -2193,32 +2287,39 @@ mod tests {
         // it ends by force is the service of round H behind another way in.
         assert_eq!(kills_of('I'..='I'), 16);
         assert_eq!(kills_of('A'..='I'), 336);
-        // No part without a proxy is outside those: the six rounds of Phase 4C, round H and round I.
+        // The round of Phase 8, of a delegated transfer: twenty kills of the engine process
+        // with the stand-in for yt-dlp at work.
+        assert_eq!(kills_of('J'..='J'), 20);
+        assert_eq!(kills_of('A'..='J'), 356);
+        // No part without a proxy is outside those: the six rounds of Phase 4C, rounds H, I
+        // and J.
         let without_a_proxy: usize = PARTS
             .iter()
             .filter(|part| part.proxy.is_none())
             .map(|part| part.kills)
             .sum();
-        assert_eq!(without_a_proxy, 240 + 40 + 16);
-        // Nine rounds, three of them in two parts. Round G is the round of Phase 4D, round H
-        // the round of Phase 5A, round I the round of Phase 7.
+        assert_eq!(without_a_proxy, 240 + 40 + 16 + 20);
+        // Ten rounds, three of them in two parts. Round G is the round of Phase 4D, round H
+        // the round of Phase 5A, round I the round of Phase 7, round J the round of Phase 8.
         let rounds: Vec<char> = PARTS
             .iter()
             .map(|part| part.name.chars().next().unwrap_or('?'))
             .collect();
         assert_eq!(
             rounds,
-            ['A', 'B', 'C', 'D', 'E', 'E', 'F', 'F', 'G', 'G', 'H', 'I']
+            ['A', 'B', 'C', 'D', 'E', 'E', 'F', 'F', 'G', 'G', 'H', 'I', 'J']
         );
-        // Two parts are the service's, and they are of the plain build: a service is told its
-        // connections by nobody. The second is the engine process at its endpoint.
-        let of_the_service: Vec<(&str, bool, bool, Duration, u64)> = PARTS
+        // Three parts are the service's, and they are of the plain build: a service is told its
+        // connections by nobody. The second is the engine process at its endpoint; the third
+        // the service with a delegated transfer.
+        let of_the_service: Vec<(&str, bool, bool, bool, Duration, u64)> = PARTS
             .iter()
             .filter(|part| part.service)
             .map(|part| {
                 (
                     part.name,
                     part.endpoint,
+                    part.delegated,
                     part.measurement,
                     part.interval,
                     part.ceiling,
@@ -2228,12 +2329,15 @@ mod tests {
         assert_eq!(
             of_the_service,
             [
-                ("H", false, false, Duration::from_secs(10), 8),
-                ("I", true, false, Duration::from_secs(10), 8),
+                ("H", false, false, false, Duration::from_secs(10), 8),
+                ("I", true, false, false, Duration::from_secs(10), 8),
+                ("J", false, true, false, Duration::from_secs(2), 1),
             ]
         );
-        // The endpoint is the service's way in and no other part's.
+        // The endpoint is the service's way in and no other part's; the delegated transfer is
+        // the service's too.
         assert!(PARTS.iter().all(|part| part.service || !part.endpoint));
+        assert!(PARTS.iter().all(|part| part.service || !part.delegated));
         // The rounds whose file cannot be told by a strong tag compare when they take it up.
         let comparing: Vec<(&str, u64)> = PARTS
             .iter()
@@ -2275,7 +2379,7 @@ mod tests {
         assert_eq!(
             parse(&[]).unwrap(),
             Request {
-                rounds: vec!['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I'],
+                rounds: vec!['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'],
                 kills: None,
                 seed: 4,
                 skip_build: false,
@@ -2297,10 +2401,11 @@ mod tests {
         assert_eq!(parse(&words("--rounds g")).unwrap().rounds, ['G']);
         assert_eq!(parse(&words("--rounds gh")).unwrap().rounds, ['G', 'H']);
         assert_eq!(parse(&words("--rounds i")).unwrap().rounds, ['I']);
-        assert!(parse(&words("--rounds j")).is_err());
+        assert_eq!(parse(&words("--rounds j")).unwrap().rounds, ['J']);
+        assert!(parse(&words("--rounds k")).is_err());
         for mistake in [
             "--rounds",
-            "--rounds J",
+            "--rounds K",
             "--kills 0",
             "--kills few",
             "--seed x",

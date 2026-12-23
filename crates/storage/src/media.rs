@@ -106,7 +106,8 @@ pub struct PlaylistCounts {
 }
 
 /// What the row of a list says of a download that is media (Phase 8, subphase 8D): the
-/// five fields of the protocol's `MediaRow`, read of every download at a start.
+/// five fields of the protocol's `MediaRow`, read of every download at a start, and since 8E
+/// whether its transfer is delegated to the tool, which the download's own row says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MediaRowRecord {
     pub download_id: i64,
@@ -116,6 +117,8 @@ pub struct MediaRowRecord {
     /// In whole seconds.
     pub duration: Option<i64>,
     pub resolution: Option<String>,
+    /// The download's `source_kind` is `media_delegated`.
+    pub delegated: bool,
 }
 
 /// The limits in bytes of the columns that take text from outside, as the tables have them.
@@ -318,11 +321,14 @@ pub(crate) fn metadata_of_many(
 /// protocol's `MediaRow` and nothing more, read once at a start and kept by the service.
 pub(crate) fn rows_of_all(connection: &Connection) -> Result<Vec<MediaRowRecord>, StorageError> {
     let mut statement = connection.prepare_cached(
-        "SELECT download_id, title, creator, media_kind, duration, resolution
-         FROM media_metadata ORDER BY download_id",
+        "SELECT m.download_id, m.title, m.creator, m.media_kind, m.duration, m.resolution,
+                d.source_kind
+         FROM media_metadata AS m JOIN downloads AS d ON d.id = m.download_id
+         ORDER BY m.download_id",
     )?;
     let rows = statement.query_map([], |row| {
         let kind: String = row.get(3)?;
+        let source_kind: String = row.get(6)?;
         Ok((
             row.get::<_, i64>(0)?,
             row.get::<_, Option<String>>(1)?,
@@ -330,11 +336,12 @@ pub(crate) fn rows_of_all(connection: &Connection) -> Result<Vec<MediaRowRecord>
             kind,
             row.get::<_, Option<i64>>(4)?,
             row.get::<_, Option<String>>(5)?,
+            source_kind,
         ))
     })?;
     let mut records = Vec::new();
     for row in rows {
-        let (download_id, title, creator, kind, duration, resolution) = row?;
+        let (download_id, title, creator, kind, duration, resolution, source_kind) = row?;
         records.push(MediaRowRecord {
             download_id,
             title,
@@ -342,6 +349,7 @@ pub(crate) fn rows_of_all(connection: &Connection) -> Result<Vec<MediaRowRecord>
             kind: word("media_kind", MediaKind::ALL, MediaKind::as_str, &kind)?,
             duration,
             resolution,
+            delegated: source_kind == "media_delegated",
         });
     }
     Ok(records)

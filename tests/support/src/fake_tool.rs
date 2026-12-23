@@ -17,7 +17,9 @@
 //! with, so that a copy that is too old, or one that is broken, can be made without another
 //! program. A file `probe.json` beside it is what it prints for `--dump-single-json` (the
 //! probe of subphase 8D); without one it says, as the tool says of an address it does not know,
-//! that the address is unsupported, and ends with code 1.
+//! that the address is unsupported, and ends with code 1. Asked for a transfer (`-o`, subphase
+//! 8E), it writes a file of bytes it makes up, step by step, with a line of progress for each,
+//! as [`transfer`] says.
 
 use std::io::Write;
 
@@ -121,6 +123,13 @@ pub fn act(arguments: &[String]) -> Option<i32> {
         let _ = stdout.flush();
         return Some(exit_code);
     }
+    // A transfer: the output named with `-o`, the address with what the transfer is to do.
+    if command.is_empty()
+        && let Some(at) = arguments.iter().position(|argument| argument == "-o")
+    {
+        let output = std::path::PathBuf::from(arguments.get(at + 1).cloned().unwrap_or_default());
+        return Some(transfer(&output, &address, arguments, exit_code));
+    }
     // A probe of an address that is no command of the stand-in: what stands beside the program.
     if command.is_empty() && arguments.iter().any(|argument| argument == "--dump-single-json") {
         return Some(match beside("probe.json") {
@@ -185,6 +194,135 @@ pub fn act(arguments: &[String]) -> Option<i32> {
             Some(if exit_code == 0 { 2 } else { exit_code })
         }
     }
+}
+
+/// The byte at `offset` of every file the stand-in writes: made up, and the same for every
+/// test, so that a file can be checked whole.
+pub fn byte_at(offset: u64) -> u8 {
+    u8::try_from((offset.wrapping_mul(7).wrapping_add(3)) % 251).unwrap_or(0)
+}
+
+/// The whole of a file of `bytes` as the stand-in writes it.
+pub fn file_of(bytes: u64) -> Vec<u8> {
+    (0..bytes).map(byte_at).collect()
+}
+
+/// A transfer, as the tool would make one: `<output>.part` is written step by step, taken up
+/// from its size with `--continue` and begun anew without it, a line of the progress template
+/// after each step; when it is whole it is named `<output>`, and the tool ends with 0. What
+/// the transfer is to do stands in the query of the address: `bytes=<n>` (1,000,000 without),
+/// `step=<n>` bytes a step (65,536), `ms=<n>` a wait between steps (20), `fail=<code>` ends
+/// with that code half way, `stall=1` goes silent after the first step and never ends by
+/// itself, and `rename=0` leaves the part file as it is at the end (a tool that was ended).
+/// Each start appends its arguments to `<output>.runs`, for a test to read how the tool was
+/// started. A standard output that cannot be written (the parent is gone) ends the tool at
+/// once, without its file being whole.
+fn transfer(output: &std::path::Path, address: &str, arguments: &[String], exit_code: i32) -> i32 {
+    let query: std::collections::HashMap<String, String> = address
+        .split_once('?')
+        .map(|(_, query)| query)
+        .unwrap_or("")
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .collect();
+    let number = |name: &str, otherwise: u64| -> u64 {
+        query
+            .get(name)
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(otherwise)
+    };
+    let bytes = number("bytes", 1_000_000);
+    let step = number("step", 65_536).max(1);
+    let wait = std::time::Duration::from_millis(number("ms", 20));
+    let fail_with = query.get("fail").and_then(|code| code.parse::<i32>().ok());
+    let stalls = number("stall", 0) == 1;
+    let renames = number("rename", 1) == 1;
+    let resumes = arguments.iter().any(|argument| argument == "--continue");
+    let part = {
+        let mut name = output
+            .file_name()
+            .map(|name| name.to_os_string())
+            .unwrap_or_default();
+        name.push(".part");
+        output.with_file_name(name)
+    };
+    {
+        let mut runs = output.as_os_str().to_os_string();
+        runs.push(".runs");
+        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(runs) {
+            let _ = writeln!(file, "{}", arguments.join(" "));
+        }
+    }
+    let mut stdout = std::io::stdout().lock();
+    let _ = writeln!(stdout, "[info] clip: Downloading 1 format(s): fake");
+    let mut done = if resumes {
+        std::fs::metadata(&part)
+            .map(|metadata| metadata.len())
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    if done > bytes {
+        done = 0;
+    }
+    let mut file = match std::fs::OpenOptions::new()
+        .create(true)
+        .append(resumes)
+        .write(true)
+        .truncate(!resumes)
+        .open(&part)
+    {
+        Ok(file) => file,
+        Err(error) => {
+            let mut stderr = std::io::stderr().lock();
+            let _ = writeln!(stderr, "ERROR: unable to open for writing: {error}");
+            return if exit_code == 0 { 1 } else { exit_code };
+        }
+    };
+    if resumes {
+        let _ = writeln!(stdout, "[download] Resuming download at byte {done}");
+    }
+    let mut first_step = true;
+    while done < bytes {
+        let now = step.min(bytes - done);
+        let piece: Vec<u8> = (done..done + now).map(byte_at).collect();
+        if file.write_all(&piece).is_err() || file.flush().is_err() {
+            return if exit_code == 0 { 1 } else { exit_code };
+        }
+        done += now;
+        let eta = (bytes - done) / step;
+        if writeln!(stdout, "PL {done} {bytes} NA {}.0 {eta}", step * 50).is_err() || stdout.flush().is_err()
+        {
+            // The parent is gone: the tool ends, its part file as it is.
+            return 1;
+        }
+        if let Some(code) = fail_with
+            && done * 2 >= bytes
+        {
+            let mut stderr = std::io::stderr().lock();
+            let _ = writeln!(stderr, "ERROR: [generic] the source went away at {address}");
+            return code;
+        }
+        if stalls && first_step {
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(3600));
+            }
+        }
+        first_step = false;
+        if done < bytes {
+            std::thread::sleep(wait);
+        }
+    }
+    drop(file);
+    if renames && std::fs::rename(&part, output).is_err() {
+        let mut stderr = std::io::stderr().lock();
+        let _ = writeln!(stderr, "ERROR: unable to rename the part file");
+        return if exit_code == 0 { 1 } else { exit_code };
+    }
+    let _ = writeln!(stdout, "[download] 100% of {bytes} bytes");
+    let _ = stdout.flush();
+    exit_code
 }
 
 /// Copies this test program under `stem`'s tool name into `folder`, so that it acts as that

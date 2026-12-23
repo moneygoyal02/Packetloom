@@ -20,7 +20,7 @@ use ipc_protocol::{
     RefusedId, RemoveParams, ResolveParams, UpdateClear, UpdateParams,
 };
 use serde_json::Value;
-use storage::{DownloadPatch, DownloadRow, Durability, ListOrder, ListQuery, ListSort, Occasion};
+use storage::{DownloadPatch, DownloadRow, Durability, ListOrder, ListQuery, ListSort, Occasion, SourceKind};
 
 use super::adding::{absolute_folder, digest_of, file_name_of, refusal};
 use super::secrets::to_be_stored;
@@ -160,6 +160,9 @@ enum Left {
     Partial(PathBuf),
     /// The file it completed, by the folder and the name on record, and the size it had.
     Completed(PathBuf, u64),
+    /// What the tool left beside the file of a delegated transfer, by the file's path (Phase
+    /// 8, subphase 8E): its part file, its control file and the fragments.
+    ToolsLeftovers(PathBuf),
 }
 
 /// Whether a path on record is one a partial file of the engine has: absolute, and with the
@@ -169,6 +172,12 @@ fn names_a_partial_file(path: &Path) -> bool {
         && path
             .extension()
             .is_some_and(|extension| extension == PARTIAL_EXTENSION)
+}
+
+/// Whether a path on record is the part file of the tool (Phase 8, subphase 8E): absolute, and
+/// `<file>.part` beside the file of a delegated transfer.
+fn names_the_tools_part_file(path: &Path) -> bool {
+    path.is_absolute() && path.extension().is_some_and(|extension| extension == "part")
 }
 
 /// Whether a name on record is the name of one file in a folder, and no path.
@@ -194,6 +203,9 @@ fn left_on_the_disk(row: &DownloadRow, delete_file: bool) -> Result<Vec<Left>, E
     if let Some(partial) = row.part_path.as_deref().map(Path::new) {
         if names_a_partial_file(partial) {
             left.push(Left::Partial(partial.to_path_buf()));
+        } else if row.source_kind == SourceKind::MediaDelegated && names_the_tools_part_file(partial) {
+            // The tool's part file, and what it keeps beside it (Phase 8, subphase 8E).
+            left.push(Left::ToolsLeftovers(partial.with_extension("")));
         } else {
             tracing::warn!(
                 download = row.id,
@@ -287,6 +299,7 @@ fn remove_what_is_left(left: &[Left]) -> Result<(), ErrorBody> {
                     )));
                 }
             },
+            Left::ToolsLeftovers(output) => super::delegated::remove_leftovers(output),
         }
     }
     Ok(())
@@ -1373,6 +1386,7 @@ mod tests {
             category_id: None,
             speed_limit: None,
             browser: None,
+            source_kind: SourceKind::Http,
         }
     }
 

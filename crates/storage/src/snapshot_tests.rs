@@ -16,7 +16,7 @@ use rusqlite::types::Value;
 
 use crate::{
     Database, DownloadPatch, Durability, LATEST_SCHEMA_VERSION, NewDownload, Opened, RequestedBy,
-    SNAPSHOT_INTERVAL, SNAPSHOTS_KEPT, SegmentRow, Snapshot, StorageError,
+    SNAPSHOT_INTERVAL, SNAPSHOTS_KEPT, SegmentRow, Snapshot, SourceKind, StorageError,
 };
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -59,6 +59,7 @@ fn plain(url: &str) -> NewDownload {
         queue: None,
         category: None,
         browser: None,
+        source_kind: SourceKind::Http,
     }
 }
 

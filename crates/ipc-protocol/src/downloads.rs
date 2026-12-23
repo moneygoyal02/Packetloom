@@ -278,6 +278,10 @@ vocabulary! {
         /// went the way the rest of the system's setting says. Said when the download first
         /// starts, and not when it is taken up again.
         ProxySearchNotFollowed => "proxy_search_not_followed",
+        /// The engine could not take the media's file at its first request (the source refused
+        /// it, or answered with a page), and the transfer was handed to yt-dlp, once (Phase 8,
+        /// subphase 8E; docs/phase-8-plan.md, section 4.8).
+        HandedToTool => "handed_to_tool",
     }
 }
 
@@ -485,6 +489,7 @@ mod tests {
                 "not_marked_as_downloaded",
                 "volume_cannot_sync",
                 "proxy_search_not_followed",
+                "handed_to_tool",
             ]
         );
     }

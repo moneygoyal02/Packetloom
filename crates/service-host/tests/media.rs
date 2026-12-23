@@ -2,8 +2,12 @@
 //! 8D; docs/phase-8-plan.md, section 4.7): `media.probe` gated by the acknowledgement, the
 //! address and the tool, answered through the stand-in for yt-dlp with a fixture beside it;
 //! `media.thumbnail` of a download on record, fetched once through a fetcher of the test's own
-//! into the cache; and `media` in the rows of the lists. This test program, copied under a
-//! tool's name, is the tool (`test_support::fake_tool`), so its `main` is its own.
+//! into the cache; and `media` in the rows of the lists. And the transfers of subphase 8E
+//! (section 4.8): `media.enqueue` of a probed item, delegated to the stand-in with its progress,
+//! its pause and resume with `--continue`, another limit, a stop, a failure, the engine's end
+//! and the next start; and a native transfer by the engine itself, handed to the tool once
+//! where the source refuses it. This test program, copied under a tool's name, is the tool
+//! (`test_support::fake_tool`), so its `main` is its own.
 
 // Test helpers outside `#[test]` functions may unwrap: a failure there should fail the test.
 #![allow(clippy::unwrap_used)]
@@ -12,18 +16,22 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use std::time::{Duration, Instant};
+
 use ipc_protocol::{
-    DownloadSummary, ErrorCode, FormatShape, MediaKind, MediaProbeResult, ProbeKind, RequestEnvelope,
-    ResponseEnvelope, Thumbnail, ThumbnailKind, TransferWay, method,
+    DownloadState, DownloadSummary, ErrorCode, FormatShape, IntegrityLevel, MediaKind, MediaProbeResult,
+    NoteKind, ProbeKind, RequestEnvelope, ResponseEnvelope, Thumbnail, ThumbnailKind, TransferWay, method,
 };
 use media_manager::tools::{FetchError, FetchFuture, Fetched, Fetcher, OnProgress};
 use platform_services::{AppIdentity, AppPaths, paths};
 use serde_json::{Value, json};
 use service_host::{EngineClient, HostConfig, InProcessClient, ServiceHost};
 use test_support::fake_tool;
+use test_support::{Content, FileResource, Reply, TestServer};
 
 const VIDEO: &[u8] = include_bytes!("../../media-manager/tests/fixtures/probe/video.json");
 const PLAYLIST: &[u8] = include_bytes!("../../media-manager/tests/fixtures/probe/playlist.json");
+const DIRECT_LINK: &[u8] = include_bytes!("../../media-manager/tests/fixtures/probe/direct-link.json");
 
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -42,6 +50,18 @@ fn main() {
         (
             "the_rows_say_what_is_on_record_of_the_media_and_a_thumbnail_is_fetched_once_into_the_cache",
             the_rows_say_what_is_on_record_of_the_media_and_a_thumbnail_is_fetched_once_into_the_cache,
+        ),
+        (
+            "a_probed_item_is_transferred_by_the_tool_with_its_progress_a_pause_a_resume_another_limit_and_a_stop",
+            a_probed_item_is_transferred_by_the_tool_with_its_progress_a_pause_a_resume_another_limit_and_a_stop,
+        ),
+        (
+            "a_delegated_transfer_that_fails_says_why_and_one_the_engines_end_interrupts_goes_on_at_the_next_start",
+            a_delegated_transfer_that_fails_says_why_and_one_the_engines_end_interrupts_goes_on_at_the_next_start,
+        ),
+        (
+            "a_direct_link_is_transferred_by_the_engine_itself_and_handed_to_the_tool_once_where_the_source_refuses_it",
+            a_direct_link_is_transferred_by_the_engine_itself_and_handed_to_the_tool_once_where_the_source_refuses_it,
         ),
     ]);
 }
@@ -116,6 +136,10 @@ impl Fetcher for FakeSource {
 }
 
 fn start_in(folder: &Path, source: Arc<FakeSource>, path: &[&Path]) -> ServiceHost {
+    ServiceHost::start(config_in(folder, source, path)).unwrap()
+}
+
+fn config_in(folder: &Path, source: Arc<FakeSource>, path: &[&Path]) -> HostConfig {
     let mut config = HostConfig::new(paths_in(folder));
     config.cloud_sync_roots.clear();
     config.worker_threads = 2;
@@ -123,7 +147,7 @@ fn start_in(folder: &Path, source: Arc<FakeSource>, path: &[&Path]) -> ServiceHo
     let texts: Vec<String> = path.iter().map(|folder| folder.display().to_string()).collect();
     let borrowed: Vec<&str> = texts.iter().map(String::as_str).collect();
     config.tool_search_path = Some(fake_tool::search_path(&borrowed));
-    ServiceHost::start(config).unwrap()
+    config
 }
 
 /// Drives client futures on a small runtime of the test's own, separate from the engine's.
@@ -485,6 +509,728 @@ fn the_rows_say_what_is_on_record_of_the_media_and_a_thumbnail_is_fetched_once_i
             result_of(call(&client, 14, method::DOWNLOADS_LIST, json!({ "length": 50 })).await);
         let rows: Vec<DownloadSummary> = serde_json::from_value(listed["rows"].clone()).unwrap();
         assert!(rows.iter().all(|row| row.id != clip));
+    });
+    host.shutdown();
+}
+
+/// A counter of request numbers for a client, so that no two requests share one.
+struct Numbers(u64);
+
+impl Numbers {
+    fn next(&mut self) -> u64 {
+        self.0 += 1;
+        self.0
+    }
+}
+
+/// The row of download `id`, through `downloads.get`.
+async fn row_of(client: &InProcessClient, numbers: &mut Numbers, id: u64) -> DownloadSummary {
+    let got: Value =
+        result_of(call(client, numbers.next(), method::DOWNLOADS_GET, json!({ "id": id })).await);
+    serde_json::from_value(got["download"].clone()).unwrap()
+}
+
+/// The history of download `id`: the kinds and the notes of its entries, oldest first.
+async fn history_of(
+    client: &InProcessClient,
+    numbers: &mut Numbers,
+    id: u64,
+) -> Vec<(String, Option<NoteKind>)> {
+    let got: Value = result_of(
+        call(
+            client,
+            numbers.next(),
+            method::DOWNLOADS_GET,
+            json!({ "id": id, "history": 50 }),
+        )
+        .await,
+    );
+    got["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            (
+                entry["kind"].as_str().unwrap().to_owned(),
+                entry
+                    .get("note")
+                    .and_then(|note| serde_json::from_value(note.clone()).ok()),
+            )
+        })
+        .collect()
+}
+
+/// Waits until the row of download `id` is as `wanted` says, within `patience`, and returns it.
+async fn until(
+    client: &InProcessClient,
+    numbers: &mut Numbers,
+    id: u64,
+    what: &str,
+    patience: Duration,
+    wanted: impl Fn(&DownloadSummary) -> bool,
+) -> DownloadSummary {
+    let began = Instant::now();
+    loop {
+        let row = row_of(client, numbers, id).await;
+        if wanted(&row) {
+            return row;
+        }
+        assert!(
+            began.elapsed() < patience,
+            "{what} did not happen within {} s: {row:?}",
+            patience.as_secs()
+        );
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+}
+
+fn enqueue(url: &str, folder: &Path, more: Value) -> Value {
+    let mut params = json!({ "url": url, "folder": folder.display().to_string() });
+    if let (Some(params), Some(more)) = (params.as_object_mut(), more.as_object()) {
+        for (name, value) in more {
+            params.insert(name.clone(), value.clone());
+        }
+    }
+    params
+}
+
+/// What the stand-in wrote of how it was started, one line a start, beside the file.
+fn runs_of(output: &Path) -> Vec<String> {
+    let mut runs = output.as_os_str().to_os_string();
+    runs.push(".runs");
+    std::fs::read_to_string(runs)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn a_probed_item_is_transferred_by_the_tool_with_its_progress_a_pause_a_resume_another_limit_and_a_stop() {
+    let folder = test_support::scratch_dir();
+    let bin = folder.path().join("bin");
+    fake_tool::copy_as(&bin, "yt-dlp");
+    std::fs::write(bin.join("probe.json"), VIDEO).unwrap();
+    let downloads = folder.path().join("downloads");
+    std::fs::create_dir_all(&downloads).unwrap();
+    let host = start_in(folder.path(), Arc::new(FakeSource::default()), &[&bin]);
+    let client = host.connect();
+    let mut numbers = Numbers(100);
+    run(async {
+        hello(&client).await;
+        // Before the acknowledgement, and before a probe, nothing is queued.
+        let page = "https://media.example/watch?v=a1b2c3d4e5f&bytes=3000000&step=30000&ms=30";
+        let early = call(
+            &client,
+            3,
+            method::MEDIA_ENQUEUE,
+            enqueue(page, &downloads, json!({})),
+        )
+        .await;
+        assert_eq!(error_of(&early).0, ErrorCode::NotAcknowledged);
+        acknowledge(&client).await;
+        let unprobed = call(
+            &client,
+            4,
+            method::MEDIA_ENQUEUE,
+            enqueue(page, &downloads, json!({})),
+        )
+        .await;
+        assert_eq!(error_of(&unprobed).0, ErrorCode::NotFound);
+        let probed: MediaProbeResult = result_of(call(&client, 5, method::MEDIA_PROBE, probe(page)).await);
+        let item = probed.item.unwrap();
+        assert!(
+            item.formats
+                .iter()
+                .all(|format| format.transfer == TransferWay::Delegated)
+        );
+
+        // What the page does not offer is refused: a format of no such name, the pair that
+        // needs FFmpeg, sound alone of a format that is not.
+        for (what, params) in [
+            ("no such format", json!({ "format": "9999" })),
+            ("the pair", json!({ "format": "v+a" })),
+            ("not sound alone", json!({ "format": "18", "audio_only": true })),
+        ] {
+            let refused = call(
+                &client,
+                numbers.next(),
+                method::MEDIA_ENQUEUE,
+                enqueue(page, &downloads, params),
+            )
+            .await;
+            assert_eq!(error_of(&refused).0, ErrorCode::BadRequest, "{what}");
+        }
+
+        // The best file, as the source orders them: queued as the tool's, with the metadata
+        // on its row, and transferred by the stand-in with its progress.
+        let queued: DownloadSummary = result_of(
+            call(
+                &client,
+                numbers.next(),
+                method::MEDIA_ENQUEUE,
+                enqueue(page, &downloads, json!({})),
+            )
+            .await,
+        );
+        let media = queued.media.clone().expect("the row says what media it is");
+        assert_eq!(media.delegated, Some(true));
+        assert_eq!(media.title.as_deref(), Some("A walk through the old town (4K)"));
+        assert_eq!(media.kind, MediaKind::Video);
+        assert_eq!(media.duration, Some(754));
+        assert_eq!(media.resolution.as_deref(), Some("1920x1080"));
+        let name = queued.file_name.clone().unwrap();
+        assert!(name.ends_with(".mp4"), "{name}");
+        assert!(name.starts_with("A walk through the old town"), "{name}");
+        assert_eq!(queued.url, page);
+        let output = downloads.join(&name);
+        let at_work = until(
+            &client,
+            &mut numbers,
+            queued.id,
+            "the transfer",
+            Duration::from_secs(20),
+            |row| row.state == DownloadState::Downloading && row.downloaded_size > 0,
+        )
+        .await;
+        assert_eq!(at_work.total_size, Some(3_000_000));
+        assert_eq!(at_work.integrity, IntegrityLevel::Pending);
+
+        // Paused: the tool is ended, and its part file stays for the resume, which takes it
+        // up with `--continue`; the file is whole in the end, and the record says so.
+        assert!(
+            call(
+                &client,
+                numbers.next(),
+                method::DOWNLOADS_PAUSE,
+                json!({ "ids": [queued.id] })
+            )
+            .await
+            .ok
+        );
+        let paused = until(
+            &client,
+            &mut numbers,
+            queued.id,
+            "the pause",
+            Duration::from_secs(20),
+            |row| row.state == DownloadState::Paused,
+        )
+        .await;
+        let part = downloads.join(format!("{name}.part"));
+        assert!(part.exists(), "the part file stays for the resume");
+        let held = std::fs::metadata(&part).unwrap().len();
+        assert!(held > 0 && held < 3_000_000, "{held}");
+        assert_eq!(paused.downloaded_size, held);
+        assert_eq!(runs_of(&output).len(), 1);
+        assert!(
+            runs_of(&output)[0].contains("--no-continue"),
+            "{:?}",
+            runs_of(&output)
+        );
+        assert!(
+            runs_of(&output)[0].contains("-f hls-2176"),
+            "{:?}",
+            runs_of(&output)
+        );
+        assert!(
+            runs_of(&output)[0].ends_with(&format!("-- {page}")),
+            "{:?}",
+            runs_of(&output)
+        );
+        assert!(
+            call(
+                &client,
+                numbers.next(),
+                method::DOWNLOADS_RESUME,
+                json!({ "ids": [queued.id] })
+            )
+            .await
+            .ok
+        );
+        let completed = until(
+            &client,
+            &mut numbers,
+            queued.id,
+            "the completion",
+            Duration::from_secs(30),
+            |row| row.state == DownloadState::Completed,
+        )
+        .await;
+        assert_eq!(completed.downloaded_size, 3_000_000);
+        assert_eq!(completed.total_size, Some(3_000_000));
+        assert_eq!(completed.integrity, IntegrityLevel::Unverified);
+        assert!(completed.completed_at.is_some());
+        assert!(
+            completed
+                .media
+                .as_ref()
+                .is_some_and(|media| media.delegated == Some(true))
+        );
+        assert_eq!(std::fs::read(&output).unwrap(), fake_tool::file_of(3_000_000));
+        assert!(!part.exists());
+        let runs = runs_of(&output);
+        assert_eq!(runs.len(), 2, "{runs:?}");
+        assert!(runs[1].contains("--continue"), "{runs:?}");
+        let history = history_of(&client, &mut numbers, queued.id).await;
+        assert!(history.iter().any(|(kind, _)| kind == "taken_up"), "{history:?}");
+
+        // A named format of the same page, queued again under another name, with a limit of
+        // its own: the tool is given the limit, and started again with another when the limit
+        // changes; a stop ends it and removes what it left.
+        let limited: DownloadSummary = result_of(
+            call(
+                &client,
+                numbers.next(),
+                method::MEDIA_ENQUEUE,
+                enqueue(
+                    page,
+                    &downloads,
+                    json!({ "format": "18", "file_name": "clip-18.mp4", "speed_limit": 100000 }),
+                ),
+            )
+            .await,
+        );
+        assert_eq!(limited.file_name.as_deref(), Some("clip-18.mp4"));
+        assert_eq!(
+            limited
+                .media
+                .as_ref()
+                .and_then(|media| media.resolution.as_deref()),
+            Some("640x360")
+        );
+        let limited_output = downloads.join("clip-18.mp4");
+        until(
+            &client,
+            &mut numbers,
+            limited.id,
+            "the limited transfer",
+            Duration::from_secs(20),
+            |row| row.state == DownloadState::Downloading && row.downloaded_size > 0,
+        )
+        .await;
+        assert!(
+            call(
+                &client,
+                numbers.next(),
+                method::DOWNLOADS_UPDATE,
+                json!({ "id": limited.id, "speed_limit": 200000 })
+            )
+            .await
+            .ok
+        );
+        let began = Instant::now();
+        loop {
+            let runs = runs_of(&limited_output);
+            if runs.len() >= 2 {
+                assert!(runs[0].contains("--limit-rate 100000"), "{runs:?}");
+                assert!(runs[1].contains("--limit-rate 200000"), "{runs:?}");
+                assert!(runs[1].contains("--continue"), "{runs:?}");
+                assert!(runs[1].contains("-f 18 "), "{runs:?}");
+                break;
+            }
+            assert!(
+                began.elapsed() < Duration::from_secs(20),
+                "the tool was not started again: {runs:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        let still_at_work = row_of(&client, &mut numbers, limited.id).await;
+        assert!(
+            matches!(
+                still_at_work.state,
+                DownloadState::Downloading | DownloadState::Connecting
+            ),
+            "{still_at_work:?}"
+        );
+        assert!(
+            call(
+                &client,
+                numbers.next(),
+                method::DOWNLOADS_STOP,
+                json!({ "ids": [limited.id] })
+            )
+            .await
+            .ok
+        );
+        let stopped = until(
+            &client,
+            &mut numbers,
+            limited.id,
+            "the stop",
+            Duration::from_secs(20),
+            |row| row.state == DownloadState::Stopped,
+        )
+        .await;
+        assert_eq!(stopped.downloaded_size, 0);
+        assert!(!downloads.join("clip-18.mp4.part").exists());
+        assert!(!limited_output.exists());
+        // The lists say which transfers are the tool's.
+        let listed: Value = result_of(
+            call(
+                &client,
+                numbers.next(),
+                method::DOWNLOADS_LIST,
+                json!({ "length": 50 }),
+            )
+            .await,
+        );
+        let rows: Vec<DownloadSummary> = serde_json::from_value(listed["rows"].clone()).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| {
+            row.media
+                .as_ref()
+                .is_some_and(|media| media.delegated == Some(true))
+        }));
+    });
+    host.shutdown();
+}
+
+fn a_delegated_transfer_that_fails_says_why_and_one_the_engines_end_interrupts_goes_on_at_the_next_start() {
+    let folder = test_support::scratch_dir();
+    let bin = folder.path().join("bin");
+    let program = fake_tool::copy_as(&bin, "yt-dlp");
+    std::fs::write(bin.join("probe.json"), VIDEO).unwrap();
+    let downloads = folder.path().join("downloads");
+    std::fs::create_dir_all(&downloads).unwrap();
+    let source = Arc::new(FakeSource::default());
+    let host = start_in(folder.path(), Arc::clone(&source), &[&bin]);
+    let client = host.connect();
+    let mut numbers = Numbers(100);
+    let failing = "https://media.example/watch?v=secret-9&bytes=200000&step=20000&ms=10&fail=3";
+    let long = "https://media.example/watch?v=long-1&bytes=4000000&step=20000&ms=25";
+    let (interrupted, long_name) = run(async {
+        hello(&client).await;
+        acknowledge(&client).await;
+        // The tool ends with a code: the download has failed, the reason says the code and
+        // the tool's last word, with no address in it.
+        result_of::<MediaProbeResult>(
+            call(&client, numbers.next(), method::MEDIA_PROBE, probe(failing)).await,
+        );
+        let failed: DownloadSummary = result_of(
+            call(
+                &client,
+                numbers.next(),
+                method::MEDIA_ENQUEUE,
+                enqueue(failing, &downloads, json!({ "file_name": "failing.mp4" })),
+            )
+            .await,
+        );
+        let ended = until(
+            &client,
+            &mut numbers,
+            failed.id,
+            "the failure",
+            Duration::from_secs(20),
+            |row| row.state == DownloadState::Failed,
+        )
+        .await;
+        assert_eq!(ended.error, Some(ErrorCode::ToolFailed));
+        let got: Value = result_of(
+            call(
+                &client,
+                numbers.next(),
+                method::DOWNLOADS_GET,
+                json!({ "id": failed.id }),
+            )
+            .await,
+        );
+        let detail = got["error_detail"].as_str().unwrap_or_default().to_owned();
+        assert!(detail.contains("code 3"), "{detail}");
+        assert!(!detail.contains("secret-9"), "{detail}");
+        assert!(!detail.contains("media.example"), "{detail}");
+
+        // A transfer under way when the engine ends: the tool is ended, and the download is
+        // queued again with its part file.
+        result_of::<MediaProbeResult>(call(&client, numbers.next(), method::MEDIA_PROBE, probe(long)).await);
+        let interrupted: DownloadSummary = result_of(
+            call(
+                &client,
+                numbers.next(),
+                method::MEDIA_ENQUEUE,
+                enqueue(long, &downloads, json!({ "file_name": "long.mp4" })),
+            )
+            .await,
+        );
+        until(
+            &client,
+            &mut numbers,
+            interrupted.id,
+            "the long transfer",
+            Duration::from_secs(20),
+            |row| row.state == DownloadState::Downloading && row.downloaded_size > 0,
+        )
+        .await;
+        (interrupted.id, "long.mp4".to_owned())
+    });
+    host.shutdown();
+    let part = downloads.join(format!("{long_name}.part"));
+    assert!(part.exists(), "the part file stays for the next start");
+    let held_at_the_end = std::fs::metadata(&part).unwrap().len();
+    assert!(
+        held_at_the_end > 0 && held_at_the_end < 4_000_000,
+        "{held_at_the_end}"
+    );
+    let database = storage::Database::open(&paths_in(folder.path()).database_file()).unwrap();
+    let row = run(async {
+        database
+            .download_rows(vec![i64::try_from(interrupted).unwrap()])
+            .await
+            .unwrap()
+            .pop()
+            .flatten()
+            .unwrap()
+    });
+    database.close();
+    assert_eq!(row.status, DownloadState::Queued);
+    assert_eq!(row.source_kind, storage::SourceKind::MediaDelegated);
+    assert!(
+        row.part_path
+            .as_deref()
+            .is_some_and(|path| path.ends_with("long.mp4.part"))
+    );
+    // No tool runs on: the part file does not grow.
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(std::fs::metadata(&part).unwrap().len(), held_at_the_end);
+
+    // The next start takes it up with `--continue` and finishes the file.
+    let host = start_in(folder.path(), Arc::clone(&source), &[&bin]);
+    let client = host.connect();
+    run(async {
+        hello(&client).await;
+        let completed = until(
+            &client,
+            &mut numbers,
+            interrupted,
+            "the completion after the restart",
+            Duration::from_secs(40),
+            |row| row.state == DownloadState::Completed,
+        )
+        .await;
+        assert_eq!(completed.downloaded_size, 4_000_000);
+        let output = downloads.join(&long_name);
+        assert_eq!(std::fs::read(&output).unwrap(), fake_tool::file_of(4_000_000));
+        let runs = runs_of(&output);
+        assert_eq!(runs.len(), 2, "{runs:?}");
+        assert!(runs[1].contains("--continue"), "{runs:?}");
+        assert!(!part.exists());
+
+        // Without the tool, a delegated transfer fails as missing it, and a start once the
+        // tool is there takes it up.
+        let page = "https://media.example/watch?v=later-2&bytes=100000&step=50000&ms=5";
+        result_of::<MediaProbeResult>(call(&client, numbers.next(), method::MEDIA_PROBE, probe(page)).await);
+        std::fs::rename(&program, bin.join("yt-dlp.aside")).unwrap();
+        let without: DownloadSummary = result_of(
+            call(
+                &client,
+                numbers.next(),
+                method::MEDIA_ENQUEUE,
+                enqueue(page, &downloads, json!({ "file_name": "later.mp4" })),
+            )
+            .await,
+        );
+        let missing = until(
+            &client,
+            &mut numbers,
+            without.id,
+            "the failure without the tool",
+            Duration::from_secs(20),
+            |row| row.state == DownloadState::Failed,
+        )
+        .await;
+        assert_eq!(missing.error, Some(ErrorCode::ToolMissing));
+        std::fs::rename(bin.join("yt-dlp.aside"), &program).unwrap();
+        assert!(
+            call(
+                &client,
+                numbers.next(),
+                method::DOWNLOADS_START,
+                json!({ "ids": [without.id] })
+            )
+            .await
+            .ok
+        );
+        let done = until(
+            &client,
+            &mut numbers,
+            without.id,
+            "the completion with the tool back",
+            Duration::from_secs(30),
+            |row| row.state == DownloadState::Completed,
+        )
+        .await;
+        assert_eq!(done.downloaded_size, 100_000);
+    });
+    host.shutdown();
+}
+
+fn a_direct_link_is_transferred_by_the_engine_itself_and_handed_to_the_tool_once_where_the_source_refuses_it()
+{
+    let folder = test_support::scratch_dir();
+    let bin = folder.path().join("bin");
+    fake_tool::copy_as(&bin, "yt-dlp");
+    let downloads = folder.path().join("downloads");
+    std::fs::create_dir_all(&downloads).unwrap();
+    let content = Content::new(912, 300_000);
+    let file = FileResource::new(content);
+    let server = TestServer::start(move |request| match request.path() {
+        "/clip.mp4" => file.respond(request),
+        "/page.mp4" => Reply::web_page(200, "sign in to watch"),
+        "/refused.mp4" => Reply::new(403),
+        _ => Reply::new(404),
+    });
+    let port = server
+        .url("/")
+        .rsplit(':')
+        .next()
+        .and_then(|rest| rest.trim_end_matches('/').parse::<u16>().ok())
+        .unwrap();
+    let fixture_for = |name: &str| {
+        String::from_utf8_lossy(DIRECT_LINK)
+            .replace("127.0.0.1:8080/clip.mp4", &format!("127.0.0.1:{port}/{name}"))
+            .replace(
+                "\"id\": \"clip\"",
+                &format!("\"id\": \"{}\"", name.trim_end_matches(".mp4")),
+            )
+    };
+    let host = ServiceHost::start(
+        config_in(folder.path(), Arc::new(FakeSource::default()), &[&bin]).with_public_loopback(),
+    )
+    .unwrap();
+    let client = host.connect();
+    let mut numbers = Numbers(100);
+    run(async {
+        hello(&client).await;
+        acknowledge(&client).await;
+        // The engine's own transfer: the file's address, the engine's connections, the file
+        // whole with the server's bytes, the metadata on the row.
+        std::fs::write(bin.join("probe.json"), fixture_for("clip.mp4")).unwrap();
+        let address = format!("http://127.0.0.1:{port}/clip.mp4");
+        let probed: MediaProbeResult =
+            result_of(call(&client, numbers.next(), method::MEDIA_PROBE, probe(&address)).await);
+        let item = probed.item.unwrap();
+        assert_eq!(item.formats.len(), 1);
+        assert_eq!(item.formats[0].transfer, TransferWay::Native);
+        assert_eq!(item.formats[0].shape, FormatShape::File);
+        let native: DownloadSummary = result_of(
+            call(
+                &client,
+                numbers.next(),
+                method::MEDIA_ENQUEUE,
+                enqueue(&address, &downloads, json!({})),
+            )
+            .await,
+        );
+        assert!(
+            native
+                .media
+                .as_ref()
+                .is_some_and(|media| media.delegated.is_none())
+        );
+        assert_eq!(native.url, address);
+        let completed = until(
+            &client,
+            &mut numbers,
+            native.id,
+            "the native transfer",
+            Duration::from_secs(30),
+            |row| row.state == DownloadState::Completed,
+        )
+        .await;
+        assert_eq!(completed.downloaded_size, 300_000);
+        assert!(
+            completed
+                .media
+                .as_ref()
+                .is_some_and(|media| media.delegated.is_none())
+        );
+        let name = completed.file_name.clone().unwrap();
+        assert_eq!(
+            std::fs::read(downloads.join(&name)).unwrap(),
+            content.bytes(0..300_000)
+        );
+        assert!(
+            runs_of(&downloads.join(&name)).is_empty(),
+            "the tool was not started"
+        );
+
+        // The source answers a page in place of the file, or refuses the engine: the transfer
+        // is handed to the tool, once, and the history says so.
+        for (name, what) in [("page.mp4", "a page"), ("refused.mp4", "a refusal")] {
+            std::fs::write(bin.join("probe.json"), fixture_for(name)).unwrap();
+            let address = format!("http://127.0.0.1:{port}/{name}?bytes=120000&step=60000&ms=5");
+            result_of::<MediaProbeResult>(
+                call(&client, numbers.next(), method::MEDIA_PROBE, probe(&address)).await,
+            );
+            let handed: DownloadSummary = result_of(
+                call(
+                    &client,
+                    numbers.next(),
+                    method::MEDIA_ENQUEUE,
+                    enqueue(
+                        &address,
+                        &downloads,
+                        json!({ "file_name": format!("handed-{name}") }),
+                    ),
+                )
+                .await,
+            );
+            assert!(
+                handed
+                    .media
+                    .as_ref()
+                    .is_some_and(|media| media.delegated.is_none()),
+                "{what}"
+            );
+            let done = until(
+                &client,
+                &mut numbers,
+                handed.id,
+                what,
+                Duration::from_secs(30),
+                |row| row.state == DownloadState::Completed,
+            )
+            .await;
+            assert!(
+                done.media
+                    .as_ref()
+                    .is_some_and(|media| media.delegated == Some(true)),
+                "{what}: {done:?}"
+            );
+            assert_eq!(done.downloaded_size, 120_000, "{what}");
+            let output = downloads.join(format!("handed-{name}"));
+            assert_eq!(
+                std::fs::read(&output).unwrap(),
+                fake_tool::file_of(120_000),
+                "{what}"
+            );
+            let runs = runs_of(&output);
+            assert_eq!(runs.len(), 1, "{what}: {runs:?}");
+            assert!(runs[0].contains("--no-continue"), "{what}: {runs:?}");
+            let history = history_of(&client, &mut numbers, handed.id).await;
+            assert_eq!(
+                history
+                    .iter()
+                    .filter(|(_, note)| *note == Some(NoteKind::HandedToTool))
+                    .count(),
+                1,
+                "{what}: {history:?}"
+            );
+        }
+        // The server saw the engine's requests and nothing of the tool's.
+        let paths: Vec<String> = server
+            .requests()
+            .iter()
+            .map(|request| request.path().to_owned())
+            .collect();
+        assert!(paths.iter().any(|path| path == "/clip.mp4"), "{paths:?}");
+        assert!(
+            paths.iter().any(|path| path.starts_with("/page.mp4")),
+            "{paths:?}"
+        );
+        assert!(
+            paths.iter().any(|path| path.starts_with("/refused.mp4")),
+            "{paths:?}"
+        );
     });
     host.shutdown();
 }

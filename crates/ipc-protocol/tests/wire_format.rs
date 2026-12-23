@@ -249,7 +249,8 @@ fn download_vocabulary_matches_the_names_in_the_design_documents() {
             "server_digest_of_other_bytes",
             "not_marked_as_downloaded",
             "volume_cannot_sync",
-            "proxy_search_not_followed"
+            "proxy_search_not_followed",
+            "handed_to_tool"
         ]
     );
     // The columns the settings of the interface name.

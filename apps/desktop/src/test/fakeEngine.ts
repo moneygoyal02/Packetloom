@@ -27,6 +27,7 @@ import {
   type IdsResult,
   type ListParams,
   type ListResult,
+  type MediaEnqueueParams,
   type MediaProbeResult,
   type MethodMap,
   type MethodName,
@@ -111,12 +112,11 @@ type Answers = { [M in MethodName]?: (params: MethodMap[M]["params"]) => MethodM
  * empty. It stays, with `notServed`, for a test of a page on an engine of an earlier build.
  *
  * The words of Phase 8 (docs/phase-8-plan.md, section 4.6) fill it again since subphase 8A:
- * the tools, served since 8C, the probe and the thumbnails since 8D, and the rest of the media
- * manager, served in 8E and 8F; the media a browser offers is the bridge's word, which no page
- * asks. Each is taken out as its subphase serves it.
+ * the tools, served since 8C, the probe and the thumbnails since 8D, the transfers since 8E,
+ * and the playlists of the media manager, served in 8F; the media a browser offers is the
+ * bridge's word, which no page asks. Each is taken out as its subphase serves it.
  */
 const NOT_SERVED_YET: readonly MethodName[] = [
-  "media.enqueue",
   "media.playlist.import",
   "media.playlist.list",
   "media.playlist.items",
@@ -419,6 +419,8 @@ export class FakeEngine implements Transport {
    * it fails on as the engine words it.
    */
   readonly mediaSources = new Map<string, MediaProbeResult | Refusal>();
+  /** Every item queued through `media.enqueue`, with what was asked for it (subphase 8E). */
+  readonly enqueued: MediaEnqueueParams[] = [];
   /** The thumbnails of the downloads on record, by number: what `media.thumbnail` answers. */
   readonly thumbnails = new Map<number, Thumbnail>();
   /** Every address `media.probe` was asked about, in order. */
@@ -745,6 +747,58 @@ export class FakeEngine implements Transport {
         throw said;
       }
       return said;
+    },
+    // A probed item queued (subphase 8E; section 4.8): the acknowledgement, the probe that
+    // was made, the format the page offers, then a download on record with the item's row,
+    // the tool's where the format is not one the engine fetches itself.
+    "media.enqueue": (params) => {
+      if (this.settings.media?.acknowledged === undefined) {
+        throw new Refusal(
+          "not_acknowledged",
+          "the words of the Media page have not been acknowledged",
+        );
+      }
+      const said = this.mediaSources.get(params.url);
+      if (said === undefined || said instanceof Refusal || said.item === undefined) {
+        throw new Refusal(
+          "not_found",
+          "the address was not looked up: probe it first, and queue what the probe answered",
+        );
+      }
+      const item = said.item;
+      const format =
+        params.format === undefined
+          ? [...item.formats].reverse().find((candidate) => candidate.shape === "file")
+          : item.formats.find((candidate) => candidate.id === params.format);
+      if (format === undefined) {
+        throw new Refusal("bad_request", "format: the page offers no format of that name");
+      }
+      if (format.shape === "pair") {
+        throw new Refusal(
+          "bad_request",
+          "format: a pair of streams needs FFmpeg, which a later version brings",
+        );
+      }
+      const delegated = format.transfer === "delegated";
+      const name = params.file_name ?? `${item.title ?? "media"}.${format.container ?? "bin"}`;
+      this.enqueued.push(params);
+      return this.add({
+        url: params.url,
+        file_name: name,
+        folder: params.folder ?? this.settings.engine?.download_folder ?? "D:\\Downloads",
+        state: params.start_paused === true ? "paused" : "queued",
+        ...(params.queue === undefined ? {} : { queue: params.queue }),
+        ...(params.category === undefined ? {} : { category: params.category }),
+        ...(params.speed_limit === undefined ? {} : { speed_limit: params.speed_limit }),
+        media: {
+          kind: item.kind,
+          ...(item.title === undefined ? {} : { title: item.title }),
+          ...(item.creator === undefined ? {} : { creator: item.creator }),
+          ...(item.duration === undefined ? {} : { duration: item.duration }),
+          ...(format.resolution === undefined ? {} : { resolution: format.resolution }),
+          ...(delegated ? { delegated: true } : {}),
+        },
+      });
     },
     "media.thumbnail": ({ download, playlist }) => {
       if (download !== undefined && playlist !== undefined) {

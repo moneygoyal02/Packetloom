@@ -18,11 +18,11 @@ use download_engine::{
 };
 use ipc_protocol::{
     AddBatchParams, AddBatchResult, AddOptions, AddParams, BatchItem, BrowserName, ChecksumText,
-    ConflictPolicy, DownloadSummary, ErrorBody, ErrorCode, FetchChecksumParams, Priority, ProbeParams,
-    ProbeResult, Role, limits,
+    ConflictPolicy, DownloadSummary, ErrorBody, ErrorCode, FetchChecksumParams, MediaRow, Priority,
+    ProbeParams, ProbeResult, Role, limits,
 };
 use serde_json::Value;
-use storage::{DownloadPatch, DownloadRow, Durability, Secret, StorageError};
+use storage::{DownloadPatch, DownloadRow, Durability, MediaMetadataRow, Secret, SourceKind, StorageError};
 
 use super::categories::Sorted;
 use super::checksums::Listed;
@@ -84,7 +84,7 @@ pub(super) fn digest_of(field: &str, text: &str) -> Result<Digest, ErrorBody> {
 /// What every download of one request is given: its options as the engine and the record take
 /// them, and who asked. What the request leaves to the category of each download, the folder,
 /// the name and the policy, is decided for each ([`Sorted`]).
-struct Given {
+pub(super) struct Given {
     /// The folder the request names, absolute.
     folder: Option<PathBuf>,
     /// Where a download goes that names no folder, and whose category names none, if the
@@ -131,6 +131,13 @@ struct Given {
     /// The browser's session a captured download goes with (Phase 8, subphase 8B): kept by the
     /// engine for the download, and sealed with it where a key is kept; never on the record.
     session: Option<SessionParts>,
+    /// What kind of source the downloads are of (Phase 8, subphase 8E): an ordinary address,
+    /// unless the media manager adds them.
+    pub(super) source_kind: SourceKind,
+    /// The metadata of the media item the media manager adds a download for (subphase 8E),
+    /// written with the download before it is given a place: its row, less the download's
+    /// number, and what the row of the list says of it.
+    pub(super) media: Option<(MediaMetadataRow, MediaRow)>,
 }
 
 impl Given {
@@ -143,7 +150,7 @@ impl Given {
     /// `bad_request` for a digest that is none, and for the text of a checksum file in which
     /// no digest can be read. Whether a download has a folder to go into is judged for each,
     /// with its category ([`Given::request`]).
-    fn read(
+    pub(super) fn read(
         role: Role,
         options: Option<AddOptions>,
         folder_of_the_settings: Option<&str>,
@@ -194,6 +201,8 @@ impl Given {
             category: options.category.map(number),
             browser: None,
             session: None,
+            source_kind: SourceKind::Http,
+            media: None,
         })
     }
 
@@ -306,7 +315,7 @@ impl Service {
     }
 
     /// Where a download goes that names no folder of its own, if the settings name one.
-    fn folder_of_the_settings(&self) -> Option<&str> {
+    pub(super) fn folder_of_the_settings(&self) -> Option<&str> {
         self.settings.now.download_folder.as_deref()
     }
 
@@ -398,7 +407,7 @@ impl Service {
         self.add_one(params.url, given).await
     }
 
-    async fn add_one(&mut self, url: String, given: Given) -> Result<DownloadSummary, ErrorBody> {
+    pub(super) async fn add_one(&mut self, url: String, given: Given) -> Result<DownloadSummary, ErrorBody> {
         self.must_have_the_queue(&given)?;
         self.must_have_the_category(&given)?;
         self.must_have_a_folder(&given)?;
@@ -591,6 +600,7 @@ impl Service {
                     download.speed_limit = given.speed_limit;
                     download.category = sorted.category;
                     download.browser = given.browser.map(|browser| browser.as_str().to_owned());
+                    download.source_kind = given.source_kind;
                     new.push(download);
                     // What the request gives goes before what was written into the address.
                     credentials.push(given.credentials.clone().or(written_into_the_address));
@@ -642,6 +652,20 @@ impl Service {
         } else {
             added
         };
+        // The metadata of a media item stands beside its download before the download is given
+        // a place: a delegated transfer reads its format from it (subphase 8E).
+        if let Some((metadata, media_row)) = &given.media {
+            for row in &added {
+                let mut metadata = metadata.clone();
+                metadata.download_id = row.id;
+                if let Err(error) = self.database.write_media_metadata(metadata).await {
+                    return Err(self
+                        .faults
+                        .internal("putting the metadata of the media on record", &error));
+                }
+                self.media.remember_row(unsigned(row.id), media_row.clone());
+            }
+        }
 
         for ((row, credentials), session) in added.iter().zip(credentials).zip(sessions) {
             if given.browser.is_some() {

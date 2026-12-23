@@ -39,6 +39,10 @@
 //!   docs/phase-5a-plan.md, section 4.3). Nothing else makes or removes one.
 //! - **The tools of the media manager** (Phase 8, subphase 8C) are listed, fetched, removed and
 //!   checked beside this task, one fetch at a time ([`tools`]).
+//! - **A delegated transfer** (Phase 8, subphase 8E) is a download whose place is taken by a
+//!   run of yt-dlp rather than by the engine's connections ([`delegated`]): it is given its
+//!   place as every download is, told what every download is told, and reports its end where
+//!   every end is heard; its record is this service's to write while it is at work.
 
 mod adding;
 mod bridge;
@@ -46,6 +50,7 @@ mod categories;
 mod checksums;
 mod chooser;
 mod commands;
+mod delegated;
 mod media;
 mod queue_commands;
 mod queues;
@@ -71,7 +76,7 @@ use ipc_protocol::{
     ShutdownResult,
 };
 use serde_json::Value;
-use storage::{Database, DownloadChange, DownloadPatch, Durability, Snapshot};
+use storage::{Database, DownloadChange, DownloadPatch, Durability, Snapshot, SourceKind};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
@@ -171,6 +176,16 @@ enum Tell {
     SpeedLimit(Option<u64>),
     /// It moved to another queue: the limit of that queue, or none.
     QueueLimit(Option<SharedLimit>),
+    /// The limit in force for everything is another, or the limit of its queue was changed
+    /// (Phase 8, subphase 8E): a delegated transfer starts its tool again under the smallest of
+    /// its limits; a download of the engine reads the shared limits as it goes and is told
+    /// nothing it needs here.
+    Limits {
+        whole: Option<u64>,
+    },
+    /// The engine ends: a delegated transfer ends its tool and is queued again (subphase 8E);
+    /// a download of the engine is ended by the engine, in order, and is told nothing here.
+    End,
 }
 
 /// A download at work has ended.
@@ -192,6 +207,8 @@ struct Active {
     numbers_told: Option<(u64, u64, u32)>,
     /// The download is to be removed when it has ended, with its completed file or without.
     remove: Option<bool>,
+    /// Its transfer is the tool's, not the engine's (Phase 8, subphase 8E; [`delegated`]).
+    delegated: bool,
 }
 
 /// How the service was told to end.
@@ -459,7 +476,7 @@ pub(crate) async fn run(
             Some(change) = service.changes.recv() => service.written(change),
             // What a server first answered comes before the end of its download: a file that
             // is whole a moment after its first answer is judged by the answer.
-            Some((id, first)) = service.firsts.recv() => service.first_answer(id, first).await,
+            Some((id, first)) = service.firsts.recv() => service.heard_the_first_answer(id, first).await,
             Some(end) = service.ends.recv() => service.ended(end).await,
             // Before the next request: a capture that is given up is given up on time, for
             // the browser that waits on it, however many requests wait.
@@ -542,6 +559,9 @@ async fn follow(
                 Some(Tell::GiveBack) => download.give_back(),
                 Some(Tell::SpeedLimit(limit)) => download.set_speed_limit(limit),
                 Some(Tell::QueueLimit(limit)) => download.set_queue_limit(limit),
+                // The shared limits are read as the download goes; the engine ends its
+                // downloads itself: both words are for a delegated transfer.
+                Some(Tell::Limits { .. } | Tell::End) => {}
                 // The service has let go of this download without a word, which it does only
                 // when it ends, after it has told the engine to end every download in order.
                 None => listening = false,
@@ -722,9 +742,33 @@ impl Service {
         }
     }
 
-    /// Has the engine take up the download whose turn it is, for a place of `queue`.
+    /// Has the engine take up the download whose turn it is, for a place of `queue`; a download
+    /// whose transfer is delegated to the tool is taken up by the tool ([`delegated`]).
     async fn place(&mut self, queue: i64, next: Next) {
         self.batch.forget(next.id);
+        // What kind of source it is decides who runs it (Phase 8, subphase 8E). A record that
+        // is gone is nothing to start.
+        let row = match self.database.download_rows(vec![number(next.id)]).await {
+            Ok(mut rows) => rows.pop().flatten(),
+            Err(error) => {
+                let _ = self
+                    .faults
+                    .internal("reading the record of a download to take up", &error);
+                None
+            }
+        };
+        let Some(row) = row else {
+            return;
+        };
+        if row.source_kind == SourceKind::MediaDelegated {
+            self.place_delegated(queue, next, row).await;
+            return;
+        }
+        // A media transfer the engine makes itself: its first answer decides whether it stays
+        // with the engine or is handed to the tool, the first time it asks.
+        if row.source_kind == SourceKind::MediaNative && row.downloaded_size == 0 && row.part_path.is_none() {
+            self.media.firsts.insert(next.id);
+        }
         // Asked once for each new address: the mark goes with the asking.
         let has_a_new_address = self.new_addresses.remove(&next.id);
         let how = Resume {
@@ -753,8 +797,10 @@ impl Service {
             Ok(download) => {
                 let (tell, told) = mpsc::unbounded_channel();
                 let numbers = download.watch_progress();
-                // What its server first answers is told where a capture waits for it.
-                let first = self.captures.hears(next.id).then(|| self.report_first.clone());
+                // What its server first answers is told where a capture waits for it, and
+                // where a media transfer of the engine's own may be handed to the tool.
+                let first = (self.captures.hears(next.id) || self.media.firsts.contains(&next.id))
+                    .then(|| self.report_first.clone());
                 tokio::spawn(follow(next.id, download, told, self.report_end.clone(), first));
                 self.queues.took_a_place(queue);
                 self.active.insert(
@@ -766,6 +812,7 @@ impl Service {
                         told: None,
                         numbers_told: None,
                         remove: None,
+                        delegated: false,
                     },
                 );
             }
@@ -852,6 +899,11 @@ impl Service {
             return;
         };
         self.queues.gave_a_place_back(active.queue);
+        // A media transfer of the engine's own that ended before or at its first answer, or
+        // was stopped for what the answer was, is handed to the tool, once (subphase 8E).
+        if self.media.hands_to_the_tool(end.id, &end.outcome) && active.remove.is_none() {
+            self.hand_to_the_tool(end.id).await;
+        }
         if end.outcome == Outcome::Requeued && active.remove.is_none() {
             // Its queue was stopped while it was at work: it stands first in the line of its
             // queue, which takes it up again when it runs.
@@ -1180,10 +1232,16 @@ impl Service {
             // this task.
             Command::MediaProbe(params) => self.media_probe(params, respond),
             Command::MediaThumbnail(params) => self.media_thumbnail(params, respond),
+            // A probed item queued (Phase 8, subphase 8E; section 4.8): put on record here, as
+            // every download is, and given its place.
+            Command::MediaEnqueue(params) => {
+                let answer = self.media_enqueue(role, params).await;
+                respond.answer(answer);
+            }
             // The router answers these itself: nothing of them is this task's to do. And the
             // words of Phase 8 (subphase 8A; docs/phase-8-plan.md, section 5), which this
-            // service knows and does not serve yet: the transfers of the media manager from
-            // subphase 8E, the playlists from 8F.
+            // service knows and does not serve yet: the playlists of the media manager, from
+            // subphase 8F.
             other @ (Command::EngineHello(_)
             | Command::EngineInfo
             | Command::EventsSubscribe(_)
@@ -1193,7 +1251,6 @@ impl Service {
             | Command::BrowsersList
             | Command::BrowsersRegister(_)
             | Command::BrowsersUnregister(_)
-            | Command::MediaEnqueue(_)
             | Command::MediaPlaylistImport(_)
             | Command::MediaPlaylistList
             | Command::MediaPlaylistItems(_)
@@ -1245,6 +1302,11 @@ impl Service {
         // A capture that waits is answered by nobody any more: the browser keeps its download,
         // and the engine's is taken off the record as it comes to rest below.
         self.give_up_the_captures().await;
+        // The tools of the delegated transfers are ended first, each download queued again
+        // with its part file, and then the engine's own downloads in order (subphase 8E).
+        for active in self.active.values().filter(|active| active.delegated) {
+            let _ = active.tell.send(Tell::End);
+        }
         self.engine.end_in_order().await;
 
         // Each download has put its end on record and reports it. What they wrote is told.

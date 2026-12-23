@@ -66,6 +66,9 @@ export const strings = {
     },
     // What the cell of the queue says of a download whose queue holds it back.
     heldByQueue: (queue: string) => `${queue} (idle)`,
+    // What the cell of the state says of a transfer yt-dlp makes while it is at work (Phase 8,
+    // subphase 8E).
+    handledByTool: (state: string) => `${state} (handled by yt-dlp)`,
     states: {
       queued: "Waiting",
       connecting: "Connecting",
@@ -143,6 +146,10 @@ export const strings = {
       kind: "Kind",
       kinds: { video: "Video", audio: "Audio" },
       picture: "The picture of the item",
+      // Who makes the transfer (subphase 8E).
+      transfer: "Transfer",
+      byTheEngine: "By the engine's own connections",
+      byTheTool: "Handled by yt-dlp",
     },
     partial: "Partial file",
     generation: "Restarts from zero",
@@ -194,6 +201,7 @@ export const strings = {
       not_marked_as_downloaded: "The file could not be marked as downloaded.",
       volume_cannot_sync: "This volume cannot confirm writes to disk.",
       proxy_search_not_followed: "Automatic proxy detection was not attempted.",
+      handed_to_tool: "The source refused the file: the transfer was handed to yt-dlp.",
     },
     edit: "Change download options",
     save: "Save changes",

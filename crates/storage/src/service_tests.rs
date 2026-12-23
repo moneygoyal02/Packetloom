@@ -14,7 +14,7 @@ use rusqlite::Connection;
 
 use crate::{
     Database, DownloadChange, DownloadPatch, DownloadRow, Durability, EventKind, NewDownload, Occasion,
-    RequestedBy, Said, SegmentRow, StateChange, StorageError,
+    RequestedBy, Said, SegmentRow, SourceKind, StateChange, StorageError,
 };
 
 fn scratch_database() -> (test_support::TempDir, PathBuf) {
@@ -46,6 +46,7 @@ fn plain(url: &str) -> NewDownload {
         queue: None,
         category: None,
         browser: None,
+        source_kind: SourceKind::Http,
     }
 }
 

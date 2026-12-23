@@ -12,22 +12,30 @@
 //! the Media page gates the probe (Decision M); the thumbnails of what is on record are served
 //! without it, since what is on record was acknowledged when it was put there.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use download_engine::naming::sanitise;
+use download_engine::{DownloadState, NoteKind, Outcome, Progress, name_from_address};
 use ipc_protocol::{
-    ErrorBody, ErrorCode, JsRuntimeChoice, MediaProbeParams, MediaProbeResult, MediaRow,
-    MediaThumbnailParams, ProbeKind, Thumbnail, Tool,
+    AddOptions, ErrorBody, ErrorCode, FormatShape, JsRuntimeChoice, MediaEnqueueParams, MediaFormat,
+    MediaItem, MediaKind, MediaProbeParams, MediaProbeResult, MediaRow, MediaThumbnailParams, ProbeKind,
+    Role, Thumbnail, Tool, TransferWay,
 };
 use media_manager::media::{
-    Cache, ProbeFailure, Probed, ProbedItem, ThumbnailError, base64, probe_run, read,
+    Cache, Chapter, ProbeFailure, Probed, ProbedItem, ThumbnailError, base64, probe_run, read,
 };
 use media_manager::tools::{FetchError, Fetcher, Inventory, RunError, SystemStarter, execute, make_folders};
-use storage::Database;
+use serde_json::Value;
+use storage::{Database, DownloadPatch, DownloadRow, Durability, MediaMetadataRow, Occasion, SourceKind};
+use tokio::sync::{mpsc, watch};
 
-use super::{Faults, Service, encode};
+use super::adding::Given;
+use super::bridge::First;
+use super::waiting::Next;
+use super::{Active, Faults, Service, Tell, delegated, encode, number};
 use crate::router::Responder;
 
 /// How many probed items are kept in memory for the transfers that follow (subphase 8E), the
@@ -53,6 +61,13 @@ pub(super) struct Media {
     /// and the thumbnail's address, which the answer of the probe does not carry (read by the
     /// transfers of subphase 8E).
     recent: Recent,
+    /// The media transfers of the engine's own that are at work and have not had their first
+    /// answer yet (subphase 8E): the answer, or an end before one, decides whether the
+    /// transfer is handed to the tool.
+    pub(super) firsts: HashSet<u64>,
+    /// Those that were told to stop for what their first answer was: handed to the tool as
+    /// they come to rest.
+    pub(super) handing: HashSet<u64>,
 }
 
 impl Media {
@@ -76,6 +91,7 @@ impl Media {
                             kind: record.kind,
                             duration: record.duration.and_then(|seconds| u64::try_from(seconds).ok()),
                             resolution: record.resolution,
+                            delegated: record.delegated.then_some(true),
                         },
                     );
                 }
@@ -90,7 +106,25 @@ impl Media {
             probing: Arc::new(AtomicBool::new(false)),
             rows: Arc::new(rows),
             recent: Arc::new(Mutex::new(VecDeque::new())),
+            firsts: HashSet::new(),
+            handing: HashSet::new(),
         }
+    }
+
+    /// What the row of download `id` says of its media from here on (subphase 8E): written
+    /// when the media manager adds the download, and when its transfer is handed to the tool.
+    pub(super) fn remember_row(&mut self, id: u64, row: MediaRow) {
+        Arc::make_mut(&mut self.rows).insert(id, row);
+    }
+
+    /// Whether a media transfer of the engine's own that ended as `outcome` is to be handed to
+    /// the tool: one that was stopped for what its first answer was, or that failed before or
+    /// at its first answer with nothing of its file held. Said once: the download is then the
+    /// tool's.
+    pub(super) fn hands_to_the_tool(&mut self, id: u64, outcome: &Outcome) -> bool {
+        let stopped_for_its_answer = self.handing.remove(&id);
+        let failed_at_its_first_request = self.firsts.remove(&id) && matches!(outcome, Outcome::Failed(_));
+        stopped_for_its_answer || failed_at_its_first_request
     }
 
     /// What the row of download `id` says of the media it is, if it is any.
@@ -109,6 +143,8 @@ impl Media {
         if self.rows.contains_key(&id) {
             Arc::make_mut(&mut self.rows).remove(&id);
         }
+        self.firsts.remove(&id);
+        self.handing.remove(&id);
     }
 }
 
@@ -279,6 +315,444 @@ impl Service {
             respond.answer(answer);
         });
     }
+}
+
+impl Service {
+    /// `media.enqueue`: one download for an item that was probed, by its address, with the
+    /// format the user chose (docs/phase-8-plan.md, section 4.8): a native transfer of the
+    /// format's own address where the engine can make it, a delegated one through the tool
+    /// otherwise; the metadata of the item on record beside the download. An item that is
+    /// not among the fifty probed most recently is refused: it is looked up first.
+    pub(super) async fn media_enqueue(
+        &mut self,
+        role: Role,
+        params: MediaEnqueueParams,
+    ) -> Result<Value, ErrorBody> {
+        if self.settings.media.acknowledged.is_none() {
+            return Err(ErrorBody::new(
+                ErrorCode::NotAcknowledged,
+                "the words of the Media page have not been acknowledged",
+            ));
+        }
+        let address = self
+            .engine
+            .probe_address(&params.url)
+            .map_err(|failure| judged(&failure))?;
+        let probed = {
+            let recent = self
+                .media
+                .recent
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            recent
+                .iter()
+                .find(|(asked, _)| *asked == address)
+                .map(|(_, item)| Arc::clone(item))
+        };
+        let Some(probed) = probed else {
+            return Err(ErrorBody::new(
+                ErrorCode::NotFound,
+                "the address was not looked up: probe it first, and queue what the probe answered",
+            ));
+        };
+        let (index, way) = choose_format(&probed.item, params.format.as_deref(), params.audio_only)?;
+        let format = &probed.item.formats[index];
+        let record = &probed.records[index];
+        let (url, referrer, source_kind) = match way {
+            TransferWay::Native => {
+                let Some(url) = record.url.clone() else {
+                    return Err(ErrorBody::bad_request(
+                        "the format names no address of its own; it is transferred by the tool",
+                    ));
+                };
+                let referrer = record
+                    .headers
+                    .iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case("referer"))
+                    .map(|(_, value)| value.clone())
+                    .or_else(|| (probed.item.url != url).then(|| probed.item.url.clone()));
+                (url, referrer, SourceKind::MediaNative)
+            }
+            TransferWay::Delegated => (address.clone(), None, SourceKind::MediaDelegated),
+        };
+        let file_name = match &params.file_name {
+            Some(name) => name.clone(),
+            None => name_for(&probed.item, format),
+        };
+        let options = AddOptions {
+            folder: params.folder.clone(),
+            file_name: Some(file_name),
+            digest: None,
+            checksum_text: None,
+            conflict_policy: None,
+            referrer,
+            size_cap: None,
+            max_connections: None,
+            priority: params.priority,
+            credentials: None,
+            start_paused: params.start_paused,
+            // A page is queued once for each format the user asks for.
+            again: Some(true),
+            queue: params.queue,
+            category: params.category,
+            speed_limit: params.speed_limit,
+        };
+        let mut given = Given::read(role, Some(options), self.folder_of_the_settings())?;
+        given.source_kind = source_kind;
+        given.media = Some(metadata_of(&probed, index, source_kind, &address));
+        let summary = self.add_one(url, given).await?;
+        tracing::info!(
+            download = summary.id,
+            delegated = source_kind == SourceKind::MediaDelegated,
+            format = %format.id,
+            "a media item was queued"
+        );
+        encode(summary)
+    }
+
+    /// Has the tool take up a delegated transfer whose turn it is, for a place of `queue`
+    /// ([`super::delegated`]).
+    pub(super) async fn place_delegated(&mut self, queue: i64, next: Next, row: DownloadRow) {
+        let id = next.id;
+        let format = match self.database.media_metadata(number(id)).await {
+            Ok(Some(metadata)) => metadata.format_id.unwrap_or_else(|| "best".to_owned()),
+            Ok(None) => "best".to_owned(),
+            Err(error) => {
+                // The download stays `queued` on record and out of the line, as one the engine
+                // could not take up.
+                let _ = self
+                    .faults
+                    .internal("reading the metadata of a delegated transfer", &error);
+                return;
+            }
+        };
+        // Judged now, under the settings as they are: a proxy with a sign-in refuses the
+        // transfer when it starts, not when it was queued.
+        let proxy = self.engine.proxy_for_tool(&row.url);
+        let (tell, told) = mpsc::unbounded_channel();
+        let (numbers_sender, numbers) = watch::channel(Progress {
+            state: DownloadState::Connecting,
+            bytes: row.downloaded_size,
+            total: row.total_size,
+            bytes_per_second: 0,
+            connections: 1,
+        });
+        let start = delegated::Start {
+            id,
+            row,
+            format,
+            inventory: Arc::clone(&self.tools.inventory),
+            choice: self.settings.media.js_runtime,
+            proxy,
+            queue_limit: self.queues.limit_of(queue),
+            whole_limit: self.limit,
+            database: Arc::clone(&self.database),
+            faults: self.faults.clone(),
+            engine: self.engine.clone(),
+        };
+        tokio::spawn(delegated::follow(
+            start,
+            told,
+            numbers_sender,
+            self.report_end.clone(),
+        ));
+        self.queues.took_a_place(queue);
+        self.active.insert(
+            id,
+            Active {
+                queue,
+                tell,
+                numbers,
+                told: None,
+                numbers_told: None,
+                remove: None,
+                delegated: true,
+            },
+        );
+    }
+
+    /// The engine's first request for a download came to something: a capture that waits for
+    /// it is answered ([`Service::first_answer`]); a media transfer of the engine's own is
+    /// judged by it, and told to stop where the source refused the file or answered with a
+    /// page, to be handed to the tool as it comes to rest (subphase 8E).
+    pub(super) async fn heard_the_first_answer(&mut self, id: u64, first: First) {
+        if self.media.firsts.remove(&id) {
+            let handed = match &first {
+                First::Answered { media_type, .. } => media_type
+                    .as_deref()
+                    .is_some_and(is_a_page)
+                    .then_some("its source answered with a page in place of the file"),
+                First::Failed(_) => {
+                    Some("its source did not answer the engine's first request with the file")
+                }
+            };
+            if let Some(why) = handed
+                && let Some(active) = self.active.get(&id)
+            {
+                tracing::info!(download = id, why, "a media transfer is handed to the tool");
+                self.media.handing.insert(id);
+                let _ = active.tell.send(Tell::Stop);
+            }
+            return;
+        }
+        self.first_answer(id, first).await;
+    }
+
+    /// A media transfer of the engine's own could not be made: the download is the tool's from
+    /// here on, queued again at the head of its line with nothing of its file, its history
+    /// saying so. A page the engine took for the file, small enough to be whole before the
+    /// engine could be told to stop, goes: it is the engine's own, and no file of the user's.
+    pub(super) async fn hand_to_the_tool(&mut self, id: u64) {
+        if let Ok(mut rows) = self.database.download_rows(vec![number(id)]).await
+            && let Some(Some(row)) = rows.pop()
+            && row.status == DownloadState::Completed
+            && !row.file_name.is_empty()
+        {
+            let page = std::path::Path::new(&row.destination).join(&row.file_name);
+            if let Err(error) = download_engine::remove_completed_file(&page, row.downloaded_size) {
+                tracing::warn!(download = id, %error, "the page taken for the file was not removed");
+            }
+        }
+        // The tool is given the page the item was probed at, which the metadata holds, and not
+        // the format's own address, which the source refused.
+        let source_page = match self.database.media_metadata(number(id)).await {
+            Ok(metadata) => metadata.and_then(|metadata| metadata.source_page),
+            Err(error) => {
+                let _ = self
+                    .faults
+                    .internal("reading the metadata of a media transfer", &error);
+                None
+            }
+        };
+        let mut patch = DownloadPatch::new();
+        if let Some(page) = &source_page {
+            patch = patch.url(page);
+        }
+        let patch = patch
+            .source_kind(SourceKind::MediaDelegated)
+            .status(DownloadState::Queued)
+            .error(None)
+            .attention(None)
+            .part_path(None)
+            .content_type(None)
+            .completed_at(None)
+            .integrity(ipc_protocol::IntegrityLevel::Pending)
+            .clean_stop(true, None)
+            .happened(Occasion::Noted {
+                note: NoteKind::HandedToTool,
+            });
+        let patch = match patch
+            .durable(Vec::new(), 0)
+            .and_then(|patch| patch.total_size(None))
+        {
+            Ok(patch) => patch,
+            Err(error) => {
+                let _ = self
+                    .faults
+                    .internal("handing a media transfer to the tool", &error);
+                return;
+            }
+        };
+        match self
+            .database
+            .update_downloads(vec![(number(id), patch)], Durability::Full)
+            .await
+        {
+            Ok(_) => {
+                if let Some(row) = self.media.row_of(id) {
+                    self.media.remember_row(
+                        id,
+                        MediaRow {
+                            delegated: Some(true),
+                            ..row
+                        },
+                    );
+                }
+                self.put_back_at_the_head(id).await;
+            }
+            Err(error) => {
+                let _ = self
+                    .faults
+                    .internal("handing a media transfer to the tool", &error);
+            }
+        }
+    }
+
+    /// Tells every delegated transfer at work, or those of `queue`, that a limit may have
+    /// changed: the limit in force for everything, or the limit of their queue (subphase 8E).
+    pub(super) fn tell_delegated_the_limits(&self, queue: Option<i64>) {
+        for active in self
+            .active
+            .values()
+            .filter(|active| active.delegated && queue.is_none_or(|queue| active.queue == queue))
+        {
+            let _ = active.tell.send(Tell::Limits { whole: self.limit });
+        }
+    }
+}
+
+/// Whether a media type is a page's: what a source answers in place of a file when it wants
+/// a sign-in, or does not serve the file to the engine (D127, rule 4).
+fn is_a_page(media_type: &str) -> bool {
+    let essence = media_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    essence == "text/html" || essence == "application/xhtml+xml"
+}
+
+/// Which of the item's formats is to be transferred, and how: the one named, or the best file
+/// as the source orders them (the last of its kind in the list; Decision G: no pair), or the
+/// best of sound alone.
+///
+/// # Errors
+///
+/// `bad_request`, naming what the item does not offer.
+fn choose_format(
+    item: &MediaItem,
+    named: Option<&str>,
+    audio_only: bool,
+) -> Result<(usize, TransferWay), ErrorBody> {
+    let index = match named {
+        Some(named) => {
+            let Some(index) = item.formats.iter().position(|format| format.id == named) else {
+                return Err(ErrorBody::bad_request(
+                    "format: the page offers no format of that name",
+                ));
+            };
+            if item.formats[index].shape == FormatShape::Pair {
+                return Err(ErrorBody::bad_request(
+                    "format: a pair of streams needs FFmpeg, which a later version brings",
+                ));
+            }
+            if audio_only && item.formats[index].shape != FormatShape::AudioOnly {
+                return Err(ErrorBody::bad_request(
+                    "format: sound alone was asked for, and the format is not sound alone",
+                ));
+            }
+            index
+        }
+        None if audio_only => {
+            let sound_alone = item
+                .formats
+                .iter()
+                .rposition(|format| format.shape == FormatShape::AudioOnly);
+            let audio_file = (item.kind == MediaKind::Audio)
+                .then(|| {
+                    item.formats
+                        .iter()
+                        .rposition(|format| format.shape == FormatShape::File)
+                })
+                .flatten();
+            sound_alone.or(audio_file).ok_or_else(|| {
+                ErrorBody::bad_request("audio_only: the page offers no format of sound alone")
+            })?
+        }
+        None => item
+            .formats
+            .iter()
+            .rposition(|format| format.shape == FormatShape::File)
+            .ok_or_else(|| {
+                ErrorBody::bad_request(
+                    "the page offers no single file: its streams come apart, and joining them needs FFmpeg, \
+                     which a later version brings",
+                )
+            })?,
+    };
+    Ok((index, item.formats[index].transfer))
+}
+
+/// The name of the file: the item's title, made a name a file can have, with the container of
+/// the format as its ending; or a name from the item's address where it has no title.
+fn name_for(item: &MediaItem, format: &MediaFormat) -> String {
+    let stem = item
+        .title
+        .as_deref()
+        .and_then(sanitise)
+        .filter(|name| !name.is_empty())
+        .or_else(|| {
+            let name = name_from_address(&item.url);
+            let stem = name.rsplit_once('.').map_or(name.as_str(), |(stem, _)| stem);
+            sanitise(stem)
+        })
+        .unwrap_or_else(|| "media".to_owned());
+    // Room for the ending: a name has at most 255 bytes, a title may have four times that.
+    let mut end = stem.len().min(200);
+    while end > 0 && !stem.is_char_boundary(end) {
+        end -= 1;
+    }
+    let stem = stem[..end].trim_end_matches(['.', ' ']).to_owned();
+    let stem = if stem.is_empty() { "media".to_owned() } else { stem };
+    match format.container.as_deref() {
+        Some(container) if !container.is_empty() => format!("{stem}.{container}"),
+        _ => stem,
+    }
+}
+
+/// The metadata of the item for the download of its format `index`: the row of the table,
+/// less the download's number, and what the row of the list says. The page on record is the
+/// address the item was probed at, which the tool is given where a transfer is handed to it.
+fn metadata_of(
+    probed: &ProbedItem,
+    index: usize,
+    source_kind: SourceKind,
+    page: &str,
+) -> (MediaMetadataRow, MediaRow) {
+    let item = &probed.item;
+    let format = &item.formats[index];
+    let chapters = chapters_json(&probed.chapters);
+    let metadata = MediaMetadataRow {
+        download_id: 0,
+        title: item.title.clone(),
+        creator: item.creator.clone(),
+        duration: item.duration.and_then(|seconds| i64::try_from(seconds).ok()),
+        format: format.container.clone(),
+        resolution: format.resolution.clone(),
+        thumbnail_path: probed.thumbnail.clone(),
+        kind: item.kind,
+        source_page: Some(page.to_owned()),
+        extractor: item.extractor.clone(),
+        extractor_id: item.extractor_id.clone(),
+        format_id: Some(format.id.clone()),
+        video_codec: format.video_codec.clone(),
+        audio_codec: format.audio_codec.clone(),
+        chapters,
+    };
+    let row = MediaRow {
+        title: item.title.clone(),
+        creator: item.creator.clone(),
+        kind: item.kind,
+        duration: item.duration,
+        resolution: format.resolution.clone(),
+        delegated: (source_kind == SourceKind::MediaDelegated).then_some(true),
+    };
+    (metadata, row)
+}
+
+/// The chapters as the column holds them: a JSON list of `{title, start, end}`, or nothing
+/// where there are none or the list would not fit the column.
+fn chapters_json(chapters: &[Chapter]) -> Option<String> {
+    if chapters.is_empty() {
+        return None;
+    }
+    let listed: Vec<serde_json::Value> = chapters
+        .iter()
+        .map(|chapter| {
+            serde_json::json!({
+                "title": chapter.title,
+                "start": chapter.start,
+                "end": chapter.end,
+            })
+        })
+        .collect();
+    let text = serde_json::Value::Array(listed).to_string();
+    let limit = storage::MEDIA_TEXT_LIMITS
+        .iter()
+        .find(|(column, _)| *column == "chapters")
+        .map_or(64 * 1024, |(_, limit)| *limit);
+    (text.len() <= limit).then_some(text)
 }
 
 /// One probe: the tool found, the runtime found where there is one, the run, and what it
