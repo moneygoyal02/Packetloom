@@ -489,6 +489,78 @@ fn write(
     Ok(())
 }
 
+/// The prefix of the rows that hold the user's own copies of the tools of the media manager
+/// (Phase 8, subphase 8C; docs/phase-8-plan.md, section 4.4): `tools.own.<tool>`, the value
+/// the path as JSON text. Read and written on their own, beside the settings: the Media page
+/// names a copy, and the engine judges it before the row is written.
+pub(crate) const KEY_OWN_TOOL_PREFIX: &str = "tools.own.";
+
+/// Every own copy of a tool, by the tool's name (the part of the key after the prefix) and
+/// its path. A row whose value is not a JSON text is left out.
+pub(crate) fn own_tools(connection: &Connection) -> Result<Vec<(String, String)>, StorageError> {
+    let mut statement =
+        connection.prepare_cached("SELECT key, value FROM settings WHERE key LIKE ?1 ORDER BY key")?;
+    let pattern = format!("{KEY_OWN_TOOL_PREFIX}%");
+    let rows = statement.query_map(params![pattern], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut found = Vec::new();
+    for row in rows {
+        let (key, value) = row?;
+        let Some(tool) = key.strip_prefix(KEY_OWN_TOOL_PREFIX) else {
+            continue;
+        };
+        if let Ok(path) = serde_json::from_str::<String>(&value) {
+            found.push((tool.to_owned(), path));
+        }
+    }
+    Ok(found)
+}
+
+/// Writes, or removes, the row of the user's own copy of `tool`. A deliberate action of the
+/// user's: synced before it is acknowledged, as a settings change is.
+pub(crate) fn set_own_tool(
+    connection: &mut Connection,
+    tool: &str,
+    path: Option<&str>,
+    now_milliseconds: i64,
+) -> Result<(), StorageError> {
+    let key = format!("{KEY_OWN_TOOL_PREFIX}{tool}");
+    let value = path.map(serde_json::to_string).transpose()?;
+    if let Some(value) = &value
+        && value.len() > VALUE_LIMIT
+    {
+        return Err(StorageError::TooLong {
+            column: "tools.own",
+            limit: VALUE_LIMIT,
+            length: value.len(),
+        });
+    }
+    connection.pragma_update(None, "synchronous", "FULL")?;
+    let written = (|| -> Result<(), StorageError> {
+        let transaction = connection.transaction()?;
+        match &value {
+            Some(value) => {
+                transaction
+                    .prepare_cached(
+                        "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+                         ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                    )?
+                    .execute(params![key, value, now_milliseconds])?;
+            }
+            None => {
+                transaction
+                    .prepare_cached("DELETE FROM settings WHERE key = ?1")?
+                    .execute(params![key])?;
+            }
+        }
+        transaction.commit()?;
+        Ok(())
+    })();
+    connection.pragma_update(None, "synchronous", "NORMAL")?;
+    written
+}
+
 /// The row of the proxy as it is, if there is one that can be read.
 fn stored_proxy(transaction: &Transaction<'_>) -> Result<Option<StoredProxy>, StorageError> {
     let value: Option<String> = transaction

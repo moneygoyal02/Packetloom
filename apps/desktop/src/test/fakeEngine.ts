@@ -41,6 +41,11 @@ import {
   type ScheduleFired,
   type Settings,
   type SettingsPatch,
+  type Tool,
+  type ToolCheck,
+  type ToolSource,
+  type ToolState,
+  type ToolsResult,
   type Topic,
   type UpdateCategoryParams,
   type UpdateParams,
@@ -104,15 +109,10 @@ type Answers = { [M in MethodName]?: (params: MethodMap[M]["params"]) => MethodM
  * empty. It stays, with `notServed`, for a test of a page on an engine of an earlier build.
  *
  * The words of Phase 8 (docs/phase-8-plan.md, section 4.6) fill it again since subphase 8A:
- * the tools, served from 8C, and the media manager, served from 8D to 8F; the media a browser
+ * the tools, served since 8C, and the media manager, served from 8D to 8F; the media a browser
  * offers is the bridge's word, which no page asks. Each is taken out as its subphase serves it.
  */
 const NOT_SERVED_YET: readonly MethodName[] = [
-  "tools.list",
-  "tools.install",
-  "tools.remove",
-  "tools.use_own",
-  "tools.check",
   "media.probe",
   "media.enqueue",
   "media.thumbnail",
@@ -389,7 +389,32 @@ export class FakeEngine implements Transport {
     },
     // As the engine sends it: on, with rules that hold their defaults and are left out.
     browser: { enabled: true, rules: rulesOnTheWire(rulesOf({})) },
+    // Not acknowledged, the first runtime found, the best file (Phase 8, subphase 8C).
+    media: { js_runtime: "auto", playlist_policy: "best_file" },
   };
+  /**
+   * The tools of the media manager as the engine finds them (Phase 8, subphase 8C): for each,
+   * where a copy is, or nothing. A test puts a copy here before the page asks; a fetch puts
+   * the pinned release, or the one named, into the tools folder.
+   */
+  readonly toolsFound = new Map<Tool, Omit<ToolState, "tool" | "pin">>();
+  /** The pinned releases, as the engine names them. */
+  readonly pins: Record<Tool, ToolState["pin"]> = {
+    yt_dlp: { version: "2026.12.12", size: 23_676_803, fetchable: true },
+    js_runtime: { version: "2.9.10", size: 44_231_544, fetchable: true },
+    ffmpeg: { version: "9.1", size: 82_792_900, fetchable: false },
+    ffprobe: { version: "9.1", size: 82_792_900, fetchable: false },
+  };
+  /** What each project's release page names as the latest, for `tools.check`. */
+  readonly latestReleases = new Map<Tool, string>([
+    ["yt_dlp", "2026.12.12"],
+    ["js_runtime", "2.9.10"],
+  ]);
+  /** Paths of the user's own copies that do not answer `--version`, which `tools.use_own` refuses. */
+  readonly toolsNotAnswering = new Set<string>();
+  /** Where the engine keeps fetched tools. */
+  readonly toolsFolder = "/data/tools";
+  toolsFolderBytes = 0;
   /**
    * The browsers of the machine as the engine finds them (Phase 7, subphase 7F): which are
    * there, which the bridge of this program is registered with, and which another copy's is,
@@ -422,8 +447,9 @@ export class FakeEngine implements Transport {
       "scheduler",
       "categories",
       "browser",
-      // Phase 8, subphase 8B: a capture goes with the browser's session.
+      // Phase 8, subphase 8B: a capture goes with the browser's session; 8C: the tools.
       "session",
+      "tools",
     ],
     schema_version: 1,
     paths: {
@@ -622,7 +648,97 @@ export class FakeEngine implements Transport {
       this.browsersOfAnother.delete(this.keyOf(browser));
       return this.browsersSaid();
     },
+    // The tools of the media manager (Phase 8, subphase 8C; docs/phase-8-plan.md, section 4.4).
+    "tools.list": () => this.toolsSaid(),
+    "tools.install": ({ tool, version }) => this.installTool(tool, version),
+    "tools.remove": ({ tool, version }) => {
+      const found = this.toolsFound.get(tool);
+      if (found?.source !== "fetched" || found.version !== version) {
+        throw new Refusal("not_found", "no fetched copy of that tool has that version");
+      }
+      this.toolsFound.delete(tool);
+      this.toolsFolderBytes = Math.max(0, this.toolsFolderBytes - this.pins[tool].size);
+      const tools = this.toolsSaid();
+      this.send("tools.changed", tools);
+      return tools;
+    },
+    "tools.use_own": ({ tool, path }) => {
+      if (path === undefined) {
+        if (this.toolsFound.get(tool)?.source === "own") {
+          this.toolsFound.delete(tool);
+        }
+      } else {
+        if (!isAbsolute(path)) {
+          throw new Refusal("path_invalid", "the path is not absolute");
+        }
+        if (this.toolsNotAnswering.has(path)) {
+          throw new Refusal("bad_request", "the program did not say its version");
+        }
+        this.toolsFound.set(tool, {
+          found: true,
+          path,
+          version: this.pins[tool].version,
+          source: "own",
+          too_old: false,
+          ...(tool === "js_runtime" ? { runtime: "deno" as const } : {}),
+        });
+      }
+      const tools = this.toolsSaid();
+      this.send("tools.changed", tools);
+      return tools;
+    },
+    "tools.check": ({ tool }) => {
+      const latest = this.latestReleases.get(tool);
+      if (latest === undefined) {
+        throw new Refusal("unsupported", "tools.check for that tool");
+      }
+      const installed = this.toolsFound.get(tool)?.version;
+      const compared = installed ?? this.pins[tool].version;
+      const result: ToolCheck = { tool, latest, newer: latest > compared };
+      if (installed !== undefined) {
+        result.installed = installed;
+      }
+      return result;
+    },
   };
+
+  /** Every tool as it stands, as `tools.list` says it. */
+  private toolsSaid(): ToolsResult {
+    const tools: ToolState[] = (["yt_dlp", "js_runtime", "ffmpeg", "ffprobe"] as const).map(
+      (tool) => {
+        const found = this.toolsFound.get(tool);
+        return {
+          tool,
+          pin: this.pins[tool],
+          ...(found ?? { found: false, too_old: false }),
+        };
+      },
+    );
+    return { tools, folder: this.toolsFolder, folder_bytes: this.toolsFolderBytes };
+  }
+
+  /** `tools.install`: the pinned release, or the one named, fetched at once with one report of progress. */
+  private installTool(tool: Tool, version: string | undefined): ToolsResult {
+    const pin = this.pins[tool];
+    if (!pin.fetchable) {
+      throw new Refusal("unsupported", "tools.install for that tool or version");
+    }
+    const fetched = version ?? pin.version;
+    const source: ToolSource = "fetched";
+    this.send("tools.progress", { tool, version: fetched, bytes: pin.size, total: pin.size });
+    this.toolsFound.set(tool, {
+      found: true,
+      path: `${this.toolsFolder}/${tool}/${fetched}/${tool === "js_runtime" ? "deno.exe" : `${tool.replace("_", "-")}.exe`}`,
+      version: fetched,
+      source,
+      too_old: false,
+      ...(tool === "js_runtime" ? { runtime: "deno" as const } : {}),
+    });
+    this.toolsFolderBytes += pin.size;
+    const tools = this.toolsSaid();
+    this.send("tools.changed", tools);
+    return tools;
+  }
 
   /** The browser whose key holds the registration of `browser`. */
   private keyOf(browser: BrowserName): BrowserName {
@@ -1050,6 +1166,24 @@ export class FakeEngine implements Transport {
         browser.rules = rulesOnTheWire(rules);
       }
       next.browser = browser;
+    }
+    // The settings of the media manager (Phase 8, subphase 8C): the acknowledgement by the
+    // engine's clock, taken back with `false`; the runtime and the policy as given.
+    const ofTheMedia = patch.media;
+    if (ofTheMedia !== undefined && this.settings.media !== undefined) {
+      const media = { ...this.settings.media };
+      if (ofTheMedia.acknowledged === true) {
+        media.acknowledged = Date.now();
+      } else if (ofTheMedia.acknowledged === false) {
+        delete media.acknowledged;
+      }
+      if (ofTheMedia.js_runtime !== undefined) {
+        media.js_runtime = ofTheMedia.js_runtime;
+      }
+      if (ofTheMedia.playlist_policy !== undefined) {
+        media.playlist_policy = ofTheMedia.playlist_policy;
+      }
+      next.media = media;
     }
     this.settings = next;
     return this.settings;

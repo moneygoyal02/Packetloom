@@ -1,0 +1,701 @@
+//! The wrapper that runs a tool (docs/phase-8-plan.md, sections 2.6 and 4.5; docs/security.md,
+//! section 9): a run is a typed value, each option a variant that renders fixed flags and never
+//! a string a caller composes; the flags fixed for every run come first; the address comes
+//! last, after `--`; the environment is built fresh, with nothing of the user's session in it;
+//! the outputs are read under caps and a stall limit; the process is ended by force where a
+//! limit is passed, and waited for.
+//!
+//! The spellings of the flags were verified against the pinned release's own `--help`, read
+//! once on the machine of the owner (the test `every_flag_the_wrapper_renders_is_one_the_pinned_
+//! release_knows`, against `tests/fixtures/yt-dlp-2026.12.12-options.txt`).
+
+use std::ffi::OsString;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::task::Poll;
+use std::time::Duration;
+
+use ipc_protocol::{JsRuntime, Tool};
+
+use super::output::{OutputEnd, OutputLimits, read_capped, read_tail};
+use super::starter::Starter;
+
+/// One option of a run, as a typed variant. What each renders is fixed here and nowhere else.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Argument {
+    /// The metadata of one item, as one JSON document on the standard output (the probe).
+    DumpSingleJson,
+    /// An address that is a playlist is probed as one item (the probe).
+    NoPlaylist,
+    /// A playlist's entries, without their own metadata (the import).
+    FlatPlaylist,
+    /// The items of a playlist, from the first to `last` (at most 5,000).
+    PlaylistItems { last: u16 },
+    /// The format to transfer, by the name the source reports: it never begins with a dash
+    /// (`ipc_protocol::format_id`).
+    Format(String),
+    /// Where the file goes, as an absolute path under the download's folder. Every `%` is
+    /// written as `%%`, since the tool reads the path as a template.
+    Output(PathBuf),
+    /// Go on with a file that was begun (a resume).
+    Continue,
+    /// Begin anew (a first start).
+    NoContinue,
+    /// The most bytes a second (the speed limit).
+    LimitRate(u64),
+    /// The proxy of the settings, written without a user or a password: a proxy with a
+    /// sign-in is never given to a tool (Decision M).
+    Proxy(String),
+    /// The runtime yt-dlp solves a source's challenges with, by its kind and its absolute
+    /// path: no runtime is looked for anywhere else (Decision E).
+    JsRuntime { runtime: JsRuntime, path: PathBuf },
+    /// Progress on the standard output, one line per report, in the fixed form
+    /// [`PROGRESS_TEMPLATE`] of numbers alone.
+    Progress,
+    /// The version, and nothing else (finding).
+    Version,
+}
+
+/// The flags fixed for every run of yt-dlp, first on its command line: no configuration file
+/// of the user's, no plugin, no component fetched from the network, no cache, no colour, UTF-8,
+/// no file overwritten, and the network's patience.
+pub const FIXED_FLAGS: &[&str] = &[
+    "--ignore-config",
+    "--no-plugin-dirs",
+    "--no-remote-components",
+    "--no-cache-dir",
+    "--color",
+    "never",
+    "--encoding",
+    "utf-8",
+    "--no-overwrites",
+    "--socket-timeout",
+    "30",
+    "--retries",
+    "3",
+];
+
+/// The progress template: numbers alone, in a fixed order, after a mark of the wrapper's own,
+/// so that no name of a file or a title can be mistaken for progress. The tool prints `NA`
+/// where it does not know a number (the total of a live stream, the speed at the start).
+pub const PROGRESS_TEMPLATE: &str = "download:PL %(progress.downloaded_bytes)s %(progress.total_bytes)s \
+                                     %(progress.total_bytes_estimate)s %(progress.speed)s %(progress.eta)s";
+
+/// The flags no variant renders, held by a test: what a tool must not do on this program's
+/// behalf (Decision F). The list names every spelling of each.
+pub fn refused_flags() -> &'static [&'static str] {
+    &[
+        "--exec",
+        "--exec-before-download",
+        "--no-exec",
+        "--netrc",
+        "--netrc-cmd",
+        "--netrc-location",
+        "--cookies",
+        "--cookies-from-browser",
+        "-U",
+        "--update",
+        "--update-to",
+        "--config-locations",
+        "--config-location",
+        "--plugin-dirs",
+        "--remote-components",
+        "--downloader",
+        "--external-downloader",
+        "--downloader-args",
+        "--external-downloader-args",
+        "--postprocessor-args",
+        "--ppa",
+        "--ffmpeg-location",
+        "--load-info-json",
+        "--batch-file",
+        "-a",
+        "--paths",
+        "-P",
+        "--no-check-certificates",
+        "--no-check-certificate",
+        "--legacy-server-connect",
+        "--username",
+        "-u",
+        "--password",
+        "-p",
+        "--video-password",
+        "--ap-username",
+        "--ap-password",
+        "--concurrent-fragments",
+        "-N",
+    ]
+}
+
+/// The limits of a run: how long it may be silent, how long it may take in all, and how much it
+/// may print.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// A run that prints nothing for this long is ended.
+    pub stall: Duration,
+    /// A run that lasts longer than this is ended; `None` for a transfer, which has no end set.
+    pub overall: Option<Duration>,
+    /// The most bytes of the standard output that are kept; one more ends the run.
+    pub output: usize,
+}
+
+impl Limits {
+    /// A probe: 60 s in all, 4 MiB of output.
+    pub const PROBE: Self = Self {
+        stall: Duration::from_secs(120),
+        overall: Some(Duration::from_secs(60)),
+        output: 4 * 1024 * 1024,
+    };
+
+    /// An import of a playlist: 300 s in all, 16 MiB of output.
+    pub const PLAYLIST: Self = Self {
+        stall: Duration::from_secs(120),
+        overall: Some(Duration::from_secs(300)),
+        output: 16 * 1024 * 1024,
+    };
+
+    /// A transfer: no end set, and a little output, which is progress.
+    pub const TRANSFER: Self = Self {
+        stall: Duration::from_secs(120),
+        overall: None,
+        output: 4 * 1024 * 1024,
+    };
+
+    /// Asking a tool for its version: a moment, a line.
+    pub const VERSION: Self = Self {
+        stall: Duration::from_secs(30),
+        overall: Some(Duration::from_secs(30)),
+        output: 64 * 1024,
+    };
+}
+
+/// One run of a tool, before it is started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Run {
+    pub tool: Tool,
+    /// The program, by its absolute path, as finding judged it.
+    pub program: PathBuf,
+    pub arguments: Vec<Argument>,
+    /// The address, which passed the engine's address rules before; last, after `--`.
+    pub address: Option<String>,
+    /// The folder the tool runs in, and the folder of the tools, from which its environment is
+    /// built.
+    pub working_folder: PathBuf,
+    pub tools_folder: PathBuf,
+    pub limits: Limits,
+}
+
+impl Run {
+    /// A run of `tool` at `program`, in `working_folder`, with the fixed flags and no other.
+    pub fn new(tool: Tool, program: PathBuf, working_folder: PathBuf, tools_folder: PathBuf) -> Self {
+        Self {
+            tool,
+            program,
+            arguments: Vec::new(),
+            address: None,
+            working_folder,
+            tools_folder,
+            limits: Limits::PROBE,
+        }
+    }
+
+    #[must_use]
+    pub fn with(mut self, argument: Argument) -> Self {
+        self.arguments.push(argument);
+        self
+    }
+
+    #[must_use]
+    pub fn for_address(mut self, address: &str) -> Self {
+        self.address = Some(address.to_owned());
+        self
+    }
+
+    #[must_use]
+    pub fn within(mut self, limits: Limits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// The command line, as the tool is given it: the fixed flags, the variants in their order,
+    /// then `--` and the address. For a tool that is not yt-dlp (a runtime, FFmpeg) the fixed
+    /// flags of yt-dlp are not written: those tools are only ever asked for their version.
+    pub fn render(&self) -> Vec<OsString> {
+        let mut rendered: Vec<OsString> = Vec::new();
+        let is_yt_dlp = self.tool == Tool::YtDlp;
+        let only_the_version = self.arguments == [Argument::Version];
+        if is_yt_dlp && !only_the_version {
+            rendered.extend(FIXED_FLAGS.iter().map(OsString::from));
+        }
+        for argument in &self.arguments {
+            match argument {
+                Argument::DumpSingleJson => rendered.push("--dump-single-json".into()),
+                Argument::NoPlaylist => rendered.push("--no-playlist".into()),
+                Argument::FlatPlaylist => rendered.push("--flat-playlist".into()),
+                Argument::PlaylistItems { last } => {
+                    rendered.push("--playlist-items".into());
+                    rendered.push(format!("1:{}", (*last).clamp(1, 5_000)).into());
+                }
+                Argument::Format(id) => {
+                    rendered.push("-f".into());
+                    rendered.push(id.into());
+                }
+                Argument::Output(path) => {
+                    rendered.push("-o".into());
+                    rendered.push(escaped_template(path));
+                }
+                Argument::Continue => rendered.push("--continue".into()),
+                Argument::NoContinue => rendered.push("--no-continue".into()),
+                Argument::LimitRate(bytes) => {
+                    rendered.push("--limit-rate".into());
+                    rendered.push(bytes.max(&1).to_string().into());
+                }
+                Argument::Proxy(url) => {
+                    rendered.push("--proxy".into());
+                    rendered.push(url.into());
+                }
+                Argument::JsRuntime { runtime, path } => {
+                    rendered.push("--no-js-runtimes".into());
+                    rendered.push("--js-runtimes".into());
+                    let mut named = OsString::from(runtime_name(*runtime));
+                    named.push(":");
+                    named.push(path.as_os_str());
+                    rendered.push(named);
+                }
+                Argument::Progress => {
+                    rendered.push("--newline".into());
+                    rendered.push("--progress-template".into());
+                    rendered.push(PROGRESS_TEMPLATE.into());
+                }
+                Argument::Version => {
+                    rendered.push(if is_yt_dlp {
+                        "--version".into()
+                    } else {
+                        version_flag_of(self.tool).into()
+                    });
+                }
+            }
+        }
+        if let Some(address) = &self.address {
+            rendered.push("--".into());
+            rendered.push(address.into());
+        }
+        rendered
+    }
+
+    /// The environment of the tool, built fresh (Decision F): the system's root folder, which
+    /// a program on Windows needs to load the system's libraries; a `PATH` of the tool's own
+    /// folder alone; the temporary folder and the folders of the user's profile pointed into
+    /// the tools folder, so that nothing of the user's is read or written by the tool. Nothing
+    /// of this process's environment is in it but the root folder's name.
+    pub fn environment(&self) -> Vec<(OsString, OsString)> {
+        environment_for(&self.program, &self.tools_folder)
+    }
+}
+
+/// The name of a runtime as yt-dlp's `--js-runtimes` takes it.
+pub fn runtime_name(runtime: JsRuntime) -> &'static str {
+    match runtime {
+        JsRuntime::Deno => "deno",
+        JsRuntime::Node => "node",
+        JsRuntime::Quickjs => "quickjs",
+    }
+}
+
+/// The flag with which a tool other than yt-dlp says its version: `--version` for Deno, Node
+/// and QuickJS-NG (which prints the version alone), `-version` for FFmpeg and FFprobe. For
+/// yt-dlp `--version`.
+pub fn version_flag_of(tool: Tool) -> &'static str {
+    match tool {
+        Tool::YtDlp | Tool::JsRuntime => "--version",
+        Tool::Ffmpeg | Tool::Ffprobe => "-version",
+    }
+}
+
+/// A path as the tool's `-o` takes it: every `%` doubled, since the tool reads the path as a
+/// template and `%(` would begin a field.
+fn escaped_template(path: &Path) -> OsString {
+    let text = path.as_os_str().to_string_lossy();
+    OsString::from(text.replace('%', "%%"))
+}
+
+/// The environment of a tool at `program`, with `tools_folder` as the one folder it may write:
+/// built by `platform-services`, which knows the names of this system
+/// (`platform_services::processes::tool_environment`).
+pub fn environment_for(program: &Path, tools_folder: &Path) -> Vec<(OsString, OsString)> {
+    platform_services::processes::tool_environment(program, tools_folder)
+}
+
+/// The folders the environment points a tool at, made before a run: the temporary folder,
+/// which the official yt-dlp unpacks itself into at each start, and the folders of a profile.
+///
+/// # Errors
+///
+/// If a folder cannot be made.
+pub fn make_folders(tools_folder: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(tools_folder.join("tmp"))?;
+    std::fs::create_dir_all(tools_folder.join("home").join("AppData").join("Roaming"))?;
+    std::fs::create_dir_all(tools_folder.join("home").join("AppData").join("Local"))?;
+    Ok(())
+}
+
+/// What a run came to: the exit code, where the system says one, the standard output, and the
+/// last part of the standard error, with addresses and names of files left out
+/// ([`super::output::read_tail`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outcome {
+    pub code: Option<i32>,
+    pub stdout: Vec<u8>,
+    pub stderr_tail: String,
+}
+
+/// Why a run did not come to an outcome.
+#[derive(Debug, thiserror::Error)]
+pub enum RunError {
+    #[error("the tool could not be started: {0}")]
+    NotStarted(#[source] std::io::Error),
+    #[error("the tool printed more than {limit} bytes")]
+    OutputTooLarge { limit: usize },
+    #[error("the tool printed nothing for {} s", .0.as_secs())]
+    Stalled(Duration),
+    #[error("the tool did not end within {} s", .0.as_secs())]
+    TimedOut(Duration),
+    #[error("the tool's output could not be read: {0}")]
+    Output(#[source] std::io::Error),
+}
+
+/// Runs a tool to its end: starts it through `starter`, reads its outputs under the run's
+/// limits, waits for it, and says what it came to. A run that passes a limit is ended by force
+/// and waited for before the error is given.
+///
+/// # Errors
+///
+/// [`RunError`]: the tool could not be started, or a limit was passed.
+pub async fn execute(starter: &dyn Starter, run: &Run) -> Result<Outcome, RunError> {
+    let arguments = run.render();
+    let environment = run.environment();
+    let mut started = starter
+        .start(&run.program, &arguments, &environment, &run.working_folder)
+        .map_err(RunError::NotStarted)?;
+    let stdout = started.take_stdout();
+    let stderr = started.take_stderr();
+    let limits = OutputLimits {
+        cap: run.limits.output,
+        stall: run.limits.stall,
+        overall: run.limits.overall,
+    };
+    let mut reading_stdout = Box::pin(async {
+        match stdout {
+            Some(reader) => read_capped(reader, limits).await,
+            None => Ok(Vec::new()),
+        }
+    });
+    let mut reading_stderr = Box::pin(async {
+        match stderr {
+            Some(reader) => read_tail(reader, STDERR_TAIL).await,
+            None => String::new(),
+        }
+    });
+    // Both outputs are read at once, since a tool that cannot write one blocks on it and goes
+    // silent on the other. The standard error's reading ends when its pipe closes: when the
+    // tool ends, or when it is ended because a limit of the standard output was passed, which
+    // is why the standard output decides and the tail is collected after.
+    let mut stderr_tail: Option<String> = None;
+    let stdout = std::future::poll_fn(|context| {
+        if stderr_tail.is_none()
+            && let Poll::Ready(tail) = reading_stderr.as_mut().poll(context)
+        {
+            stderr_tail = Some(tail);
+        }
+        reading_stdout.as_mut().poll(context)
+    })
+    .await;
+    match stdout {
+        Ok(stdout) => {
+            let code = started.wait().await.map_err(RunError::Output)?;
+            let stderr_tail = match stderr_tail {
+                Some(tail) => tail,
+                None => reading_stderr.await,
+            };
+            Ok(Outcome {
+                code,
+                stdout,
+                stderr_tail,
+            })
+        }
+        Err(end) => {
+            started.end().await;
+            if stderr_tail.is_none() {
+                let _ = reading_stderr.await;
+            }
+            Err(match end {
+                OutputEnd::TooLarge => RunError::OutputTooLarge {
+                    limit: run.limits.output,
+                },
+                OutputEnd::Stalled => RunError::Stalled(run.limits.stall),
+                OutputEnd::TimedOut => RunError::TimedOut(run.limits.overall.unwrap_or_default()),
+                OutputEnd::Io(error) => RunError::Output(error),
+            })
+        }
+    }
+}
+
+/// How much of the standard error is kept: its last 64 KiB.
+pub const STDERR_TAIL: usize = 64 * 1024;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn a_run() -> Run {
+        Run::new(
+            Tool::YtDlp,
+            PathBuf::from(r"C:\tools\yt-dlp\2026.12.12\yt-dlp.exe"),
+            PathBuf::from(r"C:\Downloads"),
+            PathBuf::from(r"C:\tools"),
+        )
+    }
+
+    fn texts(rendered: &[OsString]) -> Vec<String> {
+        rendered
+            .iter()
+            .map(|argument| argument.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    /// Every variant, rendered: the fixed flags first, the address last after `--`, no refused
+    /// flag anywhere, no control character, and the whole well under 32 KiB.
+    #[test]
+    fn every_variant_renders_fixed_flags_with_the_address_last_and_none_of_the_refused_flags() {
+        let run = a_run()
+            .with(Argument::DumpSingleJson)
+            .with(Argument::NoPlaylist)
+            .with(Argument::FlatPlaylist)
+            .with(Argument::PlaylistItems { last: 7_000 })
+            .with(Argument::Format("137+140".to_owned()))
+            .with(Argument::Output(PathBuf::from(
+                r"C:\Downloads\100% done\file %(title)s.mp4",
+            )))
+            .with(Argument::Continue)
+            .with(Argument::NoContinue)
+            .with(Argument::LimitRate(0))
+            .with(Argument::Proxy("http://proxy.example:3128".to_owned()))
+            .with(Argument::JsRuntime {
+                runtime: JsRuntime::Deno,
+                path: PathBuf::from(r"C:\tools\js_runtime\2.9.10\deno.exe"),
+            })
+            .with(Argument::Progress)
+            .for_address("https://media.example/watch?v=--exec");
+        let rendered = texts(&run.render());
+        assert_eq!(&rendered[..FIXED_FLAGS.len()], FIXED_FLAGS);
+        let rest = &rendered[FIXED_FLAGS.len()..];
+        assert_eq!(
+            rest,
+            [
+                "--dump-single-json",
+                "--no-playlist",
+                "--flat-playlist",
+                "--playlist-items",
+                "1:5000",
+                "-f",
+                "137+140",
+                "-o",
+                r"C:\Downloads\100%% done\file %%(title)s.mp4",
+                "--continue",
+                "--no-continue",
+                "--limit-rate",
+                "1",
+                "--proxy",
+                "http://proxy.example:3128",
+                "--no-js-runtimes",
+                "--js-runtimes",
+                r"deno:C:\tools\js_runtime\2.9.10\deno.exe",
+                "--newline",
+                "--progress-template",
+                PROGRESS_TEMPLATE,
+                "--",
+                "https://media.example/watch?v=--exec",
+            ]
+        );
+        // The address is the last argument, and the only one after `--`.
+        assert_eq!(
+            rendered.iter().position(|word| word == "--"),
+            Some(rendered.len() - 2)
+        );
+        for word in &rendered[..rendered.len() - 1] {
+            assert!(!refused_flags().contains(&word.as_str()), "{word}");
+            assert!(!word.chars().any(char::is_control), "{word}");
+        }
+        assert!(rendered.iter().map(String::len).sum::<usize>() < 32 * 1024);
+    }
+
+    /// The options the pinned release lists in its `--help`, read once on the machine of the
+    /// owner from the release's own program (`tests/fixtures/yt-dlp-2026.12.12-options.txt`):
+    /// each spelling that begins an option line.
+    fn options_of_the_pinned_release() -> Vec<String> {
+        let help = include_str!("../../tests/fixtures/yt-dlp-2026.12.12-options.txt");
+        let mut known = Vec::new();
+        for line in help.lines() {
+            let Some(rest) = line.strip_prefix("    ") else {
+                continue;
+            };
+            if !rest.starts_with('-') {
+                continue;
+            }
+            // The spellings stand before the description, which two spaces or the line's end
+            // set off; each spelling may carry the name of its value after one space.
+            let spellings = rest.split("  ").next().unwrap_or(rest);
+            for spelling in spellings.split(", ") {
+                let flag = spelling.split(' ').next().unwrap_or(spelling).trim();
+                if flag.starts_with('-') {
+                    known.push(flag.to_owned());
+                }
+            }
+        }
+        known
+    }
+
+    /// Every flag the wrapper renders is one the pinned release knows; a flag it does not know
+    /// fails here and not for the user. The spellings this checked at 8C: `--no-remote-components`,
+    /// `--color never` (the release lists no `--no-color`), `--no-overwrites` beside
+    /// `--continue`, which resumes a `.part` and leaves a finished file alone, and
+    /// `--progress-template`, whose unknown numbers the release prints as `NA`.
+    #[test]
+    fn every_flag_the_wrapper_renders_is_one_the_pinned_release_knows() {
+        let known = options_of_the_pinned_release();
+        assert!(known.len() > 200, "{}", known.len());
+        let run = a_run()
+            .with(Argument::DumpSingleJson)
+            .with(Argument::NoPlaylist)
+            .with(Argument::FlatPlaylist)
+            .with(Argument::PlaylistItems { last: 500 })
+            .with(Argument::Format("137".to_owned()))
+            .with(Argument::Output(PathBuf::from(r"C:\Downloads\file.mp4")))
+            .with(Argument::Continue)
+            .with(Argument::NoContinue)
+            .with(Argument::LimitRate(1_000))
+            .with(Argument::Proxy("http://proxy.example:3128".to_owned()))
+            .with(Argument::JsRuntime {
+                runtime: JsRuntime::Node,
+                path: PathBuf::from(r"C:\tools\node.exe"),
+            })
+            .with(Argument::Progress)
+            .with(Argument::Version)
+            .for_address("https://media.example/watch?v=1");
+        for word in texts(&run.render()) {
+            if word.starts_with('-') && word != "--" {
+                assert!(known.contains(&word), "the pinned release does not list {word}");
+            }
+        }
+        // The flags the wrapper refuses are spelled as the release spells them, where the
+        // release lists them; the others are aliases it still reads.
+        for listed in [
+            "--exec",
+            "--netrc-cmd",
+            "--cookies-from-browser",
+            "--update-to",
+            "--remote-components",
+            "--ffmpeg-location",
+            "--plugin-dirs",
+            "--downloader",
+            "--paths",
+        ] {
+            assert!(known.contains(&listed.to_owned()), "{listed}");
+            assert!(refused_flags().contains(&listed), "{listed}");
+        }
+        assert!(!known.contains(&"--no-color".to_owned()));
+        assert!(known.contains(&"--color".to_owned()));
+    }
+
+    #[test]
+    fn asking_for_the_version_renders_the_version_flag_and_nothing_else() {
+        assert_eq!(texts(&a_run().with(Argument::Version).render()), ["--version"]);
+        let deno = Run::new(
+            Tool::JsRuntime,
+            PathBuf::from(r"C:\tools\js_runtime\2.9.10\deno.exe"),
+            PathBuf::from(r"C:\tools"),
+            PathBuf::from(r"C:\tools"),
+        )
+        .with(Argument::Version);
+        assert_eq!(texts(&deno.render()), ["--version"]);
+        let ffmpeg = Run::new(
+            Tool::Ffmpeg,
+            PathBuf::from(r"C:\tools\ffmpeg.exe"),
+            PathBuf::from(r"C:\tools"),
+            PathBuf::from(r"C:\tools"),
+        )
+        .with(Argument::Version);
+        assert_eq!(texts(&ffmpeg.render()), ["-version"]);
+    }
+
+    #[test]
+    fn the_environment_is_built_fresh_and_points_the_tool_into_the_tools_folder() {
+        use platform_services::processes::TOOL_ENVIRONMENT;
+
+        let environment = a_run().environment();
+        let value = |name: &str| -> Option<String> {
+            environment
+                .iter()
+                .find(|(candidate, _)| candidate == name)
+                .map(|(_, value)| value.to_string_lossy().into_owned())
+        };
+        let tools = PathBuf::from(r"C:\tools");
+        assert_eq!(
+            value(TOOL_ENVIRONMENT.path).map(PathBuf::from),
+            Some(PathBuf::from(r"C:\tools\yt-dlp\2026.12.12"))
+        );
+        assert_eq!(
+            value(TOOL_ENVIRONMENT.home).map(PathBuf::from),
+            Some(tools.join("home"))
+        );
+        for name in TOOL_ENVIRONMENT.temporary {
+            assert_eq!(value(name).map(PathBuf::from), Some(tools.join("tmp")), "{name}");
+        }
+        // Nothing of this process's own but what the system needs: not its profile, not its
+        // temporary folder, not its path, not its user's name. What the system's variables
+        // hold may stand in others of ours (the drive of the system in `HOMEDRIVE`, say).
+        let system_values: Vec<String> = TOOL_ENVIRONMENT
+            .system
+            .iter()
+            .filter_map(|name| std::env::var(name).ok())
+            .collect();
+        for (name, ours) in std::env::vars() {
+            if TOOL_ENVIRONMENT.system.contains(&name.as_str())
+                || ours.is_empty()
+                || system_values.contains(&ours)
+            {
+                continue;
+            }
+            assert!(
+                !environment
+                    .iter()
+                    .any(|(_, theirs)| *theirs == OsString::from(&ours)),
+                "{name} of this process reached the tool"
+            );
+        }
+        for name in ["PYTHONPATH", "PATHEXT", "USERNAME", "USER", "LOGNAME"] {
+            assert!(value(name).is_none(), "{name}");
+        }
+        assert!(environment.len() < 12);
+    }
+
+    #[test]
+    fn the_refused_flags_are_spelled_as_the_tool_spells_them_and_are_many() {
+        let flags = refused_flags();
+        assert!(flags.len() >= 30);
+        for flag in flags {
+            assert!(flag.starts_with('-'), "{flag}");
+            assert!(!flag.contains(' '), "{flag}");
+        }
+        for must_refuse in [
+            "--exec",
+            "--netrc-cmd",
+            "--cookies-from-browser",
+            "--update-to",
+            "--remote-components",
+            "--ffmpeg-location",
+        ] {
+            assert!(flags.contains(&must_refuse), "{must_refuse}");
+        }
+    }
+}

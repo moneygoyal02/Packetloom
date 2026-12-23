@@ -1,0 +1,37 @@
+[package]
+name = "media-manager"
+description = "The media manager: the tools it runs (yt-dlp and a JavaScript runtime), found or fetched on request, and how they are run"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+ipc-protocol = { workspace = true }
+# The one crate that starts a program (docs/architecture.md, section 4, rule 9): this crate
+# asks it to start a tool, by an absolute path, with the arguments and the environment built
+# here (src/tools/starter.rs). Its feature `tools` is what starts one under tokio; this crate
+# alone asks for it.
+platform-services = { workspace = true, features = ["tools"] }
+# The CRC-32 of each entry of a zip asset, as the zip's own form has it (src/tools/zip.rs).
+crc = { workspace = true }
+# The inflating of a zip asset's entries, in pure Rust (src/tools/zip.rs).
+flate2 = { workspace = true }
+thiserror = { workspace = true }
+# Reading the outputs of a tool with a cap and a stall limit, under the engine's runtime; `rt`
+# for the blocking task that unpacks a zip asset off the runtime's threads.
+tokio = { workspace = true, features = ["io-util", "rt", "time"] }
+
+[dev-dependencies]
+test-support = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true
+
+# The wrapper against a real process: this test program, copied under a tool's name, is the
+# tool (`test_support::fake_tool`), so its `main` looks at its arguments before any check runs.
+[[test]]
+name = "wrapper"
+harness = false

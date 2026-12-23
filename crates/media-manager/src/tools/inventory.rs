@@ -1,0 +1,662 @@
+//! The inventory of the tools (docs/phase-8-plan.md, section 4.4): for each tool, where a copy
+//! is and what version it says, as `tools.list` reports it; the user's own copies, judged
+//! before they are accepted; what is fetched, removed and checked on the user's click; and
+//! which copy a run would use. A tool is found in this order: the copy the user named, the
+//! newest the program fetched, the first on the user's `PATH`; the first that answers
+//! `--version` is the one reported. Versions are cached by the file's size and time of
+//! modification, so that a tool is asked once and not at every listing.
+
+use std::collections::HashMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
+
+use ipc_protocol::{
+    JsRuntime, JsRuntimeChoice, Tool, ToolCheck, ToolPin, ToolSource, ToolState, ToolsResult,
+};
+
+use super::check::{self, CheckError};
+use super::fetch::{self, Fetcher, InstallError, Installed, OnProgress, Release};
+use super::find::{self, Found, is_too_old, program_name, runtime_of_name, version_in};
+use super::pins::pin_of;
+use super::run::{Argument, Limits, Run, execute, make_folders};
+use super::starter::Starter;
+
+/// Why the user's own copy was not accepted (`tools.use_own`).
+#[derive(Debug, thiserror::Error)]
+pub enum OwnError {
+    #[error("the path is not absolute")]
+    NotAbsolute,
+    #[error("the path is not a file")]
+    NotAFile,
+    #[error("the file is not named as the tool's program is ({expected})")]
+    NotTheProgram { expected: String },
+    #[error("the file is under the program's own tools folder")]
+    UnderTheToolsFolder,
+    #[error("the program did not say its version")]
+    NotAnswering,
+}
+
+#[derive(Debug, Clone)]
+struct Known {
+    size: u64,
+    modified: Option<SystemTime>,
+    version: Option<String>,
+}
+
+/// The inventory.
+pub struct Inventory {
+    folder: PathBuf,
+    starter: Arc<dyn Starter>,
+    own: Mutex<HashMap<Tool, PathBuf>>,
+    known: Mutex<HashMap<PathBuf, Known>>,
+    /// The `PATH` the engine was started with, read once.
+    path_variable: std::ffi::OsString,
+    working_folder: PathBuf,
+}
+
+impl std::fmt::Debug for Inventory {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Inventory")
+            .field("folder", &self.folder)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Inventory {
+    /// An inventory over `folder`, the tools folder (`<data folder>/tools`), with the user's
+    /// `PATH` as the process has it.
+    pub fn new(folder: PathBuf, starter: Arc<dyn Starter>) -> Self {
+        Self::with_path(
+            folder,
+            starter,
+            std::env::var_os("PATH").unwrap_or_default(),
+            std::env::current_dir().unwrap_or_default(),
+        )
+    }
+
+    /// The same, with the `PATH` and the working folder given: for the tests.
+    pub fn with_path(
+        folder: PathBuf,
+        starter: Arc<dyn Starter>,
+        path_variable: std::ffi::OsString,
+        working_folder: PathBuf,
+    ) -> Self {
+        Self {
+            folder,
+            starter,
+            own: Mutex::new(HashMap::new()),
+            known: Mutex::new(HashMap::new()),
+            path_variable,
+            working_folder,
+        }
+    }
+
+    /// The tools folder.
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    /// The starter.
+    pub fn starter(&self) -> &Arc<dyn Starter> {
+        &self.starter
+    }
+
+    /// Names, or forgets, the user's own copy of `tool`, as the settings hold it. The path is
+    /// not judged here: `judge_own` judges one before it is kept.
+    pub fn set_own(&self, tool: Tool, path: Option<PathBuf>) {
+        let mut own = self.own.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match path {
+            Some(path) => {
+                own.insert(tool, path);
+            }
+            None => {
+                own.remove(&tool);
+            }
+        }
+    }
+
+    /// The user's own copy of `tool`, as named.
+    pub fn own(&self, tool: Tool) -> Option<PathBuf> {
+        self.own
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&tool)
+            .cloned()
+    }
+
+    /// Judges a path the user named as their own copy of `tool`: absolute, a plain file, named
+    /// as the tool's program is (for the runtime, as one of the three is), not under the tools
+    /// folder, and answering `--version` through the wrapper.
+    ///
+    /// # Errors
+    ///
+    /// [`OwnError`].
+    pub async fn judge_own(&self, tool: Tool, path: &Path) -> Result<Found, OwnError> {
+        if !path.is_absolute() {
+            return Err(OwnError::NotAbsolute);
+        }
+        if !path.is_file() {
+            return Err(OwnError::NotAFile);
+        }
+        if path.starts_with(&self.folder) {
+            return Err(OwnError::UnderTheToolsFolder);
+        }
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let runtime = match tool {
+            Tool::JsRuntime => Some(runtime_of_name(&name).ok_or_else(|| OwnError::NotTheProgram {
+                expected: expected_names(tool),
+            })?),
+            Tool::YtDlp | Tool::Ffmpeg | Tool::Ffprobe => {
+                if !program_name(tool, None).eq_ignore_ascii_case(&name) {
+                    return Err(OwnError::NotTheProgram {
+                        expected: expected_names(tool),
+                    });
+                }
+                None
+            }
+        };
+        self.forget(path);
+        let version = self
+            .version_of(tool, runtime, path)
+            .await
+            .ok_or(OwnError::NotAnswering)?;
+        Ok(Found {
+            tool,
+            path: path.to_path_buf(),
+            too_old: is_too_old(tool, runtime, &version),
+            version,
+            source: ToolSource::Own,
+            runtime,
+        })
+    }
+
+    /// The version the program at `path` says, through the wrapper, cached by the file's size
+    /// and time of modification; `None` for one that does not answer as the tool does.
+    pub async fn version_of(&self, tool: Tool, runtime: Option<JsRuntime>, path: &Path) -> Option<String> {
+        let metadata = std::fs::metadata(path).ok()?;
+        if !metadata.is_file() {
+            return None;
+        }
+        let (size, modified) = (metadata.len(), metadata.modified().ok());
+        {
+            let known = self
+                .known
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(entry) = known.get(path)
+                && entry.size == size
+                && entry.modified == modified
+            {
+                return entry.version.clone();
+            }
+        }
+        let _ = make_folders(&self.folder);
+        let run = Run::new(tool, path.to_path_buf(), self.folder.clone(), self.folder.clone())
+            .with(Argument::Version)
+            .within(Limits::VERSION);
+        let version = match execute(self.starter.as_ref(), &run).await {
+            Ok(outcome) if outcome.code == Some(0) => {
+                version_in(tool, runtime, &String::from_utf8_lossy(&outcome.stdout))
+            }
+            Ok(_) | Err(_) => None,
+        };
+        self.known
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(
+                path.to_path_buf(),
+                Known {
+                    size,
+                    modified,
+                    version: version.clone(),
+                },
+            );
+        version
+    }
+
+    /// Forgets what was known of the program at `path`, so that it is asked again.
+    pub fn forget(&self, path: &Path) {
+        self.known
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(path);
+    }
+
+    /// The copy of `tool` a run would use, under the runtime `choice` for the runtime: the
+    /// first candidate that answers `--version`, in the order own, fetched, `PATH`. For the
+    /// runtime under `auto`, Deno, then Node, then QuickJS, a copy that is too old passed over
+    /// where a later one is not.
+    pub async fn find(&self, tool: Tool, choice: JsRuntimeChoice) -> Option<Found> {
+        match tool {
+            Tool::JsRuntime => {
+                let runtimes: &[JsRuntime] = match choice {
+                    JsRuntimeChoice::Auto => &[JsRuntime::Deno, JsRuntime::Node, JsRuntime::Quickjs],
+                    JsRuntimeChoice::Deno => &[JsRuntime::Deno],
+                    JsRuntimeChoice::Node => &[JsRuntime::Node],
+                    JsRuntimeChoice::Quickjs => &[JsRuntime::Quickjs],
+                };
+                let mut too_old: Option<Found> = None;
+                for runtime in runtimes {
+                    if let Some(found) = self.first_answering(tool, Some(*runtime)).await {
+                        if !found.too_old {
+                            return Some(found);
+                        }
+                        too_old.get_or_insert(found);
+                    }
+                }
+                too_old
+            }
+            Tool::YtDlp | Tool::Ffmpeg | Tool::Ffprobe => self.first_answering(tool, None).await,
+        }
+    }
+
+    async fn first_answering(&self, tool: Tool, runtime: Option<JsRuntime>) -> Option<Found> {
+        for (source, path) in self.candidates(tool, runtime) {
+            if let Some(version) = self.version_of(tool, runtime, &path).await {
+                return Some(Found {
+                    tool,
+                    path,
+                    too_old: is_too_old(tool, runtime, &version),
+                    version,
+                    source,
+                    runtime,
+                });
+            }
+        }
+        None
+    }
+
+    /// The paths at which `tool` may be, in the order they are tried.
+    fn candidates(&self, tool: Tool, runtime: Option<JsRuntime>) -> Vec<(ToolSource, PathBuf)> {
+        let name = program_name(tool, runtime);
+        let mut candidates = Vec::new();
+        if let Some(own) = self.own(tool)
+            && own
+                .file_name()
+                .is_some_and(|file_name| file_name.to_string_lossy().eq_ignore_ascii_case(&name))
+        {
+            candidates.push((ToolSource::Own, own));
+        }
+        let fetched_is_this_kind = match tool {
+            Tool::JsRuntime => runtime.unwrap_or(JsRuntime::Deno) == JsRuntime::Deno,
+            Tool::YtDlp | Tool::Ffmpeg | Tool::Ffprobe => true,
+        };
+        if fetched_is_this_kind && let Some(fetched) = find::newest_fetched(&self.folder, tool) {
+            candidates.push((ToolSource::Fetched, fetched.program));
+        }
+        if let Some(on_path) = find::on_path(&self.path_variable, &self.working_folder, &name) {
+            candidates.push((ToolSource::Path, on_path));
+        }
+        candidates
+    }
+
+    /// One tool as `tools.list` reports it.
+    pub async fn state_of(&self, tool: Tool, choice: JsRuntimeChoice) -> ToolState {
+        let pin = pin_of(tool);
+        let found = self.find(tool, choice).await;
+        ToolState {
+            tool,
+            found: found.is_some(),
+            path: found
+                .as_ref()
+                .map(|found| found.path.to_string_lossy().into_owned()),
+            version: found.as_ref().map(|found| found.version.clone()),
+            source: found.as_ref().map(|found| found.source),
+            runtime: found.as_ref().and_then(|found| found.runtime),
+            too_old: found.as_ref().is_some_and(|found| found.too_old),
+            pin: ToolPin {
+                version: pin.version.to_owned(),
+                size: pin.size,
+                fetchable: pin.fetchable,
+            },
+        }
+    }
+
+    /// Every tool as it stands: the answer to `tools.list` and what `tools.changed` carries.
+    pub async fn list(&self, choice: JsRuntimeChoice) -> ToolsResult {
+        let mut tools = Vec::with_capacity(Tool::ALL.len());
+        for tool in Tool::ALL {
+            tools.push(self.state_of(*tool, choice).await);
+        }
+        ToolsResult {
+            tools,
+            folder: self.folder.to_string_lossy().into_owned(),
+            folder_bytes: fetch::folder_bytes(&self.folder),
+        }
+    }
+
+    /// Fetches `tool` at `version`, or the pin without one (`tools.install`).
+    ///
+    /// # Errors
+    ///
+    /// [`InstallError`].
+    pub async fn install(
+        &self,
+        fetcher: &dyn Fetcher,
+        tool: Tool,
+        version: Option<&str>,
+        progress: OnProgress<'_>,
+    ) -> Result<Installed, InstallError> {
+        let release = match version {
+            Some(version) => Release::named(fetcher, tool, version).await?,
+            None => Release::pinned(tool).ok_or(InstallError::NotFetchable)?,
+        };
+        let installed =
+            fetch::install(fetcher, self.starter.as_ref(), &self.folder, &release, progress).await?;
+        self.forget(&installed.program);
+        Ok(installed)
+    }
+
+    /// Removes a version the program fetched (`tools.remove`).
+    ///
+    /// # Errors
+    ///
+    /// As [`fetch::remove_fetched`].
+    pub fn remove(&self, tool: Tool, version: &str) -> io::Result<()> {
+        fetch::remove_fetched(&self.folder, tool, version)?;
+        self.known
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|path, _| !path.starts_with(find::tool_folder(&self.folder, tool).join(version)));
+        Ok(())
+    }
+
+    /// Asks the project's release page for its latest release (`tools.check`), and says
+    /// whether it is newer than the copy in use, or than the pin where none is.
+    ///
+    /// # Errors
+    ///
+    /// [`CheckError`].
+    pub async fn check(
+        &self,
+        fetcher: &dyn Fetcher,
+        tool: Tool,
+        choice: JsRuntimeChoice,
+    ) -> Result<ToolCheck, CheckError> {
+        let latest = check::check(fetcher, tool).await?;
+        let in_use = self.find(tool, choice).await;
+        let compared_with = in_use
+            .as_ref()
+            .map_or_else(|| pin_of(tool).version.to_owned(), |found| found.version.clone());
+        Ok(ToolCheck {
+            tool,
+            newer: latest.is_newer_than(&compared_with),
+            latest: latest.version,
+            installed: in_use.map(|found| found.version),
+        })
+    }
+}
+
+/// The names a copy of `tool` may have, for the refusal's words.
+fn expected_names(tool: Tool) -> String {
+    match tool {
+        Tool::JsRuntime => [JsRuntime::Deno, JsRuntime::Node, JsRuntime::Quickjs]
+            .iter()
+            .map(|runtime| program_name(tool, Some(*runtime)))
+            .collect::<Vec<String>>()
+            .join(", "),
+        Tool::YtDlp | Tool::Ffmpeg | Tool::Ffprobe => program_name(tool, None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::fetch::tests::{ScriptedStarter, TableFetcher, sha256_hex};
+    use super::*;
+
+    fn exe(stem: &str) -> String {
+        format!("{stem}{}", std::env::consts::EXE_SUFFIX)
+    }
+
+    fn path_of(folders: &[&Path]) -> std::ffi::OsString {
+        let texts: Vec<String> = folders
+            .iter()
+            .map(|folder| folder.display().to_string())
+            .collect();
+        let borrowed: Vec<&str> = texts.iter().map(String::as_str).collect();
+        test_support::fake_tool::search_path(&borrowed)
+    }
+
+    #[tokio::test]
+    async fn the_tools_are_found_in_order_own_then_fetched_then_path_and_asked_once() {
+        let scratch = test_support::scratch_dir();
+        let tools = scratch.path().join("tools");
+        let bin = scratch.path().join("bin");
+        let mine = scratch.path().join("mine");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&mine).unwrap();
+        let fetched_folder = tools.join("yt_dlp").join("2026.12.12");
+        std::fs::create_dir_all(&fetched_folder).unwrap();
+        std::fs::write(fetched_folder.join("yt-dlp.exe"), b"fetched").unwrap();
+        std::fs::write(bin.join(exe("yt-dlp")), b"on path").unwrap();
+        std::fs::write(bin.join(exe("node")), b"node").unwrap();
+        std::fs::write(mine.join(exe("yt-dlp")), b"mine").unwrap();
+        let starter = Arc::new(
+            ScriptedStarter::default()
+                .answering("yt-dlp.exe", "2026.12.12\n", 0)
+                .answering(&exe("yt-dlp"), "2026.12.12\n", 0)
+                .answering(&exe("node"), "v22.12.0\n", 0),
+        );
+        let inventory = Inventory::with_path(
+            tools.clone(),
+            starter.clone(),
+            path_of(&[&bin]),
+            scratch.path().to_path_buf(),
+        );
+
+        // Fetched before the path.
+        let found = inventory.find(Tool::YtDlp, JsRuntimeChoice::Auto).await.unwrap();
+        assert_eq!(found.source, ToolSource::Fetched);
+        assert_eq!(found.path, fetched_folder.join("yt-dlp.exe"));
+        // Asked once: a second listing asks nothing.
+        let asked = starter.starts.lock().unwrap().len();
+        let again = inventory.find(Tool::YtDlp, JsRuntimeChoice::Auto).await.unwrap();
+        assert_eq!(again, found);
+        assert_eq!(starter.starts.lock().unwrap().len(), asked);
+
+        // The user's own copy first, once judged.
+        let judged = inventory
+            .judge_own(Tool::YtDlp, &mine.join(exe("yt-dlp")))
+            .await
+            .unwrap();
+        assert_eq!(judged.source, ToolSource::Own);
+        inventory.set_own(Tool::YtDlp, Some(judged.path.clone()));
+        let found = inventory.find(Tool::YtDlp, JsRuntimeChoice::Auto).await.unwrap();
+        assert_eq!(found.source, ToolSource::Own);
+        inventory.set_own(Tool::YtDlp, None);
+
+        // The runtime: no Deno anywhere, Node on the path.
+        let runtime = inventory
+            .find(Tool::JsRuntime, JsRuntimeChoice::Auto)
+            .await
+            .unwrap();
+        assert_eq!(runtime.runtime, Some(JsRuntime::Node));
+        assert_eq!(runtime.source, ToolSource::Path);
+        assert_eq!(runtime.version, "22.12.0");
+        assert_eq!(inventory.find(Tool::JsRuntime, JsRuntimeChoice::Deno).await, None);
+        assert_eq!(inventory.find(Tool::Ffmpeg, JsRuntimeChoice::Auto).await, None);
+
+        // The listing.
+        let listed = inventory.list(JsRuntimeChoice::Auto).await;
+        assert_eq!(listed.tools.len(), 4);
+        assert!(
+            listed.tools[0].found
+                && listed.tools[1].found
+                && !listed.tools[2].found
+                && !listed.tools[3].found
+        );
+        assert_eq!(listed.tools[0].pin.version, "2026.12.12");
+        assert!(listed.tools[0].pin.fetchable && !listed.tools[2].pin.fetchable);
+        assert_eq!(listed.folder, tools.to_string_lossy());
+        assert_eq!(listed.folder_bytes, 7);
+
+        // Removed: the path's copy remains.
+        inventory.remove(Tool::YtDlp, "2026.12.12").unwrap();
+        let found = inventory.find(Tool::YtDlp, JsRuntimeChoice::Auto).await.unwrap();
+        assert_eq!(found.source, ToolSource::Path);
+    }
+
+    #[tokio::test]
+    async fn a_copy_that_does_not_answer_is_passed_over_and_a_too_old_one_is_reported_as_such() {
+        let scratch = test_support::scratch_dir();
+        let tools = scratch.path().join("tools");
+        let bin = scratch.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let fetched_folder = tools.join("yt_dlp").join("2026.12.12");
+        std::fs::create_dir_all(&fetched_folder).unwrap();
+        std::fs::write(fetched_folder.join("yt-dlp.exe"), b"broken").unwrap();
+        std::fs::write(bin.join(exe("yt-dlp")), b"old").unwrap();
+        std::fs::write(bin.join(exe("qjs")), b"qjs").unwrap();
+        // The fetched copy prints nothing; the path's copy is a year old; QuickJS is too old.
+        let starter = Arc::new(
+            ScriptedStarter::default()
+                .answering_at(&fetched_folder.join("yt-dlp.exe"), "", 1)
+                .answering(&exe("yt-dlp"), "2025.06.01\n", 0)
+                .answering(&exe("qjs"), "0.10.1\n", 0),
+        );
+        let inventory = Inventory::with_path(tools, starter, path_of(&[&bin]), scratch.path().to_path_buf());
+        let found = inventory.find(Tool::YtDlp, JsRuntimeChoice::Auto).await.unwrap();
+        assert_eq!(found.source, ToolSource::Path);
+        assert!(found.too_old);
+        let state = inventory.state_of(Tool::YtDlp, JsRuntimeChoice::Auto).await;
+        assert!(state.found && state.too_old);
+        assert_eq!(state.version.as_deref(), Some("2025.06.01"));
+        let runtime = inventory
+            .find(Tool::JsRuntime, JsRuntimeChoice::Auto)
+            .await
+            .unwrap();
+        assert_eq!(runtime.runtime, Some(JsRuntime::Quickjs));
+        assert!(runtime.too_old);
+    }
+
+    #[tokio::test]
+    async fn the_users_own_copy_is_judged_before_it_is_kept() {
+        let scratch = test_support::scratch_dir();
+        let tools = scratch.path().join("tools");
+        std::fs::create_dir_all(tools.join("yt_dlp").join("2026.12.12")).unwrap();
+        std::fs::write(tools.join("yt_dlp").join("2026.12.12").join("yt-dlp.exe"), b"x").unwrap();
+        let mine = scratch.path().join("mine");
+        std::fs::create_dir_all(&mine).unwrap();
+        std::fs::write(mine.join(exe("yt-dlp")), b"x").unwrap();
+        std::fs::write(mine.join(exe("deno")), b"x").unwrap();
+        std::fs::write(mine.join("notes.txt"), b"x").unwrap();
+        let starter = Arc::new(
+            ScriptedStarter::default()
+                .answering(&exe("yt-dlp"), "usage\n", 2)
+                .answering(
+                    &exe("deno"),
+                    "deno 2.9.10 (stable, release, x86_64-pc-windows-msvc)\n",
+                    0,
+                ),
+        );
+        let inventory =
+            Inventory::with_path(tools.clone(), starter, path_of(&[]), scratch.path().to_path_buf());
+        assert!(matches!(
+            inventory
+                .judge_own(Tool::YtDlp, Path::new("relative/yt-dlp.exe"))
+                .await,
+            Err(OwnError::NotAbsolute)
+        ));
+        assert!(matches!(
+            inventory.judge_own(Tool::YtDlp, &mine).await,
+            Err(OwnError::NotAFile)
+        ));
+        assert!(matches!(
+            inventory.judge_own(Tool::YtDlp, &mine.join("notes.txt")).await,
+            Err(OwnError::NotTheProgram { .. })
+        ));
+        assert!(matches!(
+            inventory
+                .judge_own(Tool::JsRuntime, &mine.join(exe("yt-dlp")))
+                .await,
+            Err(OwnError::NotTheProgram { .. })
+        ));
+        assert!(matches!(
+            inventory
+                .judge_own(
+                    Tool::YtDlp,
+                    &tools.join("yt_dlp").join("2026.12.12").join("yt-dlp.exe")
+                )
+                .await,
+            Err(OwnError::UnderTheToolsFolder)
+        ));
+        assert!(matches!(
+            inventory.judge_own(Tool::YtDlp, &mine.join(exe("yt-dlp"))).await,
+            Err(OwnError::NotAnswering)
+        ));
+        let deno = inventory
+            .judge_own(Tool::JsRuntime, &mine.join(exe("deno")))
+            .await
+            .unwrap();
+        assert_eq!(deno.runtime, Some(JsRuntime::Deno));
+        assert_eq!(deno.version, "2.9.10");
+        assert!(!deno.too_old);
+        inventory.set_own(Tool::JsRuntime, Some(deno.path.clone()));
+        assert_eq!(inventory.own(Tool::JsRuntime), Some(deno.path.clone()));
+        let found = inventory
+            .find(Tool::JsRuntime, JsRuntimeChoice::Auto)
+            .await
+            .unwrap();
+        assert_eq!(found.source, ToolSource::Own);
+        // Chosen Node, the own Deno is not it.
+        assert_eq!(inventory.find(Tool::JsRuntime, JsRuntimeChoice::Node).await, None);
+    }
+
+    #[tokio::test]
+    async fn the_check_compares_the_latest_release_with_the_copy_in_use_or_the_pin() {
+        let scratch = test_support::scratch_dir();
+        let tools = scratch.path().join("tools");
+        let fetcher = TableFetcher::default().with_redirect(
+            "https://github.com/yt-dlp/yt-dlp/releases/latest",
+            Some("https://github.com/yt-dlp/yt-dlp/releases/tag/2027.01.05"),
+        );
+        let starter = Arc::new(ScriptedStarter::default().answering("yt-dlp.exe", "2027.01.05\n", 0));
+        let inventory =
+            Inventory::with_path(tools.clone(), starter, path_of(&[]), scratch.path().to_path_buf());
+        let checked = inventory
+            .check(&fetcher, Tool::YtDlp, JsRuntimeChoice::Auto)
+            .await
+            .unwrap();
+        assert_eq!(checked.latest, "2027.01.05");
+        assert!(checked.newer);
+        assert_eq!(checked.installed, None);
+        // Installed at that version: not newer.
+        let program_bytes = b"the newer one".to_vec();
+        let fetcher = fetcher
+            .with_text(
+                "https://github.com/yt-dlp/yt-dlp/releases/download/2027.01.05/SHA2-256SUMS",
+                &format!("{}  yt-dlp.exe\n", sha256_hex(&program_bytes)),
+            )
+            .with_file(
+                "https://github.com/yt-dlp/yt-dlp/releases/download/2027.01.05/yt-dlp.exe",
+                &program_bytes,
+            );
+        let installed = inventory
+            .install(&fetcher, Tool::YtDlp, Some("2027.01.05"), &|_| {})
+            .await
+            .unwrap();
+        assert_eq!(installed.version, "2027.01.05");
+        let checked = inventory
+            .check(&fetcher, Tool::YtDlp, JsRuntimeChoice::Auto)
+            .await
+            .unwrap();
+        assert!(!checked.newer);
+        assert_eq!(checked.installed.as_deref(), Some("2027.01.05"));
+        assert!(matches!(
+            inventory
+                .check(&fetcher, Tool::Ffmpeg, JsRuntimeChoice::Auto)
+                .await,
+            Err(CheckError::NotCheckable)
+        ));
+        assert!(matches!(
+            inventory.install(&fetcher, Tool::Ffmpeg, None, &|_| {}).await,
+            Err(InstallError::NotFetchable)
+        ));
+    }
+}

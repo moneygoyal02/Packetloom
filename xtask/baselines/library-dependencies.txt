@@ -61,10 +61,20 @@ smallvec                     # small vectors for rusqlite
 sqlite-wasm-rs               # rusqlite on WebAssembly only, a platform this project does not build for
 rsqlite-vfs                  # rusqlite on WebAssembly only
 
-# Runtime and channels (storage, service-host, segment-manager, download-engine)
-tokio = macros, rt, rt-multi-thread, sync, time  # scheduler, channels and timers, and the `select!` macro: no `net`, `process`, `signal`, `fs` or `io-std`
+# Runtime and channels (storage, service-host, segment-manager, download-engine, media-manager)
+tokio = io-util, macros, rt, rt-multi-thread, sync, time  # scheduler, channels and timers, and the `select!` macro: no `net`, `process`, `signal`, `fs` or `io-std`. `io-util` is the reading of a stream in pieces (`AsyncReadExt`), with which media-manager reads the outputs of a tool under a cap (Phase 8, subphase 8C)
 tokio-macros      # the macros of tokio; runs at build time
 pin-project-lite  # part of tokio
+
+# The zip assets of the tools (media-manager; Phase 8, subphase 8C; docs/phase-8-plan.md, Decision D).
+# A reader of the format of the crate's own (src/tools/zip.rs) inflates the entries it keeps with
+# flate2, built in Rust alone, as network-manager decodes the content encodings of a server with it
+# (its section below): the same crates, with the same features, reviewed there first.
+flate2 = any_impl, miniz_oxide, rust_backend  # deflate, decoded in Rust: no C library
+miniz_oxide                                   # the decoder under flate2
+adler2                                        # checksum for miniz_oxide
+simd-adler32                                  # the same checksum, faster
+crc32fast                                     # the checksum of the gzip format, which flate2 brings along; the zip reader checks its entries with `crc` (below)
 
 # Local logging (storage, service-host)
 tracing             # structured log events
@@ -170,7 +180,8 @@ tokio = macros, rt, rt-multi-thread, signal, sync, time  # the runtime of the ha
 # everywhere but in network-manager (clippy.toml, disallowed-types), and the programs' import audits
 # show what each of them links.
 [platform-services]
-tokio = libc, macros, mio, net, signal, signal-hook-registry, socket2, time, tokio-macros, windows-sys  # `net` for the pipes and the sockets of the endpoint, `time` for the wait between two tries of a busy pipe; `signal` and `macros` are the crate's `signals` feature, for the signals of the session that end the engine process in order (src/signals.rs), which the engine program alone asks for; the rest is what those switch on in tokio itself
+tokio = bytes, libc, macros, mio, net, process, signal, signal-hook-registry, socket2, time, tokio-macros, windows-sys  # `net` for the pipes and the sockets of the endpoint, `time` for the wait between two tries of a busy pipe; `signal` and `macros` are the crate's `signals` feature, for the signals of the session that end the engine process in order (src/signals.rs), which the engine program alone asks for; `process` is the crate's `tools` feature (Phase 8, subphase 8C), the one place that starts a tool of the media manager under tokio, with its outputs piped (src/processes.rs, `start_tool`; docs/architecture.md, section 4, rule 9), which media-manager alone asks for; the rest is what those switch on in tokio itself
+bytes                 # the buffer type tokio's `process` builds along; nothing of this crate names it
 mio                   # tokio's event loop: it waits for the pipes of the endpoint, as it waits for the engine's connections in network-manager. Its `net` feature is what `net` of tokio asks for; nothing of this crate names a socket of it
 socket2               # tokio's `net` builds it along for the sockets it can make; nothing of this crate makes one, and the lint refuses the types
 signal-hook-registry  # Linux and macOS: the list of signal handlers behind tokio's `signal`. Not compiled on Windows
@@ -253,12 +264,9 @@ security-framework-sys     # part of security-framework
 core-foundation            # macOS: types for security-framework
 core-foundation-sys        # part of core-foundation
 
-# Content encodings a server applies unasked
+# Content encodings a server applies unasked. The crates under flate2 are in the general section
+# since Phase 8 (media-manager inflates the zip assets of the tools with the same crates).
 flate2 = any_impl, miniz_oxide, rust_backend  # gzip and deflate, decoded in Rust: no C library
-miniz_oxide                                   # the decoder under flate2
-adler2                                        # checksum for miniz_oxide
-simd-adler32                                  # the same checksum, faster
-crc32fast                                     # the checksum of the gzip format
 
 # Sockets
 tokio = default, libc, mio, net, rt, socket2, sync, time, windows-sys  # the runtime. Only this crate may enable `net`: sockets for the engine's connections, and the lookup of host names. `time` is for the timeouts of a connection

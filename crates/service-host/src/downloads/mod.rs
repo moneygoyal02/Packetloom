@@ -37,6 +37,8 @@
 //! - **A snapshot of the database** is made at a start, beside this task, where the settings
 //!   say so and none was made within the last day ([`Service::snapshot_at_a_start`];
 //!   docs/phase-5a-plan.md, section 4.3). Nothing else makes or removes one.
+//! - **The tools of the media manager** (Phase 8, subphase 8C) are listed, fetched, removed and
+//!   checked beside this task, one fetch at a time ([`tools`]).
 
 mod adding;
 mod bridge;
@@ -50,6 +52,7 @@ mod rows;
 mod schedule_commands;
 mod secrets;
 mod settings;
+mod tools;
 mod waiting;
 
 use std::collections::{HashMap, HashSet};
@@ -109,6 +112,14 @@ pub(crate) struct Setup {
     pub(crate) idle: watch::Sender<bool>,
     /// The clock on the wall and the zone of the machine, as the schedules read them.
     pub(crate) wall: Arc<dyn Wall>,
+    /// The folder the tools of the media manager are kept in (Phase 8, subphase 8C):
+    /// `tools` in the data folder.
+    pub(crate) tools_dir: std::path::PathBuf,
+    /// What the tools are fetched through: the engine's own network code, unless a test
+    /// gives another (`HostConfig::tool_fetcher`).
+    pub(crate) tool_fetcher: Option<Arc<dyn media_manager::tools::Fetcher>>,
+    /// The `PATH` the tools are looked for on: the process's own, unless a test gives another.
+    pub(crate) tool_search_path: Option<std::ffi::OsString>,
 }
 
 /// What the router hands to the service.
@@ -328,6 +339,8 @@ struct Service {
     say_idle: watch::Sender<bool>,
     /// Sorting the records of the run before failed: nothing can be started on them.
     broken: Option<ErrorBody>,
+    /// The tools of the media manager ([`tools`]).
+    tools: tools::Tools,
 }
 
 /// Runs the service to its end: until the host ends, or a client has asked for the engine to
@@ -346,6 +359,9 @@ pub(crate) async fn run(
         mode: say_mode,
         idle: say_idle,
         wall,
+        tools_dir,
+        tool_fetcher,
+        tool_search_path,
     } = setup;
     let faults = Faults::default();
     // Asked for before anything is written: the first thing told is the first thing written.
@@ -365,6 +381,15 @@ pub(crate) async fn run(
     }));
     let (report_end, ends) = mpsc::unbounded_channel();
     let (report_first, firsts) = mpsc::unbounded_channel();
+    // The tools fetch through the engine's own network code, unless a test gives another way.
+    let fetcher: Arc<dyn media_manager::tools::Fetcher> = match tool_fetcher {
+        Some(fetcher) => fetcher,
+        None => Arc::new(tools::EngineFetcher {
+            engine: engine.clone(),
+        }),
+    };
+    let tools = tools::Tools::new(tools_dir, fetcher, tool_search_path);
+    tools.read_own_copies(&database).await;
     let mut service = Service {
         engine,
         database,
@@ -393,6 +418,7 @@ pub(crate) async fn run(
         say_ended,
         say_idle,
         broken: None,
+        tools,
     };
     service.start_up().await;
     service.snapshot_at_a_start();
@@ -1129,10 +1155,18 @@ impl Service {
             // record is answered later, by the engine's first request for it (subphase 7F).
             Command::BridgeCapture(params) => self.capture(params, respond).await,
             Command::BridgeStatus => respond.answer(self.bridge_status()),
+            // The tools of the media manager (Phase 8, subphase 8C; docs/phase-8-plan.md,
+            // section 4.4): each waits for a program or a server, so each is answered beside
+            // this task.
+            Command::ToolsList => self.tools_list(respond),
+            Command::ToolsInstall(params) => self.tools_install(params, respond),
+            Command::ToolsRemove(params) => self.tools_remove(params, respond),
+            Command::ToolsUseOwn(params) => self.tools_use_own(params, respond),
+            Command::ToolsCheck(params) => self.tools_check(params, respond),
             // The router answers these itself: nothing of them is this task's to do. And the
             // words of Phase 8 (subphase 8A; docs/phase-8-plan.md, section 5), which this
-            // service knows and does not serve yet: the tools from subphase 8C, the media
-            // manager from 8D to 8F, each with its capability listed from then on.
+            // service knows and does not serve yet: the media manager from subphase 8D to 8F,
+            // with its capability listed from then on.
             other @ (Command::EngineHello(_)
             | Command::EngineInfo
             | Command::EventsSubscribe(_)
@@ -1142,11 +1176,6 @@ impl Service {
             | Command::BrowsersList
             | Command::BrowsersRegister(_)
             | Command::BrowsersUnregister(_)
-            | Command::ToolsList
-            | Command::ToolsInstall(_)
-            | Command::ToolsRemove(_)
-            | Command::ToolsUseOwn(_)
-            | Command::ToolsCheck(_)
             | Command::MediaProbe(_)
             | Command::MediaEnqueue(_)
             | Command::MediaThumbnail(_)
@@ -1240,11 +1269,15 @@ impl Service {
             router,
             say_ended,
             changes,
+            tools,
             ..
         } = self;
         // The router lets go of the database when it hears this, and answers everything from
         // then on as an engine that is not running.
         let _ = router.send(RouterMessage::EngineEnded);
+        // The tools fetch through a copy of the engine, which holds the records: let go of
+        // here, with the engine, and not at the end of this function, after the wait below.
+        drop(tools);
         drop(engine);
         drop(changes);
         // The database is closed by the last one to hold it. That is this task, once the

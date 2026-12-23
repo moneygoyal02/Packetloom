@@ -28,6 +28,7 @@ impl AppPaths {
     const DATABASE_FILE_NAME: &'static str = "dlm.sqlite3";
     const KEY_FILE_NAME: &'static str = "secrets.key";
     const PARTIALS_FOLDER_NAME: &'static str = "partials";
+    const TOOLS_FOLDER_NAME: &'static str = "tools";
 
     pub fn database_file(&self) -> PathBuf {
         self.data_dir.join(Self::DATABASE_FILE_NAME)
@@ -46,6 +47,15 @@ impl AppPaths {
     /// it grows (docs/download-engine.md, section 8.4). The folder is created when first needed.
     pub fn partials_dir(&self) -> PathBuf {
         self.data_dir.join(Self::PARTIALS_FOLDER_NAME)
+    }
+
+    /// Where the tools of the media manager are kept, those the program fetched on request
+    /// (Phase 8, subphase 8C; docs/phase-8-plan.md, section 4.4): `tools` in the data folder,
+    /// with a folder for each tool and one for each version under it, and the temporary folder
+    /// and the profile a tool is given while it runs. Created when a tool is first fetched or
+    /// run.
+    pub fn tools_dir(&self) -> PathBuf {
+        self.data_dir.join(Self::TOOLS_FOLDER_NAME)
     }
 
     /// Creates the folder for partial files, for the current user only where the system has such a

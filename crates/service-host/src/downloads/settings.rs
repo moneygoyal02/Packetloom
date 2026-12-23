@@ -40,8 +40,8 @@ use download_engine::{BypassList, Credentials, EngineConfig, Proxy, ProxySetting
 use ipc_protocol::{
     AnswerKind, AttentionKind, BrowserSettings, ChangedSource, Credentials as GivenCredentials,
     DownloadState, EngineSettings, EngineSettingsPatch, ErrorBody, ErrorCode, Event, GeneralSettings,
-    HistoryRetention, ModeChanged, ProxyChange, ProxyChoice, ResourceMode, Settings, SettingsClear,
-    SettingsPatch, limits,
+    HistoryRetention, MediaSettings, ModeChanged, ProxyChange, ProxyChoice, ResourceMode, Settings,
+    SettingsClear, SettingsPatch, limits,
 };
 use serde_json::Value;
 use storage::{Database, DownloadPatch, Durability, EngineSecret, EventRetention, Occasion, StorageError};
@@ -59,6 +59,9 @@ pub(super) struct InForce {
     /// What the browser's bridge is held to (Phase 7, subphase 7D): capture on, every kind
     /// and size, no site left out and no private window, where nothing was set.
     pub(super) browser: BrowserSettings,
+    /// The settings of the media manager (Phase 8, subphase 8C): not acknowledged, the first
+    /// runtime found, the best file of a playlist, where nothing was set.
+    pub(super) media: MediaSettings,
 }
 
 impl InForce {
@@ -71,7 +74,7 @@ impl InForce {
             interface: None,
             in_force: None,
             browser: Some(BrowserSettings::default()),
-            media: None,
+            media: Some(MediaSettings::default()),
         }
     }
 
@@ -191,17 +194,22 @@ pub(super) async fn at_a_start(database: &Database, config: &mut EngineConfig, f
         interface: None,
         in_force: None,
         browser: Some(BrowserSettings::default()),
-        media: None,
+        media: Some(MediaSettings::default()),
     };
-    let (mut now, browser) = match database.load_settings_over(defaults).await {
+    let (mut now, browser, media) = match database.load_settings_over(defaults).await {
         Ok(settings) => (
             settings.engine.unwrap_or_else(|| told_nothing.clone()),
             settings.browser.unwrap_or_default(),
+            settings.media.unwrap_or_default(),
         ),
         Err(error) => {
             // The engine runs as one that was told nothing, and says so when it is asked.
             let _ = faults.internal("reading the settings of the engine", &error);
-            (told_nothing.clone(), BrowserSettings::default())
+            (
+                told_nothing.clone(),
+                BrowserSettings::default(),
+                MediaSettings::default(),
+            )
         }
     };
 
@@ -232,6 +240,7 @@ pub(super) async fn at_a_start(database: &Database, config: &mut EngineConfig, f
         now,
         told_nothing,
         browser,
+        media,
     }
 }
 
@@ -289,7 +298,7 @@ impl Service {
             // section 4.3).
             in_force: self.holds.in_force(),
             browser: Some(self.settings.browser.clone()),
-            media: None,
+            media: Some(self.settings.media.clone()),
         })
     }
 
@@ -342,12 +351,6 @@ impl Service {
         if patch.is_empty() {
             return encode(self.settings_now().await?);
         }
-        // The settings of the media manager (Phase 8, subphase 8A): the words exist, and no
-        // host serves them before the media manager does (subphase 8D); until then they are
-        // refused as the words of Phase 6 were before their subphases.
-        if patch.media.as_ref().is_some_and(|media| !media.is_empty()) {
-            return Err(ErrorBody::unsupported("settings.set with media"));
-        }
         let way = match patch.engine.as_mut() {
             Some(engine) => self.read_as_the_engine_reads(engine).await?,
             None => None,
@@ -378,6 +381,14 @@ impl Service {
             // What the bridge is held to holds at once, for the next capture.
             self.settings.browser = browser;
         }
+        // The settings of the media manager (Phase 8, subphase 8C): the acknowledgement, the
+        // runtime and the policy of the playlists hold at once; a runtime that is another
+        // changes which copy the tools list, which whoever follows the tools is told.
+        let mut runtime_changed = false;
+        if let Some(media) = written.media.clone() {
+            runtime_changed = media.js_runtime != self.settings.media.js_runtime;
+            self.settings.media = media;
+        }
         // The mode and the limit: written as the user's, and in force unless a schedule holds
         // another in their place, until its window ends (docs/phase-6-plan.md, section 4.10).
         self.put_in_force();
@@ -397,6 +408,9 @@ impl Service {
             self.engine.set_proxy(way.setting);
         }
         self.publish(Event::SettingsChanged(written.clone()));
+        if runtime_changed {
+            self.say_tools_changed();
+        }
         // A service that could not sort the records of the run before starts nothing on them.
         if self.broken.is_none() {
             if answers_who_waits {
@@ -665,6 +679,7 @@ mod tests {
             now: nothing.clone(),
             told_nothing: nothing,
             browser: BrowserSettings::default(),
+            media: MediaSettings::default(),
         };
         assert_eq!(in_force.history_kept(), EventRetention::default());
         assert!(!in_force.asks_before_starting_over());

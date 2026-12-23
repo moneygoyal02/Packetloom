@@ -132,6 +132,9 @@ impl Bench {
             mode: say_mode,
             idle: say_idle,
             wall,
+            tools_dir: folder.path().join("tools"),
+            tool_fetcher: None,
+            tool_search_path: Some(std::ffi::OsString::new()),
         };
         tokio::spawn(run(setup, router, inbox));
         Self {

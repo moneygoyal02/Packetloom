@@ -3126,8 +3126,10 @@ mod tests {
         assert!(number(&paused[0]["at_us"]) >= heard, "{run}");
         assert!(records.iter().all(|call| call["took_us"].is_u64()), "{run}");
 
-        // The checkpoints of the timer, each for the one download and each before the word, and
-        // the closing of the database.
+        // The checkpoints of the timer, each for the one download and each before the write that
+        // says the download is paused: the timer may come round after the word, while the
+        // download finishes writing what it holds, as the eighty-second run of the workflow saw
+        // on a disk that took a third of a second over one sync. And the closing of the database.
         let checkpoints = run["checkpoints"].as_array().unwrap();
         assert!(!checkpoints.is_empty(), "{run}");
         for checkpoint in checkpoints {
@@ -3137,7 +3139,10 @@ mod tests {
                 "{run}"
             );
             assert!(checkpoint["took_us"].is_u64(), "{run}");
-            assert!(number(&checkpoint["at_us"]) < heard, "{run}");
+            assert!(
+                number(&checkpoint["at_us"]) < number(&paused[0]["at_us"]),
+                "{run}"
+            );
         }
         assert!(run["closing"]["took_us"].is_u64(), "{run}");
         assert!(

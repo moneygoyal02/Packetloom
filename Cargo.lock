@@ -2239,6 +2239,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "media-manager"
+version = "0.1.0"
+dependencies = [
+ "crc",
+ "flate2",
+ "ipc-protocol",
+ "platform-services",
+ "test-support",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2847,6 +2860,7 @@ name = "platform-services"
 version = "0.1.0"
 dependencies = [
  "directories",
+ "platform-services",
  "serde_json",
  "test-support",
  "thiserror 2.0.21",
@@ -3594,6 +3608,7 @@ dependencies = [
  "download-engine",
  "ipc-protocol",
  "jiff 1.0.3",
+ "media-manager",
  "platform-services",
  "proptest",
  "serde",

@@ -3,6 +3,8 @@ import type { Tool } from "./Tool";
 
 /**
  * The parameters of `tools.use_own`: the user's own copy, by its absolute path. The engine
- * judges the path: a plain file of the expected name, run once with `--version`.
+ * judges the path: a plain file of the expected name, run once with `--version`. Left out
+ * (since subphase 8C), the copy the user named before is forgotten, and the tool is found
+ * as it is without one.
  */
-export type UseOwnToolParams = { tool: Tool, path: string, };
+export type UseOwnToolParams = { tool: Tool, path?: string, };

@@ -42,6 +42,9 @@
 [secrets]
 
 [process]
+/usr/lib/libSystem.B.dylib!execvp        # Rust standard library: with fork, the child becomes the program that was to be started (see posix_spawnp)
+/usr/lib/libSystem.B.dylib!fork          # Rust standard library's other way of starting a program, for what posix_spawnp cannot do (see posix_spawnp)
+/usr/lib/libSystem.B.dylib!posix_spawnp  # Rust standard library's way of starting a program, which tokio's `process` drives under the engine's runtime: since Phase 8, subphase 8C, platform-services starts a tool of the media manager with it (processes.rs, `start_tool`; docs/architecture.md, section 4, rule 9), by an absolute path the media manager judged, with a fresh environment and piped outputs, as engine.linux-x86_64.txt says in full. Written before any build of this program on macOS, which has not been built yet (docs/roadmap.md), from what the standard library imports for the same call in the desktop program
 
 [dynamic]
 

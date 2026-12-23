@@ -1,0 +1,31 @@
+//! The tools of the media manager (docs/phase-8-plan.md, sections 2.4 to 2.6, 4.4 and 4.5):
+//! pinned releases, finding, fetching, the check for a newer release, the inventory that joins
+//! them, the wrapper that runs one, and the reading of what it prints.
+
+pub mod check;
+pub mod fetch;
+pub mod find;
+pub mod inventory;
+pub mod output;
+pub mod pins;
+pub mod run;
+pub mod starter;
+pub mod zip;
+
+pub use check::{CheckError, Latest, check as check_latest, release_of_location};
+pub use fetch::{
+    FetchError, FetchFuture, Fetched, Fetcher, InstallError, Installed, LARGEST_ASSET, LONGEST_CHECKSUMS,
+    OnProgress, Release, ask_version, folder_bytes, install, remove_fetched,
+};
+pub use find::{
+    FetchedVersion, Found, Version, fetched_versions, floor_of, is_too_old, is_version_text, newest_fetched,
+    on_path, program_name, runtime_of_name, tool_folder, version_in,
+};
+pub use inventory::{Inventory, OwnError};
+pub use output::{OutputEnd, OutputLimits, Progress, redacted};
+pub use pins::{PINS, Pin, pin_of};
+pub use run::{
+    Argument, FIXED_FLAGS, Limits, Outcome, PROGRESS_TEMPLATE, Run, RunError, execute, make_folders,
+    refused_flags,
+};
+pub use starter::{Started, Starter, SystemStarter};

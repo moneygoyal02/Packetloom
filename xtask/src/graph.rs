@@ -50,13 +50,25 @@ const INTERNAL_RULES: &[(&str, &[&str])] = &[
         ],
     ),
     ("storage", &["ipc-protocol", "platform-services"]),
+    // The media manager (Phase 8, subphase 8C; section 4, rule 9): the tools and the wrapper
+    // that runs one. It asks platform-services to start a program and opens no connection:
+    // what it fetches, it fetches through a trait the service host implements with the
+    // engine (section 4, rule 7 holds; media-manager names nothing of the network).
+    ("media-manager", &["ipc-protocol", "platform-services"]),
     // The one crate that knows every service (section 4, rule 4), and since Phase 5A the one
     // that joins the engine's records to the database: it stands above both, and it is the
     // only crate that names both. Nothing below it may name storage, so no crate that a byte of
-    // a file passes through can reach the database.
+    // a file passes through can reach the database. Since Phase 8 it names the media manager
+    // as well, and joins its fetches to the engine.
     (
         "service-host",
-        &["ipc-protocol", "platform-services", "storage", "download-engine"],
+        &[
+            "ipc-protocol",
+            "platform-services",
+            "storage",
+            "download-engine",
+            "media-manager",
+        ],
     ),
     // The harness runs the engine. From Phase 4C to 4D it held the join itself; now it reaches
     // the database through the service host and no longer names storage. No desktop framework.

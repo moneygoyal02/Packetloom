@@ -91,7 +91,7 @@ async function goTo(user: ReturnType<typeof userEvent.setup>, name: string) {
 }
 
 describe("the settings", () => {
-  it("are a labelled dialog with ten pages, of which the first is shown", async () => {
+  it("are a labelled dialog with eleven pages, of which the first is shown", async () => {
     await renderDialog();
 
     expect(screen.getByRole("dialog", { name: "Settings" })).toBeInTheDocument();
@@ -104,6 +104,7 @@ describe("the settings", () => {
       "Schedules",
       "Categories",
       "Browsers",
+      "Media",
       "Resources",
       "Storage",
       "Advanced",

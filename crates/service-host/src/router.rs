@@ -197,6 +197,8 @@ const CAPABILITIES: &[Capability] = &[
     Capability::Browser,
     // Phase 8, subphase 8B: a capture goes with the browser's session.
     Capability::Session,
+    // Phase 8, subphase 8C: the tools of the media manager, found, fetched and checked.
+    Capability::Tools,
 ];
 
 struct Session {
@@ -1575,7 +1577,8 @@ mod tests {
                     Capability::Scheduler,
                     Capability::Categories,
                     Capability::Browser,
-                    Capability::Session
+                    Capability::Session,
+                    Capability::Tools
                 ]
             );
 

@@ -25,10 +25,10 @@ use ipc_protocol::{
     DigestOrigin, DownloadCounts, DownloadDetail, DownloadOrigin, DownloadState, DownloadSummary, EngineInfo,
     EngineSettings, EngineSettingsPatch, ErrorBody, ErrorCode, EventEnvelope, EventsLost, FilePart,
     FiredWhat, GeneralSettings, HelloResult, HistoryEntry, HistoryKind, HistoryRetention, IdsResult, InForce,
-    IntegrityLevel, InterfaceSettings, ListColumn, ListOrder, ListResult, ListSort, ModeChanged, NoteKind,
-    OnComplete, Priority, ProbeResult, ProgressData, ProxyChoice, Queue, QueueCounts, QueuesResult,
-    RangeSupport, RequestEnvelope, ResourceMode, ResponseEnvelope, Schedule, ScheduleFired, SchedulesResult,
-    Settings, SettingsPatch, ShutdownMode, ShutdownResult, Theme, TopicsResult, method,
+    IntegrityLevel, InterfaceSettings, ListColumn, ListOrder, ListResult, ListSort, MediaSettings,
+    ModeChanged, NoteKind, OnComplete, Priority, ProbeResult, ProgressData, ProxyChoice, Queue, QueueCounts,
+    QueuesResult, RangeSupport, RequestEnvelope, ResourceMode, ResponseEnvelope, Schedule, ScheduleFired,
+    SchedulesResult, Settings, SettingsPatch, ShutdownMode, ShutdownResult, Theme, TopicsResult, method,
 };
 use platform_services::keys::{KeptKey, KeyFile};
 use platform_services::{AppIdentity, AppPaths, LockError, paths};
@@ -416,7 +416,8 @@ impl Session {
                 Capability::Scheduler,
                 Capability::Categories,
                 Capability::Browser,
-                Capability::Session
+                Capability::Session,
+                Capability::Tools
             ]
         );
         if !topics.is_empty() {
@@ -1202,7 +1203,7 @@ fn a_change_of_mode_takes_no_place_away_and_gives_the_new_places_at_once() {
         assert_eq!(info.mode, Some(ResourceMode::Balanced));
         // The queues among the capabilities since Phase 6, subphase 6B, the limits since 6C,
         // the scheduler since 6D and the categories since 6E; the browser's bridge since
-        // Phase 7, subphase 7D.
+        // Phase 7, subphase 7D; the session and the tools since Phase 8, subphases 8B and 8C.
         assert_eq!(
             info.capabilities,
             [
@@ -1213,7 +1214,8 @@ fn a_change_of_mode_takes_no_place_away_and_gives_the_new_places_at_once() {
                 Capability::Scheduler,
                 Capability::Categories,
                 Capability::Browser,
-                Capability::Session
+                Capability::Session,
+                Capability::Tools
             ]
         );
         assert_eq!(info.speed_limit, None);
@@ -6185,7 +6187,9 @@ fn settings_at_first() -> Settings {
         in_force: None,
         // The rules of the browser's bridge since Phase 7, subphase 7D: on, and open.
         browser: Some(BrowserSettings::default()),
-        media: None,
+        // The settings of the media manager since Phase 8, subphase 8C: not acknowledged, the
+        // first runtime found, the best file.
+        media: Some(MediaSettings::default()),
     }
 }
 
@@ -6270,7 +6274,7 @@ fn the_settings_of_the_engine_are_said_changed_and_kept_for_the_next_run() {
             interface: None,
             in_force: None,
             browser: Some(BrowserSettings::default()),
-            media: None,
+            media: Some(MediaSettings::default()),
         };
         assert_eq!(changed, expected);
         // Whoever follows the settings is told the mode, as `engine.set_mode` tells it, and

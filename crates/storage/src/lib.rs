@@ -279,6 +279,28 @@ impl Database {
             .await
     }
 
+    /// The user's own copies of the tools of the media manager (Phase 8, subphase 8C), by the
+    /// tool's name and the path as it was named: the rows `tools.own.<tool>` of the settings.
+    pub async fn own_tools(&self) -> Result<Vec<(String, String)>, StorageError> {
+        self.reader
+            .call(|connection| settings::own_tools(connection))
+            .await
+    }
+
+    /// Writes, or with `None` removes, the row of the user's own copy of the tool `tool`. The
+    /// write is on the disk when this returns.
+    ///
+    /// # Errors
+    ///
+    /// [`StorageError::TooLong`] for a path longer than a row of `settings` takes.
+    pub async fn set_own_tool(&self, tool: &str, path: Option<&str>) -> Result<(), StorageError> {
+        let now = unix_milliseconds();
+        let (tool, path) = (tool.to_owned(), path.map(str::to_owned));
+        self.writer
+            .call(move |connection| settings::set_own_tool(connection, &tool, path.as_deref(), now))
+            .await
+    }
+
     /// Records a new download as `queued`, or as `paused` if it is to wait for the user, with the
     /// rows of `events` that say so, and returns its id. The write is on the disk when this
     /// returns.

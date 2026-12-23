@@ -33,6 +33,7 @@ pub mod records;
 mod restore;
 mod retry;
 mod running;
+mod tools_fetch;
 mod types;
 #[cfg(feature = "testing")]
 mod witness;
@@ -71,6 +72,7 @@ use segment_manager::BufferPool;
 pub use segment_manager::{
     Hasher, PoolBytes, PoolStatistics, Sha256Digest, SpanLimits, StoredPart, digest_of_file, digests_of_file,
 };
+pub use tools_fetch::FetchedFile;
 pub use types::{
     Activity, Completed, DownloadRequest, Event, Failure, Finished, LARGEST_FILE, OneConnection, Outcome,
     Progress, RecoverError, Reference, Report, Resume, ResumeError, TransferMode,
@@ -607,6 +609,43 @@ impl Engine {
     ) -> Result<FetchedText, Failure> {
         let config = self.live.config();
         inspect::fetch_text(&config, &self.environment, &self.connections, url, origin, most).await
+    }
+
+    /// Fetches the asset of a tool's release to `file` (Phase 8, subphase 8C; docs/phase-8-plan.md,
+    /// section 4.4): one `GET` by the rules of a download's first request, redirects followed as
+    /// the engine follows them, the bytes written and hashed as they arrive, at most `cap` of
+    /// them; `progress` is told the bytes so far. Nothing is put on record, and a file that is
+    /// not fetched whole is removed.
+    ///
+    /// # Errors
+    ///
+    /// `url_invalid` for an address the engine does not accept, or one with a sign-in in it;
+    /// `proxy_setting` as for a preflight; `size_limit` beyond `cap`; otherwise the failure of
+    /// the request, or what the server's status means.
+    pub async fn fetch_to_file(
+        &self,
+        url: &str,
+        origin: RequestOrigin,
+        file: &std::path::Path,
+        cap: u64,
+        progress: &(dyn Fn(u64) + Send + Sync),
+    ) -> Result<FetchedFile, Failure> {
+        let config = self.live.config();
+        let target = tools_fetch::FileTarget { file, cap, progress };
+        tools_fetch::fetch_to_file(&config, &self.environment, &self.connections, url, origin, target).await
+    }
+
+    /// Sends one `GET` to `url` and follows nothing: where the server redirects to, made
+    /// absolute, or `None` for an answer that is no redirect (the check for a newer release of
+    /// a tool, docs/phase-8-plan.md, section 4.4). The body of the answer is not read.
+    ///
+    /// # Errors
+    ///
+    /// `url_invalid`, `proxy_setting` and `redirect_invalid` as the fetches above; otherwise
+    /// the failure of the request.
+    pub async fn redirect_target(&self, url: &str, origin: RequestOrigin) -> Result<Option<String>, Failure> {
+        let config = self.live.config();
+        tools_fetch::redirect_target(&config, &self.environment, &self.connections, url, origin).await
     }
 }
 

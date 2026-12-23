@@ -6,6 +6,7 @@ members = [
     "crates/browser-bridge",
     "crates/download-engine",
     "crates/ipc-protocol",
+    "crates/media-manager",
     "crates/network-manager",
     "crates/platform-services",
     "crates/resource-manager",
@@ -30,6 +31,7 @@ publish = false
 [workspace.dependencies]
 download-engine = { path = "crates/download-engine" }
 ipc-protocol = { path = "crates/ipc-protocol" }
+media-manager = { path = "crates/media-manager" }
 network-manager = { path = "crates/network-manager" }
 platform-services = { path = "crates/platform-services" }
 resource-manager = { path = "crates/resource-manager" }

@@ -37,6 +37,9 @@ download-engine = { workspace = true }
 ipc-protocol = { workspace = true }
 # The clock of the schedules (src/schedules; docs/roadmap.md, D102). Named by this crate alone.
 jiff = { workspace = true }
+# The tools of the media manager (Phase 8, subphase 8C; src/downloads/tools.rs): found,
+# fetched through the engine's network code, and run through the wrapper.
+media-manager = { workspace = true }
 platform-services = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -56,3 +59,9 @@ tokio = { workspace = true, features = ["macros"] }
 
 [lints]
 workspace = true
+
+# The tools through the front door: this test program, copied under a tool's name, is the
+# tool (`test_support::fake_tool`), so its `main` looks at its arguments before any check runs.
+[[test]]
+name = "tools"
+harness = false

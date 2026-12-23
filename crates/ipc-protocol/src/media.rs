@@ -225,13 +225,16 @@ impl RemoveToolParams {
 }
 
 /// The parameters of `tools.use_own`: the user's own copy, by its absolute path. The engine
-/// judges the path: a plain file of the expected name, run once with `--version`.
+/// judges the path: a plain file of the expected name, run once with `--version`. Left out
+/// (since subphase 8C), the copy the user named before is forgotten, and the tool is found
+/// as it is without one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, optional_fields))]
 #[serde(deny_unknown_fields)]
 pub struct UseOwnToolParams {
     pub tool: Tool,
-    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 impl UseOwnToolParams {
@@ -240,9 +243,11 @@ impl UseOwnToolParams {
     /// `bad_request` naming the field: a path that is empty, too long, or holds a control
     /// character.
     pub fn validate(&self) -> Result<(), ErrorBody> {
-        limits::text("path", &self.path, limits::FOLDER_BYTES)?;
-        if self.path.chars().any(char::is_control) {
-            return Err(ErrorBody::bad_request("path must not contain control characters"));
+        if let Some(path) = &self.path {
+            limits::text("path", path, limits::FOLDER_BYTES)?;
+            if path.chars().any(char::is_control) {
+                return Err(ErrorBody::bad_request("path must not contain control characters"));
+            }
         }
         Ok(())
     }
@@ -975,14 +980,20 @@ mod tests {
     }
 
     #[test]
-    fn a_use_of_the_users_own_copy_names_a_path() {
+    fn a_use_of_the_users_own_copy_names_a_path_or_forgets_one() {
         let own = |path: &str| UseOwnToolParams {
             tool: Tool::Ffmpeg,
-            path: path.to_owned(),
+            path: Some(path.to_owned()),
         };
         assert!(own("C:\\Tools\\ffmpeg\\bin\\ffmpeg.exe").validate().is_ok());
         assert!(own("").validate().is_err());
         assert!(own("C:\\x\n").validate().is_err());
         assert!(own(&"p".repeat(limits::FOLDER_BYTES + 1)).validate().is_err());
+        let forgets = UseOwnToolParams {
+            tool: Tool::Ffmpeg,
+            path: None,
+        };
+        assert!(forgets.validate().is_ok());
+        assert_eq!(serde_json::to_string(&forgets).unwrap(), "{\"tool\":\"ffmpeg\"}");
     }
 }

@@ -11,8 +11,8 @@ use ipc_protocol::{
     AddUrlsResult, BridgeStatus, BrowserName, BrowserRegistration, BrowserRules, BrowserSettings,
     BrowsersResult, Capability, CaptureRefusal, CaptureResult, ChangedSource, DownloadSummary, EngineInfo,
     EngineSettings, ErrorCode, EventEnvelope, GeneralSettings, HelloResult, HistoryRetention, ListResult,
-    MAX_SAFE_INTEGER, METHODS, ProxyChoice, RequestEnvelope, ResourceMode, ResponseEnvelope, Settings, Theme,
-    Topic, TopicsResult, UrlsOffered, method,
+    MAX_SAFE_INTEGER, METHODS, MediaSettings, ProxyChoice, RequestEnvelope, ResourceMode, ResponseEnvelope,
+    Settings, Theme, Topic, TopicsResult, UrlsOffered, method,
 };
 use platform_services::browsers::testing::TestPlaces;
 use platform_services::browsers::{Browser, Host, Registrar};
@@ -160,7 +160,8 @@ fn settings_at_first() -> Settings {
         // Capture on, every kind and size, no site left out, no private window (Phase 7,
         // subphase 7D).
         browser: Some(BrowserSettings::default()),
-        media: None,
+        // Not acknowledged, the first runtime found, the best file (Phase 8, subphase 8C).
+        media: Some(MediaSettings::default()),
     }
 }
 
@@ -175,10 +176,12 @@ fn capabilities() -> Vec<Capability> {
         Capability::Limits,
         Capability::Scheduler,
         Capability::Categories,
-        // And since Phase 7 (subphase 7D) the browser's bridge, and since Phase 8 (subphase 8B)
-        // the browser's session with a capture.
+        // And since Phase 7 (subphase 7D) the browser's bridge, since Phase 8 (subphase 8B)
+        // the browser's session with a capture, and (subphase 8C) the tools of the media
+        // manager.
         Capability::Browser,
         Capability::Session,
+        Capability::Tools,
     ]
 }
 
@@ -357,7 +360,7 @@ fn parameters_of(method_name: &str) -> Value {
 /// serve, after its parameters and the role were judged, and the handshake lists no capability
 /// for them, so that a page built against the words finds the engine honest. The subphases that
 /// serve them take each out of the list and put its capability into the handshake: the tools in
-/// 8C, the media manager in 8D to 8F, the media a browser offers in 8G.
+/// 8C (`tests/tools.rs`), the media manager in 8D to 8F, the media a browser offers in 8G.
 #[test]
 fn the_words_of_phase_8_are_refused_as_unsupported_until_they_are_served() {
     let folder = test_support::scratch_dir();
@@ -365,11 +368,6 @@ fn the_words_of_phase_8_are_refused_as_unsupported_until_they_are_served() {
     let client = host.connect();
     let browser = host.connect();
     let of_the_window = [
-        method::TOOLS_LIST,
-        method::TOOLS_INSTALL,
-        method::TOOLS_REMOVE,
-        method::TOOLS_USE_OWN,
-        method::TOOLS_CHECK,
         method::MEDIA_PROBE,
         method::MEDIA_ENQUEUE,
         method::MEDIA_THUMBNAIL,
@@ -386,9 +384,26 @@ fn the_words_of_phase_8_are_refused_as_unsupported_until_they_are_served() {
         let hello: HelloResult = result_of(hello_as(&client, "ui").await);
         assert_eq!(hello.capabilities, capabilities());
         assert!(hello.capabilities.contains(&Capability::Session));
-        assert!(!hello.capabilities.contains(&Capability::Tools));
+        assert!(hello.capabilities.contains(&Capability::Tools));
         assert!(!hello.capabilities.contains(&Capability::Media));
         assert!(hello_as(&browser, "browser").await.ok);
+        // The tools are served (subphase 8C): the browser's bridge may ask none of them.
+        for (id, method_name) in (60_u64..).zip([
+            method::TOOLS_LIST,
+            method::TOOLS_INSTALL,
+            method::TOOLS_REMOVE,
+            method::TOOLS_USE_OWN,
+            method::TOOLS_CHECK,
+        ]) {
+            let wrong = call(&client, id, method_name, json!({ "nonsense": true })).await;
+            assert_eq!(error_code(&wrong), ErrorCode::BadRequest, "{method_name}");
+            let forbidden = call(&browser, id, method_name, parameters_of(method_name)).await;
+            assert_eq!(
+                error_code(&forbidden),
+                ErrorCode::ForbiddenForRole,
+                "{method_name}"
+            );
+        }
 
         for (id, method_name) in (10_u64..).zip(of_the_window) {
             // Judged for its parameters first: a request that is wrong learns of its own
@@ -424,21 +439,41 @@ fn the_words_of_phase_8_are_refused_as_unsupported_until_they_are_served() {
         .await;
         assert_eq!(error_code(&not_the_windows), ErrorCode::ForbiddenForRole);
 
-        // The settings of the media manager: not in the settings, and a patch for them is
-        // refused as not served; a patch that says nothing of them changes nothing.
-        let settings = call(&client, 42, method::SETTINGS_GET, Value::Null).await;
-        assert!(settings.ok);
-        assert!(settings.result.unwrap().get("media").is_none());
-        let patched = call(
-            &client,
-            43,
-            method::SETTINGS_SET,
-            json!({ "media": { "acknowledged": true } }),
-        )
-        .await;
-        assert_eq!(error_code(&patched), ErrorCode::Unsupported);
-        let nothing = call(&client, 44, method::SETTINGS_SET, json!({ "media": {} })).await;
-        assert!(nothing.ok, "{nothing:?}");
+        // The settings of the media manager are served since subphase 8C: not acknowledged
+        // at first; a patch records the acknowledgement by the engine's clock and takes it
+        // back; the runtime and the policy hold at once; an empty patch changes nothing.
+        let settings: Settings = result_of(call(&client, 42, method::SETTINGS_GET, Value::Null).await);
+        assert_eq!(settings.media, Some(MediaSettings::default()));
+        let patched: Settings = result_of(
+            call(
+                &client,
+                43,
+                method::SETTINGS_SET,
+                json!({ "media": { "acknowledged": true, "js_runtime": "node", "playlist_policy": "audio_only" } }),
+            )
+            .await,
+        );
+        let media = patched.media.unwrap();
+        assert!(
+            media
+                .acknowledged
+                .is_some_and(|moment| moment > 1_700_000_000_000)
+        );
+        assert_eq!(media.js_runtime, ipc_protocol::JsRuntimeChoice::Node);
+        assert_eq!(media.playlist_policy, ipc_protocol::PlaylistPolicy::AudioOnly);
+        let nothing: Settings =
+            result_of(call(&client, 44, method::SETTINGS_SET, json!({ "media": {} })).await);
+        assert_eq!(nothing.media, Some(media.clone()));
+        let taken_back: Settings = result_of(
+            call(
+                &client,
+                46,
+                method::SETTINGS_SET,
+                json!({ "media": { "acknowledged": false } }),
+            )
+            .await,
+        );
+        assert_eq!(taken_back.media.unwrap().acknowledged, None);
 
         // A capture that carries the browser's session is a capture: the fields are taken by
         // the protocol, and until subphase 8B seals them, a host puts the download on record
@@ -1006,9 +1041,9 @@ fn the_words_of_phase_6_are_all_served_and_judged_for_their_parameters_first() {
     run(async {
         let hello: HelloResult = result_of(hello_as(&client, "ui").await);
         assert_eq!(hello.capabilities, capabilities());
-        // Every capability of Phase 6 and Phase 7 is listed, and the session of Phase 8
-        // (subphase 8B); eight in all, with the tools and the media still to come.
-        assert_eq!(hello.capabilities.len(), 8);
+        // Every capability of Phase 6 and Phase 7 is listed, and the session (subphase 8B)
+        // and the tools (8C) of Phase 8; nine in all, with the media still to come.
+        assert_eq!(hello.capabilities.len(), 9);
         // The checksum file is served (subphase 6G): a request that is wrong learns of its own
         // mistake, and an address the rules refuse is refused before anything is connected to.
         // No address of a server is given here: the one that is served is the test's own

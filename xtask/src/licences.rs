@@ -654,6 +654,99 @@ fn render_inventory(items: &[Item], verdicts: &[Verdict]) -> String {
 /// Markdown: the list of the shipped packages, then each distinct licence text once, fenced, in
 /// the order the list refers to them. Development tools and build-time packages are not shipped
 /// and are not in it.
+/// A program Packetloom fetches for the user on request and never ships (Phase 8, Decision L;
+/// docs/phase-8-plan.md, section 2.12): what it is, under which licence, from where, and what
+/// its release artifact bundles, as reviewed when its pin was written
+/// (crates/media-manager/src/tools/pins.rs). Each pin that changes is reviewed here again.
+struct FetchedProgram {
+    name: &'static str,
+    version: &'static str,
+    licence: &'static str,
+    source: &'static str,
+    /// Where the program stands: fetched on request, or pinned for a later phase.
+    standing: &'static str,
+    /// What the artifact bundles, each with its licence, where the artifact is more than the
+    /// program itself.
+    bundles: &'static [(&'static str, &'static str)],
+}
+
+/// The programs of Decision L, as audited on 2026-12-22.
+const FETCHED_PROGRAMS: &[FetchedProgram] = &[
+    FetchedProgram {
+        name: "yt-dlp",
+        version: "2026.12.12 (`yt-dlp.exe`, x64)",
+        licence: "Unlicense",
+        source: "https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12",
+        standing: "fetched on the user's click from the project's release page, verified against the SHA-256 the project published, run as a separate program and never linked",
+        bundles: &[
+            ("Python 3.14 (the interpreter the executable carries)", "PSF-2.0"),
+            (
+                "PyInstaller 6.22.3 bootloader, built by yt-dlp/Pyinstaller-Builds",
+                "GPL-2.0-or-later with the bootloader exception, which lets the bundled program keep its own licence",
+            ),
+            ("brotli 1.2.1", "MIT"),
+            (
+                "certifi 2026.11.20",
+                "MPL-2.0 (used without modification; its source form is at the project's own address)",
+            ),
+            ("cffi 2.1.1", "MIT-0"),
+            ("charset-normalizer 3.5.3", "MIT"),
+            ("curl-cffi 0.17.0", "MIT"),
+            ("idna 3.21", "BSD-3-Clause"),
+            (
+                "mutagen 1.48.1",
+                "GPL-2.0-or-later (a separate program's component, never linked into Packetloom)",
+            ),
+            ("pycparser 3.12", "BSD-3-Clause"),
+            ("pycryptodomex 3.24.2", "BSD-2-Clause and public domain"),
+            ("requests 2.34.2", "Apache-2.0"),
+            ("urllib3 2.8.0", "MIT"),
+            ("websockets 17.4", "BSD-3-Clause"),
+            ("yt-dlp-ejs 0.9.0", "Unlicense AND MIT AND ISC"),
+        ],
+    },
+    FetchedProgram {
+        name: "Deno",
+        version: "2.9.10 (`deno-x86_64-pc-windows-msvc.zip`, of which `deno.exe` is kept)",
+        licence: "MIT (Copyright 2018-2026 the Deno authors)",
+        source: "https://github.com/denoland/deno/releases/tag/v2.9.10",
+        standing: "fetched on the user's click as the JavaScript runtime yt-dlp solves a source's challenges with, verified against the SHA-256 the project published, run by yt-dlp alone and never linked",
+        bundles: &[],
+    },
+    FetchedProgram {
+        name: "FFmpeg and FFprobe",
+        version: "9.1, build `autobuild-2026-11-30-12-45` of the FFmpeg-Builds project (BtbN's), the `win64-lgpl-shared` variant",
+        licence: "LGPL-2.1-or-later (the LGPL variant: no libx264, no libx265, nothing under the GPL)",
+        source: "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-11-30-12-45",
+        standing: "pinned for Phase 9 and not fetched by this build; found on the machine and reported in Phase 8. When Phase 9 fetches it, it is run as a separate program, never linked, and the shared libraries of the build stay the build's own",
+        bundles: &[],
+    },
+];
+
+/// The section of the notices for the programs of Decision L.
+fn render_fetched_programs() -> String {
+    let mut text = String::from(
+        "\n## Programs Packetloom can fetch for you, which it does not ship\n\n\
+         Packetloom contains none of the programs below, in no build and in no package. On the\n\
+         user's click, and only then, it fetches one from its project's own release page, checks it\n\
+         against the digest the project published, keeps it in the application's own folder, and runs\n\
+         it as a separate program: nothing of them is linked into Packetloom, and each keeps its own\n\
+         licence. They are listed here so that what the program can fetch is known and reviewed, with\n\
+         what each release artifact bundles (docs/roadmap.md, Decision L of Phase 8).\n\n",
+    );
+    for program in FETCHED_PROGRAMS {
+        let _ = writeln!(
+            text,
+            "- **{} {}**: licence `{}`; source <{}>; {}.",
+            program.name, program.version, program.licence, program.source, program.standing
+        );
+        for (component, licence) in program.bundles {
+            let _ = writeln!(text, "  - {component}: `{licence}`");
+        }
+    }
+    text
+}
+
 fn render_notices(repository: &Path, items: &[Item]) -> (String, Vec<String>) {
     // Many packages carry byte-identical texts; each distinct text is printed once.
     let mut texts: Vec<(String, String)> = Vec::new();
@@ -726,6 +819,7 @@ fn render_notices(repository: &Path, items: &[Item]) -> (String, Vec<String>) {
          ## Packages\n\n",
     );
     text.push_str(&list);
+    text.push_str(&render_fetched_programs());
     text.push_str("\n## Licence texts\n");
     for (index, (origin, licence_text)) in texts.iter().enumerate() {
         // A fence must be longer than any run of backticks inside the text it holds.

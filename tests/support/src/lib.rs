@@ -7,13 +7,16 @@
 //! from its offset ([`Content`]), a fault-injection HTTP server ([`TestServer`]) that can be held
 //! to [`Limits`] and says how its answers covered a file ([`Coverage`]), a proxy of each kind the
 //! engine can be told to use ([`TestProxy`]), which writes down what it was asked for and can be
-//! made to fail, certificates made in memory ([`TestAuthority`]) and a listener that must never
-//! hear anything ([`CatchAll`]).
+//! made to fail, certificates made in memory ([`TestAuthority`]), a listener that must never
+//! hear anything ([`CatchAll`]), and since Phase 8 a stand-in for the tools of the media manager
+//! (`fake_tool`) with a runner of checks for the test programs that act as it (`checks`).
 
 pub mod catchall;
+pub mod checks;
 pub mod content;
 pub mod coverage;
 pub mod encoding;
+pub mod fake_tool;
 pub mod pacing;
 pub mod proxy;
 pub mod server;

@@ -62,6 +62,15 @@ pub struct HostConfig {
     /// here that the address plays a public host (`download_engine::testing::public_loopback`).
     #[cfg(feature = "testing")]
     pub hooks: download_engine::testing::Hooks,
+    /// What the tools of the media manager are fetched through, in a test: a fetcher of the
+    /// test's own in the place of the engine's network code (Phase 8, subphase 8C). The
+    /// product has no such field: its tools come from their release hosts and nowhere else.
+    #[cfg(feature = "testing")]
+    pub tool_fetcher: Option<Arc<dyn media_manager::tools::Fetcher>>,
+    /// The `PATH` the tools are looked for on, in a test: the test's own folders in the place
+    /// of the machine's, so that what the machine has on its path plays no part.
+    #[cfg(feature = "testing")]
+    pub tool_search_path: Option<std::ffi::OsString>,
 }
 
 impl HostConfig {
@@ -81,6 +90,10 @@ impl HostConfig {
             browsers: None,
             #[cfg(feature = "testing")]
             hooks: download_engine::testing::Hooks::default(),
+            #[cfg(feature = "testing")]
+            tool_fetcher: None,
+            #[cfg(feature = "testing")]
+            tool_search_path: None,
         }
     }
 }
@@ -234,6 +247,10 @@ impl ServiceHost {
             {
                 environment.hooks = config.hooks;
             }
+            #[cfg(feature = "testing")]
+            let (tool_fetcher, tool_search_path) = (config.tool_fetcher, config.tool_search_path);
+            #[cfg(not(feature = "testing"))]
+            let (tool_fetcher, tool_search_path) = (None, None);
             let setup = crate::downloads::Setup {
                 config: config.engine,
                 environment,
@@ -244,6 +261,9 @@ impl ServiceHost {
                 idle: say_idle,
                 // The schedules read the system's clock and its zone.
                 wall: Arc::new(crate::schedules::SystemWall),
+                tools_dir: config.paths.tools_dir(),
+                tool_fetcher,
+                tool_search_path,
             };
             runtime.spawn(crate::downloads::run(setup, router.clone(), asked));
             let service = router::Service {

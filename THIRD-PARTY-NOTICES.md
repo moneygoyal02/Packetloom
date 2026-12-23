@@ -362,6 +362,34 @@ not listed.
 - **scheduler 0.28.0** (JavaScript): licence `MIT`; source <https://www.npmjs.com/package/scheduler/v/0.28.0>; text [218]
 - **zustand 5.1.0** (JavaScript): licence `MIT`; source <https://www.npmjs.com/package/zustand/v/5.1.0>; text [219]
 
+## Programs Packetloom can fetch for you, which it does not ship
+
+Packetloom contains none of the programs below, in no build and in no package. On the
+user's click, and only then, it fetches one from its project's own release page, checks it
+against the digest the project published, keeps it in the application's own folder, and runs
+it as a separate program: nothing of them is linked into Packetloom, and each keeps its own
+licence. They are listed here so that what the program can fetch is known and reviewed, with
+what each release artifact bundles (docs/roadmap.md, Decision L of Phase 8).
+
+- **yt-dlp 2026.12.12 (`yt-dlp.exe`, x64)**: licence `Unlicense`; source <https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12>; fetched on the user's click from the project's release page, verified against the SHA-256 the project published, run as a separate program and never linked.
+  - Python 3.14 (the interpreter the executable carries): `PSF-2.0`
+  - PyInstaller 6.22.3 bootloader, built by yt-dlp/Pyinstaller-Builds: `GPL-2.0-or-later with the bootloader exception, which lets the bundled program keep its own licence`
+  - brotli 1.2.1: `MIT`
+  - certifi 2026.11.20: `MPL-2.0 (used without modification; its source form is at the project's own address)`
+  - cffi 2.1.1: `MIT-0`
+  - charset-normalizer 3.5.3: `MIT`
+  - curl-cffi 0.17.0: `MIT`
+  - idna 3.21: `BSD-3-Clause`
+  - mutagen 1.48.1: `GPL-2.0-or-later (a separate program's component, never linked into Packetloom)`
+  - pycparser 3.12: `BSD-3-Clause`
+  - pycryptodomex 3.24.2: `BSD-2-Clause and public domain`
+  - requests 2.34.2: `Apache-2.0`
+  - urllib3 2.8.0: `MIT`
+  - websockets 17.4: `BSD-3-Clause`
+  - yt-dlp-ejs 0.9.0: `Unlicense AND MIT AND ISC`
+- **Deno 2.9.10 (`deno-x86_64-pc-windows-msvc.zip`, of which `deno.exe` is kept)**: licence `MIT (Copyright 2018-2026 the Deno authors)`; source <https://github.com/denoland/deno/releases/tag/v2.9.10>; fetched on the user's click as the JavaScript runtime yt-dlp solves a source's challenges with, verified against the SHA-256 the project published, run by yt-dlp alone and never linked.
+- **FFmpeg and FFprobe 9.1, build `autobuild-2026-11-30-12-45` of the FFmpeg-Builds project (BtbN's), the `win64-lgpl-shared` variant**: licence `LGPL-2.1-or-later (the LGPL variant: no libx264, no libx265, nothing under the GPL)`; source <https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-11-30-12-45>; pinned for Phase 9 and not fetched by this build; found on the machine and reported in Phase 8. When Phase 9 fetches it, it is run as a separate program, never linked, and the shared libraries of the build stay the build's own.
+
 ## Licence texts
 
 ### [1] LICENSE-0BSD of adler2 2.0.1

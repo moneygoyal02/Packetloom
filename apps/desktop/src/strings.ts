@@ -619,6 +619,7 @@ export const strings = {
       schedules: "Schedules",
       categories: "Categories",
       browsers: "Browsers",
+      media: "Media",
       resources: "Resources",
       storage: "Storage",
       advanced: "Advanced",
@@ -935,6 +936,86 @@ export const strings = {
         `The extension is in no store yet. To load it, open the page of the browser's extensions, switch on its developer mode, and load the folder named for your browser in ${folder}.`,
       extensionsNone:
         "This copy of the program has no packages of the extension beside it: they are built with it, into apps/browser-extension/dist.",
+    },
+    // Phase 8, subphase 8C (docs/phase-8-plan.md, sections 2.13 and 4.4): the tools of the media
+    // manager, and the words of the Media page.
+    media: {
+      notServed: "This engine has no media manager.",
+      acknowledgementHeading: "What the media features are for",
+      acknowledgement:
+        "Packetloom's media features are for content you have the right to download: your own uploads, openly licensed or public-domain material, and sources that permit downloading. Packetloom does not check rights and cannot; the responsibility is yours. DRM-protected streams are not supported.",
+      understand: "I understand",
+      acknowledgedOn: (date: string) => `Acknowledged on ${date}.`,
+      runtime: "JavaScript runtime for yt-dlp",
+      runtimes: {
+        auto: "The first found: Deno, then Node, then QuickJS",
+        deno: "Deno",
+        node: "Node",
+        quickjs: "QuickJS",
+      },
+      runtimeNote:
+        "yt-dlp solves the challenges of some sources with a JavaScript runtime. Deno runs them without access to files, the network or the environment; it is the one this program fetches.",
+      playlistPolicy: "Playlists are queued as",
+      policies: {
+        best_file: "The best file of each item",
+        audio_only: "Audio alone",
+      },
+      proxyNote:
+        "The proxy of the settings has a sign-in, which is never given to a tool: a probe or a transfer by yt-dlp is refused while that proxy is set. The tools are fetched through the proxy all the same.",
+      toolsHeading: "The tools",
+      toolsIntro:
+        "None of these programs is part of Packetloom. On your click, one is fetched from its project's own release page, checked against the digest the project published, kept in the folder below, and run as a separate program. FFmpeg and FFprobe are found and reported here; a later version of this program fetches them.",
+      reading: "Looking for the tools…",
+      notRead: (reason: string) => `The tools could not be listed. ${reason}`,
+      names: {
+        yt_dlp: "yt-dlp",
+        js_runtime: "JavaScript runtime",
+        ffmpeg: "FFmpeg",
+        ffprobe: "FFprobe",
+      },
+      sources: {
+        fetched: "fetched by this program",
+        own: "your own copy",
+        path: "found on your PATH",
+      },
+      runtimeNames: {
+        deno: "Deno",
+        node: "Node",
+        quickjs: "QuickJS",
+      },
+      notFound: "Not found.",
+      found: (version: string, how: string) =>
+        `Version ${version}${how === "" ? "" : ` (${how})`}.`,
+      tooOld: "Too old for this program: it is not used.",
+      at: (path: string) => `At ${path}`,
+      pinned: (version: string, size: string) =>
+        `This program fetches version ${version} (${size}) on request.`,
+      pinnedLater: (version: string) =>
+        `Version ${version} is pinned for a later version of this program, which will fetch it.`,
+      progress: (version: string, bytes: string, total: string | null) =>
+        total === null
+          ? `Fetching ${version}: ${bytes}…`
+          : `Fetching ${version}: ${bytes} of ${total}…`,
+      install: (version: string) => `Install ${version}`,
+      remove: (version: string) => `Remove ${version}`,
+      check: "Check for a newer version",
+      newer: (version: string) => `A newer release is out: ${version}.`,
+      latestAlready: (version: string) => `The latest release is ${version}; nothing newer is out.`,
+      checkFailed: (reason: string) => `The release page could not be asked. ${reason}`,
+      ownPath: (tool: string) => `Use my own copy of ${tool}: its full path`,
+      ownPathHint: "C:\\Tools\\…",
+      useOwn: "Use this copy",
+      forgetOwn: "Forget my copy",
+      fetching: (tool: string) => `Fetching ${tool}…`,
+      fetched: (tool: string) => `${tool} was fetched and checked.`,
+      removing: (tool: string) => `Removing ${tool}…`,
+      removed: (tool: string) => `${tool} was removed.`,
+      judging: (tool: string) => `Asking your copy of ${tool} for its version…`,
+      nowOwn: (tool: string) => `Your copy of ${tool} is in use.`,
+      forgetting: (tool: string) => `Forgetting your copy of ${tool}…`,
+      forgotten: (tool: string) => `Your copy of ${tool} is no longer named.`,
+      refused: (tool: string, reason: string) => `${tool}: ${reason}`,
+      folder: (path: string, size: string) => `The tools folder: ${path} (${size}).`,
     },
   },
   diagnostics: {
