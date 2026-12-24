@@ -4,6 +4,7 @@ import type { DownloadSummary } from "./DownloadSummary";
 import type { FilePart } from "./FilePart";
 import type { HistoryEntry } from "./HistoryEntry";
 import type { IdentityStrength } from "./IdentityStrength";
+import type { MediaChapter } from "./MediaChapter";
 import type { ReferenceDigest } from "./ReferenceDigest";
 
 /**
@@ -90,4 +91,10 @@ runs_when_opened: boolean,
  * Whether the name of the file shows another kind of file than it is: one that runs when
  * it is opened behind an ending that looks like a document's, as in `invoice.pdf.exe`.
  */
-hides_an_executable: boolean, };
+hides_an_executable: boolean,
+/**
+ * The chapters of a media item that has any (Phase 8, subphase 8F; docs/phase-8-plan.md,
+ * section 4.9): a long mix as its source divides it, the first 500. Left out for a
+ * download that is no media, or one without chapters.
+ */
+chapters?: Array<MediaChapter>, };

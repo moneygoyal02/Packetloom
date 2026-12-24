@@ -715,6 +715,20 @@ pub struct MediaRow {
     pub delegated: Option<bool>,
 }
 
+/// A chapter of a long mix, as its source divides it (docs/phase-8-plan.md, §4.9): shown in
+/// the details of a download; splitting by chapter is Phase 9's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, optional_fields))]
+pub struct MediaChapter {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Where it begins, in whole seconds.
+    pub start: u64,
+    /// Where it ends, in whole seconds, where the source says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<u64>,
+}
+
 /// The parameters of `bridge.offer_media`: the media a page holds, found on the user's click
 /// (docs/phase-8-plan.md, section 4.10), for the window's Media dialog.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

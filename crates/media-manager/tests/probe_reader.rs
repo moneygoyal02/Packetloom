@@ -155,6 +155,62 @@ fn a_playlist_is_answered_as_one_to_import_with_what_the_source_says_of_it() {
     );
     assert_eq!(playlist.extractor.as_deref(), Some("youtube:tab"));
     assert_eq!(playlist.extractor_id.as_deref(), Some("PL-town-walks"));
+    // The entries as the source lists them, in its order, for the import (subphase 8F).
+    assert_eq!(playlist.entries.len(), 3);
+    assert_eq!(
+        playlist.entries[0].url,
+        "https://media.example/watch?v=a1b2c3d4e5f"
+    );
+    assert_eq!(
+        playlist.entries[0].title.as_deref(),
+        Some("A walk through the old town (4K)")
+    );
+    assert_eq!(playlist.entries[0].duration, Some(754));
+    assert_eq!(playlist.entries[1].title.as_deref(), Some("The harbour at dawn"));
+    assert!(playlist.thumbnail.is_none());
+}
+
+/// The thousand-item playlist of the plan, as the stand-in prints one: every entry read in its
+/// order; an entry without an address is left out; the first five thousand of more are kept.
+#[test]
+fn a_thousand_entries_are_read_in_their_order_and_more_than_five_thousand_are_cut() {
+    let document = test_support::fake_tool::playlist_document(
+        "A thousand walks",
+        "https://media.example/watch?v=w",
+        1_000,
+    );
+    let Probed::Playlist(playlist) =
+        read(document.as_bytes(), "https://media.example/playlist?list=PL-1000").unwrap()
+    else {
+        panic!("an item");
+    };
+    assert_eq!(playlist.preview.count, Some(1_000));
+    assert_eq!(playlist.entries.len(), 1_000);
+    assert_eq!(playlist.entries[0].url, "https://media.example/watch?v=w1");
+    assert_eq!(playlist.entries[999].url, "https://media.example/watch?v=w1000");
+    assert_eq!(playlist.entries[999].title.as_deref(), Some("Item 1000"));
+    assert_eq!(playlist.entries[999].duration, Some(1_060));
+
+    let mut without_an_address =
+        document.replace(r#""url": "https://media.example/watch?v=w7""#, r#""url": 7"#);
+    without_an_address =
+        without_an_address.replace(r#""url": "https://media.example/watch?v=w8""#, r#""nothing": 8"#);
+    let Probed::Playlist(playlist) =
+        read(without_an_address.as_bytes(), "https://media.example/playlist").unwrap()
+    else {
+        panic!("an item");
+    };
+    assert_eq!(playlist.entries.len(), 998);
+    assert_eq!(playlist.entries[6].url, "https://media.example/watch?v=w9");
+
+    let beyond =
+        test_support::fake_tool::playlist_document("Beyond", "https://media.example/watch?v=b", 5_200);
+    let Probed::Playlist(playlist) = read(beyond.as_bytes(), "https://media.example/playlist").unwrap()
+    else {
+        panic!("an item");
+    };
+    assert_eq!(playlist.entries.len(), 5_000);
+    assert_eq!(playlist.preview.count, Some(5_200));
 }
 
 #[test]

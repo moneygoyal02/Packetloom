@@ -59,8 +59,8 @@ pub use handshake::{Capability, ClientInfo, HelloParams, HelloResult, Role, nego
 pub use info::{EngineInfo, PathsInfo};
 pub use media::{
     CheckToolParams, FORMAT_ID_BYTES, FormatShape, InstallToolParams, JsRuntime, JsRuntimeChoice,
-    MEDIA_URLS_MOST, MediaEnqueueParams, MediaFormat, MediaItem, MediaKind, MediaOffered, MediaProbeParams,
-    MediaProbeResult, MediaRow, MediaThumbnailParams, OFFER_TITLE_BYTES, OfferMediaParams,
+    MEDIA_URLS_MOST, MediaChapter, MediaEnqueueParams, MediaFormat, MediaItem, MediaKind, MediaOffered,
+    MediaProbeParams, MediaProbeResult, MediaRow, MediaThumbnailParams, OFFER_TITLE_BYTES, OfferMediaParams,
     PLAYLIST_ITEMS_MOST, Playlist, PlaylistImportParams, PlaylistItem, PlaylistItemState,
     PlaylistItemsParams, PlaylistItemsResult, PlaylistPolicy, PlaylistPreview, PlaylistSelectParams,
     PlaylistsResult, ProbeKind, RemoveToolParams, TOOL_VERSION_BYTES, Thumbnail, ThumbnailKind, Tool,

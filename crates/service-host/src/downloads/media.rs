@@ -16,21 +16,24 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use download_engine::naming::sanitise;
 use download_engine::{DownloadState, NoteKind, Outcome, Progress, name_from_address};
 use ipc_protocol::{
-    AddOptions, ErrorBody, ErrorCode, FormatShape, JsRuntimeChoice, MediaEnqueueParams, MediaFormat,
-    MediaItem, MediaKind, MediaProbeParams, MediaProbeResult, MediaRow, MediaThumbnailParams, ProbeKind,
-    Role, Thumbnail, Tool, TransferWay,
+    AddOptions, ConflictPolicy, DownloadSummary, ErrorBody, ErrorCode, FormatShape, JsRuntime,
+    JsRuntimeChoice, MediaChapter, MediaEnqueueParams, MediaFormat, MediaItem, MediaKind, MediaProbeParams,
+    MediaProbeResult, MediaRow, MediaThumbnailParams, ProbeKind, Role, Thumbnail, Tool, TransferWay,
 };
 use media_manager::media::{
     Cache, Chapter, ProbeFailure, Probed, ProbedItem, ThumbnailError, base64, probe_run, read,
 };
-use media_manager::tools::{FetchError, Fetcher, Inventory, RunError, SystemStarter, execute, make_folders};
+use media_manager::tools::{
+    FetchError, Fetcher, Found, Inventory, Run, RunError, SystemStarter, execute, make_folders,
+};
 use serde_json::Value;
 use storage::{Database, DownloadPatch, DownloadRow, Durability, MediaMetadataRow, Occasion, SourceKind};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 
 use super::adding::Given;
 use super::bridge::First;
@@ -42,6 +45,11 @@ use crate::router::Responder;
 /// most recent first.
 const RECENT_PROBES: usize = 50;
 
+/// How long a word of the window waits for the probe slot while another probe holds it: a
+/// line's probe of one item (subphase 8F), or a probe of the dialog. The slot is given in the
+/// order asked, so that a word that waits is served before a line takes the slot again.
+const SLOT_PATIENCE: Duration = Duration::from_secs(10);
+
 /// The items probed most recently, each with the address it was asked at, the newest first.
 type Recent = Arc<Mutex<VecDeque<(String, Arc<ProbedItem>)>>>;
 
@@ -51,8 +59,13 @@ pub(super) struct Media {
     cache: Cache,
     /// What the thumbnails are fetched through: the engine's network code, or a test's own.
     fetcher: Arc<dyn Fetcher>,
-    /// Whether a probe is under way: one at a time.
-    probing: Arc<AtomicBool>,
+    /// The one probe slot: each probe is a start of the tool, and one runs at a time. Taken by
+    /// the dialog's probe, by an import or a refresh of a playlist, and by the line of a
+    /// playlist for each of its items (subphase 8F), in the order asked.
+    pub(super) slot: Arc<Semaphore>,
+    /// Whether a line of a playlist holds the slot now: what a word that could not have the
+    /// slot in time is told.
+    pub(super) a_line_probes: Arc<AtomicBool>,
     /// What the rows of the lists say of each download that is media, by its number: read at a
     /// start, written over as the media manager records more (subphase 8E), let go of with the
     /// download. Behind an `Arc`, so that a list read beside the task has it as it was.
@@ -103,7 +116,8 @@ impl Media {
         Self {
             cache: Cache::new(thumbnails),
             fetcher,
-            probing: Arc::new(AtomicBool::new(false)),
+            slot: Arc::new(Semaphore::new(1)),
+            a_line_probes: Arc::new(AtomicBool::new(false)),
             rows: Arc::new(rows),
             recent: Arc::new(Mutex::new(VecDeque::new())),
             firsts: HashSet::new(),
@@ -118,13 +132,17 @@ impl Media {
     }
 
     /// Whether a media transfer of the engine's own that ended as `outcome` is to be handed to
-    /// the tool: one that was stopped for what its first answer was, or that failed before or
-    /// at its first answer with nothing of its file held. Said once: the download is then the
-    /// tool's.
+    /// the tool: one that was stopped for what its first answer was, or one whose first request
+    /// was refused before any answer with the file came (a status the engine does not retry,
+    /// or a question of credentials: 401 and 407 are refusals of the file as 403 is, since the
+    /// tool asks with a page's own means and the engine has nothing to answer them with). Said
+    /// once: the download is then the tool's. A download that was paused, stopped by the user
+    /// or queued again before its first answer stays the engine's.
     pub(super) fn hands_to_the_tool(&mut self, id: u64, outcome: &Outcome) -> bool {
         let stopped_for_its_answer = self.handing.remove(&id);
-        let failed_at_its_first_request = self.firsts.remove(&id) && matches!(outcome, Outcome::Failed(_));
-        stopped_for_its_answer || failed_at_its_first_request
+        let refused_at_its_first_request =
+            self.firsts.remove(&id) && matches!(outcome, Outcome::Failed(_) | Outcome::NeedsAttention { .. });
+        stopped_for_its_answer || refused_at_its_first_request
     }
 
     /// What the row of download `id` says of the media it is, if it is any.
@@ -145,6 +163,35 @@ impl Media {
         }
         self.firsts.remove(&id);
         self.handing.remove(&id);
+    }
+}
+
+/// Takes the one probe slot for a word of the window: at once where it is free, or when the
+/// probe that holds it is done, within [`SLOT_PATIENCE`]; after that the word is refused as a
+/// `conflict` that says what holds the slot. A line of a playlist waits for the slot without
+/// a limit, and after everybody who asked before it ([`super::playlists`]).
+pub(super) async fn take_the_slot(
+    slot: Arc<Semaphore>,
+    a_line_probes: &AtomicBool,
+) -> Result<OwnedSemaphorePermit, ErrorBody> {
+    take_the_slot_within(slot, a_line_probes, SLOT_PATIENCE).await
+}
+
+async fn take_the_slot_within(
+    slot: Arc<Semaphore>,
+    a_line_probes: &AtomicBool,
+    patience: Duration,
+) -> Result<OwnedSemaphorePermit, ErrorBody> {
+    match tokio::time::timeout(patience, slot.acquire_owned()).await {
+        Ok(Ok(permit)) => Ok(permit),
+        // The slot is closed only with the service.
+        Ok(Err(_)) => Err(ErrorBody::engine_unavailable()),
+        Err(_) if a_line_probes.load(Ordering::Acquire) => Err(ErrorBody::conflict(
+            "the items of a playlist are being looked up, one at a time; try again in a moment",
+        )),
+        Err(_) => Err(ErrorBody::conflict(
+            "an address is being probed already; one at a time: try again in a moment",
+        )),
     }
 }
 
@@ -173,7 +220,7 @@ fn probe_refusal(failure: &ProbeFailure) -> ErrorBody {
 
 /// What the engine's judgement of an address or a proxy is answered with: the engine's own
 /// words, under its own code.
-fn judged(failure: &download_engine::Failure) -> ErrorBody {
+pub(super) fn judged(failure: &download_engine::Failure) -> ErrorBody {
     ErrorBody::new(failure.code, failure.detail.clone())
 }
 
@@ -224,24 +271,21 @@ impl Service {
                 return;
             }
         };
-        if self
-            .media
-            .probing
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            respond.answer(Err(ErrorBody::conflict(
-                "an address is being probed already; one at a time",
-            )));
-            return;
-        }
         let inventory = Arc::clone(&self.tools.inventory);
         let choice = self.settings.media.js_runtime;
-        let probing = Arc::clone(&self.media.probing);
+        let slot = Arc::clone(&self.media.slot);
+        let a_line_probes = Arc::clone(&self.media.a_line_probes);
         let recent = Arc::clone(&self.media.recent);
         self.beside(async move {
-            let answer = probe(&inventory, choice, proxy, &address).await;
-            probing.store(false, Ordering::Release);
+            let permit = match take_the_slot(slot, &a_line_probes).await {
+                Ok(permit) => permit,
+                Err(refusal) => {
+                    respond.answer(Err(refusal));
+                    return;
+                }
+            };
+            let answer = probe(&inventory, choice, proxy, &address, probe_run).await;
+            drop(permit);
             let answer = match answer {
                 Ok(Probed::Single(item)) => {
                     tracing::info!(
@@ -355,6 +399,27 @@ impl Service {
                 "the address was not looked up: probe it first, and queue what the probe answered",
             ));
         };
+        // Somebody is there to be asked about a file of the same name: the policy of the
+        // request, or the category's, or the question.
+        let summary = self
+            .enqueue_probed(role, &probed, &address, &params, ConflictPolicy::Ask)
+            .await?;
+        encode(summary)
+    }
+
+    /// One download for the probed item `probed`, which was probed at `address`, with the
+    /// format and the options `params` name: the way `media.enqueue` queues one, and the way
+    /// the line of a playlist queues each of its items (subphase 8F), which takes the next free
+    /// name for a file of the same name where nothing else is said (`conflict_otherwise`),
+    /// since nobody is there to be asked while the line goes on.
+    pub(super) async fn enqueue_probed(
+        &mut self,
+        role: Role,
+        probed: &ProbedItem,
+        address: &str,
+        params: &MediaEnqueueParams,
+        conflict_otherwise: ConflictPolicy,
+    ) -> Result<DownloadSummary, ErrorBody> {
         let (index, way) = choose_format(&probed.item, params.format.as_deref(), params.audio_only)?;
         let format = &probed.item.formats[index];
         let record = &probed.records[index];
@@ -373,7 +438,7 @@ impl Service {
                     .or_else(|| (probed.item.url != url).then(|| probed.item.url.clone()));
                 (url, referrer, SourceKind::MediaNative)
             }
-            TransferWay::Delegated => (address.clone(), None, SourceKind::MediaDelegated),
+            TransferWay::Delegated => (address.to_owned(), None, SourceKind::MediaDelegated),
         };
         let file_name = match &params.file_name {
             Some(name) => name.clone(),
@@ -399,7 +464,8 @@ impl Service {
         };
         let mut given = Given::read(role, Some(options), self.folder_of_the_settings())?;
         given.source_kind = source_kind;
-        given.media = Some(metadata_of(&probed, index, source_kind, &address));
+        given.media = Some(metadata_of(probed, index, source_kind, address));
+        given.conflict_otherwise = conflict_otherwise;
         let summary = self.add_one(url, given).await?;
         tracing::info!(
             download = summary.id,
@@ -407,7 +473,7 @@ impl Service {
             format = %format.id,
             "a media item was queued"
         );
-        encode(summary)
+        Ok(summary)
     }
 
     /// Has the tool take up a delegated transfer whose turn it is, for a place of `queue`
@@ -469,6 +535,8 @@ impl Service {
                 delegated: true,
             },
         );
+        // A line of a playlist that waited for this download to be taken up goes on (8F).
+        self.lines.download_moved(id);
     }
 
     /// The engine's first request for a download came to something: a capture that waits for
@@ -505,12 +573,19 @@ impl Service {
     pub(super) async fn hand_to_the_tool(&mut self, id: u64) {
         if let Ok(mut rows) = self.database.download_rows(vec![number(id)]).await
             && let Some(Some(row)) = rows.pop()
-            && row.status == DownloadState::Completed
-            && !row.file_name.is_empty()
         {
-            let page = std::path::Path::new(&row.destination).join(&row.file_name);
-            if let Err(error) = download_engine::remove_completed_file(&page, row.downloaded_size) {
-                tracing::warn!(download = id, %error, "the page taken for the file was not removed");
+            // Nothing of what the engine took is kept: the page it completed as the file, or
+            // the partial file of a page it was stopped in the middle of.
+            if row.status == DownloadState::Completed && !row.file_name.is_empty() {
+                let page = std::path::Path::new(&row.destination).join(&row.file_name);
+                if let Err(error) = download_engine::remove_completed_file(&page, row.downloaded_size) {
+                    tracing::warn!(download = id, %error, "the page taken for the file was not removed");
+                }
+            }
+            if let Some(partial) = row.part_path.as_deref()
+                && let Err(error) = download_engine::remove_partial_file(std::path::Path::new(partial))
+            {
+                tracing::warn!(download = id, %error, "the partial file of the engine's attempt was not removed");
             }
         }
         // The tool is given the page the item was probed at, which the metadata holds, and not
@@ -731,6 +806,23 @@ fn metadata_of(
     (metadata, row)
 }
 
+/// The chapters as the column holds them, read back for the details of a download (subphase
+/// 8F): `None` for a list that is empty, or one this build cannot read.
+pub(super) fn chapters_of(column: &str) -> Option<Vec<MediaChapter>> {
+    let listed: Vec<serde_json::Map<String, Value>> = serde_json::from_str(column).ok()?;
+    let chapters: Vec<MediaChapter> = listed
+        .iter()
+        .filter_map(|chapter| {
+            Some(MediaChapter {
+                title: chapter.get("title").and_then(Value::as_str).map(str::to_owned),
+                start: chapter.get("start")?.as_u64()?,
+                end: chapter.get("end").and_then(Value::as_u64),
+            })
+        })
+        .collect();
+    (!chapters.is_empty()).then_some(chapters)
+}
+
 /// The chapters as the column holds them: a JSON list of `{title, start, end}`, or nothing
 /// where there are none or the list would not fit the column.
 fn chapters_json(chapters: &[Chapter]) -> Option<String> {
@@ -755,29 +847,21 @@ fn chapters_json(chapters: &[Chapter]) -> Option<String> {
     (text.len() <= limit).then_some(text)
 }
 
-/// One probe: the tool found, the runtime found where there is one, the run, and what it
-/// printed read.
-async fn probe(
+/// The run a probe makes of the tool: of one item (`probe_run`), or of a playlist as an
+/// import reads it (`import_run`, subphase 8F), under the limits of each.
+pub(super) type RunOf =
+    fn(&std::path::Path, &std::path::Path, Option<(JsRuntime, PathBuf)>, Option<String>, &str) -> Run;
+
+/// One probe: the tool found, the runtime found where there is one, the run `run_of` makes,
+/// and what it printed read.
+pub(super) async fn probe(
     inventory: &Inventory,
     choice: JsRuntimeChoice,
     proxy: Option<String>,
     address: &str,
+    run_of: RunOf,
 ) -> Result<Probed, ErrorBody> {
-    let Some(yt_dlp) = inventory.find(Tool::YtDlp, choice).await else {
-        return Err(ErrorBody::new(
-            ErrorCode::ToolMissing,
-            "yt-dlp is not installed: fetch it on the Media page, or name your own copy",
-        ));
-    };
-    if yt_dlp.too_old {
-        return Err(ErrorBody::new(
-            ErrorCode::ToolMissing,
-            format!(
-                "the yt-dlp found is {}, older than the program needs: fetch the pinned release on the Media page",
-                yt_dlp.version
-            ),
-        ));
-    }
+    let yt_dlp = yt_dlp_found(inventory, choice).await?;
     let runtime = inventory
         .find(Tool::JsRuntime, choice)
         .await
@@ -790,7 +874,7 @@ async fn probe(
             format!("the tools folder could not be written: {error}"),
         ));
     }
-    let run = probe_run(&yt_dlp.path, &tools_folder, runtime, proxy, address);
+    let run = run_of(&yt_dlp.path, &tools_folder, runtime, proxy, address);
     let outcome = match execute(&SystemStarter, &run).await {
         Ok(outcome) => outcome,
         Err(error) => {
@@ -816,6 +900,27 @@ async fn probe(
     })
 }
 
+/// The yt-dlp the tools find, where one is found that is not too old; `tool_missing`
+/// otherwise, saying how to get one.
+pub(super) async fn yt_dlp_found(inventory: &Inventory, choice: JsRuntimeChoice) -> Result<Found, ErrorBody> {
+    let Some(yt_dlp) = inventory.find(Tool::YtDlp, choice).await else {
+        return Err(ErrorBody::new(
+            ErrorCode::ToolMissing,
+            "yt-dlp is not installed: fetch it on the Media page, or name your own copy",
+        ));
+    };
+    if yt_dlp.too_old {
+        return Err(ErrorBody::new(
+            ErrorCode::ToolMissing,
+            format!(
+                "the yt-dlp found is {}, older than the program needs: fetch the pinned release on the Media page",
+                yt_dlp.version
+            ),
+        ));
+    }
+    Ok(yt_dlp)
+}
+
 /// The last line of the tool's standard error that is not empty, cut short: already without
 /// addresses and names of files, as the wrapper reads the tail.
 fn last_line_of(tail: &str) -> String {
@@ -824,4 +929,59 @@ fn last_line_of(tail: &str) -> String {
         .find(|line| !line.trim().is_empty())
         .map(|line| line.trim().chars().take(160).collect())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The one probe slot: a word that asks while it is free has it at once; one that asks
+    /// while another holds it waits its patience out and is refused as a `conflict`, naming
+    /// the line of a playlist where one holds the slot, and the probe otherwise.
+    #[tokio::test]
+    async fn the_slot_is_had_at_once_or_waited_for_and_then_refused_naming_what_holds_it() {
+        let slot = Arc::new(Semaphore::new(1));
+        let a_line_probes = AtomicBool::new(false);
+        let patience = Duration::from_millis(30);
+        let held = take_the_slot_within(Arc::clone(&slot), &a_line_probes, patience)
+            .await
+            .unwrap();
+        // Held by a probe of the dialog: refused after the patience, as a probe.
+        let refused = take_the_slot_within(Arc::clone(&slot), &a_line_probes, patience)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Conflict);
+        assert!(
+            refused.message.contains("an address is being probed"),
+            "{}",
+            refused.message
+        );
+        // Held by a line: refused naming the line.
+        a_line_probes.store(true, Ordering::Release);
+        let refused = take_the_slot_within(Arc::clone(&slot), &a_line_probes, patience)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Conflict);
+        assert!(
+            refused.message.contains("items of a playlist"),
+            "{}",
+            refused.message
+        );
+        // Let go of while another waits: that one has it, before the patience is out.
+        let waiting = tokio::spawn({
+            let slot = Arc::clone(&slot);
+            async move {
+                let began = tokio::time::Instant::now();
+                let had = take_the_slot_within(slot, &AtomicBool::new(false), Duration::from_secs(5))
+                    .await
+                    .is_ok();
+                (had, began.elapsed())
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        drop(held);
+        let (had, waited) = waiting.await.unwrap();
+        assert!(had);
+        assert!(waited < Duration::from_secs(1), "{waited:?}");
+    }
 }

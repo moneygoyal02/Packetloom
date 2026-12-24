@@ -151,6 +151,13 @@ export const strings = {
       byTheEngine: "By the engine's own connections",
       byTheTool: "Handled by yt-dlp",
     },
+    // The chapters of a long mix (subphase 8F).
+    chapters: {
+      heading: (count: string) => `Chapters (${count})`,
+      span: (start: string, end: string) => `${start} to ${end}`,
+      untitled: (number: string) => `Chapter ${number}`,
+      note: "As the source lists them. Splitting the file by chapter is a later version's.",
+    },
     partial: "Partial file",
     generation: "Restarts from zero",
     final: "Final address",
@@ -518,8 +525,15 @@ export const strings = {
       of: (title: string, count: string) => `${title}: ${count} items.`,
       untitled: (count: string) => `${count} items.`,
       countNotKnown: "Its items are not counted.",
-      importLater:
-        "Playlists are imported by a later version of this program. The items can be added one by one meanwhile.",
+      // Imported on the user's word (subphase 8F): the engine reads every entry, and the
+      // Playlists page shows them to choose from.
+      importNote:
+        "Importing reads every entry of the playlist and lists them on the Playlists page, where they are chosen and queued.",
+      import: "Import this playlist",
+      importing: "Importing…",
+      notImported: (reason: string) => `The playlist was not imported. ${reason}`,
+      onRecord: (reason: string) => `${reason} Open the Playlists page to see it.`,
+      openPlaylists: "Open the Playlists page",
     },
     formats: {
       heading: "Formats",
@@ -553,6 +567,9 @@ export const strings = {
     notAdded: (reason: string) => `The download was not added. ${reason}`,
     notServedYet:
       "Adding a media item is served by a later version of this program; the engine has been asked and said so.",
+    // The engine keeps the fifty items probed most recently for the transfers (subphase 8E):
+    // one that was pushed out is looked up again.
+    lookedUpAgain: "The look-up has expired: the page is being looked up again. Then add it.",
   },
   addMany: {
     title: "Add many downloads",
@@ -721,6 +738,7 @@ export const strings = {
       categories: "Categories",
       browsers: "Browsers",
       media: "Media",
+      playlists: "Playlists",
       resources: "Resources",
       storage: "Storage",
       advanced: "Advanced",
@@ -1117,6 +1135,65 @@ export const strings = {
       forgotten: (tool: string) => `Your copy of ${tool} is no longer named.`,
       refused: (tool: string, reason: string) => `${tool}: ${reason}`,
       folder: (path: string, size: string) => `The tools folder: ${path} (${size}).`,
+    },
+    // The Playlists page (Phase 8, subphase 8F; docs/phase-8-plan.md, section 4.9): the
+    // playlists on record, the items of one to choose from, and the line that queues them.
+    playlists: {
+      notServed: "This engine has no media manager.",
+      notAcknowledged:
+        "The words of the Media page are acknowledged first: the Media page has them.",
+      intro:
+        "A playlist is imported from the Add media dialog, by the address of its page. Its items are listed here to choose from; the selection is queued in the playlist's order, one item at a time, each looked up by yt-dlp as it comes up.",
+      policy: "Each item is queued as",
+      policies: {
+        best_file: "The best file of the item",
+        audio_only: "Audio alone",
+      },
+      listHeading: "Playlists on record",
+      reading: "Reading the playlists…",
+      notRead: (reason: string) => `The playlists could not be read. ${reason}`,
+      none: "No playlist is on record.",
+      untitled: "Untitled playlist",
+      counts: (
+        items: string,
+        selected: string,
+        completed: string,
+        failed: string,
+        queued: string,
+      ) =>
+        `${items} items: ${selected} selected, ${completed} completed, ${queued} queued, ${failed} failed or gone`,
+      imported: (date: string) => `Imported ${date}`,
+      refreshed: (date: string) => `refreshed ${date}`,
+      itemsHeading: (title: string) => `Items of ${title}`,
+      itemsReading: "Reading the items…",
+      itemsNotRead: (reason: string) => `The items could not be read. ${reason}`,
+      noItems: "The source listed no item.",
+      window: (from: string, to: string, total: string) => `Items ${from} to ${to} of ${total}`,
+      earlier: "Earlier items",
+      later: "Later items",
+      select: (title: string) => `Select ${title}`,
+      selectAll: "Select all",
+      selectNone: "Select none",
+      queue: "Queue the selection",
+      queueNote:
+        "The selected items that are new are looked up and queued one after another, into the folder of the settings or of their category, taking the next free name where a file of the same name is there. Each look-up starts yt-dlp once.",
+      refresh: "Refresh from the source",
+      remove: "Remove the playlist",
+      removeNote: "The downloads made of its items stay.",
+      states: {
+        new: "New",
+        queued: "Queued",
+        completed: "Completed",
+        failed: "Failed",
+        unavailable: "No longer listed",
+      },
+      download: (id: string) => `download ${id}`,
+      duration: (shown: string) => `Duration ${shown}`,
+      queued: (title: string) => `The selection of ${title} is being queued.`,
+      refreshing: "Refreshing…",
+      refreshedSaid: (title: string) => `${title} was refreshed from its source.`,
+      removed: (title: string) => `${title} was removed.`,
+      refused: (reason: string) => `Refused: ${reason}`,
     },
   },
   diagnostics: {

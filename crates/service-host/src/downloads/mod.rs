@@ -52,6 +52,7 @@ mod chooser;
 mod commands;
 mod delegated;
 mod media;
+mod playlists;
 mod queue_commands;
 mod queues;
 mod rows;
@@ -78,7 +79,7 @@ use ipc_protocol::{
 use serde_json::Value;
 use storage::{Database, DownloadChange, DownloadPatch, Durability, Snapshot, SourceKind};
 use tokio::sync::{mpsc, watch};
-use tokio::task::JoinSet;
+use tokio::task::{AbortHandle, JoinSet};
 
 use crate::records::SqliteRecords;
 use crate::router::{Responder, RouterMessage, Told};
@@ -365,6 +366,8 @@ struct Service {
     /// The media manager's probe and thumbnails, and what the rows say of the media a
     /// download is ([`media`]).
     media: media::Media,
+    /// The lines of the playlists of the media manager ([`playlists`]).
+    lines: playlists::Lines,
 }
 
 /// Runs the service to its end: until the host ends, or a client has asked for the engine to
@@ -446,6 +449,7 @@ pub(crate) async fn run(
         broken: None,
         tools,
         media,
+        lines: playlists::Lines::new(),
     };
     service.start_up().await;
     service.snapshot_at_a_start();
@@ -478,6 +482,8 @@ pub(crate) async fn run(
             // is whole a moment after its first answer is judged by the answer.
             Some((id, first)) = service.firsts.recv() => service.heard_the_first_answer(id, first).await,
             Some(end) = service.ends.recv() => service.ended(end).await,
+            // A line of a playlist probed an item, or ended (Phase 8, subphase 8F).
+            Some(step) = service.lines.steps.recv() => service.line_stepped(step).await,
             // Before the next request: a capture that is given up is given up on time, for
             // the browser that waits on it, however many requests wait.
             () = tokio::time::sleep_until(capture_due.unwrap_or_else(tokio::time::Instant::now)),
@@ -618,10 +624,13 @@ impl Service {
     }
 
     /// Whether nothing is at work and nothing waits for the engine to do something: no
-    /// download has a place, nobody asks for one in a line that gives places, and no final
-    /// numbers wait to be said.
+    /// download has a place, nobody asks for one in a line that gives places, no final
+    /// numbers wait to be said, and no line of a playlist runs (Phase 8, subphase 8F).
     fn has_nothing_at_work(&self) -> bool {
-        self.active.is_empty() && self.queues.nobody_asks() && self.batch.finals.is_empty()
+        self.active.is_empty()
+            && self.queues.nobody_asks()
+            && self.batch.finals.is_empty()
+            && self.lines.is_idle()
     }
 
     /// Says whether the service has nothing to do, where that changed ([`Setup::idle`]): nothing
@@ -695,6 +704,8 @@ impl Service {
         // whose window ended while the engine was not running fires now, and a hold of an
         // open window is in force again (docs/phase-6-plan.md, section 4.3).
         self.schedules_due().await;
+        // The playlists whose lines had begun go on (Phase 8, subphase 8F).
+        self.continue_the_lines().await;
     }
 
     /// Has a snapshot of the database made, where the settings say that a start makes one:
@@ -815,6 +826,8 @@ impl Service {
                         delegated: false,
                     },
                 );
+                // A line of a playlist that waited for this download to be taken up goes on.
+                self.lines.download_moved(next.id);
             }
             // Removed, or completed, since it was put in the line: there is nothing to start.
             Err(ResumeError::NotOnRecord(_) | ResumeError::Completed(_)) => {}
@@ -840,6 +853,7 @@ impl Service {
             DownloadChange::Removed(row) => {
                 self.batch.forget(unsigned(row.id));
                 self.media.forget(unsigned(row.id));
+                self.lines.download_moved(unsigned(row.id));
                 let summary = self.summary(&row);
                 self.publish(Event::DownloadRemoved(summary));
             }
@@ -847,6 +861,10 @@ impl Service {
                 let row = self.summary(&row);
                 if row.state == DownloadState::Queued {
                     self.batch.forget(row.id);
+                } else {
+                    // One that left the line of its queue without being taken up, paused or
+                    // stopped there: a line of a playlist that waited on it goes on.
+                    self.lines.download_moved(row.id);
                 }
                 let mut waits_now = None;
                 if let Some(active) = self.active.get_mut(&row.id) {
@@ -903,6 +921,9 @@ impl Service {
         // was stopped for what the answer was, is handed to the tool, once (subphase 8E).
         if self.media.hands_to_the_tool(end.id, &end.outcome) && active.remove.is_none() {
             self.hand_to_the_tool(end.id).await;
+        } else if self.media.row_of(end.id).is_some() {
+            // The item of a playlist the download was made of stands as it ended (8F).
+            self.item_of_download_ended(end.id, &end.outcome).await;
         }
         if end.outcome == Outcome::Requeued && active.remove.is_none() {
             // Its queue was stopped while it was at work: it stands first in the line of its
@@ -1016,9 +1037,15 @@ impl Service {
     /// Does something beside this task, which goes on with what comes next: what waits for a
     /// server or reads many rows answers when it is done (docs/phase-5a-plan.md, section 4.1).
     fn beside(&mut self, work: impl Future<Output = ()> + Send + 'static) {
+        self.beside_with_a_handle(work);
+    }
+
+    /// As [`Service::beside`], with the handle by which the work is ended before its time:
+    /// the line of a playlist is ended with its playlist (Phase 8, subphase 8F).
+    fn beside_with_a_handle(&mut self, work: impl Future<Output = ()> + Send + 'static) -> AbortHandle {
         // What has been answered is let go of.
         while self.side_tasks.try_join_next().is_some() {}
-        self.side_tasks.spawn(work);
+        self.side_tasks.spawn(work)
     }
 
     /// A download whose task ended without saying how has not put its end on record either. Its
@@ -1238,10 +1265,28 @@ impl Service {
                 let answer = self.media_enqueue(role, params).await;
                 respond.answer(answer);
             }
+            // The playlists of the media manager (Phase 8, subphase 8F; section 4.9): an
+            // import, a refresh and the reads wait for a program or read many rows, and are
+            // answered beside this task; the rest is this task's own.
+            Command::MediaPlaylistImport(params) => self.playlist_import(params, respond),
+            Command::MediaPlaylistList => self.playlist_list(respond),
+            Command::MediaPlaylistItems(params) => self.playlist_items(params, respond),
+            Command::MediaPlaylistSelect(params) => {
+                let answer = self.playlist_select(params).await;
+                respond.answer(answer);
+            }
+            Command::MediaPlaylistEnqueue(params) => {
+                let answer = self.playlist_enqueue(role, params).await;
+                respond.answer(answer);
+            }
+            Command::MediaPlaylistRefresh(params) => self.playlist_refresh(params, respond),
+            Command::MediaPlaylistDelete(params) => {
+                let answer = self.playlist_delete(params).await;
+                respond.answer(answer);
+            }
             // The router answers these itself: nothing of them is this task's to do. And the
-            // words of Phase 8 (subphase 8A; docs/phase-8-plan.md, section 5), which this
-            // service knows and does not serve yet: the playlists of the media manager, from
-            // subphase 8F.
+            // one word of Phase 8 (subphase 8A; docs/phase-8-plan.md, section 5) this service
+            // knows and does not serve yet: the media a browser offers, from subphase 8G.
             other @ (Command::EngineHello(_)
             | Command::EngineInfo
             | Command::EventsSubscribe(_)
@@ -1250,14 +1295,7 @@ impl Service {
             | Command::BridgeOfferMedia(_)
             | Command::BrowsersList
             | Command::BrowsersRegister(_)
-            | Command::BrowsersUnregister(_)
-            | Command::MediaPlaylistImport(_)
-            | Command::MediaPlaylistList
-            | Command::MediaPlaylistItems(_)
-            | Command::MediaPlaylistSelect(_)
-            | Command::MediaPlaylistEnqueue(_)
-            | Command::MediaPlaylistRefresh(_)
-            | Command::MediaPlaylistDelete(_)) => {
+            | Command::BrowsersUnregister(_)) => {
                 respond.answer(Err(ErrorBody::unsupported(other.method())));
             }
         }

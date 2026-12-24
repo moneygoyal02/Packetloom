@@ -103,7 +103,27 @@ pub struct ProbedPlaylist {
     pub url: Option<String>,
     pub extractor: Option<String>,
     pub extractor_id: Option<String>,
+    /// The address of the thumbnail chosen for it, `https` alone; `None` where the source names
+    /// none that qualifies.
+    pub thumbnail: Option<String>,
+    /// The entries as the source lists them, in its order, the first [`ENTRIES_MOST`]: what a
+    /// flat listing says of each (subphase 8F). An entry without an address is left out.
+    pub entries: Vec<ProbedEntry>,
 }
+
+/// One entry of a playlist as the source lists it, before it is probed as an item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProbedEntry {
+    pub url: String,
+    pub title: Option<String>,
+    pub creator: Option<String>,
+    /// In whole seconds.
+    pub duration: Option<u64>,
+}
+
+/// How many entries of a playlist are read: what the import asks the tool for
+/// (`--playlist-items 1:5000`), and what a record holds (`storage::PLAYLIST_ITEMS_LIMIT`).
+pub const ENTRIES_MOST: usize = 5_000;
 
 /// Why what the tool printed was not read.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -437,6 +457,48 @@ fn read_playlist(object: &serde_json::Map<String, Value>) -> ProbedPlaylist {
             .and_then(Value::as_array)
             .map(|entries| u64::try_from(entries.len()).unwrap_or(u64::MAX))
     });
+    let entries: Vec<ProbedEntry> = object
+        .get("entries")
+        .and_then(Value::as_array)
+        .map(|listed| {
+            listed
+                .iter()
+                .filter_map(|entry| {
+                    let url = held(entry.get("url"), ADDRESS_BYTES)
+                        .or_else(|| held(entry.get("webpage_url"), ADDRESS_BYTES))?;
+                    Some(ProbedEntry {
+                        url,
+                        title: held(entry.get("title"), TITLE_BYTES),
+                        creator: held(entry.get("uploader"), TITLE_BYTES)
+                            .or_else(|| held(entry.get("channel"), TITLE_BYTES)),
+                        duration: seconds(entry.get("duration")),
+                    })
+                })
+                .take(ENTRIES_MOST)
+                .collect()
+        })
+        .unwrap_or_default();
+    let thumbnail = {
+        let candidates: Vec<Candidate> = object
+            .get("thumbnails")
+            .and_then(Value::as_array)
+            .map(|listed| {
+                listed
+                    .iter()
+                    .filter_map(|entry| {
+                        let url = held(entry.get("url"), ADDRESS_BYTES)?;
+                        Some(Candidate {
+                            url,
+                            width: whole(entry.get("width")),
+                            height: whole(entry.get("height")),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let fallback = held(object.get("thumbnail"), ADDRESS_BYTES);
+        choose(&candidates, fallback.as_deref())
+    };
     ProbedPlaylist {
         preview: PlaylistPreview {
             title: held(object.get("title"), TITLE_BYTES),
@@ -448,6 +510,8 @@ fn read_playlist(object: &serde_json::Map<String, Value>) -> ProbedPlaylist {
             .or_else(|| held(object.get("original_url"), ADDRESS_BYTES)),
         extractor: held(object.get("extractor"), EXTRACTOR_BYTES),
         extractor_id: held(object.get("id"), EXTRACTOR_ID_BYTES),
+        thumbnail,
+        entries,
     }
 }
 

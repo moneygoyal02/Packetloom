@@ -14,10 +14,10 @@ pub mod reader;
 pub mod thumbnails;
 pub mod transfer;
 
-pub use probe::{ProbeFailure, probe_run};
+pub use probe::{ProbeFailure, import_run, probe_run};
 pub use reader::{
-    ADDRESS_BYTES, CHAPTERS_MOST, Chapter, FORMATS_MOST, FormatRecord, Probed, ProbedItem, ProbedPlaylist,
-    ReadError, TITLE_BYTES, read,
+    ADDRESS_BYTES, CHAPTERS_MOST, Chapter, ENTRIES_MOST, FORMATS_MOST, FormatRecord, Probed, ProbedEntry,
+    ProbedItem, ProbedPlaylist, ReadError, TITLE_BYTES, read,
 };
 pub use thumbnails::{
     CACHE_BYTES, Cache, Candidate, LEAST_PIXELS, MOST_BYTES, ThumbnailError, base64, choose, sniff,

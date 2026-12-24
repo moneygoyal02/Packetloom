@@ -111,6 +111,7 @@ interface Rendered {
   onAdded: ReturnType<typeof vi.fn<(row: DownloadSummary) => void>>;
   acknowledge: ReturnType<typeof vi.fn<() => Promise<void>>>;
   openMediaPage: ReturnType<typeof vi.fn<() => void>>;
+  openPlaylistsPage: ReturnType<typeof vi.fn<() => void>>;
   again(change: Partial<MediaDialogProps>): void;
 }
 
@@ -121,6 +122,7 @@ async function renderDialog(engine = engineReady(), address = ""): Promise<Rende
     await connection.call("settings.set", { media: { acknowledged: true } });
   });
   const openMediaPage = vi.fn<() => void>();
+  const openPlaylistsPage = vi.fn<() => void>();
   const records = await recordsOf(connection);
   const props: MediaDialogProps = {
     opened: { address },
@@ -134,6 +136,7 @@ async function renderDialog(engine = engineReady(), address = ""): Promise<Rende
     records,
     acknowledge,
     openMediaPage,
+    openPlaylistsPage,
     onAdded,
     onClose: () => {},
   };
@@ -144,6 +147,7 @@ async function renderDialog(engine = engineReady(), address = ""): Promise<Rende
     onAdded,
     acknowledge,
     openMediaPage,
+    openPlaylistsPage,
     again: (next) => {
       view.rerender(<MediaDialog {...props} {...next} />);
     },
@@ -267,10 +271,20 @@ describe("the Media dialog", () => {
     expect(onAdded).not.toHaveBeenCalled();
   });
 
-  it("says that an address is a playlist, which a later version imports, and offers no Add", async () => {
+  it("says that an address is a playlist, offers to import it and opens the Playlists page once the engine has it", async () => {
+    const user = userEvent.setup();
     const engine = engineReady();
     engine.toolSays(LIST, thePlaylist());
-    await renderDialog(engine, LIST);
+    engine.toolLists(LIST, {
+      title: "Town walks",
+      creator: "Town Archive",
+      entries: [
+        { url: `${PAGE}`, title: "A walk through the old town (4K)", duration: 754 },
+        { url: `${SECURE}media.example/watch?v=b2c3d4e5f6a`, title: "The harbour at dawn" },
+        { url: `${SECURE}media.example/watch?v=c3d4e5f6a7b`, title: "Market day" },
+      ],
+    });
+    const { openPlaylistsPage, onAdded } = await renderDialog(engine, LIST);
     await waitFor(() => {
       expect(
         page().getByRole("heading", { name: "This address is a playlist" }),
@@ -278,6 +292,52 @@ describe("the Media dialog", () => {
     });
     expect(page().getByText("Town walks: 3 items.")).toBeInTheDocument();
     expect(page().queryByRole("button", { name: "Add" })).not.toBeInTheDocument();
+    await user.click(page().getByRole("button", { name: "Import this playlist" }));
+    await waitFor(() => {
+      expect(openPlaylistsPage).toHaveBeenCalledTimes(1);
+    });
+    expect([...engine.playlists.values()].map((kept) => kept.items.length)).toEqual([3]);
+    expect(onAdded).not.toHaveBeenCalled();
+    // Imported a second time, the engine names the playlist on record: the page is offered.
+    await user.click(page().getByRole("button", { name: "Import this playlist" }));
+    await waitFor(() => {
+      expect(page().getByRole("alert")).toHaveTextContent(
+        /the playlist is on record already, as playlist 1: refresh it Open the Playlists page/,
+      );
+    });
+    await user.click(page().getByRole("button", { name: "Open the Playlists page" }));
+    expect(openPlaylistsPage).toHaveBeenCalledTimes(2);
+  });
+
+  it("looks the page up again when the engine has let go of the probe, and keeps the format chosen", async () => {
+    const user = userEvent.setup();
+    const engine = engineReady();
+    engine.toolSays(PAGE, theVideo());
+    const { onAdded } = await renderDialog(engine, PAGE);
+    await waitFor(() => {
+      expect(page().getByRole("button", { name: "Add" })).toBeInTheDocument();
+    });
+    // The engine keeps the fifty items probed most recently: this one was pushed out.
+    engine.failNext(
+      "media.enqueue",
+      "not_found",
+      "the address was not looked up: probe it first, and queue what the probe answered",
+    );
+    await user.click(page().getByRole("button", { name: "Add" }));
+    await waitFor(() => {
+      expect(page().getByRole("alert")).toHaveTextContent(/The look-up has expired/);
+    });
+    await waitFor(() => {
+      expect(engine.probed).toEqual([PAGE, PAGE]);
+    });
+    expect(onAdded).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(page().getByRole("button", { name: "Add" })).toBeInTheDocument();
+    });
+    await user.click(page().getByRole("button", { name: "Add" }));
+    await waitFor(() => {
+      expect(onAdded).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("says why a page could not be looked up, and where the tool is missing offers the Media page", async () => {

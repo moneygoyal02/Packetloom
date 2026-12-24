@@ -10,7 +10,7 @@ use ipc_protocol::{JsRuntime, Tool};
 
 use crate::tools::{Argument, Limits, Run, RunError};
 
-use super::reader::ReadError;
+use super::reader::{ENTRIES_MOST, ReadError};
 
 /// The run of a probe of `address` by the yt-dlp at `program`, in `tools_folder`, which the
 /// environment of the tool points it into: with `runtime` where one is found, and `proxy`
@@ -38,6 +38,37 @@ pub fn probe_run(
         run = run.with(Argument::Proxy(proxy));
     }
     run.for_address(address).within(Limits::PROBE)
+}
+
+/// The run of an import of the playlist at `address` (subphase 8F; docs/phase-8-plan.md,
+/// section 4.9): its entries as the source lists them, flat, the first [`ENTRIES_MOST`], as one
+/// JSON document under the limits of an import ([`Limits::PLAYLIST`]), with the runtime and the
+/// proxy as for a probe.
+pub fn import_run(
+    program: &Path,
+    tools_folder: &Path,
+    runtime: Option<(JsRuntime, PathBuf)>,
+    proxy: Option<String>,
+    address: &str,
+) -> Run {
+    let mut run = Run::new(
+        Tool::YtDlp,
+        program.to_path_buf(),
+        tools_folder.to_path_buf(),
+        tools_folder.to_path_buf(),
+    )
+    .with(Argument::DumpSingleJson)
+    .with(Argument::FlatPlaylist)
+    .with(Argument::PlaylistItems {
+        last: u16::try_from(ENTRIES_MOST).unwrap_or(u16::MAX),
+    });
+    if let Some((runtime, path)) = runtime {
+        run = run.with(Argument::JsRuntime { runtime, path });
+    }
+    if let Some(proxy) = proxy {
+        run = run.with(Argument::Proxy(proxy));
+    }
+    run.for_address(address).within(Limits::PLAYLIST)
 }
 
 /// Why a probe came to no answer, for whoever serves `media.probe` to name.

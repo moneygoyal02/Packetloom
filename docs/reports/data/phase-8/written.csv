@@ -85,3 +85,17 @@ at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2026-12-23T22:04:58,8E,8e-closing-checks,0,540,1422.4,6443,194
 2026-12-23T22:14:19,8E,8e-uncounted-fmt-prettier-and-one-vitest-file-estimated,0,0,100.0,100.0,0
 2026-12-23T22:14:48,8E,8e-engine-audit,0,129,96.7,173.3,12
+2026-12-24T08:45:52,8F,8f-media-manager-reader-tests,0,31,152.2,146.6,11
+2026-12-24T09:18:17,8F,8f-service-host-playlists-tests,0,59,604.5,1053.6,85
+2026-12-24T09:19:27,8F,8f-service-host-media-host-tests,0,33,271.2,463.2,66
+2026-12-24T09:20:31,8F,8f-service-host-lib-slot-test,101,11,144.8,192.5,6
+2026-12-24T09:21:09,8F,8f-service-host-lib-slot-test-2,0,31,359.4,586,9
+2026-12-24T09:25:10,8F,8f-kill-loop-j-short,1,415,488.1,6086.9,61
+2026-12-24T09:41:05,8F,8f-service-host-playlists-tests-2,0,76,278,792.2,78
+2026-12-24T09:42:40,8F,8f-kill-loop-j-short-2,0,385,473.7,4375.3,77
+2026-12-24T10:04:58,8F,8f-pnpm-test,1,78,2.8,1121.9,64
+2026-12-24T10:08:08,8F,8f-fmt-clippy-workspace-checks,1,3,0.1,36.4,8
+2026-12-24T10:08:30,8F,8f-clippy-workspace-checks,0,657,1286.4,8210.6,185
+2026-12-24T10:19:44,8F,8f-protocol-media-manager-xtask-tests,0,25,397.3,368.1,58
+2026-12-24T10:20:25,8F,8f-pnpm-lint-test-2,0,45,1.9,172.7,74
+2026-12-24T09:50:00,8F,8f-gen-types-estimated-as-the-8a-run,0,80,479.6,783.6,24

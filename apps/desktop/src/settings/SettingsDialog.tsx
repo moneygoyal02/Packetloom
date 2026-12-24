@@ -10,6 +10,7 @@ import { BrowsersPage } from "./BrowsersPage";
 import { CategoriesPage } from "./CategoriesPage";
 import { MediaPage } from "./MediaPage";
 import { ConnectionsPage, DownloadsPage, GeneralPage, ResourcesPage, StoragePage } from "./pages";
+import { PlaylistsPage } from "./PlaylistsPage";
 import { QueuesPage } from "./QueuesPage";
 import { SchedulesPage } from "./SchedulesPage";
 
@@ -23,6 +24,7 @@ export const PAGES = [
   "categories",
   "browsers",
   "media",
+  "playlists",
   "resources",
   "storage",
   "advanced",
@@ -57,9 +59,10 @@ export interface SettingsDialogProps {
 }
 
 /**
- * The settings, on eleven pages (docs/phase-5b-plan.md, section 4.8; docs/phase-6-plan.md,
+ * The settings, on twelve pages (docs/phase-5b-plan.md, section 4.8; docs/phase-6-plan.md,
  * section 4.8 for the queues, the schedules and the categories; docs/phase-7-plan.md, section
- * 4.9 for the browsers; docs/phase-8-plan.md, section 2.13 for the media). Each page offers settings
+ * 4.9 for the browsers; docs/phase-8-plan.md, section 2.13 for the media and section 4.9 for
+ * the playlists). Each page offers settings
  * that have an effect today, and every value it shows is one the engine confirmed: a choice is
  * sent at once, and what is typed is sent with the button of its group, which says what the
  * engine answered. The pages are made anew each time the dialog opens, on the page it was
@@ -254,6 +257,19 @@ function PageBody({ page, ...props }: SettingsDialogProps & { page: Page }) {
           media={settings.media}
           served={serves("tools")}
           proxySignedIn={proxy?.kind === "named" && proxy.credentials_stored}
+          onChange={onChange}
+        />
+        {failure}
+      </>
+    );
+  }
+  if (page === "playlists") {
+    return (
+      <>
+        <PlaylistsPage
+          connection={connection}
+          media={settings.media}
+          served={serves("media")}
           onChange={onChange}
         />
         {failure}

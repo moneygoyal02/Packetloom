@@ -104,8 +104,9 @@ pub(super) struct Given {
     conflict: Option<ConflictPolicy>,
     /// The policy where neither the request nor the category names one: `ask` for a download
     /// somebody added, who is there to be asked; `rename` for one a browser hands over, which
-    /// is what the browser itself would have done with a name that is taken.
-    conflict_otherwise: ConflictPolicy,
+    /// is what the browser itself would have done with a name that is taken, and for one the
+    /// line of a playlist queues (Phase 8, subphase 8F), while nobody is there to be asked.
+    pub(super) conflict_otherwise: ConflictPolicy,
     /// Whether the download may reach the machine itself and the local network without the
     /// question a download that was handed over is otherwise asked: the user's rule for the
     /// browser's captures (`browser.rules.local_network`), and `false` for every other.

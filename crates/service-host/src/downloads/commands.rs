@@ -744,6 +744,9 @@ impl Service {
         if gone.is_empty() {
             return refused;
         }
+        // The items of playlists these downloads were made of (Phase 8, subphase 8F): found
+        // now, since the record lets go of the link with the download.
+        let items = self.items_of_downloads(&gone).await;
         let numbers = gone.iter().copied().map(number).collect();
         match self.database.remove_downloads(numbers).await {
             Ok(_) => {
@@ -752,6 +755,7 @@ impl Service {
                     self.new_addresses.remove(&id);
                     self.engine.forget_credentials(DownloadId::new(number(id)));
                 }
+                self.items_left(items).await;
             }
             Err(error) => {
                 let error = self.faults.internal("taking downloads off the record", &error);
@@ -1135,13 +1139,22 @@ impl Service {
                     return Ok(None);
                 };
                 let history = database.download_events(record.row.id, entries).await?;
-                Ok::<_, storage::StorageError>(Some(rows::detail(
+                let mut detail = rows::detail(
                     &record,
                     &history,
                     |queue, id| held.holds(queue, id),
                     |id| with_sessions.contains(&number(id)),
                     |id| media.get(&id).cloned(),
-                )))
+                );
+                // The chapters of a media item, where its record holds any (subphase 8F).
+                if detail.download.media.is_some() {
+                    detail.chapters = database
+                        .media_metadata(record.row.id)
+                        .await?
+                        .and_then(|metadata| metadata.chapters)
+                        .and_then(|chapters| super::media::chapters_of(&chapters));
+                }
+                Ok::<_, storage::StorageError>(Some(detail))
             };
             let answer = match read.await {
                 Ok(Some(detail)) => encode(detail),

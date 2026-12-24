@@ -174,6 +174,7 @@ pub(crate) fn detail(
         // gives it, and holds for the file only if that becomes its name.
         runs_when_opened: runs_when_opened(&called(row)),
         hides_an_executable: hides_an_executable(&called(row)),
+        chapters: None,
     }
 }
 

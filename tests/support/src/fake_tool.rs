@@ -16,10 +16,12 @@
 //! for `--version` instead of the tool's usual line, and `exit.txt` holds the code it ends
 //! with, so that a copy that is too old, or one that is broken, can be made without another
 //! program. A file `probe.json` beside it is what it prints for `--dump-single-json` (the
-//! probe of subphase 8D); without one it says, as the tool says of an address it does not know,
-//! that the address is unsupported, and ends with code 1. Asked for a transfer (`-o`, subphase
-//! 8E), it writes a file of bytes it makes up, step by step, with a line of progress for each,
-//! as [`transfer`] says.
+//! probe of subphase 8D), and `playlist.json`, where there is one, for the import of a playlist
+//! (`--playlist-items`, subphase 8F); without one it says, as the tool says of an address it
+//! does not know, that the address is unsupported, and ends with code 1; `probe_ms=<ms>` in
+//! the query of the address makes the probe take that long. Asked for a transfer (`-o`,
+//! subphase 8E), it writes a file of bytes it makes up, step by step, with a line of progress
+//! for each, as [`transfer`] says.
 
 use std::io::Write;
 
@@ -130,10 +132,28 @@ pub fn act(arguments: &[String]) -> Option<i32> {
         let output = std::path::PathBuf::from(arguments.get(at + 1).cloned().unwrap_or_default());
         return Some(transfer(&output, &address, arguments, exit_code));
     }
-    // A probe of an address that is no command of the stand-in: what stands beside the program.
+    // A probe of an address that is no command of the stand-in: what stands beside the program,
+    // with the address asked written in for `__ADDRESS__` and its `v` (or its last path segment)
+    // for `__ID__`, so that one document beside the program answers for many addresses. An
+    // import of a playlist, which asks for `--playlist-items` (subphase 8F), is answered with
+    // `playlist.json` where one stands beside the program, so that the import of a playlist
+    // and the probes of its items can be answered by the same stand-in.
     if command.is_empty() && arguments.iter().any(|argument| argument == "--dump-single-json") {
-        return Some(match beside("probe.json") {
+        // `probe_ms=<ms>` in the query of the address: a probe that takes its time, for a test
+        // of what happens meanwhile.
+        if let Some(ms) = query_value(&address, "probe_ms").and_then(|ms| ms.parse::<u64>().ok()) {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+        let an_import = arguments.iter().any(|argument| argument == "--playlist-items");
+        let document = an_import
+            .then(|| beside("playlist.json"))
+            .flatten()
+            .or_else(|| beside("probe.json"));
+        return Some(match document {
             Some(document) => {
+                let document = document
+                    .replace("__ADDRESS__", &address)
+                    .replace("__ID__", &id_of(&address));
                 let _ = stdout.write_all(document.as_bytes());
                 let _ = stdout.flush();
                 exit_code
@@ -194,6 +214,42 @@ pub fn act(arguments: &[String]) -> Option<i32> {
             Some(if exit_code == 0 { 2 } else { exit_code })
         }
     }
+}
+
+/// What names an address for the stand-in's documents: the value of `v` in its query, or
+/// else the last segment of its path.
+fn id_of(address: &str) -> String {
+    query_value(address, "v").map(str::to_owned).unwrap_or_else(|| {
+        let path = address.split_once('?').map_or(address, |(path, _)| path);
+        path.rsplit('/').next().unwrap_or("").to_owned()
+    })
+}
+
+/// The value of `name` in the query of an address, where the query has it.
+fn query_value<'a>(address: &'a str, name: &str) -> Option<&'a str> {
+    let (_, query) = address.split_once('?')?;
+    query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix(name).and_then(|rest| rest.strip_prefix('=')))
+}
+
+/// A flat playlist as the tool prints one for `--flat-playlist` (subphase 8F): `count` entries
+/// whose addresses are `<prefix><n>` for `n` from 1, each with a title and a duration, under
+/// the playlist's own title and uploader. For a test that needs the thousand-item fixture of
+/// the plan without a file of that size in the repository.
+pub fn playlist_document(title: &str, prefix: &str, count: usize) -> String {
+    let entries: Vec<String> = (1..=count)
+        .map(|index| {
+            format!(
+                r#"{{"_type": "url", "id": "item-{index}", "url": "{prefix}{index}", "title": "Item {index}", "duration": {}}}"#,
+                60 + index
+            )
+        })
+        .collect();
+    format!(
+        r#"{{"id": "PL-{count}", "title": "{title}", "uploader": "Town Archive", "webpage_url": "https://media.example/playlist?list=PL-{count}", "extractor": "youtube:tab", "_type": "playlist", "playlist_count": {count}, "entries": [{}]}}"#,
+        entries.join(", ")
+    )
 }
 
 /// The byte at `offset` of every file the stand-in writes: made up, and the same for every

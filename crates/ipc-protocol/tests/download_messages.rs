@@ -188,6 +188,7 @@ fn a_download_in_full_has_the_documented_shape() {
         credentials_stored: false,
         runs_when_opened: false,
         hides_an_executable: false,
+        chapters: None,
     };
     let plain_text = format!(
         concat!(
@@ -280,6 +281,7 @@ fn a_download_in_full_has_the_documented_shape() {
         // What the engine's list of endings says of a name like `ubuntu.iso.exe`.
         runs_when_opened: true,
         hides_an_executable: true,
+        chapters: None,
     };
     assert_eq!(
         serde_json::to_value(&full).unwrap(),
@@ -1409,6 +1411,7 @@ fn what_the_engine_has_nothing_to_say_for_is_left_out_and_never_null() {
         credentials_stored: false,
         runs_when_opened: false,
         hides_an_executable: false,
+        chapters: None,
     };
     let silent_probe = ProbeResult {
         file_name: "a".into(),

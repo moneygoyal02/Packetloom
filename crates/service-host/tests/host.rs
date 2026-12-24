@@ -282,8 +282,9 @@ const BEFORE_THE_DOWNLOADS: &[&str] = &[
     method::BROWSERS_LIST,
     method::BROWSERS_REGISTER,
     method::BROWSERS_UNREGISTER,
-    // The words of Phase 8 (subphase 8A) are not served yet, and have a test of their own
-    // below, `the_words_of_phase_8_are_refused_as_unsupported_until_they_are_served`.
+    // The words of Phase 8 (subphase 8A) have a test of their own below,
+    // `the_words_of_phase_8_are_refused_as_unsupported_until_they_are_served`, and tests of
+    // the subphases that serve them (`tests/tools.rs`, `tests/media.rs`, `tests/playlists.rs`).
     method::TOOLS_LIST,
     method::TOOLS_INSTALL,
     method::TOOLS_REMOVE,
@@ -362,22 +363,14 @@ fn parameters_of(method_name: &str) -> Value {
 /// for them, so that a page built against the words finds the engine honest. The subphases that
 /// serve them take each out of the list and put its capability into the handshake: the tools in
 /// 8C (`tests/tools.rs`), the probe and the thumbnails in 8D and the transfers in 8E
-/// (`tests/media.rs`), the playlists in 8F, the media a browser offers in 8G.
+/// (`tests/media.rs`), the playlists in 8F (`tests/playlists.rs`), the media a browser offers in
+/// 8G, which is the one word left.
 #[test]
 fn the_words_of_phase_8_are_refused_as_unsupported_until_they_are_served() {
     let folder = test_support::scratch_dir();
     let host = start_in(folder.path());
     let client = host.connect();
     let browser = host.connect();
-    let of_the_window = [
-        method::MEDIA_PLAYLIST_IMPORT,
-        method::MEDIA_PLAYLIST_LIST,
-        method::MEDIA_PLAYLIST_ITEMS,
-        method::MEDIA_PLAYLIST_SELECT,
-        method::MEDIA_PLAYLIST_ENQUEUE,
-        method::MEDIA_PLAYLIST_REFRESH,
-        method::MEDIA_PLAYLIST_DELETE,
-    ];
 
     run(async {
         let hello: HelloResult = result_of(hello_as(&client, "ui").await);
@@ -386,8 +379,9 @@ fn the_words_of_phase_8_are_refused_as_unsupported_until_they_are_served() {
         assert!(hello.capabilities.contains(&Capability::Tools));
         assert!(hello.capabilities.contains(&Capability::Media));
         assert!(hello_as(&browser, "browser").await.ok);
-        // The tools are served (subphase 8C), the probe and the thumbnails (8D), and the
-        // transfers (8E): the browser's bridge may ask none of them.
+        // The tools are served (subphase 8C), the probe and the thumbnails (8D), the
+        // transfers (8E) and the playlists (8F): each judges its parameters first, and the
+        // browser's bridge may ask none of them.
         for (id, method_name) in (60_u64..).zip([
             method::TOOLS_LIST,
             method::TOOLS_INSTALL,
@@ -397,6 +391,13 @@ fn the_words_of_phase_8_are_refused_as_unsupported_until_they_are_served() {
             method::MEDIA_PROBE,
             method::MEDIA_THUMBNAIL,
             method::MEDIA_ENQUEUE,
+            method::MEDIA_PLAYLIST_IMPORT,
+            method::MEDIA_PLAYLIST_LIST,
+            method::MEDIA_PLAYLIST_ITEMS,
+            method::MEDIA_PLAYLIST_SELECT,
+            method::MEDIA_PLAYLIST_ENQUEUE,
+            method::MEDIA_PLAYLIST_REFRESH,
+            method::MEDIA_PLAYLIST_DELETE,
         ]) {
             let wrong = call(&client, id, method_name, json!({ "nonsense": true })).await;
             assert_eq!(error_code(&wrong), ErrorCode::BadRequest, "{method_name}");
@@ -407,24 +408,7 @@ fn the_words_of_phase_8_are_refused_as_unsupported_until_they_are_served() {
                 "{method_name}"
             );
         }
-
-        for (id, method_name) in (10_u64..).zip(of_the_window) {
-            // Judged for its parameters first: a request that is wrong learns of its own
-            // mistake, and one that is right is told that the word is not served.
-            let wrong = call(&client, id, method_name, json!({ "nonsense": true })).await;
-            assert_eq!(error_code(&wrong), ErrorCode::BadRequest, "{method_name}");
-            let right = call(&client, id, method_name, parameters_of(method_name)).await;
-            assert_eq!(error_code(&right), ErrorCode::Unsupported, "{method_name}");
-            assert_eq!(right.id, id);
-            // The browser's bridge may ask none of them.
-            let forbidden = call(&browser, id, method_name, parameters_of(method_name)).await;
-            assert_eq!(
-                error_code(&forbidden),
-                ErrorCode::ForbiddenForRole,
-                "{method_name}"
-            );
-        }
-        // The media a browser offers is the bridge's word alone, and is not served yet either.
+        // The media a browser offers is the bridge's word alone, and is not served yet.
         let offered = call(
             &browser,
             40,

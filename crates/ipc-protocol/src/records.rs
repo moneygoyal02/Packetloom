@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AnswerKind, AttentionKind, ConflictPolicy, DigestOrigin, DownloadOrigin, DownloadState, ErrorCode,
-    HistoryKind, IdentityStrength, IntegrityLevel, MediaRow, NoteKind, Priority, RangeSupport,
+    HistoryKind, IdentityStrength, IntegrityLevel, MediaChapter, MediaRow, NoteKind, Priority, RangeSupport,
 };
 
 /// A download as a list shows it: a row of `downloads.list`, what `downloads.add`,
@@ -207,4 +207,9 @@ pub struct DownloadDetail {
     /// it is opened behind an ending that looks like a document's, as in `invoice.pdf.exe`.
     #[serde(default)]
     pub hides_an_executable: bool,
+    /// The chapters of a media item that has any (Phase 8, subphase 8F; docs/phase-8-plan.md,
+    /// section 4.9): a long mix as its source divides it, the first 500. Left out for a
+    /// download that is no media, or one without chapters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chapters: Option<Vec<MediaChapter>>,
 }

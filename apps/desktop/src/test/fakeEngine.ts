@@ -31,6 +31,8 @@ import {
   type MediaProbeResult,
   type MethodMap,
   type MethodName,
+  type Playlist,
+  type PlaylistItem,
   type ProbeResult,
   type ProgressRow,
   type ProxyChange,
@@ -111,20 +113,29 @@ type Answers = { [M in MethodName]?: (params: MethodMap[M]["params"]) => MethodM
  * since 6D, the categories since 6E, and the checksum file since 6G, with which the list was
  * empty. It stays, with `notServed`, for a test of a page on an engine of an earlier build.
  *
- * The words of Phase 8 (docs/phase-8-plan.md, section 4.6) fill it again since subphase 8A:
+ * The words of Phase 8 (docs/phase-8-plan.md, section 4.6) filled it again since subphase 8A:
  * the tools, served since 8C, the probe and the thumbnails since 8D, the transfers since 8E,
- * and the playlists of the media manager, served in 8F; the media a browser offers is the
- * bridge's word, which no page asks. Each is taken out as its subphase serves it.
+ * and the playlists of the media manager since 8F, with which the list is empty again; the
+ * media a browser offers is the bridge's word, which no page asks.
  */
-const NOT_SERVED_YET: readonly MethodName[] = [
-  "media.playlist.import",
-  "media.playlist.list",
-  "media.playlist.items",
-  "media.playlist.select",
-  "media.playlist.enqueue",
-  "media.playlist.refresh",
-  "media.playlist.delete",
-];
+const NOT_SERVED_YET: readonly MethodName[] = [];
+
+/** What the tool lists of a playlist when it is imported (Phase 8, subphase 8F). */
+export interface PlaylistListing {
+  readonly title?: string;
+  readonly creator?: string;
+  readonly entries: readonly {
+    readonly url: string;
+    readonly title?: string;
+    readonly duration?: number;
+  }[];
+}
+
+/** A playlist as the fake keeps it: its row without the counts, and its items. */
+interface PlaylistKept {
+  row: Omit<Playlist, "count" | "selected" | "completed" | "failed" | "queued">;
+  items: PlaylistItem[];
+}
 
 /**
  * The rules of the browser as the engine writes them on the wire: what holds its default is
@@ -425,6 +436,16 @@ export class FakeEngine implements Transport {
   readonly thumbnails = new Map<number, Thumbnail>();
   /** Every address `media.probe` was asked about, in order. */
   readonly probed: string[] = [];
+  /**
+   * What the tool lists of each playlist address an import asks about (subphase 8F). An
+   * address that is not here is one the tool does not know.
+   */
+  readonly playlistSources = new Map<string, PlaylistListing>();
+  /** The playlists on record, by number. */
+  readonly playlists = new Map<number, PlaylistKept>();
+  /** Every playlist whose line was asked for, in order. */
+  readonly linesAsked: number[] = [];
+  private nextPlaylist = 1;
   /** Where the engine keeps fetched tools. */
   readonly toolsFolder = "/data/tools";
   toolsFolderBytes = 0;
@@ -813,7 +834,228 @@ export class FakeEngine implements Transport {
       }
       return thumbnail;
     },
+    // The playlists of the media manager (subphase 8F; section 4.9): each word wants the
+    // acknowledgement; an import reads what the tool lists and puts the playlist on record;
+    // the line queues the selected items that are new, each with a download, at once.
+    "media.playlist.import": ({ url }) => {
+      this.mustBeAcknowledged();
+      return this.playlistChanged(this.importPlaylist(url));
+    },
+    "media.playlist.list": () => {
+      this.mustBeAcknowledged();
+      const playlists = [...this.playlists.values()]
+        .sort(
+          (one, other) => other.row.imported_at - one.row.imported_at || other.row.id - one.row.id,
+        )
+        .map((kept) => this.playlistSaid(kept));
+      return { playlists };
+    },
+    "media.playlist.items": ({ id, offset, length }) => {
+      this.mustBeAcknowledged();
+      const kept = this.playlistOnRecord(id);
+      const from = offset ?? 0;
+      const window = length ?? 50;
+      if (window < 1 || window > 500) {
+        throw new Refusal("bad_request", "length must be between 1 and 500");
+      }
+      return { id, total: kept.items.length, items: kept.items.slice(from, from + window) };
+    },
+    "media.playlist.select": ({ id, positions, selected }) => {
+      this.mustBeAcknowledged();
+      const kept = this.playlistOnRecord(id);
+      for (const item of kept.items) {
+        if (positions === undefined || positions.includes(item.position)) {
+          item.selected = selected;
+        }
+      }
+      return this.playlistChanged(kept);
+    },
+    "media.playlist.enqueue": ({ id }) => {
+      this.mustBeAcknowledged();
+      const kept = this.playlistOnRecord(id);
+      const ytDlp = this.toolsFound.get("yt_dlp");
+      if (ytDlp === undefined || ytDlp.too_old) {
+        throw new Refusal(
+          "tool_missing",
+          "yt-dlp is not installed: fetch it on the Media page, or name your own copy",
+        );
+      }
+      this.linesAsked.push(id);
+      const audioOnly = this.settings.media?.playlist_policy === "audio_only";
+      for (const item of kept.items) {
+        if (!item.selected || item.state !== "new") {
+          continue;
+        }
+        const title = item.title ?? "media";
+        const row = this.add({
+          url: item.url,
+          file_name: `${title}.${audioOnly ? "m4a" : "mp4"}`,
+          folder: this.settings.engine?.download_folder ?? "D:\\Downloads",
+          state: "queued",
+          media: {
+            kind: audioOnly ? "audio" : "video",
+            title,
+            delegated: true,
+            ...(item.duration === undefined ? {} : { duration: item.duration }),
+          },
+        });
+        item.state = "queued";
+        item.download = row.id;
+      }
+      return this.playlistChanged(kept);
+    },
+    "media.playlist.refresh": ({ id }) => {
+      this.mustBeAcknowledged();
+      const kept = this.playlistOnRecord(id);
+      const listing = this.playlistSources.get(kept.row.url);
+      if (listing === undefined) {
+        throw new Refusal(
+          "tool_failed",
+          'the tool ended with code 1, saying "ERROR: [generic] Unsupported URL: <address>"',
+        );
+      }
+      const before = new Map(kept.items.map((item) => [item.url, item]));
+      const listed = new Set(listing.entries.map((entry) => entry.url));
+      const items: PlaylistItem[] = listing.entries.map((entry, position) => {
+        const was = before.get(entry.url);
+        return {
+          position,
+          url: entry.url,
+          ...(entry.title === undefined ? {} : { title: entry.title }),
+          ...(entry.duration === undefined ? {} : { duration: entry.duration }),
+          selected: was?.selected ?? true,
+          state: was?.state ?? "new",
+          ...(was?.download === undefined ? {} : { download: was.download }),
+        };
+      });
+      for (const item of kept.items) {
+        if (!listed.has(item.url)) {
+          items.push({ ...item, position: items.length, state: "unavailable" });
+        }
+      }
+      kept.items = items;
+      kept.row = {
+        ...kept.row,
+        ...(listing.title === undefined ? {} : { title: listing.title }),
+        ...(listing.creator === undefined ? {} : { creator: listing.creator }),
+        refreshed_at: Date.now(),
+      };
+      return this.playlistChanged(kept);
+    },
+    "media.playlist.delete": ({ id }) => {
+      this.mustBeAcknowledged();
+      const kept = this.playlistOnRecord(id);
+      const asItWas = this.playlistSaid(kept);
+      this.playlists.delete(id);
+      this.send("media.playlist.updated", asItWas);
+      return {};
+    },
   };
+
+  private mustBeAcknowledged(): void {
+    if (this.settings.media?.acknowledged === undefined) {
+      throw new Refusal(
+        "not_acknowledged",
+        "the words of the Media page have not been acknowledged",
+      );
+    }
+  }
+
+  /** Puts the playlist at `url` on record from what the tool lists of it, as an import does. */
+  private importPlaylist(url: string): PlaylistKept {
+    for (const kept of this.playlists.values()) {
+      if (kept.row.url === url) {
+        throw new Refusal(
+          "conflict",
+          `the playlist is on record already, as playlist ${String(kept.row.id)}: refresh it`,
+        );
+      }
+    }
+    const listing = this.playlistSources.get(url);
+    if (listing === undefined) {
+      throw new Refusal(
+        "tool_failed",
+        'the tool ended with code 1, saying "ERROR: [generic] Unsupported URL: <address>"',
+      );
+    }
+    const id = this.nextPlaylist;
+    this.nextPlaylist += 1;
+    const kept: PlaylistKept = {
+      row: {
+        id,
+        url,
+        extractor: "youtube:tab",
+        ...(listing.title === undefined ? {} : { title: listing.title }),
+        ...(listing.creator === undefined ? {} : { creator: listing.creator }),
+        has_thumbnail: false,
+        imported_at: Date.now(),
+      },
+      items: listing.entries.map((entry, position) => ({
+        position,
+        url: entry.url,
+        ...(entry.title === undefined ? {} : { title: entry.title }),
+        ...(entry.duration === undefined ? {} : { duration: entry.duration }),
+        selected: true,
+        state: "new",
+      })),
+    };
+    this.playlists.set(id, kept);
+    return kept;
+  }
+
+  /**
+   * A playlist on record before the page was, imported from what the tool lists of its
+   * address, without a word about it: a history that was there before the page was.
+   */
+  seedPlaylist(url: string): Playlist {
+    return this.playlistSaid(this.importPlaylist(url));
+  }
+
+  private playlistOnRecord(id: number): PlaylistKept {
+    const kept = this.playlists.get(id);
+    if (kept === undefined) {
+      throw new Refusal("not_found", `there is no playlist ${String(id)}`);
+    }
+    return kept;
+  }
+
+  /** A playlist as the engine says it: its row with its items counted. */
+  private playlistSaid(kept: PlaylistKept): Playlist {
+    const count = (wanted: (item: PlaylistItem) => boolean) => kept.items.filter(wanted).length;
+    return {
+      ...kept.row,
+      count: kept.items.length,
+      selected: count((item) => item.selected),
+      completed: count((item) => item.state === "completed"),
+      failed: count((item) => item.state === "failed" || item.state === "unavailable"),
+      queued: count((item) => item.state === "queued"),
+    };
+  }
+
+  /** Says a playlist as it is now to whoever follows the media, and answers with it. */
+  private playlistChanged(kept: PlaylistKept): Playlist {
+    const said = this.playlistSaid(kept);
+    this.send("media.playlist.updated", said);
+    return said;
+  }
+
+  /** What the tool lists of a playlist address when it is imported (subphase 8F). */
+  toolLists(url: string, listing: PlaylistListing): void {
+    this.playlistSources.set(url, listing);
+  }
+
+  /**
+   * The download of an item of a playlist has ended, as the engine records it: the item is
+   * completed or failed, and whoever follows the media is told.
+   */
+  playlistItemEnded(id: number, position: number, state: "completed" | "failed"): void {
+    const kept = this.playlistOnRecord(id);
+    const item = kept.items.find((candidate) => candidate.position === position);
+    if (item !== undefined) {
+      item.state = state;
+      this.playlistChanged(kept);
+    }
+  }
 
   /** Every tool as it stands, as `tools.list` says it. */
   private toolsSaid(): ToolsResult {

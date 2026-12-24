@@ -83,6 +83,7 @@ export type { ListOrder } from "./generated/ListOrder";
 export type { ListParams } from "./generated/ListParams";
 export type { ListResult } from "./generated/ListResult";
 export type { ListSort } from "./generated/ListSort";
+export type { MediaChapter } from "./generated/MediaChapter";
 export type { MediaEnqueueParams } from "./generated/MediaEnqueueParams";
 export type { MediaFormat } from "./generated/MediaFormat";
 export type { MediaItem } from "./generated/MediaItem";

@@ -71,3 +71,9 @@ harness = false
 [[test]]
 name = "media"
 harness = false
+
+# The playlists of the media manager: the same stand-in imports a playlist and probes its
+# items (Phase 8, subphase 8F).
+[[test]]
+name = "playlists"
+harness = false

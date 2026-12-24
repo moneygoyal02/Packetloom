@@ -19,6 +19,7 @@ import {
   categoryFor,
   enqueueMedia,
   formatSeconds,
+  importPlaylist,
   probeMedia,
   queueable,
   titleOf,
@@ -39,6 +40,8 @@ export interface MediaContext extends AddingContext {
   acknowledge(): Promise<void>;
   /** Opens the Media page of the settings, where the tools are fetched. */
   openMediaPage(): void;
+  /** Opens the Playlists page of the settings, where an imported playlist is (subphase 8F). */
+  openPlaylistsPage(): void;
 }
 
 export interface MediaDialogProps extends MediaContext {
@@ -128,6 +131,7 @@ function MediaForm({
   records,
   acknowledge,
   openMediaPage,
+  openPlaylistsPage,
   onAdded,
   onCancel,
 }: MediaFormProps) {
@@ -146,6 +150,11 @@ function MediaForm({
   const [sending, setSending] = useState(false);
   const [notAdded, setNotAdded] = useState<string | null>(null);
   const [acknowledging, setAcknowledging] = useState(false);
+  /** The import of the playlist at the address: asked, or refused with why. */
+  const [importing, setImporting] = useState<{ busy: boolean; problem: string | null }>({
+    busy: false,
+    problem: null,
+  });
   const queues = useStore(records.queues.state);
   const categories = useStore(records.categories.state);
   const addressField = useRef<HTMLInputElement>(null);
@@ -186,22 +195,10 @@ function MediaForm({
       ? ofTheCategory.name
       : null;
 
-  /** Asks the engine what the page is, unless that is known or being asked. */
-  const lookUp = (text: string) => {
-    const url = text.trim();
-    if (url === "") {
-      setProblem(words.addressMissing);
-      addressField.current?.focus();
-      return;
-    }
-    if ((looked.phase === "asking" || looked.phase === "said") && looked.of === url) {
-      return;
-    }
+  /** Asks the engine what the page at `url` is, whatever is known of it. */
+  const ask = (url: string) => {
     question.current += 1;
     const mine = question.current;
-    setProblem(null);
-    setNotAdded(null);
-    setFormat(null);
     setLooked({ phase: "asking", of: url });
     void probeMedia(connection, url).then((outcome) => {
       if (!here.current || question.current !== mine) {
@@ -213,6 +210,23 @@ function MediaForm({
           : { phase: "refused", of: url, code: outcome.code, reason: outcome.message },
       );
     });
+  };
+
+  /** Asks the engine what the page is, unless that is known or being asked. */
+  const lookUp = (text: string) => {
+    const url = text.trim();
+    if (url === "") {
+      setProblem(words.addressMissing);
+      addressField.current?.focus();
+      return;
+    }
+    if ((looked.phase === "asking" || looked.phase === "said") && looked.of === url) {
+      return;
+    }
+    setProblem(null);
+    setNotAdded(null);
+    setFormat(null);
+    ask(url);
   };
 
   // The keys begin in the address, or on the words to acknowledge while those stand. An
@@ -274,6 +288,11 @@ function MediaForm({
       }
       if (outcome.kind === "added") {
         onAdded(outcome.row);
+      } else if (outcome.code === "not_found" && looked.phase === "said") {
+        // The engine keeps the fifty items probed most recently (subphase 8E): this one was
+        // pushed out meanwhile, and is looked up again, with the format chosen kept.
+        setNotAdded(words.lookedUpAgain);
+        ask(looked.of);
       } else {
         setNotAdded(
           outcome.code === "unsupported" ? words.notServedYet : words.notAdded(outcome.message),
@@ -293,6 +312,31 @@ function MediaForm({
     } else {
       void submit();
     }
+  };
+
+  /** Has the engine import the playlist at the address, and opens the Playlists page. */
+  const importThePlaylist = () => {
+    if (importing.busy || looked.phase !== "said") {
+      return;
+    }
+    setImporting({ busy: true, problem: null });
+    void importPlaylist(connection, looked.of).then((outcome) => {
+      if (!here.current) {
+        return;
+      }
+      if (outcome.kind === "imported") {
+        setImporting({ busy: false, problem: null });
+        openPlaylistsPage();
+      } else {
+        setImporting({
+          busy: false,
+          problem:
+            outcome.code === "conflict"
+              ? words.playlist.onRecord(outcome.message)
+              : words.playlist.notImported(outcome.message),
+        });
+      }
+    });
   };
 
   if (!served || media === undefined) {
@@ -393,6 +437,28 @@ function MediaForm({
         <div role="status" className="mt-1">
           <WhatThePageHolds looked={looked} onOpenMediaPage={openMediaPage} />
         </div>
+        {playlist !== undefined && (
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              className={BUTTON}
+              disabled={importing.busy}
+              onClick={importThePlaylist}
+            >
+              {importing.busy ? words.playlist.importing : words.playlist.import}
+            </button>
+            {importing.problem !== null && (
+              <>
+                <p role="alert" className="text-danger [overflow-wrap:anywhere]">
+                  {importing.problem}
+                </p>
+                <button type="button" className={BUTTON} onClick={openPlaylistsPage}>
+                  {words.playlist.openPlaylists}
+                </button>
+              </>
+            )}
+          </div>
+        )}
       </section>
 
       {item !== undefined && (
@@ -539,7 +605,7 @@ function Playlist({ playlist }: { playlist: PlaylistPreview | undefined }) {
   return (
     <div>
       <p>{said}</p>
-      <p className="mt-1 text-xs text-content-muted">{words.playlist.importLater}</p>
+      <p className="mt-1 text-xs text-content-muted">{words.playlist.importNote}</p>
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import type { DownloadDetail, HistoryEntry, MediaRow } from "@dlm/protocol";
+import type { DownloadDetail, HistoryEntry, MediaChapter, MediaRow } from "@dlm/protocol";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useStore } from "zustand";
 import type { OpenItem } from "../bridge/shell";
@@ -96,6 +96,7 @@ export function DetailPanel({ store, pickFolder, openItem, thumbnails }: Props) 
               {detail.download.media !== undefined && (
                 <Media id={id} media={detail.download.media} thumbnails={thumbnails} />
               )}
+              {detail.chapters !== undefined && <Chapters chapters={detail.chapters} />}
               <Saved detail={detail} />
               <section className="rounded border border-line p-3">
                 <h3 className="font-semibold">{words.integrity}</h3>
@@ -218,6 +219,34 @@ function Media({
           ))}
         </dl>
       </div>
+    </section>
+  );
+}
+
+/**
+ * The chapters of a long mix, as the probe found them and the record keeps them (Phase 8,
+ * subphase 8F): each with where it begins, where it ends if the source said, and its title.
+ * Splitting by chapter is a later version's.
+ */
+function Chapters({ chapters }: { chapters: readonly MediaChapter[] }) {
+  return (
+    <section className="rounded border border-line p-3">
+      <h3 className="font-semibold">{words.chapters.heading(formatCount(chapters.length))}</h3>
+      <ol className="mt-2 max-h-48 overflow-auto text-sm">
+        {chapters.map((chapter, index) => (
+          <li key={index} className="flex gap-3 py-0.5">
+            <span className="shrink-0 tabular-nums text-content-muted">
+              {chapter.end === undefined
+                ? formatSeconds(chapter.start)
+                : words.chapters.span(formatSeconds(chapter.start), formatSeconds(chapter.end))}
+            </span>
+            <span className="min-w-0 [overflow-wrap:anywhere]">
+              {chapter.title ?? words.chapters.untitled(formatCount(index + 1))}
+            </span>
+          </li>
+        ))}
+      </ol>
+      <p className="mt-1 text-xs text-content-muted">{words.chapters.note}</p>
     </section>
   );
 }

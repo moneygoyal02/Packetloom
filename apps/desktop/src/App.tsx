@@ -380,6 +380,10 @@ export function App({
       closeAdding();
       setSettingsPage("media");
     },
+    openPlaylistsPage: () => {
+      closeAdding();
+      setSettingsPage("playlists");
+    },
   };
 
   return (

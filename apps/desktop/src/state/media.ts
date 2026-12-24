@@ -6,6 +6,7 @@ import type {
   MediaItem,
   MediaKind,
   MediaProbeResult,
+  Playlist,
   Thumbnail,
 } from "@dlm/protocol";
 
@@ -51,6 +52,26 @@ export async function enqueueMedia(
 ): Promise<MediaAdded> {
   try {
     return { kind: "added", row: await connection.call("media.enqueue", params) };
+  } catch (error) {
+    return { kind: "refused", ...refusedOf(error) };
+  }
+}
+
+/** What became of importing a playlist (subphase 8F). */
+export type PlaylistImported =
+  | { readonly kind: "imported"; readonly playlist: Playlist }
+  | ({ readonly kind: "refused" } & Refused);
+
+/**
+ * Has the engine import the playlist at an address: `media.playlist.import`, which reads every
+ * entry of it through yt-dlp and puts the playlist on record, for the Playlists page.
+ */
+export async function importPlaylist(
+  connection: EngineConnection,
+  url: string,
+): Promise<PlaylistImported> {
+  try {
+    return { kind: "imported", playlist: await connection.call("media.playlist.import", { url }) };
   } catch (error) {
     return { kind: "refused", ...refusedOf(error) };
   }
