@@ -52,9 +52,10 @@ pub async fn engine_subscribe<R: Runtime>(
     let state = window.state::<ShellState>();
     let app = window.app_handle().clone();
     let sink = Box::new(move |event: EventEnvelope| {
-        // Links a browser offered through its menu (Phase 7, subphase 7F): the page opens its
-        // dialog for them, and the window comes to the front, from the tray as well, for the
-        // user who asked for it a moment ago in the browser.
+        // Links a browser offered through its menu (Phase 7, subphase 7F), or the media of a
+        // page from its popup (Phase 8, subphase 8G): the page opens its dialog for them, and
+        // the window comes to the front, from the tray as well, for the user who asked for it
+        // a moment ago in the browser.
         if comes_to_the_front_for(&event.event) {
             crate::window::show(&app);
         }
@@ -68,9 +69,9 @@ pub async fn engine_subscribe<R: Runtime>(
 }
 
 /// Whether the window comes to the front for an event the engine sends its page: for the links a
-/// browser offers, which the user sent to it, and for nothing else.
+/// browser offers and for the media of a page, which the user sent to it, and for nothing else.
 fn comes_to_the_front_for(event_name: &str) -> bool {
-    event_name == event::BROWSER_URLS_OFFERED
+    event_name == event::BROWSER_URLS_OFFERED || event_name == event::BROWSER_MEDIA_OFFERED
 }
 
 /// The interface has connected to the engine and shows its first real state.
@@ -693,12 +694,13 @@ mod tests {
     }
 
     #[test]
-    fn the_window_comes_to_the_front_for_links_a_browser_offers_and_for_no_other_event() {
+    fn the_window_comes_to_the_front_for_what_a_browser_offers_and_for_no_other_event() {
         assert!(comes_to_the_front_for(event::BROWSER_URLS_OFFERED));
+        assert!(comes_to_the_front_for(event::BROWSER_MEDIA_OFFERED));
         for name in ipc_protocol::EVENTS
             .iter()
             .map(|spec| spec.name)
-            .filter(|name| *name != event::BROWSER_URLS_OFFERED)
+            .filter(|name| *name != event::BROWSER_URLS_OFFERED && *name != event::BROWSER_MEDIA_OFFERED)
         {
             assert!(!comes_to_the_front_for(name), "{name}");
         }

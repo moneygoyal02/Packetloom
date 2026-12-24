@@ -49,7 +49,8 @@ p {
   border-top: 1px solid #d5dbe8;
 }
 
-#session {
+#session,
+#media {
   margin-top: 0.75rem;
   padding-top: 0.5rem;
   border-top: 1px solid #d5dbe8;
@@ -119,7 +120,8 @@ button {
   }
 
   #last,
-  #session {
+  #session,
+  #media {
     border-top-color: #2a3b61;
   }
 

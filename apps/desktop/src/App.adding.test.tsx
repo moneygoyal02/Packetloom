@@ -466,6 +466,89 @@ describe("links a browser offers through its menu", () => {
     expect(dialog.getByText(/^Mozilla Firefox, Brave offered 2 links\./u)).toBeInTheDocument();
   });
 
+  it("opens the Media dialog for the media of a page a browser offers, with the page to look up and the addresses listed, and takes them to the dialog for many addresses at the user's word (subphase 8G)", async () => {
+    const user = userEvent.setup();
+    const { engine } = await renderApp();
+    await waitFor(() => {
+      expect(engine.followsTheBrowser()).toBe(true);
+    });
+    // The one topic followed for a browser carries both offers, and nothing else is followed
+    // for them (docs/roadmap.md, D129).
+    expect(engine.following()).toContain("browser");
+
+    act(() => {
+      engine.offerMedia({
+        browser: "edge",
+        page: addressOf("watch.html"),
+        urls: [addressOf("film.mp4"), addressOf("film.mp3"), addressOf("film.mp4")],
+      });
+    });
+    const dialog = within(await screen.findByRole("dialog", { name: "Add media" }));
+    expect(dialog.getByRole("textbox", { name: "Address of the page" })).toHaveValue(
+      addressOf("watch.html"),
+    );
+    expect(dialog.getByText("Microsoft Edge offered this page.")).toBeInTheDocument();
+    const listed = within(dialog.getByRole("list", { name: "Addresses of media on the page" }))
+      .getAllByRole("listitem")
+      .map((item) => item.textContent);
+    expect(listed).toEqual([addressOf("film.mp4"), addressOf("film.mp3")]);
+    expect(adds(engine)).toEqual([]);
+
+    await user.click(dialog.getByRole("button", { name: "Add 2 as plain downloads" }));
+    // Links a browser offers while the one dialog closes and the next opens wait, as they do
+    // while a dialog adds: the addresses of the media open first, the links after them.
+    act(() => {
+      engine.offerLinks({ browser: "brave", urls: [addressOf("d.zip")] });
+    });
+    const many = await manyDialogOpened();
+    expect(many.getByRole("textbox", { name: "Addresses" })).toHaveValue(
+      `${addressOf("film.mp4")}\n${addressOf("film.mp3")}\n`,
+    );
+    expect(
+      many.getByText(
+        "Microsoft Edge found 2 addresses of media on the page. Nothing is added until you add it.",
+      ),
+    ).toBeInTheDocument();
+    expect(adds(engine)).toEqual([]);
+    await user.click(many.getByRole("button", { name: "Cancel" }));
+    const links = await manyDialogOpened();
+    await waitFor(() => {
+      expect(links.getByRole("textbox", { name: "Addresses" })).toHaveValue(
+        `${addressOf("d.zip")}\n`,
+      );
+    });
+    expect(links.getByText(/^Brave offered 1 link\./u)).toBeInTheDocument();
+    await user.click(links.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Add many downloads" })).not.toBeInTheDocument();
+    });
+  });
+
+  it("keeps the newest media a browser offers while a dialog adds, after the links that waited", async () => {
+    const user = userEvent.setup();
+    const { engine } = await renderApp();
+    await waitFor(() => {
+      expect(engine.followsTheBrowser()).toBe(true);
+    });
+    await user.click(screen.getByRole("button", { name: "Add" }));
+
+    act(() => {
+      engine.offerMedia({ browser: "firefox", page: addressOf("first.html"), urls: [] });
+      engine.offerLinks({ browser: "brave", urls: [addressOf("d.zip")] });
+      engine.offerMedia({ browser: "firefox", page: addressOf("second.html"), urls: [] });
+    });
+    await user.click(oneDialog().getByRole("button", { name: "Cancel" }));
+    const many = await manyDialogOpened();
+    expect(many.getByRole("textbox", { name: "Addresses" })).toHaveValue(`${addressOf("d.zip")}\n`);
+    await user.click(many.getByRole("button", { name: "Cancel" }));
+    const media = within(await screen.findByRole("dialog", { name: "Add media" }));
+    expect(media.getByRole("textbox", { name: "Address of the page" })).toHaveValue(
+      addressOf("second.html"),
+    );
+    expect(media.getByText("Mozilla Firefox offered this page.")).toBeInTheDocument();
+    expect(adds(engine)).toEqual([]);
+  });
+
   it("follows no links of an engine that takes none from a browser", async () => {
     const engine = engineWithAFolder();
     engine.info = {

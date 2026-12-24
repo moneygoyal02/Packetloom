@@ -341,6 +341,10 @@ fn add_urls(id: &str, urls: &[&str]) -> Value {
     json!({ "v": 1, "id": id, "type": "add_urls", "browser": "firefox", "urls": urls, "page": "https://example.org/" })
 }
 
+fn offer_media(id: &str, urls: &[&str]) -> Value {
+    json!({ "v": 1, "id": id, "type": "offer_media", "browser": "edge", "page": "https://example.org/watch?v=1", "urls": urls })
+}
+
 #[test]
 fn a_ping_and_a_status_say_whether_the_engine_runs_and_what_its_rules_are() {
     let served = Served::of_a_run();
@@ -485,8 +489,24 @@ fn a_capture_is_taken_when_the_engine_is_given_the_file_and_left_when_not_and_li
         heard.data,
         json!({ "browser": "firefox", "urls": ["https://example.org/a.zip", "https://example.org/b.zip"], "page": "https://example.org/" })
     );
+    // And the media of a page the same way (Phase 8, subphase 8G): the page and the addresses
+    // of its media go to the window as one event, without a title (D150), and nothing is put on
+    // record.
+    let media = bridge.run(&offer_media("m1", &["https://cdn.example.org/film.mp4"]));
+    assert_eq!(
+        *media.answer(),
+        json!({ "v": 1, "id": "m1", "ok": true, "accepted": true })
+    );
+    let heard = served.event_named(&mut events, "browser.media_offered").unwrap();
+    assert_eq!(
+        heard.data,
+        json!({ "browser": "edge", "page": "https://example.org/watch?v=1", "urls": ["https://cdn.example.org/film.mp4"] })
+    );
     served.result(method::EVENTS_UNSUBSCRIBE, json!({ "topics": ["browser"] }));
     let nobody = bridge.run(&add_urls("a2", &["https://example.org/c.zip"]));
+    assert_eq!(nobody.answer()["accepted"], false);
+    assert_eq!(nobody.answer()["reason"], "no_window");
+    let nobody = bridge.run(&offer_media("m2", &[]));
     assert_eq!(nobody.answer()["accepted"], false);
     assert_eq!(nobody.answer()["reason"], "no_window");
     // The one download on record is the capture that was taken; its file is the server's, and
@@ -530,6 +550,9 @@ fn every_refusal_of_the_bridge_is_answered_before_anything_reaches_an_engine() {
     let long_url = format!("https://example.org/{}", "a".repeat(16 * 1024));
     let thousand_and_one: Vec<String> = (0..=1000)
         .map(|index| format!("https://example.org/{index}"))
+        .collect();
+    let hundred_and_one: Vec<String> = (0..=100)
+        .map(|index| format!("https://cdn.example.org/{index}.mp4"))
         .collect();
     for (wrong, reason) in [
         (
@@ -600,6 +623,27 @@ fn every_refusal_of_the_bridge_is_answered_before_anything_reaches_an_engine() {
         ),
         (
             json!({ "v": 1, "id": "x", "type": "add_urls", "browser": "edge", "urls": [] }),
+            "message_invalid",
+        ),
+        // The media of a page (Phase 8, subphase 8G).
+        (
+            json!({ "v": 1, "id": "x", "type": "offer_media", "browser": "edge", "page": "https://a.example/", "urls": hundred_and_one }),
+            "too_many_urls",
+        ),
+        (
+            json!({ "v": 1, "id": "x", "type": "offer_media", "browser": "edge", "page": "about:blank", "urls": [] }),
+            "url_invalid",
+        ),
+        (
+            json!({ "v": 1, "id": "x", "type": "offer_media", "browser": "edge", "page": "https://a.example/", "urls": ["blob:https://a.example/3f1c"] }),
+            "url_invalid",
+        ),
+        (
+            json!({ "v": 1, "id": "x", "type": "offer_media", "browser": "edge", "page": "https://a.example/", "urls": [], "title": "A film" }),
+            "message_invalid",
+        ),
+        (
+            json!({ "v": 1, "id": "x", "type": "offer_media", "browser": "edge", "page": "https://a.example/", "urls": [], "cookies": [] }),
             "message_invalid",
         ),
     ] {

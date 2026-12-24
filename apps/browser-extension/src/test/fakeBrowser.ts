@@ -7,6 +7,7 @@ import type {
   BrowserDownload,
   Decision,
   DownloadState,
+  FoundMedia,
   MenuClick,
   MenuEntry,
   PartitionKey,
@@ -34,6 +35,12 @@ export class FakeBrowser implements BrowserApi {
   menus: readonly MenuEntry[] = [];
   /** The tabs whose links were read, and whether the selection's alone. */
   readonly read: { tabId: number; selectionOnly: boolean }[] = [];
+  /** The tabs whose media were read, by the script of the package (Phase 8, subphase 8G). */
+  readonly mediaRead: number[] = [];
+  /** What the script of the package finds in the tab that is read. */
+  media: FoundMedia = { urls: [] };
+  /** Whether the page can be read at all: the browser refuses a page of its own. */
+  pageReadable = true;
 
   /** What the bridge answers to a message. Until a test says otherwise, nothing, ever. */
   bridge: (message: Record<string, unknown>) => Promise<unknown> = () => new Promise(() => {});
@@ -87,6 +94,13 @@ export class FakeBrowser implements BrowserApi {
   linksOfTab(tabId: number, selectionOnly: boolean): Promise<readonly string[]> {
     this.read.push({ tabId, selectionOnly });
     return Promise.resolve(this.links);
+  }
+
+  mediaOfTab(tabId: number): Promise<FoundMedia> {
+    this.mediaRead.push(tabId);
+    return this.pageReadable
+      ? Promise.resolve(this.media)
+      : Promise.reject(new Error("Cannot access contents of the page"));
   }
 
   onInstalled(handler: () => void): void {
@@ -283,6 +297,7 @@ export function anApplication(
         next += 1;
         return Promise.resolve(answered(message, { accepted: true, download_id: next }));
       case "add_urls":
+      case "offer_media":
         return Promise.resolve(answered(message, { accepted: true }));
       default:
         return Promise.resolve({ v: 1, id: message.id, ok: false, reason: "message_invalid" });

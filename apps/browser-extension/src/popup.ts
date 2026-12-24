@@ -1,5 +1,13 @@
 import { realBrowser } from "./browser/real";
-import { forget, grant, switchTo, viewOf, type PopupView, type Site } from "./popupModel";
+import {
+  findMedia,
+  forget,
+  grant,
+  switchTo,
+  viewOf,
+  type PopupView,
+  type Site,
+} from "./popupModel";
 
 // The popup: the view of `popupModel.ts` put into the document, as text. Nothing here decides
 // anything. A grant is asked for in the handler of the click itself (Phase 8, subphase 8B).
@@ -22,6 +30,8 @@ const subdomainsLabel = element("subdomains-label", HTMLLabelElement);
 const subdomains = element("subdomains", HTMLInputElement);
 const noTab = element("no-tab", HTMLParagraphElement);
 const granted = element("granted", HTMLUListElement);
+const media = element("find-media", HTMLButtonElement);
+const mediaNote = element("media-note", HTMLParagraphElement);
 
 /** What the buttons act on, as the view last said it. */
 let tabSite: Site | undefined;
@@ -92,6 +102,11 @@ function show(view: PopupView): void {
     noTab.hidden = session.tab !== undefined;
   }
   showGranted(session.granted);
+  if (media !== undefined) {
+    media.hidden = !view.media.offered;
+    media.disabled = false;
+  }
+  sentence(mediaNote, view.media.note);
 }
 
 if (capture !== undefined) {
@@ -109,5 +124,10 @@ allowWithout?.addEventListener("click", () => {
   if (withoutSite !== undefined) {
     void grant(api, withoutSite, false).then(show);
   }
+});
+media?.addEventListener("click", () => {
+  // One click at a time: the button waits, disabled, until the view says what became of it.
+  media.disabled = true;
+  void findMedia(api).then(show);
 });
 void viewOf(api).then(show);

@@ -11,8 +11,8 @@ use ipc_protocol::{
     AddUrlsResult, BridgeStatus, BrowserName, BrowserRegistration, BrowserRules, BrowserSettings,
     BrowsersResult, Capability, CaptureRefusal, CaptureResult, ChangedSource, DownloadSummary, EngineInfo,
     EngineSettings, ErrorCode, EventEnvelope, GeneralSettings, HelloResult, HistoryRetention, ListResult,
-    MAX_SAFE_INTEGER, METHODS, MediaSettings, ProxyChoice, RequestEnvelope, ResourceMode, ResponseEnvelope,
-    Settings, Theme, Topic, TopicsResult, UrlsOffered, method,
+    MAX_SAFE_INTEGER, METHODS, MediaOffered, MediaSettings, ProxyChoice, RequestEnvelope, ResourceMode,
+    ResponseEnvelope, Settings, Theme, Topic, TopicsResult, UrlsOffered, method,
 };
 use platform_services::browsers::testing::TestPlaces;
 use platform_services::browsers::{Browser, Host, Registrar};
@@ -272,19 +272,20 @@ const BEFORE_THE_DOWNLOADS: &[&str] = &[
     method::SETTINGS_SET,
     method::EVENTS_SUBSCRIBE,
     method::EVENTS_UNSUBSCRIBE,
-    // The words of the browser's bridge are the browser's alone (Phase 7, subphase 7D), and
-    // have a test of their own below.
+    // The words of the browser's bridge are the browser's alone (Phase 7, subphase 7D; the
+    // media of a page since Phase 8, subphase 8G), and have a test of their own below.
     method::BRIDGE_CAPTURE,
     method::BRIDGE_ADD_URLS,
     method::BRIDGE_STATUS,
+    method::BRIDGE_OFFER_MEDIA,
     // The registration with the browsers (subphase 7F) is nothing of the downloads, and has a
     // test of its own below.
     method::BROWSERS_LIST,
     method::BROWSERS_REGISTER,
     method::BROWSERS_UNREGISTER,
     // The words of Phase 8 (subphase 8A) have a test of their own below,
-    // `the_words_of_phase_8_are_refused_as_unsupported_until_they_are_served`, and tests of
-    // the subphases that serve them (`tests/tools.rs`, `tests/media.rs`, `tests/playlists.rs`).
+    // `the_words_of_phase_8_judge_their_parameters_first_and_are_the_windows_alone`, and tests
+    // of the subphases that serve them (`tests/tools.rs`, `tests/media.rs`, `tests/playlists.rs`).
     method::TOOLS_LIST,
     method::TOOLS_INSTALL,
     method::TOOLS_REMOVE,
@@ -300,7 +301,6 @@ const BEFORE_THE_DOWNLOADS: &[&str] = &[
     method::MEDIA_PLAYLIST_ENQUEUE,
     method::MEDIA_PLAYLIST_REFRESH,
     method::MEDIA_PLAYLIST_DELETE,
-    method::BRIDGE_OFFER_MEDIA,
 ];
 
 /// Parameters that each of the other methods of the protocol takes.
@@ -357,16 +357,17 @@ fn parameters_of(method_name: &str) -> Value {
     }
 }
 
-/// The words of Phase 8 are in the protocol before the service serves them (docs/phase-8-plan.md,
-/// section 5, 8A), as the words of Phase 6 were: each is refused as a method this build does not
-/// serve, after its parameters and the role were judged, and the handshake lists no capability
-/// for them, so that a page built against the words finds the engine honest. The subphases that
-/// serve them take each out of the list and put its capability into the handshake: the tools in
-/// 8C (`tests/tools.rs`), the probe and the thumbnails in 8D and the transfers in 8E
-/// (`tests/media.rs`), the playlists in 8F (`tests/playlists.rs`), the media a browser offers in
-/// 8G, which is the one word left.
+/// The words of Phase 8 were in the protocol before the service served them (docs/phase-8-plan.md,
+/// section 5, 8A), as the words of Phase 6 were: each was refused as a method the build did not
+/// serve, after its parameters and the role were judged, so that a page built against the words
+/// found the engine honest. Every subphase has served its words since: the tools in 8C
+/// (`tests/tools.rs`), the probe and the thumbnails in 8D and the transfers in 8E
+/// (`tests/media.rs`), the playlists in 8F (`tests/playlists.rs`), and the media a browser
+/// offers in 8G (the test of the bridge's words below). What stays here: each word judges its
+/// parameters first, the browser's bridge may ask none of the words of the window, and the
+/// settings of the media manager.
 #[test]
-fn the_words_of_phase_8_are_refused_as_unsupported_until_they_are_served() {
+fn the_words_of_phase_8_judge_their_parameters_first_and_are_the_windows_alone() {
     let folder = test_support::scratch_dir();
     let host = start_in(folder.path());
     let client = host.connect();
@@ -408,15 +409,7 @@ fn the_words_of_phase_8_are_refused_as_unsupported_until_they_are_served() {
                 "{method_name}"
             );
         }
-        // The media a browser offers is the bridge's word alone, and is not served yet.
-        let offered = call(
-            &browser,
-            40,
-            method::BRIDGE_OFFER_MEDIA,
-            parameters_of(method::BRIDGE_OFFER_MEDIA),
-        )
-        .await;
-        assert_eq!(error_code(&offered), ErrorCode::Unsupported);
+        // The media a browser offers is the bridge's word alone (served since 8G).
         let not_the_windows = call(
             &client,
             41,
@@ -543,12 +536,13 @@ fn a_method_of_the_downloads_is_held_to_the_handshake_its_parameters_and_the_rol
 }
 
 /// The words of the browser's bridge (Phase 7, subphases 7D and 7F; docs/phase-7-plan.md,
-/// section 4.7): the browser's alone, each judged for its parameters first; a capture held to
-/// the rules the user set and refused with a word of the vocabulary, and one that is past the
-/// rules left to the browser where the engine's own first request does not show the file, with
-/// nothing of it on record (the captures that are taken are in `tests/downloads.rs`); links
-/// offered to the window, or refused where no window follows; and the status, which is the
-/// rules.
+/// section 4.7; the media of a page since Phase 8, subphase 8G, docs/phase-8-plan.md, section
+/// 4.10): the browser's alone, each judged for its parameters first; a capture held to the
+/// rules the user set and refused with a word of the vocabulary, and one that is past the rules
+/// left to the browser where the engine's own first request does not show the file, with
+/// nothing of it on record (the captures that are taken are in `tests/downloads.rs`); links,
+/// and the media of a page, offered to the window, or refused where no window follows; and the
+/// status, which is the rules.
 #[test]
 fn the_words_of_the_bridge_are_the_browsers_alone_and_a_capture_is_held_to_the_rules() {
     let folder = test_support::scratch_dir();
@@ -561,6 +555,7 @@ fn the_words_of_the_bridge_are_the_browsers_alone_and_a_capture_is_held_to_the_r
         method::BRIDGE_CAPTURE,
         method::BRIDGE_ADD_URLS,
         method::BRIDGE_STATUS,
+        method::BRIDGE_OFFER_MEDIA,
     ];
     let capture = |url: &str, incognito: bool| {
         json!({
@@ -577,9 +572,14 @@ fn the_words_of_the_bridge_are_the_browsers_alone_and_a_capture_is_held_to_the_r
     };
     let links =
         json!({ "browser": "firefox", "urls": ["https://example.org/a.zip", "https://example.org/b.zip"] });
+    let media = json!({
+        "browser": "edge", "page": "https://example.org/watch?v=1",
+        "urls": ["https://cdn.example.org/film.mp4", "https://cdn.example.org/film.mp3"]
+    });
     let parameters = |method_name: &str| match method_name {
         method::BRIDGE_CAPTURE => capture("http://127.0.0.1:1/report.pdf", false),
         method::BRIDGE_ADD_URLS => links.clone(),
+        method::BRIDGE_OFFER_MEDIA => media.clone(),
         _ => Value::Null,
     };
 
@@ -605,7 +605,11 @@ fn the_words_of_the_bridge_are_the_browsers_alone_and_a_capture_is_held_to_the_r
         }
         let hello: HelloResult = result_of(hello_as(&browser, "browser").await);
         assert!(hello.capabilities.contains(&Capability::Browser));
-        for method_name in [method::BRIDGE_CAPTURE, method::BRIDGE_ADD_URLS] {
+        for method_name in [
+            method::BRIDGE_CAPTURE,
+            method::BRIDGE_ADD_URLS,
+            method::BRIDGE_OFFER_MEDIA,
+        ] {
             let response = call(&browser, 3, method_name, json!({ "nonsense": true })).await;
             assert_eq!(error_code(&response), ErrorCode::BadRequest, "{method_name}");
         }
@@ -617,6 +621,22 @@ fn the_words_of_the_bridge_are_the_browsers_alone_and_a_capture_is_held_to_the_r
         )
         .await;
         assert_eq!(error_code(&too_far), ErrorCode::BadRequest);
+        // The media of a page are judged the same way: the page an address, at most a hundred
+        // addresses, each one, the protocol's optional title (which the bridge of 8G never
+        // sends) within its length.
+        let hundred_and_one: Vec<String> = (0..=100)
+            .map(|index| format!("https://cdn.example.org/{index}.mp4"))
+            .collect();
+        for wrong in [
+            json!({ "browser": "edge", "page": "about:blank", "urls": [] }),
+            json!({ "browser": "edge", "page": "https://example.org/", "urls": hundred_and_one }),
+            json!({ "browser": "edge", "page": "https://example.org/", "urls": ["blob:https://example.org/3f1c"] }),
+            json!({ "browser": "edge", "page": "https://example.org/", "urls": [], "title": "t".repeat(256) }),
+            json!({ "browser": "edge", "page": "https://example.org/", "urls": [], "cookies": [] }),
+        ] {
+            let response = call(&browser, 4, method::BRIDGE_OFFER_MEDIA, wrong.clone()).await;
+            assert_eq!(error_code(&response), ErrorCode::BadRequest, "{wrong}");
+        }
 
         // The status is the rules: on, and open, until the user sets them.
         let status: BridgeStatus = result_of(call(&browser, 5, method::BRIDGE_STATUS, Value::Null).await);
@@ -787,6 +807,37 @@ fn the_words_of_the_bridge_are_the_browsers_alone_and_a_capture_is_held_to_the_r
         let heard: UrlsOffered = serde_json::from_value(heard.data).unwrap();
         assert_eq!(heard.browser, BrowserName::Firefox);
         assert_eq!(heard.urls.len(), 2);
+        // The media of a page go the same way (Phase 8, subphase 8G): the page and the
+        // addresses of its media, as one event, and the browser is told so; nothing is looked
+        // up and nothing is put on record. The bridge of 8G sends no title (D150), and the
+        // protocol's field is none then; a page without an address of media is offered as it
+        // is: the page itself is what is to be looked up.
+        let offered: AddUrlsResult =
+            result_of(call(&browser, 50, method::BRIDGE_OFFER_MEDIA, media.clone()).await);
+        assert!(offered.accepted, "{offered:?}");
+        let heard = event_named(&mut events, "browser.media_offered").await.unwrap();
+        let heard: MediaOffered = serde_json::from_value(heard.data).unwrap();
+        assert_eq!(
+            heard,
+            MediaOffered {
+                browser: BrowserName::Edge,
+                page: "https://example.org/watch?v=1".to_owned(),
+                title: None,
+                urls: vec![
+                    "https://cdn.example.org/film.mp4".to_owned(),
+                    "https://cdn.example.org/film.mp3".to_owned()
+                ],
+            }
+        );
+        let page_alone = json!({ "browser": "firefox", "page": "https://example.org/show", "urls": [] });
+        let offered: AddUrlsResult =
+            result_of(call(&browser, 51, method::BRIDGE_OFFER_MEDIA, page_alone.clone()).await);
+        assert!(offered.accepted);
+        let heard = event_named(&mut events, "browser.media_offered").await.unwrap();
+        assert_eq!(
+            heard.data,
+            json!({ "browser": "firefox", "page": "https://example.org/show", "urls": [] })
+        );
         assert!(
             call(
                 &ui,
@@ -799,6 +850,9 @@ fn the_words_of_the_bridge_are_the_browsers_alone_and_a_capture_is_held_to_the_r
         );
         let nobody: AddUrlsResult =
             result_of(call(&browser, 24, method::BRIDGE_ADD_URLS, links.clone()).await);
+        assert_eq!(nobody.reason, Some(CaptureRefusal::NoWindow));
+        let nobody: AddUrlsResult =
+            result_of(call(&browser, 52, method::BRIDGE_OFFER_MEDIA, media.clone()).await);
         assert_eq!(nobody.reason, Some(CaptureRefusal::NoWindow));
         // Nothing of the links was put on record, and nothing of the captures that were left
         // stays there: the download the user added is the only one.

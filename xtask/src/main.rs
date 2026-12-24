@@ -87,6 +87,7 @@ fn check_architecture(repository: &Path) -> Result<(), String> {
     report.add(sources::lint_exceptions(&workspace));
     report.add(sources::unsafe_code(&workspace));
     report.add(sources::interface_network_apis(&workspace));
+    report.add(sources::extension_own_code(&workspace));
     report.add(sources::scratch_folders(&workspace));
     report.add(sources::names(&workspace));
     report.add(sources::user_folders(&workspace));

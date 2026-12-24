@@ -61,6 +61,7 @@
 //! | `/reset` | The file, aborted before its first byte |
 //! | `/slow` | The file at one mebibyte per second |
 //! | `/browser/go/<case>/<name>` | A web page that signs the browser in, with a cookie, and sends it to `/browser/<case>/<name>` a second later |
+//! | `/browser/media/<name>` | A web page that holds media elements (Phase 8, subphase 8G): a `video` and an `audio` with a `source`, each naming a file under `/browser/plain/`, one of them twice, and a `source` of a `data:` address; nothing is fetched (`preload="none"`), cookie or not |
 //! | `/browser/<case>/<name>` | With the cookie of that page: the file, as an attachment named `<name>`; for `dribble` and `login-dribble` at 256 KiB/s; for `fingerprint` only to a request that carries the headers of a browser's navigation (`Sec-Fetch-Mode: navigate`), and 403 to any other, cookie or not. Without it, by `<case>`: `plain` and `dribble` the same, at full speed; `login` and `login-dribble` 401; `page` a web page of a sign-in, with status 200; `slow` the file, its answer three seconds late |
 //! | anything else | The file, with the range support chosen on the command line |
 //!
@@ -214,6 +215,22 @@ fn for_a_browser(file: &FileResource, request: &Request, rest: &str) -> Reply {
     };
     if !is_plain(case) || !is_plain(name) {
         return Reply::empty(404);
+    }
+    if case == "media" {
+        // A page with media elements, for "Find media on this page" of the extension (Phase
+        // 8, subphase 8G): what the extension's script finds is the addresses of the `video`
+        // and of the `source`, each once, and not the `data:` address, which is no address of
+        // the web. Nothing is fetched by the page itself.
+        let page = format!(
+            "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>A page of the test server with media</title></head>\n\
+             <body><p>A page of the test server: it holds a video and a sound, and fetches neither.</p>\n\
+             <video controls preload=\"none\" src=\"/browser/plain/film-{name}.mp4\"></video>\n\
+             <audio controls preload=\"none\"><source src=\"/browser/plain/sound-{name}.mp3\" type=\"audio/mpeg\"></audio>\n\
+             <video preload=\"none\"><source src=\"data:video/mp4;base64,AAAAAA==\" type=\"video/mp4\"></video>\n\
+             <video preload=\"none\" src=\"/browser/plain/film-{name}.mp4\"></video>\n\
+             </body></html>\n"
+        );
+        return Reply::bytes(200, page.into_bytes()).with_header("Content-Type", "text/html; charset=utf-8");
     }
     let kind = if name.ends_with(".zip") {
         "application/zip"

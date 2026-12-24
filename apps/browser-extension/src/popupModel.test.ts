@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { switchTo, viewOf } from "./popupModel";
+import { findMedia, switchTo, viewOf } from "./popupModel";
 import { isSwitchedOn, keepLastAnswer } from "./state";
-import { anApplication, answered, FakeBrowser } from "./test/fakeBrowser";
+import { anApplication, answered, FakeBrowser, SECURE } from "./test/fakeBrowser";
 import { lastInWords, whyNot } from "./words";
 
 describe("the popup", () => {
@@ -25,6 +25,8 @@ describe("the popup", () => {
       last: undefined,
       // No tab to offer the session on, nothing granted, nothing captured without it.
       session: { tab: undefined, tabGranted: false, granted: [], without: undefined },
+      // And no page to find media on.
+      media: { offered: false, note: undefined },
     });
     // The application was asked for its status, once, and nothing else was sent.
     expect(browser.sent.map((message) => message.type)).toEqual(["status"]);
@@ -114,5 +116,54 @@ describe("the popup", () => {
     );
     // A reason this build has no words for is said as it is.
     expect(whyNot("something_new")).toBe('of "something_new"');
+    // The media of a page (Phase 8, subphase 8G).
+    expect(lastInWords({ what: "media", outcome: "accepted", count: 2 })).toBe(
+      "The page was offered to Packetloom with 2 addresses of media.",
+    );
+    expect(lastInWords({ what: "media", outcome: "accepted", count: 1 })).toBe(
+      "The page was offered to Packetloom with 1 address of media.",
+    );
+    expect(lastInWords({ what: "media", outcome: "accepted", count: 0 })).toBe(
+      "The page was offered to Packetloom; no address of media was found on it.",
+    );
+    expect(lastInWords({ what: "media", outcome: "no_window", count: 2 })).toBe(
+      "The page was not offered, because the window of Packetloom is not open.",
+    );
+    expect(lastInWords({ what: "media", outcome: "not_available_here" })).toBe(
+      "The page was not offered, because finding media is not available on this site.",
+    );
+    expect(lastInWords({ what: "media", outcome: "page_not_read" })).toBe(
+      "The page was not offered, because the page could not be read.",
+    );
+  });
+
+  it("offers to find media on a page of the web, says that it is not available on a host of the list, and offers nothing on a page of the browser", async () => {
+    const browser = new FakeBrowser();
+    browser.bridge = anApplication();
+    browser.session.active = { id: 3, url: `${SECURE}example.org/watch`, incognito: false };
+    expect((await viewOf(browser)).media).toEqual({ offered: true, note: undefined });
+
+    browser.session.active = { id: 3, url: `${SECURE}www.youtube.com/watch?v=1`, incognito: false };
+    expect((await viewOf(browser)).media).toEqual({
+      offered: false,
+      note: "Finding media is not available on this site.",
+    });
+
+    browser.session.active = { id: 3, url: "about:blank", incognito: false };
+    expect((await viewOf(browser)).media).toEqual({ offered: false, note: undefined });
+  });
+
+  it("finds the media of the page at the user's word, and says what became of it", async () => {
+    const browser = new FakeBrowser();
+    browser.bridge = anApplication();
+    browser.session.active = { id: 3, url: `${SECURE}example.org/watch`, incognito: false };
+    browser.media = { urls: [`${SECURE}cdn.example/film.mp4`] };
+
+    const view = await findMedia(browser);
+
+    expect(browser.mediaRead).toEqual([3]);
+    expect(browser.sentOf("offer_media")).toHaveLength(1);
+    expect(view.last).toBe("The page was offered to Packetloom with 1 address of media.");
+    expect(view.media).toEqual({ offered: true, note: undefined });
   });
 });

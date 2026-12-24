@@ -64,6 +64,11 @@
         extension's among them, and found in none.
       - Links handed to the bridge, as the browser's menu hands them, open the window's dialog
         for many addresses with them, and nothing is added.
+      - Find media on this page (Phase 8, subphase 8G), in the browsers built on Chromium: the
+        popup of the extension, opened as a tab while a page of the server with media elements
+        is the active tab, is clicked through the debugging protocol; the extension's script
+        reads the page, and the window comes to the front with the Media dialog, the page in its
+        field and the addresses of the media listed; nothing is added.
       - When the program has quit, every key of the user's hive this run wrote is gone, what was
         there before is as it was, and the application's folder of the user is as it was.
 
@@ -1475,6 +1480,95 @@ try {
             # any download; both with the session, and both refused.
             Add-Check $checks "${label}: a download whose server wants more of the browser than its session, the headers of its navigation, stays with the browser, which completes it; the engine asked with the session and was refused, and nothing of it is on record or on the disk" (
                 $kept -and $clean -and $asked.Browser -ge 2 -and $asked.Browser -le 3 -and $asked.Engine -eq 0) "kept by the browser: $([bool]$kept); asked with the cookie $($asked.Browser) time(s) (the browser once, the engine the rest), without it $($asked.Engine); on record: $(@(Get-EngineRows -Text $name).Count); files of the engine: $(@(Get-RunFilesNamed -Name $name).Count)"
+
+            # --- Find media on this page (Phase 8, subphase 8G) ------------------------------------
+            # In a browser built on Chromium: a page of the server with media elements is opened,
+            # and the popup of the extension, opened as a tab and loaded again while the page's tab
+            # is the active one, offers "Find media on this page"; clicked, the extension's script
+            # reads the page (the grant of the session on the host of the server lets the script
+            # into the page, as a click on the extension's button does for the user), and the
+            # engine's event brings the window to the front, from being minimised, with the Media
+            # dialog: the page in its field, to be looked up, and the two addresses of the media
+            # listed, each once, the `data:` address not among them; nothing is added. Firefox's
+            # add-on runs the same code and is held by the tests of the extension.
+            if (-not $isFirefox) {
+                $holderBefore = Get-HolderOfTheKeys
+                Set-WindowMinimized -Window $window
+                $mediaPage = "$base/browser/media/$mark"
+                $mediaAddresses = @("$base/browser/plain/film-$mark.mp4", "$base/browser/plain/sound-$mark.mp3")
+                $popup = $null
+                $pageTab = ""
+                $offeredNote = ""
+                $why = ""
+                try {
+                    $popup = Invoke-RestMethod -Method Put -Uri "$($browser.Debugging)/json/new?$($script:ExtensionOrigin)popup.html" -TimeoutSec 10
+                    $socket = "$($popup.webSocketDebuggerUrl)"
+                    $pageTab = Open-BrowserTab -Browser $browser -Address $mediaPage
+                    $null = Invoke-RestMethod -Uri "$($browser.Debugging)/json/activate/$pageTab" -TimeoutSec 10 -ErrorAction SilentlyContinue
+                    # The popup read the tabs when it was opened, with its own tab the active one:
+                    # loaded again now, it reads the page's tab, and offers the action for it.
+                    $null = Invoke-CdpExpression -SocketAddress $socket -Expression "location.reload(); 'reloading'"
+                    Start-Sleep -Milliseconds 500
+                    $offered = Wait-Until -TimeoutMilliseconds 15000 -IntervalMilliseconds 250 -Condition {
+                        try {
+                            $text = Invoke-CdpExpression -SocketAddress $socket -Expression "(function () { var b = document.getElementById('find-media'); return b && !b.hidden && !b.disabled ? b.textContent : ''; })()"
+                            if ($text -eq "Find media on this page") { $text }
+                        } catch {
+                            $null
+                        }
+                    }
+                    if (-not $offered) {
+                        $texts = Invoke-CdpExpression -SocketAddress $socket -Expression "Array.prototype.map.call(document.querySelectorAll('p, button'), function (e) { return e.hidden ? '' : e.textContent; }).filter(Boolean).join(' | ')"
+                        throw "the popup does not offer to find media on the page: $texts"
+                    }
+                    $null = Invoke-CdpExpression -SocketAddress $socket -Expression "document.getElementById('find-media').click(); 'clicked'"
+                    $offeredNote = Wait-Until -TimeoutMilliseconds 15000 -IntervalMilliseconds 250 -Condition {
+                        try {
+                            $text = Invoke-CdpExpression -SocketAddress $socket -Expression "(function () { var p = document.getElementById('last'); return p && !p.hidden ? p.textContent : ''; })()"
+                            if ($text -match '^The page was') { $text }
+                        } catch {
+                            $null
+                        }
+                    }
+                } catch {
+                    $why = "$_"
+                } finally {
+                    if ($null -ne $popup) {
+                        Close-BrowserTab -Browser $browser -Id "$($popup.id)"
+                    }
+                }
+                $front = Wait-Until -TimeoutMilliseconds 10000 -IntervalMilliseconds 200 -Condition {
+                    "$(Get-WindowVisualState -Window $window)" -ne "Minimized"
+                }
+                $field = Wait-PageElement -Window $window -Name "Address of the page" -Kind "Edit"
+                $held = "$(Get-PageFieldText -Window $window -Name "Address of the page")"
+                $saidBy = Wait-PageText -Window $window -Pattern ("^" + [regex]::Escape($label) + ' offered this page\.$') -TimeoutMilliseconds 5000
+                $listed = @()
+                foreach ($address in $mediaAddresses) {
+                    $pattern = "^" + [regex]::Escape($address) + "$"
+                    if ($null -ne (Wait-PageText -Window $window -Pattern $pattern -TimeoutMilliseconds 2000)) {
+                        $listed += $address
+                    }
+                }
+                $dataShown = Wait-PageText -Window $window -Pattern 'data:video' -TimeoutMilliseconds 500
+                Add-Check $checks "${label}: Find media on this page, from the popup of the extension, brings the window to the front with the Media dialog: the page in its field, and the two addresses of its media listed, each once, with the data: address not among them; the popup says the page was offered with 2 addresses" (
+                    -not $why -and $front -and $null -ne $field -and $held -eq $mediaPage -and $null -ne $saidBy -and $listed.Count -eq 2 -and $null -eq $dataShown -and
+                    $offeredNote -eq "The page was offered to Packetloom with 2 addresses of media.") "$(if ($why) { "failed: $why; " })window: $(Get-WindowVisualState -Window $window); field: $held; said: $saidBy; listed: $($listed -join ' | '); data shown: $($null -ne $dataShown); popup: $offeredNote"
+                if ($null -ne $field) {
+                    Invoke-PageButton -Window $window -Name "Cancel"
+                }
+                $closed = Wait-Until -TimeoutMilliseconds 5000 -IntervalMilliseconds 100 -Condition {
+                    $null -eq (Find-PageElement -Window $window -Name "Address of the page" -Kind "Edit")
+                }
+                Add-Check $checks "${label}: nothing of the media is added, and the Media dialog closes" (
+                    $closed -and @(Get-EngineRows -Text "film-$mark").Count -eq 0 -and @(Get-EngineRows -Text "sound-$mark").Count -eq 0) "closed: $([bool]$closed); on record: $(@(Get-EngineRows -Text "film-$mark").Count + @(Get-EngineRows -Text "sound-$mark").Count)"
+                if ($pageTab) {
+                    Close-BrowserTab -Browser $browser -Id $pageTab
+                }
+                if ($null -ne $holderBefore) {
+                    $null = Set-HolderOfTheKeys -Holder $holderBefore
+                }
+            }
         }
 
         Stop-TestBrowser -Browser $browser

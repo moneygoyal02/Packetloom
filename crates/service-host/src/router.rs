@@ -28,9 +28,9 @@ use std::sync::Arc;
 
 use ipc_protocol::{
     AddUrlsParams, AddUrlsResult, Capability, CaptureRefusal, Command, DatabaseMovedAside, EngineInfo,
-    ErrorBody, Event, EventEnvelope, EventsLost, HelloParams, HelloResult, MAX_SAFE_INTEGER, PathsInfo,
-    RequestEnvelope, ResponseEnvelope, Role, SUPPORTED_PROTOCOLS, Topic, TopicsResult, UrlsOffered, method,
-    negotiate, role_allows,
+    ErrorBody, Event, EventEnvelope, EventsLost, HelloParams, HelloResult, MAX_SAFE_INTEGER, MediaOffered,
+    OfferMediaParams, PathsInfo, RequestEnvelope, ResponseEnvelope, Role, SUPPORTED_PROTOCOLS, Topic,
+    TopicsResult, UrlsOffered, method, negotiate, role_allows,
 };
 use platform_services::AppPaths;
 use serde_json::Value;
@@ -454,11 +454,9 @@ impl Router {
             Command::BrowsersUnregister(params) => {
                 respond.answer(self.browsers(Asked::Unregister(params.browser)));
             }
-            // Phase 8, subphase 8A: the media a browser offers go to the window as the links of
-            // `bridge.add_urls` do, from subphase 8G; until then the word is refused, as every
-            // word of this phase is until the subphase that serves it (docs/phase-8-plan.md,
-            // section 5).
-            Command::BridgeOfferMedia(_) => respond.answer(Err(ErrorBody::unsupported(method::BRIDGE_OFFER_MEDIA))),
+            // The media of a page a browser offers (Phase 8, subphase 8G) go to the window as
+            // the links do, for its Media dialog.
+            Command::BridgeOfferMedia(params) => respond.answer(self.offer_media(params)),
             // The methods of the download service. Each is named here, so that a method that
             // is added to the protocol has to be given its place.
             of_the_service @ (Command::EngineSetMode(_)
@@ -538,11 +536,7 @@ impl Router {
     /// refused as `no_window` where none does (D118). Links are no downloads: nothing is put on
     /// record, and the browser keeps them when nobody takes them.
     fn offer_urls(&mut self, params: AddUrlsParams) -> Result<Value, ErrorBody> {
-        let somebody_follows = self
-            .sessions
-            .values()
-            .any(|session| session.role == Some(Role::Ui) && session.topics.contains(&Topic::Browser));
-        if !somebody_follows {
+        if !self.a_window_follows_the_browser() {
             return encode(AddUrlsResult {
                 accepted: false,
                 reason: Some(CaptureRefusal::NoWindow),
@@ -562,6 +556,45 @@ impl Router {
             accepted: true,
             reason: None,
         })
+    }
+
+    /// `bridge.offer_media` (Phase 8, subphase 8G; docs/phase-8-plan.md, section 4.10): the
+    /// media of a page a browser offers at the user's click are handed to the shell as an event,
+    /// for its Media dialog, where a session of the role `ui` follows the browser, and refused
+    /// as `no_window` where none does, as the links are. Nothing is put on record, nothing is
+    /// looked up, and nothing of the browser's session is in the offer: the page is an address
+    /// to look up at the user's word, and the addresses of its media are addresses to add. The
+    /// protocol's optional `title` is passed on as it came; the bridge of 8G sends none (D150).
+    fn offer_media(&mut self, params: OfferMediaParams) -> Result<Value, ErrorBody> {
+        if !self.a_window_follows_the_browser() {
+            return encode(AddUrlsResult {
+                accepted: false,
+                reason: Some(CaptureRefusal::NoWindow),
+            });
+        }
+        tracing::info!(
+            browser = %params.browser,
+            addresses = params.urls.len(),
+            "a browser offers the media of a page, which go to the window"
+        );
+        self.publish(&Event::MediaOffered(MediaOffered {
+            browser: params.browser,
+            page: params.page,
+            title: params.title,
+            urls: params.urls,
+        }));
+        encode(AddUrlsResult {
+            accepted: true,
+            reason: None,
+        })
+    }
+
+    /// Whether a session of the role `ui` follows the topic `browser`: a window that takes what
+    /// a browser offers.
+    fn a_window_follows_the_browser(&self) -> bool {
+        self.sessions
+            .values()
+            .any(|session| session.role == Some(Role::Ui) && session.topics.contains(&Topic::Browser))
     }
 
     /// Whether a request is one this session may make, and what it asks for. The handshake

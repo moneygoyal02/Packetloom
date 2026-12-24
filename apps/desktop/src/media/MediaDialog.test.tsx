@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { EngineConnection } from "../bridge/engine";
 import { engineWithAFolder, fill, FOLDER, recordsOf } from "../test/adding";
 import { FakeEngine } from "../test/fakeEngine";
-import { MediaDialog, type MediaDialogProps } from "./MediaDialog";
+import { MediaDialog, type MediaDialogProps, type OfferedMedia } from "./MediaDialog";
 
 // The tests name no remote address as it is written (`cargo xtask check-architecture`).
 const SECURE = "https" + "://";
@@ -112,10 +112,15 @@ interface Rendered {
   acknowledge: ReturnType<typeof vi.fn<() => Promise<void>>>;
   openMediaPage: ReturnType<typeof vi.fn<() => void>>;
   openPlaylistsPage: ReturnType<typeof vi.fn<() => void>>;
+  addAsPlainDownloads: ReturnType<typeof vi.fn<(offered: OfferedMedia) => void>>;
   again(change: Partial<MediaDialogProps>): void;
 }
 
-async function renderDialog(engine = engineReady(), address = ""): Promise<Rendered> {
+async function renderDialog(
+  engine = engineReady(),
+  address = "",
+  offered?: OfferedMedia,
+): Promise<Rendered> {
   const connection = new EngineConnection(engine, { name: "test", version: "1" });
   const onAdded = vi.fn<(row: DownloadSummary) => void>();
   const acknowledge = vi.fn<() => Promise<void>>(async () => {
@@ -123,9 +128,10 @@ async function renderDialog(engine = engineReady(), address = ""): Promise<Rende
   });
   const openMediaPage = vi.fn<() => void>();
   const openPlaylistsPage = vi.fn<() => void>();
+  const addAsPlainDownloads = vi.fn<(offered: OfferedMedia) => void>();
   const records = await recordsOf(connection);
   const props: MediaDialogProps = {
-    opened: { address },
+    opened: offered === undefined ? { address } : { address, offered },
     connection,
     settings: engine.settings,
     info: engine.info,
@@ -137,6 +143,7 @@ async function renderDialog(engine = engineReady(), address = ""): Promise<Rende
     acknowledge,
     openMediaPage,
     openPlaylistsPage,
+    addAsPlainDownloads,
     onAdded,
     onClose: () => {},
   };
@@ -148,6 +155,7 @@ async function renderDialog(engine = engineReady(), address = ""): Promise<Rende
     acknowledge,
     openMediaPage,
     openPlaylistsPage,
+    addAsPlainDownloads,
     again: (next) => {
       view.rerender(<MediaDialog {...props} {...next} />);
     },
@@ -171,6 +179,48 @@ describe("the Media dialog", () => {
     ).toBeInTheDocument();
     expect(engine.probed).toEqual([]);
     expect(page().queryByRole("button", { name: "Add" })).not.toBeInTheDocument();
+  });
+
+  it("lists the media a browser found on the page, to be added as plain downloads whatever the acknowledgement (subphase 8G)", async () => {
+    const user = userEvent.setup();
+    const offered: OfferedMedia = {
+      browser: "Microsoft Edge",
+      urls: [`${SECURE}cdn.example/film.mp4`, `${SECURE}cdn.example/film.mp3`],
+    };
+    const engine = engineReady(false);
+    const { addAsPlainDownloads } = await renderDialog(engine, PAGE, offered);
+    // The page is in the field, and nothing is looked up while the words stand.
+    expect(addressField()).toHaveValue(PAGE);
+    expect(engine.probed).toEqual([]);
+    const found = within(page().getByRole("region", { name: "Found on the page" }));
+    expect(found.getByText("Microsoft Edge offered this page.")).toBeInTheDocument();
+    expect(
+      found.getByText("2 addresses of media on the page, which can be added as plain downloads:"),
+    ).toBeInTheDocument();
+    const listed = within(found.getByRole("list", { name: "Addresses of media on the page" }))
+      .getAllByRole("listitem")
+      .map((item) => item.textContent);
+    expect(listed).toEqual(offered.urls);
+    await user.click(found.getByRole("button", { name: "Add 2 as plain downloads" }));
+    expect(addAsPlainDownloads).toHaveBeenCalledWith(offered);
+    expect(engine.requests.map((request) => request.method)).not.toContain("downloads.add");
+  });
+
+  it("looks an offered page up at once where the words are acknowledged, and says where no address of media was found (subphase 8G)", async () => {
+    const engine = engineReady();
+    engine.toolSays(PAGE, theVideo());
+    await renderDialog(engine, PAGE, { browser: "Mozilla Firefox", urls: [] });
+    await waitFor(() => {
+      expect(engine.probed).toEqual([PAGE]);
+    });
+    const found = within(page().getByRole("region", { name: "Found on the page" }));
+    expect(found.getByText("Mozilla Firefox offered this page.")).toBeInTheDocument();
+    expect(
+      found.getByText(
+        "No address of media was found on the page. The page itself can be looked up.",
+      ),
+    ).toBeInTheDocument();
+    expect(found.queryByRole("button")).not.toBeInTheDocument();
   });
 
   it("shows the words of the Media page until they are acknowledged, and looks nothing up before", async () => {

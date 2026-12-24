@@ -8,8 +8,8 @@ import type { BrowserName } from "@dlm/protocol";
  * this interface. What the extension can do to anything outside itself is therefore what stands
  * here: it can hand one message to the bridge, cancel and erase a download of the browser, keep
  * a few values in the browser's storage for extensions, show three entries in the browser's
- * menu, and read the links of the tab the user clicked in. There is no way here to send
- * anything anywhere else.
+ * menu, and read the links of the tab the user clicked in, or the media of the tab the user
+ * is looking at. There is no way here to send anything anywhere else.
  */
 export interface BrowserApi {
   /** The browser, as the extension names it in a message to the bridge. */
@@ -45,6 +45,13 @@ export interface BrowserApi {
    * selection touches. The browser allows it for that tab and that click, and for nothing else.
    */
   linksOfTab(tabId: number, selectionOnly: boolean): Promise<readonly string[]>;
+  /**
+   * The media of the page in a tab the user is looking at and has just clicked the extension
+   * on (Phase 8, subphase 8G): the one script of the package, `find-media.js`, run once in that
+   * tab, which the browser allows for that tab and that click, and for nothing else. What it
+   * reads is the addresses of the page's media elements, and nothing else of the page.
+   */
+  mediaOfTab(tabId: number): Promise<FoundMedia>;
 
   /** The extension was installed or updated: the moment to put its entries into the menu. */
   onInstalled(handler: () => void): void;
@@ -121,6 +128,11 @@ export interface ActiveTab {
   /** The address of the page, where the browser lets the extension read it. */
   readonly url?: string | undefined;
   readonly incognito: boolean;
+}
+
+/** What the script of the package read in a page: the addresses of its media elements. */
+export interface FoundMedia {
+  readonly urls: readonly string[];
 }
 
 export type DownloadState = "in_progress" | "interrupted" | "complete";

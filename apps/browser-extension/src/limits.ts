@@ -23,6 +23,8 @@ export const COOKIE_PATH_BYTES = 1024;
 export const COOKIE_HEADER_BYTES = 16 * 1024;
 /** The longest user agent, in bytes. */
 export const USER_AGENT_BYTES = 1024;
+/** The most addresses an offer of media holds (Phase 8, subphase 8G). */
+export const MEDIA_URLS_MOST = 100;
 
 const encoder = new TextEncoder();
 

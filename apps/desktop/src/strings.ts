@@ -570,6 +570,21 @@ export const strings = {
     // The engine keeps the fifty items probed most recently for the transfers (subphase 8E):
     // one that was pushed out is looked up again.
     lookedUpAgain: "The look-up has expired: the page is being looked up again. Then add it.",
+    // The media of a page a browser offered from the popup of its extension (subphase 8G;
+    // docs/phase-8-plan.md, section 4.10): the page is in the field, to be looked up, and the
+    // addresses of its media elements are listed, to be added as plain downloads. The offer
+    // carries no title of the page (docs/roadmap.md, D150).
+    offered: {
+      heading: "Found on the page",
+      by: (browser: string) => `${browser} offered this page.`,
+      addresses: (count: string) =>
+        `${count} addresses of media on the page, which can be added as plain downloads:`,
+      address: "1 address of media on the page, which can be added as a plain download:",
+      none: "No address of media was found on the page. The page itself can be looked up.",
+      addPlain: (count: string) => `Add ${count} as plain downloads`,
+      addOnePlain: "Add it as a plain download",
+      list: "Addresses of media on the page",
+    },
   },
   addMany: {
     title: "Add many downloads",
@@ -604,6 +619,9 @@ export const strings = {
     // Phase 7, subphase 7F: links a browser offered through its menu (docs/api.md, 1.19).
     offered: (browser: string, links: string) =>
       `${browser} offered ${links}. Nothing is added until you add it.`,
+    // Phase 8, subphase 8G: the addresses of media found on a page, from the Media dialog.
+    offeredMedia: (browser: string, addresses: string) =>
+      `${browser} found ${addresses} of media on the page. Nothing is added until you add it.`,
     notAllAdded: (downloads: string, addresses: string) =>
       `Added ${downloads}. ${addresses} not added:`,
     stopped: (reason: string, addresses: string) =>

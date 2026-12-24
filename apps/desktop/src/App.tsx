@@ -1,4 +1,4 @@
-import type { DownloadSummary, UrlsOffered } from "@dlm/protocol";
+import type { DownloadSummary, EventMap, MediaOffered, UrlsOffered } from "@dlm/protocol";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
 
@@ -21,7 +21,12 @@ import { shownColumns, withMediaColumns } from "./list/columns";
 import { DownloadsView } from "./list/DownloadsView";
 import { GroupsNav } from "./list/GroupsNav";
 import { SearchField } from "./list/SearchField";
-import { MediaDialog, type MediaContext, type MediaOpening } from "./media/MediaDialog";
+import {
+  MediaDialog,
+  type MediaContext,
+  type MediaOpening,
+  type OfferedMedia,
+} from "./media/MediaDialog";
 import { browserName } from "./settings/BrowsersPage";
 import { SettingsDialog, type Page } from "./settings/SettingsDialog";
 import { MOST_ADDRESSES, readAddresses } from "./state/addresses";
@@ -39,6 +44,9 @@ type Adding =
   | ({ readonly kind: "many" } & ManyAddresses)
   // The Media dialog (Phase 8, subphase 8D).
   | ({ readonly kind: "media" } & MediaOpening);
+
+/** A dialog as it is open: with the ticket of its opening. */
+type Opened = Adding & { readonly ticket: number };
 
 function addressesOf(count: number): string {
   return strings.counted.addresses(count, formatCount(count));
@@ -93,6 +101,37 @@ function dialogForOffers(offers: readonly UrlsOffered[]): Adding {
     notes.push(strings.addMany.beyond(addressesOf(read.beyond), formatCount(MOST_ADDRESSES)));
   }
   return { kind: "many", text: `${read.addresses.join("\n")}\n`, note: notes.join(" ") };
+}
+
+/**
+ * The Media dialog for the media of a page a browser offered from the popup of its extension
+ * (Phase 8, subphase 8G; docs/phase-8-plan.md, section 4.10): the page in the field, to be
+ * looked up, and the addresses of its media elements listed, each once, to be added as plain
+ * downloads. The protocol's optional title is not shown: the extension sends none (D150).
+ * Nothing is added by this.
+ */
+function dialogForMedia(offer: MediaOffered): Adding {
+  return {
+    kind: "media",
+    address: offer.page,
+    offered: {
+      browser: browserName(offer.browser),
+      urls: [...new Set(offer.urls)],
+    },
+  };
+}
+
+/**
+ * The dialog for many addresses with the addresses of media the Media dialog listed, at the
+ * user's word to add them as plain downloads.
+ */
+function dialogForOfferedMedia(offered: OfferedMedia): Adding {
+  const count = offered.urls.length;
+  return {
+    kind: "many",
+    text: `${offered.urls.join("\n")}\n`,
+    note: strings.addMany.offeredMedia(offered.browser, addressesOf(count)),
+  };
 }
 
 /** Whether something is typed into what an event happened in: a field takes its own pastes. */
@@ -173,22 +212,46 @@ export function App({
   }, [shell]);
   /** The page of the settings that is shown, or `null` while the dialog is closed. */
   const [settingsPage, setSettingsPage] = useState<Page | null>(null);
-  const [adding, setAdding] = useState<Adding | null>(null);
+  const [adding, setAddingState] = useState<Opened | null>(null);
+  /**
+   * Each opening of a dialog has a ticket of its own, which keys the dialog's element: a dialog
+   * opened in the place of one that is open, or of one that has just closed, is made anew, and
+   * begins with what it was opened with (two dialogs of one kind in a row would otherwise share
+   * their element, closed, and their fields).
+   */
+  const tickets = useRef(0);
+  const setAdding = (next: Adding | null) => {
+    tickets.current += 1;
+    setAddingState(next === null ? null : { ...next, ticket: tickets.current });
+  };
   /**
    * Links a browser offered while a dialog that adds was open: they wait for it to close, and
    * open the dialog for many addresses then. Whether a dialog is open is kept beside, for the
    * listener of the engine's event, which is made once.
    */
   const offersWaiting = useRef<UrlsOffered[]>([]);
+  /**
+   * The media of a page a browser offered while a dialog that adds was open (subphase 8G): the
+   * newest offer waits, since each is the user's latest click, and opens the Media dialog once
+   * the links that waited, if any, have had theirs.
+   */
+  const mediaWaiting = useRef<MediaOffered | null>(null);
   const aDialogAdds = useRef(false);
   useEffect(() => {
     aDialogAdds.current = adding !== null;
   }, [adding]);
-  /** The dialog that adds is closed: links that waited open the next one. */
+  /** The dialog that adds is closed: links that waited open the next one, then media. */
   const closeAdding = () => {
     const waiting = offersWaiting.current.splice(0);
-    aDialogAdds.current = waiting.length > 0;
-    setAdding(waiting.length > 0 ? dialogForOffers(waiting) : null);
+    if (waiting.length > 0) {
+      aDialogAdds.current = true;
+      setAdding(dialogForOffers(waiting));
+      return;
+    }
+    const media = mediaWaiting.current;
+    mediaWaiting.current = null;
+    aDialogAdds.current = media !== null;
+    setAdding(media === null ? null : dialogForMedia(media));
   };
   // Downloads are added through an engine that runs downloads, once it has answered.
   const info = engine.phase === "connected" ? engine.info : null;
@@ -277,28 +340,26 @@ export function App({
     };
   }, [canAdd]);
 
-  // The links a browser offers through its menu (Phase 7, subphase 7F): followed for as long as
+  // The links a browser offers through its menu (Phase 7, subphase 7F), and the media of a page
+  // it offers from the popup of its extension (Phase 8, subphase 8G): followed for as long as
   // the window can add, whether it is seen or not; the shell brings the window to the front
   // when they come. Until a window follows them, the engine tells the browser that none does.
+  // The two are the whole of the topic `browser`, and the one topic followed while the window
+  // is hidden (docs/roadmap.md, D129): nothing of the progress or of the records comes with it.
   useEffect(() => {
     if (!canAdd || !takesFromBrowsers) {
       return undefined;
     }
     let live = true;
-    let stop: (() => void) | null = null;
-    connection
-      .on("browser.urls_offered", (offer) => {
-        if (aDialogAdds.current) {
-          offersWaiting.current.push(offer);
-          return;
-        }
-        aDialogAdds.current = true;
-        setAdding(dialogForOffers([offer]));
-      })
-      .then(
+    const stops: (() => void)[] = [];
+    const follow = <Name extends "browser.urls_offered" | "browser.media_offered">(
+      name: Name,
+      listener: (offer: EventMap[Name]) => void,
+    ) => {
+      connection.on(name, listener).then(
         (remove) => {
           if (live) {
-            stop = remove;
+            stops.push(remove);
           } else {
             remove();
           }
@@ -308,9 +369,28 @@ export function App({
           // browser, which is told that no window takes them.
         },
       );
+    };
+    follow("browser.urls_offered", (offer) => {
+      if (aDialogAdds.current) {
+        offersWaiting.current.push(offer);
+        return;
+      }
+      aDialogAdds.current = true;
+      setAdding(dialogForOffers([offer]));
+    });
+    follow("browser.media_offered", (offer) => {
+      if (aDialogAdds.current) {
+        mediaWaiting.current = offer;
+        return;
+      }
+      aDialogAdds.current = true;
+      setAdding(dialogForMedia(offer));
+    });
     return () => {
       live = false;
-      stop?.();
+      for (const stop of stops) {
+        stop();
+      }
     };
   }, [connection, canAdd, takesFromBrowsers]);
 
@@ -383,6 +463,13 @@ export function App({
     openPlaylistsPage: () => {
       closeAdding();
       setSettingsPage("playlists");
+    },
+    addAsPlainDownloads: (offered) => {
+      // From the Media dialog to the dialog for many addresses, with them: the user adds them
+      // there, or not. The one dialog is replaced by the other, under a ticket of its own, and
+      // a dialog adds throughout, so that an offer of the browser's meanwhile waits.
+      aDialogAdds.current = true;
+      setAdding(dialogForOfferedMedia(offered));
     },
   };
 
@@ -489,6 +576,7 @@ export function App({
       />
 
       <AddDialog
+        key={adding?.kind === "one" ? adding.ticket : "closed"}
         {...context}
         opened={adding?.kind === "one" ? adding : null}
         onAdded={(row) => {
@@ -502,12 +590,14 @@ export function App({
         onClose={closeAdding}
       />
       <AddManyDialog
+        key={adding?.kind === "many" ? adding.ticket : "closed"}
         {...context}
         opened={adding?.kind === "many" ? adding : null}
         onAdded={added}
         onClose={closeAdding}
       />
       <MediaDialog
+        key={adding?.kind === "media" ? adding.ticket : "closed"}
         {...mediaContext}
         opened={adding?.kind === "media" ? adding : null}
         onAdded={(row) => {

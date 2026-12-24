@@ -28,6 +28,7 @@ import {
   type ListParams,
   type ListResult,
   type MediaEnqueueParams,
+  type MediaOffered,
   type MediaProbeResult,
   type MethodMap,
   type MethodName,
@@ -1124,6 +1125,11 @@ export class FakeEngine implements Transport {
   /** A browser offers links through its menu, as the bridge hands them to the engine. */
   offerLinks(offer: UrlsOffered): void {
     this.send("browser.urls_offered", offer);
+  }
+
+  /** A browser offers the media of a page from its popup (Phase 8, subphase 8G). */
+  offerMedia(offer: MediaOffered): void {
+    this.send("browser.media_offered", offer);
   }
 
   /** Whether a session of the window follows the links a browser offers. */

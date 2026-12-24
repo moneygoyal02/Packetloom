@@ -217,6 +217,11 @@ async fn exchange(door: &str, ask: &Ask) -> Result<Value, Failed> {
                 serde_json::to_value(params).map_err(|error| Failed::NotRunning(error.to_string()))?;
             session.ask(method::BRIDGE_ADD_URLS, params).await
         }
+        Ask::OfferMedia(params) => {
+            let params =
+                serde_json::to_value(params).map_err(|error| Failed::NotRunning(error.to_string()))?;
+            session.ask(method::BRIDGE_OFFER_MEDIA, params).await
+        }
     }
 }
 
@@ -241,7 +246,7 @@ fn said_failure(message: &Message, failed: &Failed) -> Value {
         Ask::Ping | Ask::Status => {
             json!({ "running": running, "reason": failed.reason(), "message": failed.message() })
         }
-        Ask::Capture(_) | Ask::AddUrls(_) => {
+        Ask::Capture(_) | Ask::AddUrls(_) | Ask::OfferMedia(_) => {
             json!({ "accepted": false, "reason": failed.reason(), "message": failed.message() })
         }
     };

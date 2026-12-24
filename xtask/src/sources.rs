@@ -639,12 +639,14 @@ fn approved_two_names(rest: &str, form: &str, approved: Approved) -> Result<Appr
 // ---------------------------------------------------------------------------------------------
 
 /// The page of the desktop program, the protocol's declarations, and since Phase 7 (subphase 7E)
-/// the browser extension, which sends nothing anywhere but to the bridge.
+/// the browser extension, which sends nothing anywhere but to the bridge, with the files of its
+/// package that a browser is given as they stand (Phase 8, subphase 8G).
 const INTERFACE_ROOTS: &[&str] = &[
     "apps/desktop/src/",
     "apps/desktop/index.html",
     "apps/browser-extension/src/",
     "apps/browser-extension/popup.html",
+    "apps/browser-extension/public/",
     "packages/",
 ];
 const INTERFACE_ENDINGS: &[&str] = &[".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".html", ".css"];
@@ -757,6 +759,345 @@ fn network_use_in(path: &str, source: &str) -> Vec<(usize, String)> {
     }
     found.sort();
     found
+}
+
+// ---------------------------------------------------------------------------------------------
+// Layer 1: the browser extension runs its own code alone, and in a page only at a click
+// ---------------------------------------------------------------------------------------------
+
+/// The manifests of the three packages of the extension (Phase 7, subphase 7E).
+const EXTENSION_MANIFESTS: &[&str] = &[
+    "apps/browser-extension/chrome/manifest.json",
+    "apps/browser-extension/edge/manifest.json",
+    "apps/browser-extension/firefox/manifest.json",
+];
+
+/// The sources of the extension, its pages, and the files of the package given to a browser as
+/// they stand (Phase 8, subphase 8G: `find-media.js`, the one script that runs in a page).
+const EXTENSION_SOURCES: &str = "apps/browser-extension/src/";
+const EXTENSION_PAGES: &str = "apps/browser-extension/popup.html";
+const EXTENSION_PACKAGE_FILES: &str = "apps/browser-extension/public/";
+
+/// What no manifest of the extension declares (docs/phase-8-plan.md, section 4.10): a script in
+/// every page at rest, a host at install, a file of the package that pages of the web could
+/// reach, a policy of its own, a page that other pages could connect to, a sandbox.
+const MANIFEST_KEYS_REFUSED: &[&str] = &[
+    "content_scripts",
+    "host_permissions",
+    "web_accessible_resources",
+    "content_security_policy",
+    "externally_connectable",
+    "sandbox",
+];
+
+/// The rule of Decision H of Phase 8 (docs/phase-8-plan.md, section 4.10), held of the sources:
+/// no manifest asks for a script in every page or for a host at install; code runs in a page
+/// only through `scripting.executeScript`, with a function of the extension's own or a file of
+/// its package, never text made into code; nothing loads code at run time (`import()`); and the
+/// pages of the extension load their scripts and styles from the package alone. The network
+/// APIs are the matter of `interface code uses no network API`, which reads the same files.
+pub fn extension_own_code(workspace: &Workspace) -> Check {
+    let mut check =
+        Check::new("the browser extension runs its own code alone, and in a page only at the user's click");
+    for path in EXTENSION_MANIFESTS {
+        match workspace.read(path) {
+            Some(manifest) => {
+                for what in manifest_problems(&manifest) {
+                    check.problem(format!("{path}: {what}"));
+                }
+            }
+            None => check.problem(format!("{path} is missing")),
+        }
+    }
+    let package_files: Vec<&str> = workspace
+        .files
+        .iter()
+        .map(String::as_str)
+        .filter(|path| path.starts_with(EXTENSION_PACKAGE_FILES))
+        .collect();
+    let in_the_package =
+        |file: &str| package_files.contains(&format!("{EXTENSION_PACKAGE_FILES}{file}").as_str());
+    let mut calls = 0;
+    let mut files = 0;
+    for path in workspace.files_ending_with(&[".ts", ".js", ".html"]) {
+        let is_a_source = path.starts_with(EXTENSION_SOURCES) || path == EXTENSION_PAGES;
+        let is_a_package_file = path.starts_with(EXTENSION_PACKAGE_FILES);
+        if !is_a_source && !is_a_package_file {
+            continue;
+        }
+        let Some(source) = workspace.read(path) else {
+            continue;
+        };
+        files += 1;
+        let findings = if path.ends_with(".html") {
+            page_problems(&source)
+        } else if is_a_package_file {
+            package_file_problems(&source)
+        } else {
+            let (found, counted) = script_run_problems(&source, &in_the_package);
+            calls += counted;
+            found
+        };
+        for (position, what) in findings {
+            check.problem(format!("{path}:{}: {what}", line_of(&source, position)));
+        }
+    }
+    if calls == 0 {
+        check.problem("no call of executeScript was found: the rule has nothing to hold".to_owned());
+    }
+    check.note(format!(
+        "{} manifests, {files} files, {calls} calls that run code in a page, {} files of the package",
+        EXTENSION_MANIFESTS.len(),
+        package_files.len()
+    ));
+    check
+}
+
+/// Whether a permission names a host: a pattern of a scheme, or every address.
+fn names_a_host(permission: &str) -> bool {
+    permission == "<all_urls>" || permission.contains("://") || permission.starts_with('*')
+}
+
+/// What is wrong with a manifest of the extension, in words.
+fn manifest_problems(manifest: &str) -> Vec<String> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(manifest) else {
+        return vec!["the manifest is not JSON".to_owned()];
+    };
+    let Some(object) = value.as_object() else {
+        return vec!["the manifest is not an object".to_owned()];
+    };
+    let mut problems = Vec::new();
+    for key in MANIFEST_KEYS_REFUSED {
+        if object.contains_key(*key) {
+            problems.push(format!("the manifest declares `{key}`"));
+        }
+    }
+    for key in ["permissions", "optional_permissions"] {
+        if let Some(permissions) = object.get(key).and_then(serde_json::Value::as_array) {
+            for permission in permissions {
+                let permission = permission.as_str().unwrap_or("");
+                if names_a_host(permission) {
+                    problems.push(format!("`{key}` names a host: `{permission}`"));
+                }
+            }
+        }
+    }
+    problems
+}
+
+/// The words with which an extension registers a script to run in pages at rest, without a
+/// manifest's `content_scripts`: refused, as the manifest's key is.
+const SCRIPTS_AT_REST: &[&str] = &["registerContentScripts", "updateContentScripts", "userScripts"];
+
+/// Every call of `executeScript` in a source, held to its two forms, every `import()`, and every
+/// word that would register a script to run in pages at rest. Returns what is wrong, and how
+/// many calls were seen.
+fn script_run_problems(source: &str, in_the_package: &dyn Fn(&str) -> bool) -> (Vec<(usize, String)>, usize) {
+    let (without_comments, code_only) = javascript_without_comments(source);
+    let mut problems = Vec::new();
+    let mut calls = 0;
+    // The brackets are matched in the code alone, where a text holds none; the argument is
+    // then read with its texts, since a file is named in one.
+    let bytes = code_only.as_bytes();
+    for (position, word) in words(&code_only, is_javascript_word_byte) {
+        if word == "import" {
+            let next = skip_white_space(bytes, position + word.len());
+            if bytes.get(next) == Some(&b'(') {
+                problems.push((position, "`import()` loads code at run time".to_owned()));
+            }
+            continue;
+        }
+        if SCRIPTS_AT_REST.contains(&word) {
+            problems.push((
+                position,
+                format!("`{word}` would register a script to run in pages at rest"),
+            ));
+            continue;
+        }
+        if word != "executeScript" {
+            continue;
+        }
+        let open = skip_white_space(bytes, position + word.len());
+        if bytes.get(open) != Some(&b'(') {
+            // The name of the method, and no call.
+            continue;
+        }
+        let Some(close) = matching_close(bytes, open, b'(', b')') else {
+            problems.push((position, "the call of executeScript does not close".to_owned()));
+            continue;
+        };
+        let first = skip_white_space(bytes, open + 1);
+        if bytes.get(first) != Some(&b'{') {
+            // The declaration of the method names its parameter and its type, `(injection:
+            // ...)`; a call that hands a value by its name writes nothing out, and is refused.
+            let name_end = (first..close)
+                .find(|index| !is_javascript_word_byte(bytes[*index]))
+                .unwrap_or(close);
+            let is_a_declaration =
+                name_end > first && bytes.get(skip_white_space(bytes, name_end)) == Some(&b':');
+            if !is_a_declaration {
+                calls += 1;
+                problems.push((
+                    position,
+                    "executeScript is given an argument that is not written out".to_owned(),
+                ));
+            }
+            continue;
+        }
+        calls += 1;
+        let arguments = &without_comments[open + 1..close];
+        for what in injection_problems(arguments, in_the_package) {
+            problems.push((position, what));
+        }
+    }
+    (problems, calls)
+}
+
+/// What is wrong with the argument of one call of `executeScript`: text made into code (`code`),
+/// a file that is not of the package or not named as a text, a function not named by its name,
+/// or neither a file nor a function.
+fn injection_problems(arguments: &str, in_the_package: &dyn Fn(&str) -> bool) -> Vec<String> {
+    let mut problems = Vec::new();
+    if field_of(arguments, "code").is_some() {
+        // Text made into code is the whole of what is wrong: nothing else is judged.
+        problems.push("executeScript is given `code`: text made into code".to_owned());
+        return problems;
+    }
+    let files = field_of(arguments, "files");
+    let func = field_of(arguments, "func");
+    match (files, func) {
+        (None, None) => problems.push("executeScript names neither `files` nor `func`".to_owned()),
+        (Some(_), Some(_)) => problems.push("executeScript names both `files` and `func`".to_owned()),
+        (Some(list), None) => {
+            let list = list.trim();
+            let Some(inside) = list.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) else {
+                problems.push("`files` of executeScript is not a list written out".to_owned());
+                return problems;
+            };
+            let mut entries = 0;
+            for entry in inside.split(',').map(str::trim).filter(|entry| !entry.is_empty()) {
+                entries += 1;
+                let Some(name) = entry.strip_prefix('"').and_then(|rest| rest.strip_suffix('"')) else {
+                    problems.push(format!(
+                        "`files` of executeScript holds `{entry}`, which is no name written out"
+                    ));
+                    continue;
+                };
+                if name.contains("://")
+                    || name.starts_with('/')
+                    || name.contains("..")
+                    || !in_the_package(name)
+                {
+                    problems.push(format!(
+                        "`files` of executeScript names `{name}`, which is no file of the package"
+                    ));
+                }
+            }
+            if entries == 0 {
+                problems.push("`files` of executeScript names no file".to_owned());
+            }
+        }
+        (None, Some(function)) => {
+            let function = function.trim();
+            let is_a_name = !function.is_empty()
+                && !function.as_bytes()[0].is_ascii_digit()
+                && function.bytes().all(is_javascript_word_byte);
+            if !is_a_name {
+                problems.push("`func` of executeScript is not a function named by its name".to_owned());
+            }
+        }
+    }
+    problems
+}
+
+/// The value written after `name:` in an object literal, up to the comma or the brace that
+/// ends it, with brackets kept whole.
+fn field_of<'text>(arguments: &'text str, name: &str) -> Option<&'text str> {
+    let bytes = arguments.as_bytes();
+    for (position, word) in words(arguments, is_javascript_word_byte) {
+        if word != name {
+            continue;
+        }
+        let colon = skip_white_space(bytes, position + word.len());
+        if bytes.get(colon) != Some(&b':') {
+            // A shorthand `{ files }`, or the word elsewhere: the value is not written here.
+            if bytes
+                .get(colon)
+                .is_some_and(|byte| *byte == b',' || *byte == b'}')
+            {
+                return Some("");
+            }
+            continue;
+        }
+        let start = skip_white_space(bytes, colon + 1);
+        let mut depth = 0_usize;
+        let mut end = start;
+        while end < bytes.len() {
+            match bytes[end] {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' if depth > 0 => depth -= 1,
+                b',' | b'}' | b')' if depth == 0 => break,
+                _ => {}
+            }
+            end += 1;
+        }
+        return Some(&arguments[start..end]);
+    }
+    None
+}
+
+/// What is wrong with a page of the extension: a script or a style loaded from anywhere but
+/// the package, or a script written into the page.
+fn page_problems(source: &str) -> Vec<(usize, String)> {
+    let text = blank_between(source, "<!--", "-->");
+    let mut problems = Vec::new();
+    for attribute in ["src=\"", "href=\""] {
+        for (position, _) in text.match_indices(attribute) {
+            let start = position + attribute.len();
+            let value = &text[start..];
+            let value = &value[..value.find('"').unwrap_or(value.len())];
+            let has_a_scheme = value.split_once(':').is_some_and(|(scheme, _)| {
+                !scheme.is_empty()
+                    && scheme
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
+                    && !value.starts_with('/')
+            });
+            if value.starts_with("//") || has_a_scheme {
+                problems.push((position, format!("`{value}` is loaded from outside the package")));
+            }
+        }
+    }
+    let lower = text.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(found) = lower[from..].find("<script") {
+        let position = from + found;
+        let end = lower[position..]
+            .find('>')
+            .map_or(lower.len(), |offset| position + offset);
+        let tag = &lower[position..end];
+        if !tag.contains("src=") {
+            problems.push((position, "a script is written into the page".to_owned()));
+        }
+        from = end;
+    }
+    problems
+}
+
+/// What is wrong with a file of the package that runs in a page: it imports, exports or
+/// requires, which a browser would refuse or which would reach beyond the file.
+fn package_file_problems(source: &str) -> Vec<(usize, String)> {
+    let (_, code_only) = javascript_without_comments(source);
+    words(&code_only, is_javascript_word_byte)
+        .into_iter()
+        .filter(|(_, word)| matches!(*word, "import" | "export" | "require"))
+        .map(|(position, word)| {
+            (
+                position,
+                format!("`{word}` reaches beyond the file, which stands alone"),
+            )
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2023,6 +2364,175 @@ mod tests {
         assert!(what("a.ts", "// see https://example.org\nconst x = 1;").is_empty());
         assert!(what("a.html", "<!-- https://example.org --><p>text</p>").is_empty());
         assert!(what("a.css", "/* https://example.org */ a { color: red; }").is_empty());
+    }
+
+    #[test]
+    fn a_manifest_that_asks_for_a_script_in_every_page_or_a_host_at_install_is_refused() {
+        let good = r#"{ "manifest_version": 3, "permissions": ["downloads", "activeTab", "scripting"],
+            "optional_permissions": ["cookies"], "optional_host_permissions": ["http://*/*", "https://*/*"] }"#;
+        assert!(manifest_problems(good).is_empty());
+        let bad = r#"{ "manifest_version": 3, "permissions": ["downloads", "<all_urls>", "*://*.example.org/*"],
+            "optional_permissions": ["cookies", "https://example.org/*"],
+            "content_scripts": [{ "matches": ["<all_urls>"], "js": ["find-media.js"] }],
+            "host_permissions": ["https://*/*"], "web_accessible_resources": [] }"#;
+        let problems = manifest_problems(bad);
+        assert_eq!(
+            problems,
+            [
+                "the manifest declares `content_scripts`",
+                "the manifest declares `host_permissions`",
+                "the manifest declares `web_accessible_resources`",
+                "`permissions` names a host: `<all_urls>`",
+                "`permissions` names a host: `*://*.example.org/*`",
+                "`optional_permissions` names a host: `https://example.org/*`",
+            ]
+        );
+        assert_eq!(manifest_problems("not json"), ["the manifest is not JSON"]);
+    }
+
+    #[test]
+    fn code_runs_in_a_page_only_as_a_function_of_the_extension_or_a_file_of_the_package() {
+        let in_the_package = |file: &str| file == "find-media.js";
+        let what = |source: &str| -> (Vec<String>, usize) {
+            let (problems, calls) = script_run_problems(source, &in_the_package);
+            (problems.into_iter().map(|(_, what)| what).collect(), calls)
+        };
+        let good = r#"
+            // executeScript({ code: "in a comment" })
+            const results = await scripting.executeScript({ target: { tabId }, func: linksInPage, args: [true] });
+            await scripting.executeScript({
+              target: { tabId },
+              files: ["find-media.js"],
+            });
+            executeScript(injection: { readonly files: readonly string[] }): Promise<unknown>;
+        "#;
+        assert_eq!(what(good), (vec![], 2));
+        for (bad, problem) in [
+            (
+                r#"executeScript({ target: { tabId }, code: "alert(1)" })"#,
+                "executeScript is given `code`: text made into code",
+            ),
+            (
+                r#"executeScript({ target: { tabId }, files: ["https://evil.example/x.js"] })"#,
+                "`files` of executeScript names `https://evil.example/x.js`, which is no file of the package",
+            ),
+            (
+                r#"executeScript({ target: { tabId }, files: ["other.js"] })"#,
+                "`files` of executeScript names `other.js`, which is no file of the package",
+            ),
+            (
+                r#"executeScript({ target: { tabId }, files: [name] })"#,
+                "`files` of executeScript holds `name`, which is no name written out",
+            ),
+            (
+                r#"executeScript({ target: { tabId }, files: [] })"#,
+                "`files` of executeScript names no file",
+            ),
+            (
+                r#"executeScript({ target: { tabId }, files })"#,
+                "`files` of executeScript is not a list written out",
+            ),
+            (
+                r#"executeScript({ target: { tabId }, func: () => fetchIt(), args: [] })"#,
+                "`func` of executeScript is not a function named by its name",
+            ),
+            (
+                r#"executeScript({ target: { tabId }, func: "linksInPage" })"#,
+                "`func` of executeScript is not a function named by its name",
+            ),
+            (
+                r#"executeScript({ target: { tabId } })"#,
+                "executeScript names neither `files` nor `func`",
+            ),
+            (
+                r#"executeScript({ target: { tabId }, files: ["find-media.js"], func: linksInPage })"#,
+                "executeScript names both `files` and `func`",
+            ),
+            (
+                "executeScript(injection)",
+                "executeScript is given an argument that is not written out",
+            ),
+        ] {
+            let (problems, calls) = what(bad);
+            assert_eq!(calls, 1, "{bad}");
+            assert_eq!(problems, [problem], "{bad}");
+        }
+        assert_eq!(
+            what("const module = await import(address);"),
+            (vec!["`import()` loads code at run time".to_owned()], 0)
+        );
+        // A script registered to run in pages at rest, by any of the browsers' three ways.
+        for registering in [
+            "await chrome.scripting.registerContentScripts([{ id: \"x\", js: [\"find-media.js\"], matches: [\"<all_urls>\"] }]);",
+            "chrome.scripting.updateContentScripts(scripts)",
+            "browser.userScripts.register(scripts)",
+        ] {
+            let (problems, calls) = what(registering);
+            assert_eq!(calls, 0, "{registering}");
+            assert_eq!(problems.len(), 1, "{registering}: {problems:?}");
+            assert!(
+                problems[0].ends_with("would register a script to run in pages at rest"),
+                "{registering}: {problems:?}"
+            );
+        }
+        assert!(
+            what("const label = \"registerContentScripts is refused\";")
+                .0
+                .is_empty()
+        );
+        assert_eq!(
+            what("import { a } from \"./a\";\nimport type { B } from \"./b\";"),
+            (vec![], 0)
+        );
+    }
+
+    #[test]
+    fn a_page_of_the_extension_loads_from_the_package_alone() {
+        let what = |source: &str| -> Vec<String> {
+            page_problems(source).into_iter().map(|(_, what)| what).collect()
+        };
+        assert!(what(r#"<link rel="stylesheet" href="./src/popup.css" /><script type="module" src="./src/popup.ts"></script>"#).is_empty());
+        assert!(what(r#"<!-- <script src="https://cdn.example/x.js"></script> --><p>text</p>"#).is_empty());
+        assert_eq!(
+            what(r#"<script src="https://cdn.example/x.js"></script>"#),
+            ["`https://cdn.example/x.js` is loaded from outside the package"]
+        );
+        assert_eq!(
+            what(r#"<script src="//cdn.example/x.js"></script>"#),
+            ["`//cdn.example/x.js` is loaded from outside the package"]
+        );
+        assert_eq!(
+            what(r#"<link rel="stylesheet" href="HTTP://cdn.example/x.css">"#),
+            ["`HTTP://cdn.example/x.css` is loaded from outside the package"]
+        );
+        assert_eq!(
+            what("<p>a</p><script>alert(1)</script>"),
+            ["a script is written into the page"]
+        );
+        assert_eq!(
+            what("<SCRIPT TYPE=\"module\">x()</SCRIPT>"),
+            ["a script is written into the page"]
+        );
+    }
+
+    #[test]
+    fn a_file_of_the_package_stands_alone() {
+        let what = |source: &str| -> Vec<String> {
+            package_file_problems(source)
+                .into_iter()
+                .map(|(_, what)| what)
+                .collect()
+        };
+        assert!(what("// import nothing\n(() => { const urls = []; return { urls }; })();").is_empty());
+        assert!(what("const label = \"export of the page\";").is_empty());
+        assert_eq!(
+            what("import { x } from \"./x.js\";\nexport const y = 1;\nconst z = require(\"z\");"),
+            [
+                "`import` reaches beyond the file, which stands alone",
+                "`export` reaches beyond the file, which stands alone",
+                "`require` reaches beyond the file, which stands alone",
+            ]
+        );
     }
 
     #[test]

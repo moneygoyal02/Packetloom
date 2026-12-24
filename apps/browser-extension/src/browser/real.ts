@@ -8,6 +8,7 @@ import type {
   BrowserDownload,
   Decision,
   DownloadState,
+  FoundMedia,
   MenuClick,
   MenuEntry,
   PartitionKey,
@@ -113,12 +114,24 @@ interface Extensions {
     }): unknown;
     readonly onClicked: Listeners<(click: RawClick, tab?: { readonly id?: number }) => void>;
   };
+  /**
+   * Runs code of the extension's own in a tab: a function of this module, carried in as its
+   * text, or a file of the package, named by its path in the package. Never text that was made
+   * into code (the lint and `cargo xtask check-architecture` hold every call to these two forms).
+   */
   readonly scripting: {
-    executeScript(injection: {
-      readonly target: { readonly tabId: number };
-      readonly func: (selectionOnly: boolean) => string[];
-      readonly args: readonly [boolean];
-    }): Promise<readonly { readonly result?: unknown }[]>;
+    executeScript(
+      injection:
+        | {
+            readonly target: { readonly tabId: number };
+            readonly func: (selectionOnly: boolean) => string[];
+            readonly args: readonly [boolean];
+          }
+        | {
+            readonly target: { readonly tabId: number };
+            readonly files: readonly string[];
+          },
+    ): Promise<readonly { readonly result?: unknown }[]>;
   };
   /** The user's grants: the permission to read cookies, and the origins it holds for. */
   readonly permissions: {
@@ -360,6 +373,25 @@ export function realBrowser(): BrowserApi {
       return Array.isArray(found)
         ? found.filter((one): one is string => typeof one === "string")
         : [];
+    },
+    async mediaOfTab(tabId: number): Promise<FoundMedia> {
+      // The one script of the package that runs in a page (Phase 8, subphase 8G): a file of
+      // the package, `public/find-media.js`, which the browser answers with the value of its
+      // last statement.
+      const results = await scripting.executeScript({
+        target: { tabId },
+        files: ["find-media.js"],
+      });
+      const found = results[0]?.result;
+      if (typeof found !== "object" || found === null) {
+        return { urls: [] };
+      }
+      const fields = found as { readonly urls?: unknown };
+      return {
+        urls: Array.isArray(fields.urls)
+          ? fields.urls.filter((one): one is string => typeof one === "string")
+          : [],
+      };
     },
 
     onInstalled: (handler) => runtime.onInstalled.addListener(handler),

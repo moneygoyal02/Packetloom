@@ -29,6 +29,10 @@ const WHY_NOT: Readonly<Record<string, string>> = {
   name_invalid: "the name of the file was not one that can be used",
   too_many_urls: "there were too many links",
   test_run_invalid: "the bridge is set up for a test, and wrongly",
+  // The reasons of "Find media on this page" (Phase 8, subphase 8G), the extension's own.
+  no_page: "no page of a site is open in this tab",
+  not_available_here: "finding media is not available on this site",
+  page_not_read: "the page could not be read",
 };
 
 /** Why not, in words that end a sentence begun with "because". */
@@ -40,12 +44,25 @@ function links(count: number): string {
   return count === 1 ? "1 link" : `${count} links`;
 }
 
-/** What became of the last download or the last links, as one sentence or two. */
+function mediaAddresses(count: number): string {
+  return count === 1 ? "1 address of media" : `${count} addresses of media`;
+}
+
+/** What became of the last download, the last links or the last page, as one sentence or two. */
 export function lastInWords(last: LastAnswer): string {
   if (last.what === "capture") {
     return last.outcome === "accepted"
       ? `The last download was handed to ${PRODUCT_NAME}.`
       : `The last download stayed with the browser, because ${whyNot(last.outcome)}.`;
+  }
+  if (last.what === "media") {
+    if (last.outcome !== "accepted") {
+      return `The page was not offered, because ${whyNot(last.outcome)}.`;
+    }
+    const count = last.count ?? 0;
+    return count === 0
+      ? `The page was offered to ${PRODUCT_NAME}; no address of media was found on it.`
+      : `The page was offered to ${PRODUCT_NAME} with ${mediaAddresses(count)}.`;
   }
   if (last.outcome === "no_links") {
     return "No link that can be downloaded was found there.";

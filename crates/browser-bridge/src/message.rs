@@ -1,8 +1,8 @@
 //! The one message of the browser, and the one answer: the framing the browsers define, the
-//! four types of `api.md` §2.2, and the limits of §2.3 held before anything of the message is
+//! five types of `api.md` §2.2, and the limits of §2.3 held before anything of the message is
 //! made into a request.
 //!
-//! A message is read as bytes of a bounded length, parsed as exactly one of the four types with
+//! A message is read as bytes of a bounded length, parsed as exactly one of the five types with
 //! no field the type does not have, and held to every limit field by field. What comes out is
 //! a [`Message`]: the id to echo, and the request, built from the validated fields and nothing
 //! else. The bytes of the message are not kept, and no value of them but the validated fields
@@ -11,8 +11,8 @@
 use std::io::{self, Read, Write};
 
 use ipc_protocol::{
-    AddUrlsParams, BrowserName, CaptureItem, CaptureParams, MAX_SAFE_INTEGER, MIME_BYTES, browser_address,
-    browser_file_name, limits,
+    AddUrlsParams, BrowserName, CaptureItem, CaptureParams, MAX_SAFE_INTEGER, MEDIA_URLS_MOST, MIME_BYTES,
+    OfferMediaParams, browser_address, browser_file_name, limits,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -88,6 +88,8 @@ pub enum Ask {
     Capture(CaptureParams),
     /// `bridge.add_urls`.
     AddUrls(AddUrlsParams),
+    /// `bridge.offer_media` (Phase 8, subphase 8G).
+    OfferMedia(OfferMediaParams),
 }
 
 /// One message, read and validated.
@@ -120,7 +122,7 @@ fn is_an_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= ID_BYTES && !id.chars().any(char::is_control)
 }
 
-/// The message as it comes, one of the four types by `type` and with no field the type does
+/// The message as it comes, one of the five types by `type` and with no field the type does
 /// not have. The fields are read as their types and no other: a size that is a string is not a
 /// size, and a list of links that is one link is not a list.
 #[derive(Deserialize)]
@@ -148,6 +150,17 @@ enum Wire {
         #[serde(default)]
         page: Option<String>,
     },
+    /// The media of a page, found at the user's click (Phase 8, subphase 8G): the page to look
+    /// up and the addresses of its media elements, which may be none. Nothing else of the page:
+    /// the protocol's `title` is not a field of the message (D150), and one that carries it is
+    /// refused as any message with a field its type does not have.
+    OfferMedia {
+        v: u32,
+        id: String,
+        browser: BrowserName,
+        page: String,
+        urls: Vec<String>,
+    },
 }
 
 /// What a message that could not be read is told, without what it held: the reader's words
@@ -170,11 +183,11 @@ fn without_the_value(error: &serde_json::Error) -> String {
 ///
 /// # Errors
 ///
-/// A [`Refusal`] with the reason: `message_invalid` for what is no message of the four types,
+/// A [`Refusal`] with the reason: `message_invalid` for what is no message of the five types,
 /// or carries a field it should not, or a field of the wrong type, or a value beyond a limit
 /// the other reasons do not name; `url_invalid` for an address that is none, or too long, or
 /// not of `http` or `https`; `name_invalid` for a file name that is none; `too_many_urls` for
-/// more than a thousand links.
+/// more than a thousand links, or more than a hundred addresses of media.
 pub fn parse(bytes: &[u8]) -> Result<Message, Refusal> {
     // The id first, so that it is echoed even where the rest of the message is refused: an
     // object with an `id` that is one, whatever else it holds.
@@ -189,7 +202,9 @@ pub fn parse(bytes: &[u8]) -> Result<Message, Refusal> {
     })?;
     let (v, id) = match &wire {
         Wire::Ping { v, id } | Wire::Status { v, id } => (*v, id),
-        Wire::Capture { v, id, .. } | Wire::AddUrls { v, id, .. } => (*v, id),
+        Wire::Capture { v, id, .. } | Wire::AddUrls { v, id, .. } | Wire::OfferMedia { v, id, .. } => {
+            (*v, id)
+        }
     };
     if !is_an_id(id) {
         return Err(Refusal {
@@ -299,6 +314,34 @@ pub fn parse(bytes: &[u8]) -> Result<Message, Refusal> {
                 .map_err(|error| refused("message_invalid", error.message))?;
             Ask::AddUrls(params)
         }
+        Wire::OfferMedia {
+            browser, page, urls, ..
+        } => {
+            // The page is an address, as the links of an offer are; the addresses of the media
+            // are at most a hundred (the window's dialog lists them, and a page holds no more
+            // that matter), and may be none: the page itself is then what is offered, to be
+            // looked up. The request carries no title (D150): the protocol's field stays `None`.
+            browser_address("page", &page).map_err(|error| refused("url_invalid", error.message))?;
+            if urls.len() > MEDIA_URLS_MOST {
+                return Err(refused(
+                    "too_many_urls",
+                    format!("urls must name at most {MEDIA_URLS_MOST} addresses"),
+                ));
+            }
+            for url in &urls {
+                browser_address("urls", url).map_err(|error| refused("url_invalid", error.message))?;
+            }
+            let params = OfferMediaParams {
+                browser,
+                page,
+                title: None,
+                urls,
+            };
+            params
+                .validate()
+                .map_err(|error| refused("message_invalid", error.message))?;
+            Ask::OfferMedia(params)
+        }
     };
     Ok(Message { id, ask })
 }
@@ -370,7 +413,7 @@ mod tests {
     }
 
     #[test]
-    fn each_of_the_four_types_is_read_with_its_fields_and_no_other() {
+    fn each_of_the_five_types_is_read_with_its_fields_and_no_other() {
         assert_eq!(
             parsed(json!({ "v": 1, "id": "a1", "type": "ping" })).unwrap(),
             Message {
@@ -416,6 +459,39 @@ mod tests {
         assert_eq!(params.browser, BrowserName::Firefox);
         assert_eq!(params.urls.len(), 2);
         assert_eq!(params.page.as_deref(), Some("https://example.org/"));
+        // The media of a page (Phase 8, subphase 8G): the page with its addresses, or the page
+        // alone; the request's title is none in either case (D150).
+        let media = parsed(json!({
+            "v": 1, "id": "d4", "type": "offer_media", "browser": "edge",
+            "page": "https://example.org/watch?v=1",
+            "urls": ["https://cdn.example.org/film.mp4", "http://cdn.example.org/film.mp3"]
+        }))
+        .unwrap();
+        let Ask::OfferMedia(params) = media.ask else {
+            panic!("{media:?}");
+        };
+        assert_eq!(
+            params,
+            OfferMediaParams {
+                browser: BrowserName::Edge,
+                page: "https://example.org/watch?v=1".to_owned(),
+                title: None,
+                urls: vec![
+                    "https://cdn.example.org/film.mp4".to_owned(),
+                    "http://cdn.example.org/film.mp3".to_owned()
+                ],
+            }
+        );
+        let page_alone = parsed(json!({
+            "v": 1, "id": "d5", "type": "offer_media", "browser": "firefox",
+            "page": "https://example.org/show", "urls": []
+        }))
+        .unwrap();
+        let Ask::OfferMedia(params) = page_alone.ask else {
+            panic!("{page_alone:?}");
+        };
+        assert_eq!(params.title, None);
+        assert!(params.urls.is_empty());
 
         // A field the type does not have, at the top and inside the item; a type that is none;
         // a version that is not this one; a browser that is no word of the vocabulary; a field
@@ -448,6 +524,12 @@ mod tests {
             json!({ "v": 1, "id": "i".repeat(ID_BYTES + 1), "type": "ping" }),
             json!({ "v": 1, "id": "x", "type": "add_urls", "browser": "edge", "urls": "https://a.example/" }),
             json!({ "v": 1, "id": "x", "type": "add_urls", "browser": "edge", "urls": [] }),
+            json!({ "v": 1, "id": "x", "type": "offer_media", "browser": "edge", "urls": [] }),
+            json!({ "v": 1, "id": "x", "type": "offer_media", "browser": "edge", "page": "https://a.example/" }),
+            json!({ "v": 1, "id": "x", "type": "offer_media", "browser": "edge", "page": "https://a.example/", "urls": "https://a.example/f" }),
+            json!({ "v": 1, "id": "x", "type": "offer_media", "browser": "edge", "page": "https://a.example/", "urls": [], "title": "A film" }),
+            json!({ "v": 1, "id": "x", "type": "offer_media", "browser": "edge", "page": "https://a.example/", "urls": [], "cookies": [] }),
+            json!({ "v": 1, "id": "x", "type": "offer_media", "browser": "edge", "page": "https://a.example/", "urls": [], "item": { "url": "https://a.example/f", "incognito": false } }),
             json!([1, 2]),
             json!("ping"),
         ] {
@@ -655,5 +737,34 @@ mod tests {
             "url_invalid"
         );
         assert_eq!(reason_of(links(many(1), Some("about:blank"))), "url_invalid");
+
+        // The media of a page (Phase 8, subphase 8G): a hundred addresses pass and one more
+        // does not; the page and each address are held as the links are, and the refusal
+        // names no value. The request carries no title (D150): a message with one is refused
+        // above, as any message with a field its type does not have.
+        let media = |page: &str, urls: Vec<String>| json!({ "v": 1, "id": "z", "type": "offer_media", "browser": "chrome", "page": page, "urls": urls });
+        assert!(parsed(media("https://example.org/", many(100))).is_ok());
+        assert_eq!(
+            reason_of(media("https://example.org/", many(101))),
+            "too_many_urls"
+        );
+        assert_eq!(
+            reason_of(media(
+                "https://example.org/",
+                vec!["blob:https://example.org/3f1c".to_owned()]
+            )),
+            "url_invalid"
+        );
+        assert_eq!(
+            reason_of(media("https://example.org/", vec![long_url.clone()])),
+            "url_invalid"
+        );
+        let refused = parsed(media("about:blank", vec![])).unwrap_err();
+        assert_eq!(refused.reason, "url_invalid");
+        assert!(!refused.message.contains("blank"), "{}", refused.message);
+        assert_eq!(
+            reason_of(media("chrome-extension://abc/popup.html", vec![])),
+            "url_invalid"
+        );
     }
 }

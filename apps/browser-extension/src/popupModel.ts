@@ -1,5 +1,6 @@
 import { BRIDGE_UNREACHABLE } from "./bridge";
 import type { BrowserApi } from "./browser/api";
+import { findMedia as offerTheMedia, isExcludedHost } from "./media";
 import { PRODUCT_NAME } from "./names";
 import { patternsFor, siteOf } from "./session";
 import { isSwitchedOn, lastAnswer, setSwitch } from "./state";
@@ -16,6 +17,9 @@ import { lastInWords, whyNot } from "./words";
  * granted so far, each with the offer to forget it; and the host of a download that was captured
  * without the session, with the offer to grant it for the next time. The browser's own record
  * of grants is the only record.
+ *
+ * And since subphase 8G "Find media on this page", offered for a page of the web whose host
+ * is not on the list of `media.ts`, where the popup says that it is not available instead.
  */
 export interface PopupView {
   /** Whether the application can take downloads, in a sentence or two. */
@@ -28,6 +32,15 @@ export interface PopupView {
   readonly last: string | undefined;
   /** The browser's session: what can be granted, and what is. */
   readonly session: SessionView;
+  /** "Find media on this page": whether it is offered for the tab, and what is said instead. */
+  readonly media: MediaView;
+}
+
+export interface MediaView {
+  /** Whether the action is offered: the tab shows a page of the web, of a host not listed. */
+  readonly offered: boolean;
+  /** What is said in its place, where the host is one the action is not offered on. */
+  readonly note: string | undefined;
 }
 
 export interface SessionView {
@@ -102,6 +115,16 @@ async function sessionView(api: BrowserApi): Promise<SessionView> {
   };
 }
 
+/** What "Find media on this page" is for the tab the session view read. */
+function mediaView(session: SessionView): MediaView {
+  if (session.tab === undefined) {
+    return { offered: false, note: undefined };
+  }
+  return isExcludedHost(session.tab.host)
+    ? { offered: false, note: "Finding media is not available on this site." }
+    : { offered: true, note: undefined };
+}
+
 /** The view of the popup, with the application asked now. */
 export async function viewOf(api: BrowserApi): Promise<PopupView> {
   const [on, last, status, session] = await Promise.all([
@@ -119,7 +142,17 @@ export async function viewOf(api: BrowserApi): Promise<PopupView> {
         : undefined,
     last: last === undefined ? undefined : lastInWords(last),
     session,
+    media: mediaView(session),
   };
+}
+
+/**
+ * The user asks for the media of the page: the page is read and offered (`media.ts`), and
+ * what became of it is in the view. Never rejects.
+ */
+export async function findMedia(api: BrowserApi): Promise<PopupView> {
+  await offerTheMedia(api).catch(() => undefined);
+  return viewOf(api);
 }
 
 /** The user's word on the switch: kept, and the application asked again. */

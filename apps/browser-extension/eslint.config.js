@@ -59,7 +59,9 @@ export default tseslint.config(
   { ignores: ["dist/**"] },
   ...tseslint.configs.strict,
   {
-    files: ["src/**/*.ts", "vite.config.ts"],
+    // The sources, the build, and the one script of the package that runs in a page (Phase 8,
+    // subphase 8G), which is given to a browser as it stands.
+    files: ["src/**/*.ts", "vite.config.ts", "public/**/*.js"],
     rules: {
       "no-restricted-globals": [
         "error",

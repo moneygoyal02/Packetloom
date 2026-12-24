@@ -24,7 +24,7 @@ export const CAPTURE_WAIT_MS = 1_500;
 
 /**
  * How long an offer of links waits: nothing of the browser waits on it, and the bridge itself
- * gives the engine five seconds.
+ * gives the engine five seconds. An offer of media (Phase 8, subphase 8G) waits the same.
  */
 export const LINKS_WAIT_MS = 6_000;
 
@@ -77,7 +77,7 @@ function read(answer: unknown, id: string): Asked {
  */
 async function ask(
   api: BrowserApi,
-  type: "status" | "capture" | "add_urls",
+  type: "status" | "capture" | "add_urls" | "offer_media",
   fields: object,
   waitMs: number,
 ): Promise<Asked> {
@@ -198,6 +198,24 @@ export async function askCapture(
 
 export type LinksOutcome =
   { readonly accepted: true } | { readonly accepted: false; readonly reason: string };
+
+/**
+ * Offers the media of a page to the application's window (Phase 8, subphase 8G): the page to
+ * look up and the addresses of its media elements, and nothing else of the page (no title,
+ * D150). Nothing of the session goes with it: the message is these fields and no other.
+ */
+export async function askMedia(
+  api: BrowserApi,
+  browser: BrowserName,
+  page: string,
+  urls: readonly string[],
+): Promise<LinksOutcome> {
+  const asked = await ask(api, "offer_media", { browser, page, urls }, LINKS_WAIT_MS);
+  if (asked.kind === "answered" && asked.answer.accepted === true) {
+    return { accepted: true };
+  }
+  return { accepted: false, reason: reasonOf(asked) };
+}
 
 /** Offers links to the application's window. */
 export async function askLinks(

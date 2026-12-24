@@ -32,6 +32,20 @@ const words = strings.media;
 export interface MediaOpening {
   /** The address the field begins with: what was offered or typed. None: the user gives it. */
   readonly address: string;
+  /**
+   * The media of the page a browser offered from the popup of its extension (subphase 8G):
+   * who offered it, and the addresses of its media elements, which the dialog lists to be
+   * added as plain downloads. Nothing else of the page: the offer carries no title (D150).
+   */
+  readonly offered?: OfferedMedia | undefined;
+}
+
+/** What a browser found on a page, as the Media dialog lists it. */
+export interface OfferedMedia {
+  /** The browser, by its name for the user. */
+  readonly browser: string;
+  /** The addresses of the media elements of the page, each once. */
+  readonly urls: readonly string[];
 }
 
 /** What the Media dialog needs of the page around it, beside what the dialogs that add need. */
@@ -42,6 +56,11 @@ export interface MediaContext extends AddingContext {
   openMediaPage(): void;
   /** Opens the Playlists page of the settings, where an imported playlist is (subphase 8F). */
   openPlaylistsPage(): void;
+  /**
+   * Takes the addresses of media a browser found to the dialog for many addresses, where the
+   * user adds them as plain downloads, or not (subphase 8G).
+   */
+  addAsPlainDownloads(offered: OfferedMedia): void;
 }
 
 export interface MediaDialogProps extends MediaContext {
@@ -132,6 +151,7 @@ function MediaForm({
   acknowledge,
   openMediaPage,
   openPlaylistsPage,
+  addAsPlainDownloads,
   onAdded,
   onCancel,
 }: MediaFormProps) {
@@ -168,6 +188,7 @@ function MediaForm({
   const addressNoteId = useId();
   const itemId = useId();
   const formatsId = useId();
+  const offeredId = useId();
 
   const served = info?.capabilities.includes("media") === true;
   const media = settings?.media;
@@ -434,6 +455,18 @@ function MediaForm({
         )}
       </div>
 
+      {opened.offered !== undefined && (
+        <Offered
+          headingId={offeredId}
+          offered={opened.offered}
+          onAddPlain={() => {
+            if (opened.offered !== undefined) {
+              addAsPlainDownloads(opened.offered);
+            }
+          }}
+        />
+      )}
+
       <section
         aria-labelledby={itemId}
         className="mt-3 rounded border border-line p-3 [overflow-wrap:anywhere]"
@@ -525,6 +558,56 @@ function MediaForm({
         )}
       </div>
     </form>
+  );
+}
+
+/**
+ * What a browser found on the page (subphase 8G): who offered the page, and the addresses of
+ * its media elements, listed, with the one button that takes them to the dialog for many
+ * addresses. Shown whatever the acknowledgement and the tools stand at: a plain download
+ * needs neither.
+ */
+function Offered({
+  headingId,
+  offered,
+  onAddPlain,
+}: {
+  headingId: string;
+  offered: OfferedMedia;
+  onAddPlain(): void;
+}) {
+  const count = offered.urls.length;
+  const said = words.offered.by(offered.browser);
+  return (
+    <section
+      aria-labelledby={headingId}
+      className="mt-3 rounded border border-line p-3 [overflow-wrap:anywhere]"
+    >
+      <h3 id={headingId} className="font-semibold">
+        {words.offered.heading}
+      </h3>
+      <p className="mt-1">{said}</p>
+      {count === 0 ? (
+        <p className="mt-1 text-content-muted">{words.offered.none}</p>
+      ) : (
+        <>
+          <p className="mt-1">
+            {count === 1 ? words.offered.address : words.offered.addresses(formatCount(count))}
+          </p>
+          <ul
+            aria-label={words.offered.list}
+            className="mt-1 max-h-40 list-disc overflow-auto pl-5 text-sm"
+          >
+            {offered.urls.map((url) => (
+              <li key={url}>{url}</li>
+            ))}
+          </ul>
+          <button type="button" className={`${BUTTON} mt-2`} onClick={onAddPlain}>
+            {count === 1 ? words.offered.addOnePlain : words.offered.addPlain(formatCount(count))}
+          </button>
+        </>
+      )}
+    </section>
   );
 }
 

@@ -1284,9 +1284,8 @@ impl Service {
                 let answer = self.playlist_delete(params).await;
                 respond.answer(answer);
             }
-            // The router answers these itself: nothing of them is this task's to do. And the
-            // one word of Phase 8 (subphase 8A; docs/phase-8-plan.md, section 5) this service
-            // knows and does not serve yet: the media a browser offers, from subphase 8G.
+            // The router answers these itself: nothing of them is this task's to do; the media
+            // a browser offers (Phase 8, subphase 8G) go to the window as the links do.
             other @ (Command::EngineHello(_)
             | Command::EngineInfo
             | Command::EventsSubscribe(_)
