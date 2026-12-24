@@ -100,3 +100,6 @@ at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2026-12-24T10:20:25,8F,8f-pnpm-lint-test-2,0,45,1.9,172.7,74
 2026-12-24T09:50:00,8F,8f-gen-types-estimated-as-the-8a-run,0,80,479.6,783.6,24
 2026-12-24T11:18:05,8F,8f-fix-playlists-tests-x3,0,82,624.9,869.1,144
+2026-12-24T14:11:51,8F,8f-shell-quit-gate-tests,101,55,820.2,760.4,28
+2026-12-24T14:13:06,8F,8f-shell-quit-gate-tests-2,0,8,139.6,117,9
+2026-12-24T14:13:57,8F,8f-shell-fix-checks,0,39,30.3,148.3,83

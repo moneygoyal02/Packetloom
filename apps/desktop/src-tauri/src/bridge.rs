@@ -189,7 +189,10 @@ impl Bridge {
     /// the engine to shut down in order and waits until it has: every download at work is
     /// ended in order and queued again, the records are brought up to date and the database is
     /// closed, as `engine.shutdown` with `pause_all` does it. An engine that is not running is
-    /// asked nothing.
+    /// asked nothing. First of all, the link is told that the program quits: from here on no
+    /// session that is asked for, by a window's last request or by the tray woken by the
+    /// engine's last events, starts an engine, so that the one asked to shut down is not
+    /// replaced by one that outlives the program (the ninetieth run of the workflow).
     ///
     /// This blocks, so it is called from the main thread when the program exits, never from a task.
     pub fn shut_down(&self) {
@@ -197,6 +200,7 @@ impl Bridge {
         let Some(link) = &self.link else {
             return;
         };
+        link.shutting_down();
         if self.keeps_the_engine() {
             tracing::info!("the program quits and leaves the engine at work");
             return;
@@ -613,6 +617,39 @@ mod tests {
 
         assert!(!bridge.engine_is_running());
         assert_eq!(code_of(&hello(&bridge, "main")), ErrorCode::EngineUnavailable);
+    }
+
+    /// The ninetieth run of the workflow: the tray, woken by the last events of the engine's
+    /// shutdown, reached for the engine, found its endpoint gone, and started a second engine,
+    /// which the quit then waited for in vain and left behind. Once the quit has begun, a
+    /// session that is asked for starts nothing, whoever asks.
+    #[test]
+    fn once_the_quit_has_begun_nothing_starts_the_engine_again() {
+        let folder = test_support::scratch_dir();
+        let mut engine = TestEngine::start(folder.path());
+        // A link that may start the engine, as the shell's own is, reaching the engine of
+        // the test, which is there already.
+        let bridge = plain_bridge(Some(EngineLink::new(engine.names.clone(), None, true)));
+        assert_eq!(hello(&bridge, "main")["ok"], true);
+        let link = Arc::clone(bridge.link().unwrap());
+        assert!(!link.is_shutting_down());
+        assert_eq!(link.starts(), 0);
+
+        bridge.shut_down();
+
+        // The engine was asked to shut down and is gone. Whoever reaches for it now, as the
+        // tray and a window's last request do, is told that it cannot be reached, at once:
+        // no engine is started in its place.
+        assert!(link.is_shutting_down());
+        assert!(!link.is_reachable());
+        let began = std::time::Instant::now();
+        assert!(tauri::async_runtime::block_on(bridge.connect()).is_none());
+        assert!(began.elapsed() < Duration::from_secs(1), "{:?}", began.elapsed());
+        assert_eq!(link.starts(), 0);
+        assert!(link.started_process().is_none());
+        assert_eq!(code_of(&hello(&bridge, "main")), ErrorCode::EngineUnavailable);
+        assert_eq!(link.starts(), 0);
+        engine.end();
     }
 
     #[test]

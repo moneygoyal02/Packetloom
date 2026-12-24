@@ -14,12 +14,15 @@
 //! The engine outlives the shell only when the user asks for it: with the setting
 //! `engine.background` on, the quit offers to leave it at work, and the shell then ends none
 //! of its sessions before it goes. Otherwise the quit asks the engine to shut down in order,
-//! and waits for the process it started to end.
+//! and waits for the process it started to end. From the moment the quit begins, nothing
+//! starts the engine again, whatever asks for a session meanwhile: the tray, woken by the
+//! last events of the engine's shutdown, found the endpoint gone and started a second engine
+//! in the ninetieth run of the workflow, which outlived the program (docs/roadmap.md, D149).
 
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -56,6 +59,12 @@ pub struct EngineLink {
     /// Whether the user stopped the engine from the tray: it is not started again by itself,
     /// only by something that needs it.
     stopped_by_the_user: AtomicBool,
+    /// Whether the program is quitting and the engine is to end with it: from then on nothing
+    /// starts the engine again, whatever asks for a session, and the quit waits for the
+    /// process it asked to end.
+    shutting_down: AtomicBool,
+    /// How often this link started the engine, for the tests of the shell.
+    starts: AtomicU32,
 }
 
 impl EngineLink {
@@ -83,6 +92,8 @@ impl EngineLink {
             reachable: AtomicBool::new(false),
             reached_again: Notify::new(),
             stopped_by_the_user: AtomicBool::new(false),
+            shutting_down: AtomicBool::new(false),
+            starts: AtomicU32::new(0),
         }
     }
 
@@ -97,9 +108,9 @@ impl EngineLink {
     }
 
     /// Opens a session with the engine: a connection to its main door. Where nothing serves
-    /// there, the engine is started first, if this shell may start it, and the session is
-    /// opened when the endpoint answers. `None` where the engine could not be reached, which
-    /// the log says.
+    /// there, the engine is started first, if this shell may start it and is not quitting, and
+    /// the session is opened when the endpoint answers. `None` where the engine could not be
+    /// reached, which the log says.
     pub async fn session(&self) -> Option<RemoteClient> {
         let _one_at_a_time = self.opening.lock().await;
         match RemoteClient::connect(&self.names.main).await {
@@ -112,6 +123,13 @@ impl EngineLink {
             }
         }
         if !self.may_start {
+            self.reachable.store(false, Ordering::SeqCst);
+            return None;
+        }
+        if self.is_shutting_down() {
+            // The engine the quit asked to shut down is gone, or on its way: nothing starts
+            // another in its place, whoever asks.
+            tracing::debug!("the engine ends with the program and is not started again");
             self.reachable.store(false, Ordering::SeqCst);
             return None;
         }
@@ -169,6 +187,23 @@ impl EngineLink {
         self.stopped_by_the_user.load(Ordering::SeqCst)
     }
 
+    /// Says that the program is quitting: from here on no session that is asked for starts
+    /// the engine, whether the quit asks it to shut down or leaves it at work.
+    pub fn shutting_down(&self) {
+        self.shutting_down.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether the program is quitting.
+    pub fn is_shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::SeqCst)
+    }
+
+    /// How often this link started the engine.
+    #[cfg(test)]
+    pub(crate) fn starts(&self) -> u32 {
+        self.starts.load(Ordering::SeqCst)
+    }
+
     /// Waits until a session is opened again after the engine was stopped or lost.
     pub async fn reached_again(&self) {
         self.reached_again.notified().await;
@@ -177,6 +212,8 @@ impl EngineLink {
     /// Starts the engine beside this program's executable, with the folder of the run where
     /// there is one, and nothing else.
     fn start(&self) -> io::Result<()> {
+        // Counted as tried, whether or not the program is there to be started.
+        self.starts.fetch_add(1, Ordering::SeqCst);
         let program = processes::program_beside(brand::ENGINE_PROGRAM)?;
         let mut arguments: Vec<OsString> = vec![OsString::from("run")];
         if let Some(folders) = &self.folders {
@@ -207,10 +244,15 @@ impl EngineLink {
     /// Waits for the engine to end after it was asked to shut down: for the process this
     /// shell started, until it has ended; for an engine another program started, until its
     /// endpoint answers no more. Bounded by the grace the engine gives its downloads.
+    ///
+    /// The process waited for is the one that was asked, taken out of its place here: were
+    /// another put there meanwhile, the wait would be for the wrong one (which nothing does
+    /// once the quit has begun, since [`EngineLink::shutting_down`] holds every start).
     pub fn wait_for_the_end(&self) {
+        let mut asked = lock(&self.process).take();
         let patience = Instant::now() + SHUTDOWN_PATIENCE;
         loop {
-            let ended = match lock(&self.process).as_mut() {
+            let ended = match asked.as_mut() {
                 Some(started) => started.has_ended().is_some(),
                 None => !self.names_answer(),
             };
@@ -218,7 +260,10 @@ impl EngineLink {
                 break;
             }
             if Instant::now() >= patience {
-                tracing::warn!("the engine did not end in time after it was asked to shut down");
+                tracing::warn!(
+                    process = asked.as_ref().map(Started::id),
+                    "the engine did not end in time after it was asked to shut down"
+                );
                 break;
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -388,6 +433,13 @@ mod tests {
             assert!(began.elapsed() < START_PATIENCE, "{:?}", began.elapsed());
         });
         assert!(!link.is_reachable());
+        assert_eq!(link.starts(), 1);
+        // Once the program quits, nothing is started, and nothing is tried.
+        link.shutting_down();
+        tauri::async_runtime::block_on(async {
+            assert!(link.session().await.is_none());
+        });
+        assert_eq!(link.starts(), 1);
     }
 
     #[test]
