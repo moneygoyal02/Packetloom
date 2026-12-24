@@ -243,6 +243,13 @@ impl Transfer {
         };
         let (name, resume) = match self.row.part_path.as_deref() {
             Some(part) if Path::new(part).exists() => (name, true),
+            // The tool had the transfer, and the file it was to write is there, whole, under
+            // the name the record holds: the tool finished it after the engine was gone (the
+            // live check of 8H, round J by hand: ended by force, the engine cannot end the
+            // tool, which lives until its next write to the engine fails, and a small file is
+            // whole by then). The tool is started as for a resume: it finds the file, says it
+            // has it already, touches nothing (`--no-overwrites`) and ends well.
+            Some(_) if folder.join(&name).is_file() => (name, true),
             _ => match name_under_policy(&folder, &name, self.row.conflict_policy) {
                 Ok(named) => (named, false),
                 Err(Named::Ask(detail)) => {

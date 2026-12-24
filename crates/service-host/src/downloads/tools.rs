@@ -26,7 +26,7 @@ use ipc_protocol::{
 };
 use media_manager::tools::{
     CheckError, FetchError, FetchFuture, Fetched, Fetcher, InstallError, Inventory, OnProgress, OwnError,
-    SystemStarter,
+    SystemStarter, sweep_temporary,
 };
 use storage::Database;
 use tokio::sync::mpsc;
@@ -52,6 +52,16 @@ impl Tools {
         search_path: Option<std::ffi::OsString>,
     ) -> Self {
         let starter = Arc::new(SystemStarter);
+        // What a run ended by force left in the tools' temporary folder (the unpacked copy of
+        // the official yt-dlp, about 31 MB a run) goes at a start, when no tool runs.
+        match sweep_temporary(&folder) {
+            Ok(0) => {}
+            Ok(bytes) => tracing::info!(bytes, "the temporary folder of the tools was swept"),
+            Err(error) => tracing::warn!(
+                error = %error,
+                "the temporary folder of the tools could not be swept"
+            ),
+        }
         let inventory = match search_path {
             Some(path) => {
                 Inventory::with_path(folder, starter, path, std::env::current_dir().unwrap_or_default())

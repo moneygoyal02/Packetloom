@@ -264,9 +264,11 @@ describe("the capture of a download", () => {
     expect(browser.done).toEqual([]);
   });
 
-  it("leaves a download of a private window to the browser unless the rules of the application take those", async () => {
+  it("leaves a download of a private window to the browser unless the rules of the application take those, and reads nothing of its session until then", async () => {
     const browser = aBrowser();
     browser.bridge = anApplication();
+    // The host is granted: a session would be read for a capture that is made.
+    browser.session.granted = [`${SECURE}files.example/*`];
 
     // Nothing is known of the rules yet: a private window is not offered.
     expect(await browser.begin({ id: 1, url: REPORT, incognito: true })).toBe("left");
@@ -274,6 +276,10 @@ describe("the capture of a download", () => {
     // The rules are known now, and take none.
     expect(await browser.begin({ id: 2, url: REPORT, incognito: true })).toBe("left");
     expect(browser.sentOf("capture")).toEqual([]);
+    // Neither the private windows' store nor a cookie was asked for: a download that is left
+    // to the browser has nothing of its session read (Phase 8, subphase 8H).
+    expect(browser.session.callsOf("privateStoreId")).toEqual([]);
+    expect(browser.session.callsOf("cookiesFor")).toEqual([]);
 
     const allowing = aBrowser();
     allowing.bridge = anApplication({ private_windows: true });

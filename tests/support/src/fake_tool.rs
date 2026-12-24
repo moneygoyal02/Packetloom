@@ -265,8 +265,10 @@ pub fn file_of(bytes: u64) -> Vec<u8> {
 
 /// A transfer, as the tool would make one: `<output>.part` is written step by step, taken up
 /// from its size with `--continue` and begun anew without it, a line of the progress template
-/// after each step; when it is whole it is named `<output>`, and the tool ends with 0. What
-/// the transfer is to do stands in the query of the address: `bytes=<n>` (1,000,000 without),
+/// after each step; when it is whole it is named `<output>`, and the tool ends with 0. An
+/// `<output>` that is there already is left as it is, said to have been downloaded already,
+/// and the tool ends with 0 at once, as yt-dlp does. What the transfer is to do stands in the
+/// query of the address: `bytes=<n>` (1,000,000 without),
 /// `step=<n>` bytes a step (65,536), `ms=<n>` a wait between steps (20), `fail=<code>` ends
 /// with that code half way, `stall=1` goes silent after the first step and never ends by
 /// itself, and `rename=0` leaves the part file as it is at the end (a tool that was ended).
@@ -312,6 +314,14 @@ fn transfer(output: &std::path::Path, address: &str, arguments: &[String], exit_
     }
     let mut stdout = std::io::stdout().lock();
     let _ = writeln!(stdout, "[info] clip: Downloading 1 format(s): fake");
+    if output.is_file() {
+        let _ = writeln!(
+            stdout,
+            "[download] {} has already been downloaded",
+            output.file_name().unwrap_or_default().to_string_lossy()
+        );
+        return exit_code;
+    }
     let mut done = if resumes {
         std::fs::metadata(&part)
             .map(|metadata| metadata.len())

@@ -1,0 +1,72 @@
+Phase 8, subphase 8H: the mistakes made on purpose of docs/phase-8-plan.md, section 7
+(2026-12-24, on the tree of the closing run; each made against the tests as they stood, in
+batches by crate so that one compile served several; the sources restored byte for byte).
+
+Batch A, the extension (vitest, eslint, cargo xtask check-architecture; no Rust compile):
+  6  partitionKey {} passed              found: session.test.ts "reads no partition where the browser cannot name one..."
+  7  the private store read with private captures off
+                                         NOT FOUND by the tests as they stood (the capture was left to the browser, and no test
+                                         asked whether its session had been read). The test "leaves a download of a private
+                                         window to the browser unless the rules of the application take those" (capture.test.ts)
+                                         holds it since: no privateStoreId, no cookiesFor call. Found by the amended test.
+  8  a grant requested outside a click    found: session.test.ts "asks the browser in the handler of the click, before anything else..."
+  9  a cookie written to the extension's storage
+                                         found: session.test.ts "goes with the message for a granted host... and is kept nowhere"
+  20 the action offered on a YouTube host found: media.test.ts "are the four of the plan..." and "is refused on a host of the list...";
+                                         popupModel.test.ts "...says that it is not available on a host of the list..."
+  21 a content script registered          found: sources.test.ts "call the browser in one module, and make no code from text";
+                                         check-architecture "the browser extension runs its own code alone..."
+  22 a fetch in the extension             found: sources.test.ts "name no way to the network..."; eslint no-restricted-globals;
+                                         check-architecture "interface code uses no network API..."
+  23 a session attached to an offered address
+                                         found: media.test.ts "reads the page the user looks at and offers it... with nothing of the session..."
+  Run: 9 of 68 tests failed with the eight mistakes in place (7 by existing tests), 2 of 20 architecture checks, lint 2 errors.
+
+Batch B, the wrapper and the tools (cargo test -p media-manager -p platform-services):
+  10 --exec rendered by a variant         found: run.rs "every_variant_renders_fixed_flags_with_the_address_last_and_none_of_the_refused_flags"
+  11 the address before --                found: transfer.rs "the_run_of_a_transfer_renders_its_order_with_the_address_last";
+                                         probe.rs "a_probe_asks_for_one_item_as_json_with_the_runtime_and_the_proxy_and_the_address_last";
+                                         wrapper.rs "the_fixed_flags_come_first_and_the_address_last"
+  12 a shell used to start the tool, and
+  25 a tool started by a bare name        found: processes.rs "a_tool_is_started_by_an_absolute_path_alone";
+                                         starter.rs "the_system_starter_starts_by_an_absolute_path_alone"
+  13 the environment inherited            found: run.rs "the_environment_is_built_fresh_and_points_the_tool_into_the_tools_folder";
+                                         wrapper.rs "the_tool_runs_in_a_fresh_environment_in_the_working_folder"
+  14 --ignore-config dropped, and
+  15 remote components allowed            found: wrapper.rs "the_fixed_flags_come_first_and_the_address_last" (each flag by its place);
+                                         the refused flag by "every_variant_renders...none_of_the_refused_flags"
+  16 an asset with a wrong digest kept    NOT FOUND AS SUCH: fetch.rs "a_digest_that_differs_leaves_nothing_behind" passed with the
+                                         digest check gone, because its wrong file had the wrong size as well, and the size check
+                                         refused it. The test holds a file of the right size with a wrong digest since. Found by
+                                         the amended test.
+  17 a user's copy at a relative path accepted
+                                         found: inventory.rs "the_users_own_copy_is_judged_before_it_is_kept"
+  18 a JSON beyond the cap parsed         found: output.rs "one_byte_over_the_cap_ends_the_reading_as_too_large"; wrapper.rs
+                                         "a_tool_that_prints_too_much_is_ended"
+  Run: 7 of 58 unit tests, 6 of 8 of the wrapper's and 1 of 115 of platform-services failed with the ten mistakes in place.
+
+Batch C and D, the session and the service (cargo test -p network-manager; -p service-host, the tests of the session, the probe and the transfer):
+  1  a cookie sent to a redirect's host outside its domain
+                                         found: browser_session.rs "a_session_covers_the_host_it_was_given_for_even_without_a_matching_record",
+                                         "a_domain_that_is_an_address_matches_by_equality_alone"; session.rs
+                                         "a_browsers_session_goes_with_the_requests_to_its_hosts_and_nowhere_else"
+  2  a secure cookie sent over HTTP       found: browser_session.rs "a_record_is_sent_where_its_domain_its_path_and_its_scheme_match"
+  3  a cookie value in a log line, and
+  4  the session in download.added (through the record of the download)
+                                         found: downloads.rs "a_session_that_does_not_fit_leaves_the_download_with_the_browser_and_nothing_stays"
+                                         (the value on the disk: the log, the database); the capture's own test failed first.
+  5  the session kept after completion   made in the service alone (its forget at the end dropped): NOT OBSERVABLE, since the engine
+                                         lets go of the session itself when the download completes (coordinator.rs), which is the
+                                         keeping that matters; made in the engine as well: found by downloads.rs
+                                         "a_capture_with_the_browsers_session_asks_with_it_through_a_restart_and_lets_go_of_it_at_the_end"
+                                         (origin.session Some(true) after the completion, where None is expected).
+  19 a title used as an argument (the file's name from the title as it is)
+                                         found by the media test's transfer failing on a name with a control character in it;
+                                         media.rs "a_probed_item_is_transferred_by_the_tool_with_its_progress..." asserts the
+                                         sanitised name exactly since, and finds it as such.
+  24 a probe served before the acknowledgement
+                                         found: media.rs "the_probe_is_refused_before_the_acknowledgement_for_an_address_off_limits_and_without_the_tool"
+
+In all: 25 made; 22 found by a test that was there, 2 of them by a side effect alone (19, 4) and one
+only where it matters (5); 2 found by none as they stood (7, 16), each with its test since; two tests
+strengthened on the way (16, 19). Every source restored byte for byte, and the restored tree's tests green.

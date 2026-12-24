@@ -340,9 +340,10 @@ fn an_address_is_probed_through_the_tool_and_what_it_says_is_answered_or_refused
         assert!(message.contains("Unsupported URL"), "{message}");
         assert!(!message.contains("secret-3"), "{message}");
         assert!(!message.contains("media.example"), "{message}");
-        // The tool prints more than a probe may: ended, and said so.
+        // The tool prints more than a probe may (32 MiB since 8H; 4 MiB before): ended, and
+        // said so.
         let mut too_much = Vec::from(&b"{\"_type\":\"video\",\"title\":\""[..]);
-        too_much.resize(5 * 1024 * 1024, b'x');
+        too_much.resize(media_manager::tools::Limits::PROBE.output + 1024, b'x');
         too_much.extend_from_slice(b"\"}");
         std::fs::write(&fixture, &too_much).unwrap();
         let oversized = call(
@@ -679,8 +680,10 @@ fn a_probed_item_is_transferred_by_the_tool_with_its_progress_a_pause_a_resume_a
         assert_eq!(media.duration, Some(754));
         assert_eq!(media.resolution.as_deref(), Some("1920x1080"));
         let name = queued.file_name.clone().unwrap();
-        assert!(name.ends_with(".mp4"), "{name}");
-        assert!(name.starts_with("A walk through the old town"), "{name}");
+        // The title through the sanitiser, with the container as its ending: the control
+        // character of the title is gone (a mistake made on purpose in 8H, the title taken as
+        // it is, passed the looser check this had).
+        assert_eq!(name, "A walk through the old town (4K).mp4");
         assert_eq!(queued.url, page);
         let output = downloads.join(&name);
         let at_work = until(
@@ -995,7 +998,7 @@ fn a_delegated_transfer_that_fails_says_why_and_one_the_engines_end_interrupts_g
     // The next start takes it up with `--continue` and finishes the file.
     let host = start_in(folder.path(), Arc::clone(&source), &[&bin]);
     let client = host.connect();
-    run(async {
+    let whole = run(async {
         hello(&client).await;
         let completed = until(
             &client,
@@ -1059,6 +1062,66 @@ fn a_delegated_transfer_that_fails_says_why_and_one_the_engines_end_interrupts_g
         )
         .await;
         assert_eq!(done.downloaded_size, 100_000);
+
+        // A transfer under way when the engine is gone by force, which the tool finishes on
+        // its own before its next word to the engine fails (seen in the live check of 8H with
+        // the real tool and a small file): at the next start the file is there whole under the
+        // record's name, and no part file.
+        let finished = "https://media.example/watch?v=finished-4&bytes=3000000&step=20000&ms=25";
+        result_of::<MediaProbeResult>(
+            call(&client, numbers.next(), method::MEDIA_PROBE, probe(finished)).await,
+        );
+        let whole: DownloadSummary = result_of(
+            call(
+                &client,
+                numbers.next(),
+                method::MEDIA_ENQUEUE,
+                enqueue(finished, &downloads, json!({ "file_name": "finished.mp4" })),
+            )
+            .await,
+        );
+        until(
+            &client,
+            &mut numbers,
+            whole.id,
+            "the transfer the tool will finish alone",
+            Duration::from_secs(20),
+            |row| row.state == DownloadState::Downloading && row.downloaded_size > 0,
+        )
+        .await;
+        whole.id
+    });
+    host.shutdown();
+    // What the tool did on its own after the engine was gone: the file whole, the part gone.
+    let finished_output = downloads.join("finished.mp4");
+    std::fs::write(&finished_output, fake_tool::file_of(3_000_000)).unwrap();
+    std::fs::remove_file(downloads.join("finished.mp4.part")).unwrap();
+
+    // The next start takes it up as a resume; the tool finds the file, says it has it already
+    // and ends well; the download is complete with the file's size, the file untouched.
+    let host = start_in(folder.path(), Arc::clone(&source), &[&bin]);
+    let client = host.connect();
+    run(async {
+        hello(&client).await;
+        let completed = until(
+            &client,
+            &mut numbers,
+            whole,
+            "the completion of the file the tool finished alone",
+            Duration::from_secs(40),
+            |row| row.state == DownloadState::Completed,
+        )
+        .await;
+        assert_eq!(completed.downloaded_size, 3_000_000);
+        assert_eq!(completed.attention, None);
+        assert_eq!(
+            std::fs::read(&finished_output).unwrap(),
+            fake_tool::file_of(3_000_000)
+        );
+        let runs = runs_of(&finished_output);
+        assert_eq!(runs.len(), 2, "{runs:?}");
+        assert!(runs[1].contains("--continue"), "{runs:?}");
+        assert!(!downloads.join("finished.mp4.part").exists());
     });
     host.shutdown();
 }

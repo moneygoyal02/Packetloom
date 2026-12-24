@@ -1,8 +1,15 @@
 //! The reader of a probe against recorded and written fixtures (Phase 8, subphase 8D;
 //! docs/phase-8-plan.md, sections 4.7 and 5): what the pinned release printed of a direct link
 //! on the loopback server (`direct-link.json`, recorded on 2026-12-23 with the port rewritten);
-//! and, in the form of the tool's output, a video whose streams come apart, an audio item, a
-//! playlist and a mix with chapters, written for these tests. Nothing here reaches a network.
+//! what it printed in the live checks of subphase 8H (Decision K, 2026-12-24) of a file of
+//! Wikimedia Commons under CC BY-SA 3.0 (`recorded-wikimedia.json`, as printed but for the
+//! value of the GeoIP cookie the site sets, which named a country, and the epoch) and of a
+//! video of YouTube (`recorded-youtube.json`: the formats as printed, with the signed and
+//! address-bearing parameters of their addresses, the node's name, the automatic captions
+//! (11.2 MB of 11.6 MB), the heatmap and the subtitles left out, and the video, its channel
+//! and its words made anonymous, the licence of the video being unstated); and, in the form of
+//! the tool's output, a video whose streams come apart, an audio item, a playlist and a mix
+//! with chapters, written for these tests. Nothing here reaches a network.
 
 // Test helpers outside `#[test]` functions may unwrap: a failure there should fail the test.
 #![allow(clippy::unwrap_used)]
@@ -11,6 +18,8 @@ use ipc_protocol::{FormatShape, MediaKind, TransferWay};
 use media_manager::media::{CHAPTERS_MOST, FORMATS_MOST, Probed, ReadError, TITLE_BYTES, read};
 
 const DIRECT_LINK: &[u8] = include_bytes!("fixtures/probe/direct-link.json");
+const RECORDED_WIKIMEDIA: &[u8] = include_bytes!("fixtures/probe/recorded-wikimedia.json");
+const RECORDED_YOUTUBE: &[u8] = include_bytes!("fixtures/probe/recorded-youtube.json");
 const VIDEO: &[u8] = include_bytes!("fixtures/probe/video.json");
 const AUDIO: &[u8] = include_bytes!("fixtures/probe/audio.json");
 const PLAYLIST: &[u8] = include_bytes!("fixtures/probe/playlist.json");
@@ -52,6 +61,156 @@ fn the_recorded_direct_link_of_the_pinned_release_is_one_native_file() {
     assert!(!record.has_fragments);
     assert_eq!(record.headers.len(), 4);
     assert!(record.headers.iter().any(|(name, _)| name == "Sec-Fetch-Mode"));
+}
+
+/// The file of Wikimedia Commons as the pinned release printed it in the live check of 8H:
+/// three plain files of `upload.wikimedia.org`, every one native, the two transcoded ones with
+/// the source's estimate of their size and the original with its exact size; the uploader as
+/// the creator; no thumbnail; the cookie the site set is not read, so that the engine's own
+/// transfer sends none (it fetched the file without one).
+#[test]
+fn the_recorded_file_of_wikimedia_commons_is_three_native_files_with_the_creator_named() {
+    let asked = "https://commons.wikimedia.org/wiki/File:Insolacao_Terra_Solsticios_Equinocios_Segundo-Semestre-2013.ogv";
+    let probed = single(RECORDED_WIKIMEDIA, asked);
+    let item = &probed.item;
+    assert_eq!(
+        item.title.as_deref(),
+        Some("Insolacao Terra Solsticios Equinocios Segundo-Semestre-2013")
+    );
+    assert_eq!(item.url, asked);
+    assert_eq!(item.extractor.as_deref(), Some("wikimedia.org"));
+    assert_eq!(item.extractor_id.as_deref(), Some("26120745"));
+    assert_eq!(item.creator.as_deref(), Some("Lauro Chieza de Carvalho"));
+    assert_eq!(item.duration, Some(23));
+    assert_eq!(item.kind, MediaKind::Video);
+    assert!(!item.has_thumbnail);
+    assert_eq!(probed.thumbnail, None);
+    assert_eq!(item.chapters, 0);
+    let ids: Vec<&str> = item.formats.iter().map(|format| format.id.as_str()).collect();
+    assert_eq!(ids, ["0", "1", "source"]);
+    for (format, record) in item.formats.iter().zip(&probed.records) {
+        assert_eq!(format.shape, FormatShape::File);
+        assert_eq!(format.transfer, TransferWay::Native);
+        assert_eq!(record.protocol, "https");
+        assert!(!record.has_fragments);
+        assert!(
+            record
+                .url
+                .as_deref()
+                .is_some_and(|url| url.starts_with("https://upload.wikimedia.org/wikipedia/commons/")),
+            "{record:?}"
+        );
+        assert!(
+            record
+                .headers
+                .iter()
+                .all(|(name, _)| !name.eq_ignore_ascii_case("cookie")),
+            "{record:?}"
+        );
+    }
+    assert_eq!(item.formats[0].size, Some(898_012));
+    assert!(item.formats[0].size_is_estimate);
+    assert_eq!(item.formats[0].resolution.as_deref(), Some("426x232"));
+    assert_eq!(item.formats[0].container.as_deref(), Some("webm"));
+    assert_eq!(item.formats[0].video_codec.as_deref(), Some("vp9"));
+    assert_eq!(item.formats[0].audio_codec.as_deref(), Some("opus"));
+    assert_eq!(item.formats[2].size, Some(84_032_535));
+    assert!(!item.formats[2].size_is_estimate);
+    assert_eq!(item.formats[2].container.as_deref(), Some("ogv"));
+    assert_eq!(item.formats[2].resolution.as_deref(), Some("1680x915"));
+}
+
+/// The video of YouTube as the pinned release printed it in the live check of 8H, read in
+/// full: 138 formats printed, of which 134 are read (the four storyboards are neither picture
+/// nor sound), every one delegated, since the source serves by rules of its own; one is a file
+/// with picture and sound (`18`, 360p, its exact size), 28 are pictures alone and 105 sound
+/// alone, among them the streams of the source's dubbing; the thumbnail is the smallest of at
+/// least 160 pixels on a side over `https`. The fixture holds nothing of the machine that
+/// recorded it, which this test holds it to.
+#[test]
+fn the_recorded_video_of_youtube_is_read_whole_and_every_format_is_delegated() {
+    let fixture = std::str::from_utf8(RECORDED_YOUTUBE).unwrap();
+    for sign in [
+        "ip=",
+        "ipbits=",
+        "sig=",
+        "lsig=",
+        "pot=",
+        "ei=",
+        "&n=",
+        "?n=",
+        "initcwndbps",
+        "automatic_captions",
+        "---sn-j",
+    ] {
+        assert!(!fixture.contains(sign), "the fixture carries {sign}");
+    }
+    let asked = "https://www.youtube.com/watch?v=aaaaaaaaaaa";
+    let probed = single(RECORDED_YOUTUBE, asked);
+    let item = &probed.item;
+    assert_eq!(
+        item.title.as_deref(),
+        Some("A video of one minute, recorded for the tests")
+    );
+    assert_eq!(item.extractor.as_deref(), Some("youtube"));
+    assert_eq!(item.extractor_id.as_deref(), Some("aaaaaaaaaaa"));
+    assert_eq!(item.creator.as_deref(), Some("A channel"));
+    assert_eq!(item.duration, Some(59));
+    assert_eq!(item.kind, MediaKind::Video);
+    assert!(item.has_thumbnail);
+    assert!(
+        probed
+            .thumbnail
+            .as_deref()
+            .is_some_and(|url| url.starts_with("https://i.ytimg.com/")),
+        "{:?}",
+        probed.thumbnail
+    );
+    assert_eq!(item.chapters, 0);
+    assert_eq!(item.formats.len(), 134);
+    assert_eq!(probed.records.len(), 134);
+    assert!(
+        item.formats
+            .iter()
+            .all(|format| format.transfer == TransferWay::Delegated)
+    );
+    let shapes = |shape: FormatShape| item.formats.iter().filter(|format| format.shape == shape).count();
+    assert_eq!(shapes(FormatShape::File), 1);
+    assert_eq!(shapes(FormatShape::VideoOnly), 28);
+    assert_eq!(shapes(FormatShape::AudioOnly), 105);
+    assert_eq!(
+        shapes(FormatShape::Pair),
+        0,
+        "the tool named no pair for this video"
+    );
+    let file = item
+        .formats
+        .iter()
+        .find(|format| format.shape == FormatShape::File)
+        .unwrap();
+    assert_eq!(file.id, "18");
+    assert_eq!(file.container.as_deref(), Some("mp4"));
+    assert_eq!(file.resolution.as_deref(), Some("640x360"));
+    assert_eq!(file.size, Some(2_047_568));
+    assert!(!file.size_is_estimate);
+    assert_eq!(file.note.as_deref(), Some("360p"));
+    // The streams are served whole over https (78) or as HLS the tool joins (56), and every
+    // address is the source's.
+    let served = |protocol: &str| {
+        probed
+            .records
+            .iter()
+            .filter(|record| record.protocol == protocol)
+            .count()
+    };
+    assert_eq!(served("https"), 78);
+    assert_eq!(served("m3u8_native"), 56);
+    assert!(probed.records.iter().all(|record| {
+        record
+            .url
+            .as_deref()
+            .is_none_or(|url| url.contains(".googlevideo.com/"))
+    }));
 }
 
 #[test]

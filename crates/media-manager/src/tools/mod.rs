@@ -26,6 +26,6 @@ pub use output::{OutputEnd, OutputLimits, Progress, redacted};
 pub use pins::{PINS, Pin, pin_of};
 pub use run::{
     Argument, FIXED_FLAGS, Limits, Outcome, PROGRESS_TEMPLATE, Run, RunError, execute, make_folders,
-    refused_flags,
+    refused_flags, sweep_temporary,
 };
 pub use starter::{Started, Starter, SystemStarter};

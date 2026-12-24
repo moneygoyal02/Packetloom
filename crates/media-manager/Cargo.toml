@@ -19,7 +19,9 @@ crc = { workspace = true }
 # The inflating of a zip asset's entries, in pure Rust (src/tools/zip.rs).
 flate2 = { workspace = true }
 # The JSON a probe prints, read under the cap of the run into what the program uses of it
-# (src/media/reader.rs; Phase 8, subphase 8D).
+# (src/media/reader.rs; Phase 8, subphase 8D); `serde` for the reading of the document key by
+# key, the keys the program never reads passed over without being built (subphase 8H).
+serde = { workspace = true }
 serde_json = { workspace = true }
 # The name of a thumbnail's file in the cache: the SHA-256 of its address (src/media/thumbnails.rs).
 sha2 = { workspace = true }

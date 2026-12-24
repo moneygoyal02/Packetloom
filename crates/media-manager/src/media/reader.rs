@@ -143,16 +143,75 @@ pub enum ReadError {
 ///
 /// [`ReadError`].
 pub fn read(printed: &[u8], asked: &str) -> Result<Probed, ReadError> {
-    let document: Value =
-        serde_json::from_slice(printed).map_err(|error| ReadError::NotJson(error.to_string()))?;
-    let Value::Object(object) = document else {
-        return Err(ReadError::NotAnObject);
-    };
+    let object = read_document(printed)?;
     let kind = held(object.get("_type"), SHORT_BYTES).unwrap_or_else(|| "video".to_owned());
     match kind.as_str() {
         "video" => Ok(Probed::Single(Box::new(read_item(&object, asked)))),
         "playlist" | "multi_video" => Ok(Probed::Playlist(read_playlist(&object))),
         other => Err(ReadError::NotAnItem(other.to_owned())),
+    }
+}
+
+/// The keys of the document that are passed over as it is read, their values never built: what
+/// a source says of its captions and its comments can be the bulk of what it says, and the
+/// program reads none of it. The live check of subphase 8H saw 11.2 MB of the 11.6 MB YouTube
+/// printed for a video of one minute go to `automatic_captions`: 23,079 entries, the 21
+/// original tracks of its dubbing in 177 languages and 7 forms each, which the pinned release
+/// writes whether or not captions are asked for (`skip=translated_subs` of its extractor
+/// arguments leaves the automatic ones in).
+const KEYS_PASSED_OVER: &[&str] = &[
+    "automatic_captions",
+    "subtitles",
+    "heatmap",
+    "comments",
+    "requested_downloads",
+    "requested_subtitles",
+];
+
+/// The document as an object, read with [`KEYS_PASSED_OVER`] skipped.
+fn read_document(printed: &[u8]) -> Result<serde_json::Map<String, Value>, ReadError> {
+    if !printed.trim_ascii_start().starts_with(b"{") {
+        // Not an object: told apart from no JSON at all by reading it as any value.
+        return match serde_json::from_slice::<Value>(printed) {
+            Ok(_) => Err(ReadError::NotAnObject),
+            Err(error) => Err(ReadError::NotJson(error.to_string())),
+        };
+    }
+    serde_json::from_slice::<Document>(printed)
+        .map(|document| document.0)
+        .map_err(|error| ReadError::NotJson(error.to_string()))
+}
+
+/// An object of the document, read key by key: a key of [`KEYS_PASSED_OVER`] has its value
+/// read past without being built.
+struct Document(serde_json::Map<String, Value>);
+
+impl<'de> serde::Deserialize<'de> for Document {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ObjectVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for ObjectVisitor {
+            type Value = Document;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("an object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Document, A::Error> {
+                let mut object = serde_json::Map::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if KEYS_PASSED_OVER.contains(&key.as_str()) {
+                        map.next_value::<serde::de::IgnoredAny>()?;
+                    } else {
+                        let value = map.next_value::<Value>()?;
+                        object.insert(key, value);
+                    }
+                }
+                Ok(Document(object))
+            }
+        }
+
+        deserializer.deserialize_map(ObjectVisitor)
     }
 }
 
@@ -674,10 +733,55 @@ mod tests {
             read(b"not json", "https://x.example/"),
             Err(ReadError::NotJson(_))
         ));
+        assert!(matches!(
+            read(b"{\"title\": ", "https://x.example/"),
+            Err(ReadError::NotJson(_))
+        ));
         assert_eq!(read(b"[1, 2]", "https://x.example/"), Err(ReadError::NotAnObject));
+        assert_eq!(
+            read(b"  \"text\"", "https://x.example/"),
+            Err(ReadError::NotAnObject)
+        );
         assert_eq!(
             read(br#"{"_type": "url"}"#, "https://x.example/"),
             Err(ReadError::NotAnItem("url".to_owned()))
         );
+    }
+
+    /// The captions, the comments and the rest of [`KEYS_PASSED_OVER`] are read past: a
+    /// document whose bulk is captions, as YouTube's is (the live check of 8H), is read for
+    /// what the program uses of it, and the keys passed over are not in what was read.
+    #[test]
+    fn the_keys_the_program_never_reads_are_passed_over_without_being_built() {
+        let mut printed =
+            String::from(r#"{"_type": "video", "id": "a1", "title": "A title", "automatic_captions": {"#);
+        for language in 0..2_000 {
+            if language > 0 {
+                printed.push(',');
+            }
+            printed.push_str(&format!(
+                r#""l{language}": [{{"ext": "vtt", "url": "https://captions.example/{language}?tlang=l{language}", "name": "L{language}", "nested": {{"deep": [1, 2, {{"deeper": null}}]}}}}]"#
+            ));
+        }
+        printed.push_str(r#"}, "subtitles": {"en": [{"ext": "vtt", "url": "https://captions.example/en"}]}, "comments": [{"text": "x"}], "heatmap": [{"start_time": 0, "value": 1}], "formats": [{"format_id": "0", "url": "https://files.example/a.webm", "ext": "webm", "vcodec": "vp9", "acodec": "opus", "protocol": "https"}], "duration": 23.4}"#);
+        assert!(printed.len() > 200_000, "{}", printed.len());
+        let object = read_document(printed.as_bytes()).unwrap();
+        for key in KEYS_PASSED_OVER {
+            assert!(!object.contains_key(*key), "{key}");
+        }
+        assert_eq!(object.get("title").and_then(Value::as_str), Some("A title"));
+        assert_eq!(object.len(), 5, "{:?}", object.keys().collect::<Vec<_>>());
+        let Probed::Single(item) = read(printed.as_bytes(), "https://x.example/").unwrap() else {
+            panic!("an item was expected");
+        };
+        assert_eq!(item.item.title.as_deref(), Some("A title"));
+        assert_eq!(item.item.duration, Some(23));
+        assert_eq!(item.item.formats.len(), 1);
+        // A key passed over that holds broken JSON is still read past as JSON: the document
+        // is refused as no JSON, not read with a hole.
+        assert!(matches!(
+            read(br#"{"title": "t", "comments": [1, 2"#, "https://x.example/"),
+            Err(ReadError::NotJson(_))
+        ));
     }
 }

@@ -2246,6 +2246,7 @@ dependencies = [
  "flate2",
  "ipc-protocol",
  "platform-services",
+ "serde",
  "serde_json",
  "sha2",
  "test-support",

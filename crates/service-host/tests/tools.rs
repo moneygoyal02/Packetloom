@@ -348,7 +348,14 @@ fn the_users_own_copy_is_judged_kept_across_a_restart_and_forgotten() {
     });
     host.shutdown();
 
-    // After a restart the copy is still the one named.
+    // What a run ended by force would leave in the tools' temporary folder: the unpacked
+    // copy of the official yt-dlp. It is swept at the next start, and counted until then.
+    let temporary = paths_in(folder.path()).tools_dir().join("tmp");
+    let unpacked = temporary.join("_MEI0000aad42");
+    std::fs::create_dir_all(&unpacked).unwrap();
+    std::fs::write(unpacked.join("python314.dll"), [1_u8; 4_096]).unwrap();
+
+    // After a restart the copy is still the one named, and the temporary folder is empty.
     let host = start_in(folder.path(), Arc::new(FakeReleaseHost::default()), &[]);
     let client = host.connect();
     run(async {
@@ -357,6 +364,9 @@ fn the_users_own_copy_is_judged_kept_across_a_restart_and_forgotten() {
         let state = state_of(&tools, Tool::YtDlp);
         assert_eq!(state.source, Some(ToolSource::Own));
         assert_eq!(state.path.as_deref(), Some(yt_dlp.display().to_string().as_str()));
+        assert!(!unpacked.exists(), "the folder a tool left is swept at a start");
+        assert!(temporary.is_dir());
+        assert_eq!(tools.folder_bytes, 0, "{tools:?}");
         // Forgotten without a path.
         let tools: ToolsResult =
             result_of(call(&client, 3, method::TOOLS_USE_OWN, json!({ "tool": "yt_dlp" })).await);

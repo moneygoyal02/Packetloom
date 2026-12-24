@@ -1,0 +1,109 @@
+kill loop: rounds ABCDEFGHIJ, seed 4
+part A: one connection, a strong tag, a checkpoint every 300 ms (2 kills; 8192 KiB/s for each connection; a checkpoint every 300 ms)
+  A   file   1:  104865022 bytes,  3 runs,  2 kills that cost    3942632 bytes; sent twice:    3942632 bytes
+part B: Performance mode with the controller free, the checkpoint of the product (2 kills; 512 KiB/s for each connection; a checkpoint every 10000 ms)
+  B   file   1:  289432982 bytes,  3 runs,  2 kills that cost   58659117 bytes; sent twice:   58659117 bytes
+part C: a fixed four connections, a weak tag, a checkpoint every 300 ms (2 kills; 4096 KiB/s for each connection; a checkpoint every 300 ms)
+  C   file   1:  126893562 bytes,  3 runs,  2 kills that cost    5332004 bytes; sent twice:    3822056 bytes; fetched again to compare by the run that was not ended: 131072 bytes
+part D: a fixed four connections over TLS, no validator, a checkpoint every 300 ms (2 kills; 4096 KiB/s for each connection; a checkpoint every 300 ms)
+  D   file   1:  110140695 bytes,  3 runs,  2 kills that cost   10658748 bytes; sent twice:   10789820 bytes; fetched again to compare by the run that was not ended: 131072 bytes
+part E1: a file whose size the server does not state (2 kills; 8192 KiB/s for each connection; a checkpoint every 300 ms)
+  E1  file   1:   93349259 bytes,  3 runs,  2 kills that cost    3690980 bytes; sent twice:    3690980 bytes
+part E2: a file with --sha256, ended while it is being finished (2 kills; 32768 KiB/s for each connection; a checkpoint every 300 ms)
+  E2  file   1:   56626184 bytes,  2 runs,  1 kills that cost          0 bytes; sent twice:          0 bytes
+  E2  file   2:   37756346 bytes,  2 runs,  1 kills that cost          0 bytes; sent twice:          0 bytes
+part F1: on the second volume (2 kills; 8192 KiB/s for each connection; a checkpoint every 300 ms)
+  no second volume was given: this part runs on the repository's volume, with kills as in round A
+  F1  file   1:  122733021 bytes,  3 runs,  2 kills that cost    3523208 bytes; sent twice:    1887436 bytes
+part F2: across volumes, ended in the copy or just after it (2 kills; 8192 KiB/s for each connection; a checkpoint every 300 ms)
+  no second volume was given: this part runs on the repository's volume, with kills as in round A
+  F2  file   1:  131108640 bytes,  3 runs,  2 kills that cost    3103784 bytes; sent twice:    3103784 bytes
+part G1: a fixed four connections through an HTTP proxy that wants a user and a password, the server by a name only the proxy knows (2 kills; 4096 KiB/s for each connection; a checkpoint every 300 ms)
+  G1  file   1:   68204439 bytes,  3 runs,  2 kills that cost    8640246 bytes; sent twice:    8640246 bytes; the proxy was asked 32 times, each time by name, and never had more than 4 connections
+part G2: a fixed four connections through a SOCKS5 proxy, over TLS, with a weak tag, the server by name (2 kills; 4096 KiB/s for each connection; a checkpoint every 300 ms)
+  G2  file   1:  106986977 bytes,  3 runs,  2 kills that cost    6794758 bytes; sent twice:    6925830 bytes; fetched again to compare by the run that was not ended: 131072 bytes; the proxy was asked 12 times, each time by name, and never had more than 4 connections
+part H: the service: four downloads on record and at most three at work, the checkpoint of the product (2 kills; 512 KiB/s for each connection; a checkpoint every 10000 ms)
+  every kill of the service is counted once for each download it found at work, or that had been sent something in the run it ended
+      set  1: 6 times a download was taken up with what the list of its run said it held; at most 3 at work and 11 connections at once; a schedule was on record through the kills, fired once, and its window ended with the files; a second queue was on record through the kills, idle, holding its download until it was started in run 3
+  H   set  1: 4 files,  230761313 bytes,  3 runs,  2 kills of the service that cost   41459297 bytes; sent twice:   41364932 bytes
+part I: the engine process at its endpoint (Phase 7): the service of round H, reached as the desktop program reaches it (2 kills; 512 KiB/s for each connection; a checkpoint every 10000 ms)
+  every kill of the service is counted once for each download it found at work, or that had been sent something in the run it ended
+      set  1: 6 times a download was taken up with what the list of its run said it held; at most 3 at work and 12 connections at once; a schedule was on record through the kills, fired once, and its window ended with the files; a second queue was on record through the kills, idle, holding its download until it was started in run 3
+  I   set  1: 4 files,  302113646 bytes,  3 runs,  2 kills of the service that cost   22721554 bytes; sent twice:   22721554 bytes; file 1 was paused in run 2 on 1 connections, which cost 0 bytes of the 1441881 that can have been in memory and on the wire
+part J: a delegated transfer (Phase 8): the engine process with the stand-in for yt-dlp on its PATH, ended by force mid-transfer (2 kills; the stand-in writes 64 KiB every 20 ms; the service checkpoints every 2000 ms)
+  file 1: 28 MiB whole after 3 runs; the stand-in was started 3 times, 2 of them with --continue
+  the line of a playlist of 4 items (2 kills, 0.3-4 s into a run)
+  line 1: 4 items, 19 MiB whole after 3 runs; the stand-in was started 6 times for their transfers
+
+every kill: part, file, run, seconds after the start of the run, connections, cost in bytes, the seconds in which that much had arrived, what had arrived in the last checkpoint interval, what the engine promises, how far the download was
+  A     1   1   2.451  1    1593828   0.20    2431990    5828386  fetching
+  A     1   2   2.144  1    2348804   0.29    2520788    5878802  fetching
+  B     1   1  26.498  8   28600712   7.37   36879083   48169306  fetching
+  B     1   2  34.763 12   30058405   5.44   51388718   68169421  fetching
+  C     1   1   0.645  4    3690984   0.23    4855535   13259240  fetching
+  C     1   2   0.213  4    1641020   0.14    1641020    7014972  fetching
+  D     1   1   2.882  4    9059676   0.55    4962427   14449838  fetching
+  D     1   2   1.932  4    1599072   0.09    5064692   14512731  fetching
+  E1    1   1   2.921  1    1593832   0.22    2278976    5670990  fetching
+  E1    1   2   1.826  1    2097148   0.25    2514934    5998783  fetching
+  E2    1   1   1.813  1          0   0.00    9157737   18890816  whole on record
+  E2    2   1   1.262  1          0   0.00    8356308   18039557  whole on record
+  F1    1   1   1.164  1    1635772   0.21    2412113    5767811  fetching
+  F1    1   2   0.315  1    1887436   0.26    1887436    3198156  fetching
+  F2    1   1   0.382  1    2432696   0.33    2251907    3743416  fetching
+  F2    1   2   2.551  1     671088   0.08    2526760    5869196  fetching
+  G1    1   1   0.540  4    3607098   0.21    5103298   14092858  fetching
+  G1    1   2   2.633  4    5033148   0.32    4806585   15231124  fetching
+  G2    1   1   0.136  4     754974   0.06     754974    7177502  fetching
+  G2    1   2   1.438  4    6039784   0.36    4988858   15611063  fetching
+  H     1   1  16.911  2    7721353   7.80   10026588   12910877  fetching
+  H     2   1  16.911  4   16390092   7.86   18684842   24190571  fetching
+  H     3   1  16.911  5   17253487   7.85   19558722   26375171  fetching
+  H     1   2   0.103  1      31455   0.05      31455    1342175  fetching
+  H     2   2   0.103  1      31455   0.05      31455    1342175  fetching
+  H     3   2   0.103  1      31455   0.05      31455    1342175  fetching
+  I     1   1  10.714  4    3218895   1.57   10821849   16188621  fetching
+  I     2   1  10.714  4    3218895   1.57   10821849   16188621  fetching
+  I     3   1  10.714  4    3218895   1.57   10821849   16188621  fetching
+  I     2   2  12.190  4    6530607   3.17   13301298   18671140  fetching
+  I     3   2  12.190  4    6534262   3.17   13294468   18664310  fetching
+  J     1   1   4.556  1          0   0.00    5836853    5836853  fetching
+  J     1   2   5.163  1          0   0.00    5829481    5829481  fetching
+  J     0   1   1.618  1          0   0.00    4456448    4456448  fetching
+  J     0   2   1.624  1          0   0.00    4388423    4388423  fetching
+
+what the kills cost, in bytes (measured: the kills of runs that had fetched something; one interval: the most that arrived in the last checkpoint interval before a kill; highest, s: the longest time whose data a kill cost)
+part kills measured  median cost      highest one interval above it above the promise highest, s interval s
+A        2        2      2348804      2348804      2520788        0                 0       0.29       0.30
+B        2        2     30058405     30058405     51388718        0                 0       7.37      10.00
+C        2        2      3690984      3690984      4855535        0                 0       0.23       0.30
+D        2        2      9059676      9059676      5064692        1                 0       0.55       0.30
+E1       2        2      2097148      2097148      2514934        0                 0       0.25       0.30
+E2       2        2            0            0      9157737        0                 0       0.00       0.30
+F1       2        2      1887436      1887436      2412113        0                 0       0.26       0.30
+F2       2        2      2432696      2432696      2526760        1                 0       0.33       0.30
+G1       2        2      5033148      5033148      5103298        1                 0       0.32       0.30
+G2       2        2      6039784      6039784      4988858        1                 0       0.36       0.30
+H        6        6      7721353     17253487     19558722        0                 0       7.86      10.00
+I        5        5      3218895      6534262     13301298        0                 0       3.17      10.00
+J        4        4            0            0      5836853        0                 0       0.00       2.00
+
+how far the downloads were when they were ended
+part before it began        fetching whole on record     in the copy        in place       completed
+A                  0               2               0               0               0               0
+B                  0               2               0               0               0               0
+C                  0               2               0               0               0               0
+D                  0               2               0               0               0               0
+E1                 0               2               0               0               0               0
+E2                 0               0               2               0               0               0
+F1                 0               2               0               0               0               0
+F2                 0               2               0               0               0               0
+G1                 0               2               0               0               0               0
+G2                 0               2               0               0               0               0
+H                  0               6               0               0               0               0
+I                  0               5               0               0               0               0
+J                  0               4               0               0               0               0
+
+28 of the 28 runs that followed a kill found that the database had not been closed, checked it, and found it in order
+35 kills in 448 s
+kill loop: passed

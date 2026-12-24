@@ -766,6 +766,22 @@ pub(crate) mod tests {
         );
         assert!(!tools.join("yt_dlp").join("2026.12.12").exists());
         assert!(starter.starts.lock().unwrap().is_empty());
+
+        // A file of the right size whose digest differs is refused the same: the digest is
+        // judged on its own, and not through the size (a mistake made on purpose in 8H passed
+        // this test while it had the wrong size alone).
+        let bytes = b"the program".to_vec();
+        let fetcher = TableFetcher::default().with_file(pin.address, &bytes);
+        let mut right_size = Release::pinned(Tool::YtDlp).unwrap();
+        right_size.size = Some(u64::try_from(bytes.len()).unwrap());
+        right_size.sha256 = sha256_hex(b"another program of the same size");
+        let refused = install(&fetcher, &starter, &tools, &right_size, &no_progress).await;
+        assert!(
+            matches!(refused, Err(InstallError::ChecksumMismatch)),
+            "{refused:?}"
+        );
+        assert!(!tools.join("yt_dlp").join("2026.12.12").exists());
+        assert!(starter.starts.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

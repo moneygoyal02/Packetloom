@@ -372,8 +372,14 @@ licence. They are listed here so that what the program can fetch is known and re
 what each release artifact bundles (docs/roadmap.md, Decision L of Phase 8).
 
 - **yt-dlp 2026.12.12 (`yt-dlp.exe`, x64)**: licence `Unlicense`; source <https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12>; fetched on the user's click from the project's release page, verified against the SHA-256 the project published, run as a separate program and never linked.
-  - Python 3.14 (the interpreter the executable carries): `PSF-2.0`
+  - Python 3.14.11 (the interpreter the executable carries): `PSF-2.0`
   - PyInstaller 6.22.3 bootloader, built by yt-dlp/Pyinstaller-Builds: `GPL-2.0-or-later with the bootloader exception, which lets the bundled program keep its own licence`
+  - the Microsoft Visual C++ runtime the interpreter is linked with (`VCRUNTIME140.dll`, `ucrtbase.dll` and the `api-ms-win-*` forwarders): `Microsoft Distributable Code, under the terms the interpreter's licence file states for it; nothing of it is Packetloom's to distribute`
+  - OpenSSL 3.5.10 (`libcrypto-3.dll`, `libssl-3.dll`): `Apache-2.0`
+  - SQLite 3.50.4 (`sqlite3.dll`): `public domain`
+  - libffi 8 (`libffi-8.dll`): `MIT`
+  - bzip2, liblzma, zlib, zstd, mpdecimal and Expat, in the interpreter's own modules: `bzip2-1.0.6, 0BSD, zlib, BSD-3-Clause, BSD-2-Clause and MIT`
+  - curl-impersonate with curl, BoringSSL, c-ares, nghttp2, ngtcp2 and nghttp3 (`libcurl-impersonate-*.dll`, carried by curl-cffi): `MIT, curl, Apache-2.0, MIT, MIT, MIT and MIT`
   - brotli 1.2.1: `MIT`
   - certifi 2026.11.20: `MPL-2.0 (used without modification; its source form is at the project's own address)`
   - cffi 2.1.1: `MIT-0`

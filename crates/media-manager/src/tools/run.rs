@@ -140,11 +140,15 @@ pub struct Limits {
 }
 
 impl Limits {
-    /// A probe: 60 s in all, 4 MiB of output.
+    /// A probe: 60 s in all, 32 MiB of output. The cap was 4 MiB until the live check of 8H:
+    /// YouTube's answer for a video of one minute was 11.6 MB, of which 11.2 MB were its
+    /// automatic captions (21 original tracks, 177 languages, 7 forms: 23,079 entries), which
+    /// the pinned release writes whatever is asked of it; the reader passes them over without
+    /// building them (`media::reader`).
     pub const PROBE: Self = Self {
         stall: Duration::from_secs(120),
         overall: Some(Duration::from_secs(60)),
-        output: 4 * 1024 * 1024,
+        output: 32 * 1024 * 1024,
     };
 
     /// An import of a playlist: 300 s in all, 16 MiB of output.
@@ -337,6 +341,45 @@ pub fn make_folders(tools_folder: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(tools_folder.join("home").join("AppData").join("Roaming"))?;
     std::fs::create_dir_all(tools_folder.join("home").join("AppData").join("Local"))?;
     Ok(())
+}
+
+/// Removes what the tools left in their temporary folder, for a start of the engine, when no
+/// tool runs: the official yt-dlp is a PyInstaller program, which unpacks itself into `TEMP`
+/// at each start (`_MEI<number>`, about 31 MB) and removes the folder at an orderly end alone;
+/// a run the engine ends by force (a pause, a stop, a limit changed, a cap passed, the
+/// engine's own end) leaves it behind, which the live check of subphase 8H saw. Nothing of a
+/// download is in the folder: a transfer's part file is in the download's own folder. Answers
+/// the bytes removed, for the log.
+///
+/// # Errors
+///
+/// If the folder is there and cannot be removed, or cannot be made again.
+pub fn sweep_temporary(tools_folder: &Path) -> std::io::Result<u64> {
+    let temporary = tools_folder.join("tmp");
+    let bytes = match std::fs::metadata(&temporary) {
+        Ok(metadata) if metadata.is_dir() => bytes_under(&temporary),
+        Ok(_) => 0,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error),
+    };
+    std::fs::remove_dir_all(&temporary)?;
+    std::fs::create_dir_all(&temporary)?;
+    Ok(bytes)
+}
+
+/// The bytes of every file under a folder, as far as it can be read.
+fn bytes_under(folder: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|entry| match entry.metadata() {
+            Ok(metadata) if metadata.is_dir() => bytes_under(&entry.path()),
+            Ok(metadata) if metadata.is_file() => metadata.len(),
+            _ => 0,
+        })
+        .sum()
 }
 
 /// What a run came to: the exit code, where the system says one, the standard output, and the
@@ -605,6 +648,26 @@ mod tests {
         }
         assert!(!known.contains(&"--no-color".to_owned()));
         assert!(known.contains(&"--color".to_owned()));
+    }
+
+    /// What a tool left in the temporary folder is removed at a start, the folder made again
+    /// empty, and the bytes removed answered; a tools folder without one is left alone.
+    #[test]
+    fn the_temporary_folder_of_the_tools_is_swept_and_made_again_empty() {
+        let scratch = test_support::scratch_dir();
+        let tools = scratch.path().join("tools");
+        assert_eq!(sweep_temporary(&tools).unwrap(), 0);
+        assert!(!tools.join("tmp").exists());
+        make_folders(&tools).unwrap();
+        let unpacked = tools.join("tmp").join("_MEI123456");
+        std::fs::create_dir_all(unpacked.join("lib")).unwrap();
+        std::fs::write(unpacked.join("python.dll"), [7_u8; 3_000]).unwrap();
+        std::fs::write(unpacked.join("lib").join("base.pyc"), [8_u8; 500]).unwrap();
+        std::fs::write(tools.join("tmp").join("stray.tmp"), [9_u8; 10]).unwrap();
+        assert_eq!(sweep_temporary(&tools).unwrap(), 3_510);
+        assert!(tools.join("tmp").is_dir());
+        assert_eq!(std::fs::read_dir(tools.join("tmp")).unwrap().count(), 0);
+        assert!(tools.join("home").is_dir(), "the other folders stay");
     }
 
     #[test]

@@ -1,7 +1,7 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useEffect } from "react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { useStore } from "zustand";
 
 import { EngineConnection } from "../bridge/engine";
@@ -309,23 +309,33 @@ describe("the page of the schedules", () => {
   });
 
   it("says 'starts now' of a schedule whose start has passed today and whose window is open", async () => {
-    const { user } = await renderPage("schedules");
-    const adding = formOf("Add a schedule");
-    const now = new Date();
-    const earlier = new Date(now.getTime() - 60 * 60 * 1000);
-    const clock = (moment: Date) =>
-      `${String(moment.getHours()).padStart(2, "0")}:${String(moment.getMinutes()).padStart(2, "0")}`;
+    // The clock is held at noon, so that an hour before now is still today: run in the first
+    // hour of a day, this test found "an hour ago" on the day before (the closing run of
+    // Phase 8, subphase 8H, at 00:17). Only the date is faked; the timers stay real for the
+    // user's typing.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 5, 15, 12, 0, 0));
+    try {
+      const { user } = await renderPage("schedules");
+      const adding = formOf("Add a schedule");
+      const now = new Date();
+      const earlier = new Date(now.getTime() - 60 * 60 * 1000);
+      const clock = (moment: Date) =>
+        `${String(moment.getHours()).padStart(2, "0")}:${String(moment.getMinutes()).padStart(2, "0")}`;
 
-    await user.type(adding.getByRole("textbox", { name: "Start" }), clock(earlier));
-    expect(adding.getByText(/^Starts now/)).toHaveAttribute("role", "status");
-    expect(
-      adding.getByText(/it ends when the schedule's queues have nothing left to do/),
-    ).toBeInTheDocument();
+      await user.type(adding.getByRole("textbox", { name: "Start" }), clock(earlier));
+      expect(adding.getByText(/^Starts now/)).toHaveAttribute("role", "status");
+      expect(
+        adding.getByText(/it ends when the schedule's queues have nothing left to do/),
+      ).toBeInTheDocument();
 
-    // With a stop that has passed as well, the window is closed and nothing starts now.
-    const stopped = new Date(now.getTime() - 30 * 60 * 1000);
-    await user.type(adding.getByRole("textbox", { name: "Stop" }), clock(stopped));
-    expect(adding.queryByText(/^Starts now/)).not.toBeInTheDocument();
+      // With a stop that has passed as well, the window is closed and nothing starts now.
+      const stopped = new Date(now.getTime() - 30 * 60 * 1000);
+      await user.type(adding.getByRole("textbox", { name: "Stop" }), clock(stopped));
+      expect(adding.queryByText(/^Starts now/)).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("says that the engine serves no schedules where it lists none", async () => {
