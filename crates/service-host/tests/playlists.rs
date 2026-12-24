@@ -863,14 +863,14 @@ fn a_line_the_engines_end_interrupts_goes_on_at_the_next_start_and_a_refresh_kee
     std::fs::write(bin.join("probe.json"), ITEM).unwrap();
     let downloads = folder.path().join("downloads");
     std::fs::create_dir_all(&downloads).unwrap();
-    // Three items whose transfers take a while: 2,000,000 bytes in steps of 20,000, 20 ms
-    // apart, about two seconds each.
+    // Three items whose transfers take a while: 4,000,000 bytes in steps of 20,000, 20 ms
+    // apart, about four seconds each.
     let entries: Vec<(String, String)> = ["a", "b", "c"]
         .iter()
         .map(|id| {
             (
                 (*id).to_owned(),
-                format!("https://media.example/watch?v={id}&bytes=2000000&step=20000&ms=20"),
+                format!("https://media.example/watch?v={id}&bytes=4000000&step=20000&ms=20"),
             )
         })
         .collect();
@@ -921,8 +921,11 @@ fn a_line_the_engines_end_interrupts_goes_on_at_the_next_start_and_a_refresh_kee
             )
             .await,
         );
-        // The first item is at work and the second waits for a place, probed; the third is
-        // not probed before the second is taken up: the engine ends in the middle of the line.
+        // The first item is at work (the stand-in writes its part file; the record's count
+        // follows at the checkpoints, every two seconds, and is not waited for) and the
+        // second waits for a place, taken by the line; the third is not taken before the
+        // second is taken up: the engine ends in the middle of the line.
+        let part = downloads.join("Item a.mp4.part");
         let began = Instant::now();
         loop {
             let listed = items(&client, &mut numbers, imported.id).await;
@@ -930,7 +933,8 @@ fn a_line_the_engines_end_interrupts_goes_on_at_the_next_start_and_a_refresh_kee
                 && let Some(download) = listed[0].download
             {
                 let row = row_of(&client, &mut numbers, download).await;
-                if row.state == DownloadState::Downloading && row.downloaded_size > 0 {
+                let at_work = matches!(row.state, DownloadState::Connecting | DownloadState::Downloading);
+                if at_work && part.exists() {
                     assert_eq!(
                         listed[2].state,
                         PlaylistItemState::New,
@@ -974,7 +978,7 @@ fn a_line_the_engines_end_interrupts_goes_on_at_the_next_start_and_a_refresh_kee
             let output = downloads.join(format!("Item {name}.mp4"));
             assert_eq!(
                 std::fs::read(&output).unwrap(),
-                fake_tool::file_of(2_000_000),
+                fake_tool::file_of(4_000_000),
                 "{name}"
             );
         }

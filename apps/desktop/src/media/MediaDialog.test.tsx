@@ -317,6 +317,8 @@ describe("the Media dialog", () => {
     await waitFor(() => {
       expect(page().getByRole("button", { name: "Add" })).toBeInTheDocument();
     });
+    const formats = () => within(page().getByRole("table", { name: "The format to fetch" }));
+    await user.click(formats().getByRole("radio", { name: /^18 \(picture and sound, 360p\)/ }));
     // The engine keeps the fifty items probed most recently: this one was pushed out.
     engine.failNext(
       "media.enqueue",
@@ -334,10 +336,60 @@ describe("the Media dialog", () => {
     await waitFor(() => {
       expect(page().getByRole("button", { name: "Add" })).toBeInTheDocument();
     });
+    // The page still offers the format chosen: it is kept, and sent.
+    expect(formats().getByRole("radio", { name: /^18 \(picture and sound, 360p\)/ })).toBeChecked();
     await user.click(page().getByRole("button", { name: "Add" }));
     await waitFor(() => {
       expect(onAdded).toHaveBeenCalledTimes(1);
     });
+    const enqueued = engine.requests.filter((request) => request.method === "media.enqueue");
+    expect(enqueued.map((request) => (request.params as { format?: string }).format)).toEqual([
+      "18",
+      "18",
+    ]);
+    // A page that no longer offers the format chosen: the best file is chosen again, and a
+    // refusal of the probe is said and ends it, with nothing asked twice.
+    const narrowed = theVideo();
+    if (narrowed.item !== undefined) {
+      narrowed.item.formats = narrowed.item.formats.filter((format) => format.id !== "18");
+    }
+    engine.toolSays(PAGE, narrowed);
+    engine.failNext(
+      "media.enqueue",
+      "not_found",
+      "the address was not looked up: probe it first, and queue what the probe answered",
+    );
+    await user.click(page().getByRole("button", { name: "Add" }));
+    await waitFor(() => {
+      expect(engine.probed).toEqual([PAGE, PAGE, PAGE]);
+    });
+    await waitFor(() => {
+      expect(
+        formats().getByRole("radio", { name: "The best file, as the source orders them" }),
+      ).toBeChecked();
+    });
+    expect(formats().queryByRole("radio", { name: /^18 / })).not.toBeInTheDocument();
+    engine.probeRefuses(
+      PAGE,
+      "conflict",
+      "the items of a playlist are being looked up, one at a time; try again in a moment",
+    );
+    engine.failNext(
+      "media.enqueue",
+      "not_found",
+      "the address was not looked up: probe it first, and queue what the probe answered",
+    );
+    await user.click(page().getByRole("button", { name: "Add" }));
+    await waitFor(() => {
+      expect(
+        page().getByText(
+          /The page could not be looked up\. the items of a playlist are being looked up/,
+        ),
+      ).toBeInTheDocument();
+    });
+    expect(engine.probed).toEqual([PAGE, PAGE, PAGE, PAGE]);
+    expect(page().queryByRole("button", { name: "Add" })).not.toBeInTheDocument();
+    expect(onAdded).toHaveBeenCalledTimes(1);
   });
 
   it("says why a page could not be looked up, and where the tool is missing offers the Media page", async () => {

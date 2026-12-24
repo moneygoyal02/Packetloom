@@ -99,3 +99,4 @@ at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2026-12-24T10:19:44,8F,8f-protocol-media-manager-xtask-tests,0,25,397.3,368.1,58
 2026-12-24T10:20:25,8F,8f-pnpm-lint-test-2,0,45,1.9,172.7,74
 2026-12-24T09:50:00,8F,8f-gen-types-estimated-as-the-8a-run,0,80,479.6,783.6,24
+2026-12-24T11:18:05,8F,8f-fix-playlists-tests-x3,0,82,624.9,869.1,144

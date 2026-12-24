@@ -295,6 +295,11 @@ jobs:
           rustup toolchain install --no-self-update
           rustup show
           pnpm install --frozen-lockfile
+          # Every crate of the lock file, so that the step that keeps cargo from the network
+          # ("The proxy variables of the environment", below) finds what it needs whether or
+          # not the Rust checks ran before it: in the eighty-ninth run a failed interface check
+          # skipped the checks, and the step that runs offline found a crate missing.
+          cargo fetch --locked
       - name: Interface checks
         run: |
           pnpm typecheck

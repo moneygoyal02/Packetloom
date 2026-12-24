@@ -175,10 +175,14 @@ describe("the Playlists page", () => {
       );
     });
     expect(engine.linesAsked).toEqual([1]);
+    // The counts and the rows are read in two requests on each word of the engine: each is
+    // waited for by itself.
     await waitFor(() => {
       expect(page().getByRole("button", { name: /Town walks/ })).toHaveTextContent("2 queued");
     });
-    expect(page().getAllByText(/Queued \(download \d+\)/)).toHaveLength(2);
+    await waitFor(() => {
+      expect(page().getAllByText(/Queued \(download \d+\)/)).toHaveLength(2);
+    });
     // The engine says an item is completed: the page follows.
     engine.playlistItemEnded(1, 0, "completed");
     await waitFor(() => {
@@ -186,7 +190,9 @@ describe("the Playlists page", () => {
         "1 completed, 1 queued",
       );
     });
-    expect(page().getByText(/Completed \(download 1\)/)).toBeInTheDocument();
+    await waitFor(() => {
+      expect(page().getByText(/Completed \(download 1\)/)).toBeInTheDocument();
+    });
 
     // Refreshed from the source: an entry that went is no longer listed, a new one is new.
     engine.toolLists(LIST, {
@@ -208,7 +214,9 @@ describe("the Playlists page", () => {
         "4 items: 3 selected, 0 completed, 1 queued, 2 failed or gone",
       );
     });
-    expect(page().getAllByText(/No longer listed/)).toHaveLength(2);
+    await waitFor(() => {
+      expect(page().getAllByText(/No longer listed/)).toHaveLength(2);
+    });
     expect(page().getByText(/No longer listed \(download 1\)/)).toBeInTheDocument();
     expect(page().getByRole("checkbox", { name: "Select The bridge at noon" })).toBeChecked();
 

@@ -195,7 +195,10 @@ function MediaForm({
       ? ofTheCategory.name
       : null;
 
-  /** Asks the engine what the page at `url` is, whatever is known of it. */
+  /**
+   * Asks the engine what the page at `url` is, whatever is known of it. A format chosen
+   * before is kept where the page still offers it, and let go of where it does not.
+   */
   const ask = (url: string) => {
     question.current += 1;
     const mine = question.current;
@@ -204,11 +207,15 @@ function MediaForm({
       if (!here.current || question.current !== mine) {
         return;
       }
-      setLooked(
-        outcome.kind === "said"
-          ? { phase: "said", of: url, said: outcome.said }
-          : { phase: "refused", of: url, code: outcome.code, reason: outcome.message },
-      );
+      if (outcome.kind === "said") {
+        const offered = outcome.said.item?.formats ?? [];
+        setFormat((chosen) =>
+          chosen !== null && offered.some((candidate) => candidate.id === chosen) ? chosen : null,
+        );
+        setLooked({ phase: "said", of: url, said: outcome.said });
+      } else {
+        setLooked({ phase: "refused", of: url, code: outcome.code, reason: outcome.message });
+      }
     });
   };
 
