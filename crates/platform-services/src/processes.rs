@@ -119,9 +119,49 @@ fn detach(command: &mut Command) {
 /// one that is dropped while it runs is ended by the system, since nobody reads it any more.
 /// With the feature `tools`, which the media manager asks for and the desktop shell does not.
 #[cfg(feature = "tools")]
-#[derive(Debug)]
 pub struct Tool {
     child: tokio::process::Child,
+    /// Windows: the job object the process is under (Phase 9, Decision B), held for as long as
+    /// the tool is, and closed with it, which ends the tool's whole tree.
+    #[cfg(windows)]
+    _job: crate::windows::JobObject,
+}
+
+#[cfg(feature = "tools")]
+impl std::fmt::Debug for Tool {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Tool")
+            .field("id", &self.child.id())
+            .finish_non_exhaustive()
+    }
+}
+
+/// How a tool is held back while it runs (Phase 9, Decision B; docs/phase-9-plan.md, section
+/// 4.10): the share of the machine's processor time its whole tree may use at most, as a hard
+/// cap, where the mode names one. On Windows the cap is that of the job object the tool is put
+/// under; on Linux and macOS no cap is set (a cap there would need calls that need `unsafe`,
+/// which no file of the project that is compiled there may contain), and the tool is held back
+/// by the threads it is told to use alone.
+#[cfg(feature = "tools")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Restraint {
+    /// The cap, in percent of the whole machine, 1 to 100; `None` for no cap.
+    pub cap_percent: Option<u8>,
+}
+
+#[cfg(feature = "tools")]
+impl Restraint {
+    /// No cap: Performance.
+    pub const NONE: Self = Self { cap_percent: None };
+
+    /// A cap of `percent` of the machine.
+    #[must_use]
+    pub const fn capped(percent: u8) -> Self {
+        Self {
+            cap_percent: Some(percent),
+        }
+    }
 }
 
 #[cfg(feature = "tools")]
@@ -157,24 +197,56 @@ impl Tool {
         let _ = self.child.start_kill();
         let _ = self.child.wait().await;
     }
+
+    /// Whether the tool has ended by itself, without waiting: its exit code where it has,
+    /// `None` while it runs.
+    ///
+    /// # Errors
+    ///
+    /// If the system cannot be asked about the process.
+    pub fn has_ended(&mut self) -> io::Result<Option<Option<i32>>> {
+        Ok(self.child.try_wait()?.map(|status| status.code()))
+    }
+
+    /// The processor time the tool's process has used so far, in its own code and in the
+    /// system's on its behalf (Phase 9: the measurement of a cap), while the tool is held: once
+    /// it is waited for, the system has let go of it and there is nothing to read. `None` where
+    /// the system does not say, or on a system where this is not read.
+    pub fn processor_time(&self) -> Option<std::time::Duration> {
+        #[cfg(windows)]
+        {
+            let handle = self.child.raw_handle()?;
+            let (user, kernel) = crate::windows::process_times_of(handle).ok()?;
+            Some(user + kernel)
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    }
 }
 
 /// Starts a tool of the media manager: `program` by its absolute path, with `arguments` as
 /// they are given, in `working_folder`, with `environment` as its whole environment and nothing
-/// of this process's, no window on Windows, its standard input closed and its outputs piped to
-/// the caller. The process is not detached from this one's group: it is this process's child,
-/// ended by it.
+/// of this process's, no window on Windows, below normal priority, its standard input closed and
+/// its outputs piped to the caller. The process is not detached from this one's group: it is
+/// this process's child, ended by it. On Windows it is put under a job object the moment it is
+/// started (Phase 9, Decision B): the job ends the tool's whole tree when the tool is let go
+/// of, and holds the tree to the cap of `restraint`; a process that cannot be put under its
+/// job is ended at once and the start fails, so that no tool runs outside one.
 ///
 /// # Errors
 ///
 /// `InvalidInput` for a program that is not an absolute path, or a working folder that is
-/// not; otherwise what the system says when it cannot start the program.
+/// not; otherwise what the system says when it cannot start the program, make the job, or put
+/// the process under it.
 #[cfg(feature = "tools")]
 pub fn start_tool(
     program: &Path,
     arguments: &[OsString],
     environment: &[(OsString, OsString)],
     working_folder: &Path,
+    restraint: Restraint,
 ) -> io::Result<Tool> {
     if !program.is_absolute() || !working_folder.is_absolute() {
         return Err(io::Error::new(
@@ -193,6 +265,37 @@ pub fn start_tool(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     no_window(&mut command);
+    held_back(command, restraint)
+}
+
+/// Windows: the job is made before the process, with the limits of `restraint`, and the process
+/// is put under it the moment `CreateProcessW` has returned. In the moment between, the process
+/// runs under no job, which is accepted (docs/phase-9-plan.md, section 4.10): FFmpeg starts no
+/// process, and yt-dlp's bootloader unpacks itself for a second before it starts its interpreter.
+/// An assignment that fails ends the process and fails the start.
+#[cfg(all(feature = "tools", windows))]
+fn held_back(mut command: tokio::process::Command, restraint: Restraint) -> io::Result<Tool> {
+    let job = crate::windows::JobObject::new(restraint.cap_percent)?;
+    let mut child = command.spawn()?;
+    let Some(handle) = child.raw_handle() else {
+        let _ = child.start_kill();
+        return Err(io::Error::other(
+            "the tool could not be placed under the engine's control (job object): the system gave no handle",
+        ));
+    };
+    if let Err(error) = job.assign(handle) {
+        let _ = child.start_kill();
+        return Err(io::Error::new(
+            error.kind(),
+            format!("the tool could not be placed under the engine's control (job object): {error}"),
+        ));
+    }
+    Ok(Tool { child, _job: job })
+}
+
+/// Linux and macOS: no job object, and no cap; the tool is this process's child, ended by it.
+#[cfg(all(feature = "tools", not(windows)))]
+fn held_back(mut command: tokio::process::Command, _restraint: Restraint) -> io::Result<Tool> {
     Ok(Tool {
         child: command.spawn()?,
     })
@@ -306,11 +409,13 @@ pub fn mark_executable(program: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Windows: no console window for the tool, which is a console program.
+/// Windows: no console window for the tool, which is a console program, and a priority below
+/// normal (Phase 9, Decision B), so that the window and the engine's own work come first.
 #[cfg(all(feature = "tools", windows))]
 fn no_window(command: &mut tokio::process::Command) {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    command.creation_flags(CREATE_NO_WINDOW);
+    const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+    command.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
 }
 
 #[cfg(all(feature = "tools", not(windows)))]
@@ -381,12 +486,18 @@ mod tests {
     #[tokio::test]
     async fn a_tool_is_started_by_an_absolute_path_alone() {
         let folder = test_support::scratch_dir();
-        let relative = start_tool(Path::new("yt-dlp.exe"), &[], &[], folder.path());
+        let relative = start_tool(Path::new("yt-dlp.exe"), &[], &[], folder.path(), Restraint::NONE);
         assert_eq!(relative.unwrap_err().kind(), io::ErrorKind::InvalidInput);
         let own = std::env::current_exe().unwrap();
-        let relative_folder = start_tool(&own, &[], &[], Path::new("tools"));
+        let relative_folder = start_tool(&own, &[], &[], Path::new("tools"), Restraint::NONE);
         assert_eq!(relative_folder.unwrap_err().kind(), io::ErrorKind::InvalidInput);
-        let missing = start_tool(&folder.path().join("no-such-tool.exe"), &[], &[], folder.path());
+        let missing = start_tool(
+            &folder.path().join("no-such-tool.exe"),
+            &[],
+            &[],
+            folder.path(),
+            Restraint::NONE,
+        );
         assert_eq!(missing.unwrap_err().kind(), io::ErrorKind::NotFound);
     }
 
@@ -404,7 +515,14 @@ mod tests {
             OsString::from("SYSTEMROOT"),
             std::env::var_os("SYSTEMROOT").unwrap_or_default(),
         )];
-        let mut tool = start_tool(&own, &arguments, &environment, folder.path()).unwrap();
+        let mut tool = start_tool(
+            &own,
+            &arguments,
+            &environment,
+            folder.path(),
+            Restraint::capped(50),
+        )
+        .unwrap();
         assert!(tool.id().is_some());
         let mut stdout = tool.take_stdout().unwrap();
         assert!(tool.take_stdout().is_none());
@@ -415,5 +533,142 @@ mod tests {
         let code = tool.wait().await.unwrap();
         assert_eq!(code, Some(0), "{}", String::from_utf8_lossy(&read));
         tool.end().await;
+    }
+
+    /// Windows (Phase 9, Decision B): a tool is under a job object that ends its whole tree when
+    /// the tool is let go of. The tool is PowerShell, told to start a second PowerShell that
+    /// sleeps and to print its number; when the tool is dropped, the job is closed and the
+    /// second process is gone with it.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn the_tree_of_a_tool_ends_when_the_tool_is_let_go_of() {
+        let folder = test_support::scratch_dir();
+        let powershell = powershell_of_the_system();
+        let script = "$second = Start-Process -PassThru -WindowStyle Hidden -FilePath $env:SYSTEMROOT\\System32\\WindowsPowerShell\\v1.0\\powershell.exe \
+                      -ArgumentList '-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 120'; \
+                      [Console]::Out.WriteLine($second.Id); [Console]::Out.Flush(); Start-Sleep -Seconds 120";
+        let arguments = [
+            OsString::from("-NoProfile"),
+            OsString::from("-NonInteractive"),
+            OsString::from("-Command"),
+            OsString::from(script),
+        ];
+        let mut tool = start_tool(
+            &powershell,
+            &arguments,
+            &system_environment(),
+            folder.path(),
+            Restraint::NONE,
+        )
+        .unwrap();
+        let mut stdout = tool.take_stdout().unwrap();
+        let mut line = Vec::new();
+        let mut byte = [0u8; 1];
+        while tokio::io::AsyncReadExt::read(&mut stdout, &mut byte)
+            .await
+            .unwrap()
+            == 1
+        {
+            if byte[0] == b'\n' {
+                break;
+            }
+            line.push(byte[0]);
+        }
+        let second: u32 = String::from_utf8_lossy(&line).trim().parse().unwrap();
+        assert!(is_running(second), "the second process was started");
+        drop(tool);
+        // The job is closed with the tool: the system ends the tree. A moment is allowed.
+        let mut gone = false;
+        for _ in 0..50 {
+            if !is_running(second) {
+                gone = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert!(gone, "the second process ended with the job");
+    }
+
+    /// Windows (Phase 9, Decision B): under a hard cap, a tool that burns processor time gets
+    /// no more than the cap's share of the machine. The tool is PowerShell in a busy loop for
+    /// two seconds; its processor time is read from its process at the end, and held to the
+    /// cap with a margin (the cap is of the whole machine; the loop is one thread, so it is
+    /// also under one core).
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_tool_under_a_cap_uses_no_more_than_the_caps_share_of_the_machine() {
+        let folder = test_support::scratch_dir();
+        let powershell = powershell_of_the_system();
+        let arguments = [
+            OsString::from("-NoProfile"),
+            OsString::from("-NonInteractive"),
+            OsString::from("-Command"),
+            OsString::from("$end = (Get-Date).AddSeconds(2); while ((Get-Date) -lt $end) { $x = 1 + 1 }"),
+        ];
+        let mut tool = start_tool(
+            &powershell,
+            &arguments,
+            &system_environment(),
+            folder.path(),
+            Restraint::capped(25),
+        )
+        .unwrap();
+        let began = std::time::Instant::now();
+        // Read while the tool is held: once it is waited for, there is nothing to read.
+        let mut used = std::time::Duration::ZERO;
+        let code = loop {
+            if let Some(reading) = tool.processor_time() {
+                used = reading;
+            }
+            if let Some(code) = tool.has_ended().unwrap() {
+                break code;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        };
+        let elapsed = began.elapsed();
+        assert_eq!(code, Some(0));
+        assert!(tool.processor_time().is_some() || used > std::time::Duration::ZERO);
+        let cores = std::thread::available_parallelism().map_or(1, |cores| cores.get() as u32);
+        // The cap: a quarter of the machine over the run, with a third of margin and the start
+        // of PowerShell itself; and never more than one core, the loop being one thread.
+        let allowed = elapsed.mul_f64(0.25 * f64::from(cores) * 1.34).min(elapsed)
+            + std::time::Duration::from_millis(400);
+        assert!(
+            used <= allowed,
+            "used {used:?} of {elapsed:?} on {cores} cores, allowed {allowed:?}"
+        );
+        assert!(
+            used >= std::time::Duration::from_millis(50),
+            "the loop ran: {used:?}"
+        );
+    }
+
+    #[cfg(windows)]
+    fn powershell_of_the_system() -> PathBuf {
+        PathBuf::from(std::env::var_os("SYSTEMROOT").unwrap())
+            .join("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe")
+    }
+
+    #[cfg(windows)]
+    fn system_environment() -> Vec<(OsString, OsString)> {
+        vec![(
+            OsString::from("SYSTEMROOT"),
+            std::env::var_os("SYSTEMROOT").unwrap_or_default(),
+        )]
+    }
+
+    /// Whether a process of that number is running, by the system's own list (a test alone
+    /// starts a program by its name).
+    #[cfg(windows)]
+    fn is_running(id: u32) -> bool {
+        let output = Command::new("tasklist.exe")
+            .args(["/FI", &format!("PID eq {id}"), "/NH", "/FO", "CSV"])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout).contains(&format!("\"{id}\""))
     }
 }

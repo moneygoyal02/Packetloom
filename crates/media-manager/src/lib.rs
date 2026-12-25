@@ -10,5 +10,6 @@
 //! it judged, and it opens no connection: what it fetches, it fetches through the engine's own
 //! network code, behind a trait (`tools::fetch::Fetcher`).
 
+pub mod jobs;
 pub mod media;
 pub mod tools;

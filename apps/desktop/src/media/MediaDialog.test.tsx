@@ -38,7 +38,7 @@ function theVideo(): MediaProbeResult {
           size: 210_984_266,
           size_is_estimate: false,
           transfer: "delegated",
-          note: "needs FFmpeg: Phase 9",
+          note: "merged by FFmpeg after the transfer",
         },
         {
           id: "140",
@@ -262,7 +262,7 @@ describe("the Media dialog", () => {
     // Every format the source reports, the pair first and not to be chosen, the rest by radio.
     const formats = within(page().getByRole("table", { name: "The format to fetch" }));
     const pair = formats.getByRole("radio", {
-      name: /137\+140 \(picture and sound apart, needs FFmpeg: Phase 9\)/,
+      name: /137\+140 \(picture and sound apart, merged by FFmpeg after the transfer\)/,
     });
     expect(pair).toBeDisabled();
     expect(formats.getByText("about 94.2 MiB")).toBeInTheDocument();

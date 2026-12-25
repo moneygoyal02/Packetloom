@@ -9,7 +9,12 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use ipc_protocol::{AudioCodec, JsRuntime, Tool};
+use ipc_protocol::{AudioCodec, JsRuntime, ResourceMode, Tool};
+use media_manager::jobs::{
+    MergeOrder, Share, StreamType, Watch, container_of_pair, merge_run, probe_file, probe_file_run, run_job,
+    verify_merge,
+};
+use media_manager::media::TransferEnd;
 use media_manager::tools::{
     Argument, Inventory, Limits, Run, RunError, SystemStarter, ask_encoders, execute, make_folders,
 };
@@ -56,6 +61,18 @@ fn main() {
         (
             "the_encoders_of_a_copy_of_ffmpeg_are_asked_once_and_read",
             the_encoders_of_a_copy_of_ffmpeg_are_asked_once_and_read,
+        ),
+        (
+            "a_merge_is_followed_through_its_progress_probed_and_verified",
+            a_merge_is_followed_through_its_progress_probed_and_verified,
+        ),
+        (
+            "a_job_that_goes_silent_is_ended_unless_it_writes_its_output_meanwhile",
+            a_job_that_goes_silent_is_ended_unless_it_writes_its_output_meanwhile,
+        ),
+        (
+            "under_the_economy_cap_a_busy_job_keeps_its_half_second_of_progress_far_from_the_stall_limit",
+            under_the_economy_cap_a_busy_job_keeps_its_half_second_of_progress_far_from_the_stall_limit,
         ),
     ]);
 }
@@ -432,5 +449,217 @@ fn the_encoders_of_a_copy_of_ffmpeg_are_asked_once_and_read() {
         // A program that is not FFmpeg has no encoders, whatever it would list.
         let yt_dlp = fake_tool::copy_as(&stage.tools.join("other"), "yt-dlp");
         assert!(fresh.encoders_of(&yt_dlp).await.is_none());
+    });
+}
+
+/// A merge through the wrapper with the stand-in as FFmpeg and FFprobe (Phase 9, subphase
+/// 9B): the inputs probed, the job followed block by block, the output verified, and the
+/// temporary file where the job wrote it; then a job that fails, with its last line.
+fn a_merge_is_followed_through_its_progress_probed_and_verified() {
+    let stage = stage();
+    let ffmpeg = fake_tool::copy_as(&stage.tools.join("mine"), "ffmpeg");
+    let ffprobe = fake_tool::copy_as(&stage.tools.join("mine"), "ffprobe");
+    let video = stage.work.join("clip.mp4.video");
+    let audio = stage.work.join("clip.mp4.audio");
+    std::fs::write(&video, fake_tool::file_of(2_000_000)).unwrap();
+    std::fs::write(&audio, fake_tool::file_of(1_500_000)).unwrap();
+    let temp = stage.work.join("clip.mp4.part");
+    runtime().block_on(async {
+        // The inputs, as FFprobe says them: a video stream of twenty seconds, a sound of fifteen.
+        let video_info = probe_file(&SystemStarter, &probe_file_run(&ffprobe, &stage.tools, &video))
+            .await
+            .unwrap();
+        let audio_info = probe_file(&SystemStarter, &probe_file_run(&ffprobe, &stage.tools, &audio))
+            .await
+            .unwrap();
+        assert_eq!(video_info.first(StreamType::Video).unwrap().codec, "h264");
+        assert!(!video_info.has(StreamType::Audio));
+        assert_eq!(audio_info.first(StreamType::Audio).unwrap().codec, "aac");
+        assert_eq!(video_info.duration, Some(20.0));
+        assert_eq!(audio_info.duration, Some(15.0));
+        let container = container_of_pair("h264", "aac");
+        assert_eq!(container.muxer, "mp4");
+
+        // The merge, followed: blocks of progress, the last saying the end.
+        let order = MergeOrder {
+            video: video.clone(),
+            audio: audio.clone(),
+            temp: temp.clone(),
+            container,
+            share: Share::of(ResourceMode::Balanced, 4),
+        };
+        let run = merge_run(&ffmpeg, &stage.tools, &order);
+        let mut seen = Vec::new();
+        let ended = run_job(
+            &SystemStarter,
+            &run,
+            |progress| seen.push(progress),
+            || false,
+            std::future::pending(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(ended, TransferEnd::Ended { code: Some(0), .. }),
+            "{ended:?}"
+        );
+        assert!(seen.len() >= 4, "{seen:?}");
+        assert!(seen.last().unwrap().ended);
+        assert_eq!(seen.last().unwrap().out_time_us, Some(20_000_000));
+        assert_eq!(seen.last().unwrap().percent_of(Some(20.0)), Some(100));
+        assert!(seen[0].out_time_us.unwrap() < seen.last().unwrap().out_time_us.unwrap());
+        // The output is where the job was told to write it, verified by FFprobe.
+        assert!(temp.is_file());
+        assert!(
+            !stage.work.join("clip.mp4").exists(),
+            "the rename is the service's"
+        );
+        let merged = probe_file(&SystemStarter, &probe_file_run(&ffprobe, &stage.tools, &temp))
+            .await
+            .unwrap();
+        assert_eq!(verify_merge(&merged, Some(20.0)), Ok(()));
+        let runs = std::fs::read_to_string(stage.work.join("clip.mp4.part.runs")).unwrap();
+        assert!(runs.contains("-f mp4"), "{runs}");
+        assert!(runs.contains("-movflags +faststart"), "{runs}");
+        assert!(runs.contains("-threads 2"), "{runs}");
+
+        // A job that fails half way: its code, and its last line on the standard error.
+        std::fs::write(stage.tools.join("mine").join("job.txt"), "fail=1\n").unwrap();
+        let ended = run_job(&SystemStarter, &run, |_| {}, || false, std::future::pending())
+            .await
+            .unwrap();
+        match ended {
+            TransferEnd::Ended { code, stderr_tail } => {
+                assert_eq!(code, Some(1));
+                assert!(stderr_tail.contains("Invalid data found"), "{stderr_tail}");
+            }
+            TransferEnd::Told => panic!("not told"),
+        }
+        // A job told to end: ended by force, and said so.
+        std::fs::write(stage.tools.join("mine").join("job.txt"), "ms=400\nsteps=50\n").unwrap();
+        let ended = run_job(
+            &SystemStarter,
+            &run,
+            |_| {},
+            || false,
+            tokio::time::sleep(Duration::from_millis(900)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ended, TransferEnd::Told);
+    });
+}
+
+/// A job whose standard output goes silent is ended at the stall limit, unless its output
+/// file is being written meanwhile (the trailer of an `mp4`, docs/phase-9-plan.md, section
+/// 4.12), which `Watch` sees.
+fn a_job_that_goes_silent_is_ended_unless_it_writes_its_output_meanwhile() {
+    let stage = stage();
+    let ffmpeg = fake_tool::copy_as(&stage.tools.join("mine"), "ffmpeg");
+    let video = stage.work.join("clip.mp4.video");
+    let audio = stage.work.join("clip.mp4.audio");
+    std::fs::write(&video, fake_tool::file_of(400_000)).unwrap();
+    std::fs::write(&audio, fake_tool::file_of(400_000)).unwrap();
+    let temp = stage.work.join("clip.mp4.part");
+    let order = MergeOrder {
+        video,
+        audio,
+        temp: temp.clone(),
+        container: container_of_pair("vp9", "opus"),
+        share: Share::of(ResourceMode::Economy, 4),
+    };
+    let short = Limits {
+        stall: Duration::from_millis(700),
+        ..media_manager::jobs::JOB_LIMITS
+    };
+    runtime().block_on(async {
+        // Silent and writing nothing: a stall.
+        std::fs::write(stage.tools.join("mine").join("job.txt"), "stall=1\n").unwrap();
+        let run = merge_run(&ffmpeg, &stage.tools, &order).within(short);
+        let began = Instant::now();
+        let ended = run_job(&SystemStarter, &run, |_| {}, || false, std::future::pending()).await;
+        assert!(matches!(ended, Err(RunError::Stalled(_))), "{ended:?}");
+        assert!(began.elapsed() < Duration::from_secs(5));
+        // Silent and writing its output for two seconds: at work all the same, and ended well.
+        std::fs::write(stage.tools.join("mine").join("job.txt"), "silent_ms=2000\n").unwrap();
+        let mut watch = Watch::of(&temp);
+        let ended = run_job(
+            &SystemStarter,
+            &run,
+            |_| {},
+            || watch.still_working(),
+            std::future::pending(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(ended, TransferEnd::Ended { code: Some(0), .. }),
+            "{ended:?}"
+        );
+        assert_eq!(std::fs::metadata(&temp).unwrap().len(), 400_000);
+        let runs = std::fs::read_to_string(stage.work.join("clip.mp4.part.runs")).unwrap();
+        assert!(runs.contains("-f webm") && runs.contains("-threads 1"), "{runs}");
+    });
+}
+
+/// Under Economy's share (one thread, a hard cap of a quarter of the machine on Windows; the
+/// owner's detail 4, docs/phase-9-plan.md, section 4.12) a job that keeps a processor busy
+/// between its steps still writes its progress every half second: the cap slows the work, not
+/// the clock, so the longest gap between two lines stays far from the stall limit of 120 s.
+/// The longest gap is printed, for the record of 9B.
+fn under_the_economy_cap_a_busy_job_keeps_its_half_second_of_progress_far_from_the_stall_limit() {
+    let stage = stage();
+    let ffmpeg = fake_tool::copy_as(&stage.tools.join("mine"), "ffmpeg");
+    let video = stage.work.join("clip.mp4.video");
+    let audio = stage.work.join("clip.mp4.audio");
+    std::fs::write(&video, fake_tool::file_of(200_000)).unwrap();
+    std::fs::write(&audio, fake_tool::file_of(200_000)).unwrap();
+    let temp = stage.work.join("clip.mp4.part");
+    let order = MergeOrder {
+        video,
+        audio,
+        temp: temp.clone(),
+        container: container_of_pair("h264", "aac"),
+        share: Share::of(
+            ResourceMode::Economy,
+            std::thread::available_parallelism().map_or(1, |n| n.get()),
+        ),
+    };
+    // Twelve steps of half a second each, the processor busy in between.
+    std::fs::write(
+        stage.tools.join("mine").join("job.txt"),
+        "steps=12\nms=500\nbusy=1\n",
+    )
+    .unwrap();
+    runtime().block_on(async {
+        let run = merge_run(&ffmpeg, &stage.tools, &order);
+        let mut moments: Vec<Instant> = Vec::new();
+        let began = Instant::now();
+        let ended = run_job(
+            &SystemStarter,
+            &run,
+            |_| moments.push(Instant::now()),
+            || false,
+            std::future::pending(),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(ended, TransferEnd::Ended { code: Some(0), .. }), "{ended:?}");
+        assert!(moments.len() >= 12, "{} lines of progress", moments.len());
+        let mut longest = moments[0].duration_since(began);
+        for pair in moments.windows(2) {
+            longest = longest.max(pair[1].duration_since(pair[0]));
+        }
+        println!(
+            "under the Economy cap: {} lines of progress in {} ms, the longest gap {} ms (the stall limit is {} s)",
+            moments.len(),
+            began.elapsed().as_millis(),
+            longest.as_millis(),
+            media_manager::jobs::JOB_LIMITS.stall.as_secs()
+        );
+        // Half a second of work at a quarter of the machine is two seconds at the very most
+        // on one processor; the limit is sixty times that.
+        assert!(longest < Duration::from_secs(10), "the longest gap was {} ms", longest.as_millis());
+        assert_eq!(std::fs::metadata(&temp).unwrap().len(), 200_000);
     });
 }

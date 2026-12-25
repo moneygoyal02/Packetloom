@@ -121,14 +121,10 @@ type Answers = { [M in MethodName]?: (params: MethodMap[M]["params"]) => MethodM
  *
  * The words of Phase 9 (docs/phase-9-plan.md, section 4.2) fill it since subphase 9A: the jobs
  * of the media manager, served from 9B (the list and the cancel, with the merge of a pair) and
- * 9C (the operations and the conversion). Each is taken out as its subphase serves it.
+ * 9C (the operations and the conversion). Each is taken out as its subphase serves it: the
+ * list and the cancel since 9B, answered below as an engine with no job on record answers.
  */
-const NOT_SERVED_YET: readonly MethodName[] = [
-  "media.operations",
-  "media.convert",
-  "media.jobs.list",
-  "media.job.cancel",
-];
+const NOT_SERVED_YET: readonly MethodName[] = ["media.operations", "media.convert"];
 
 /** What the tool lists of a playlist when it is imported (Phase 8, subphase 8F). */
 export interface PlaylistListing {
@@ -492,10 +488,12 @@ export class FakeEngine implements Transport {
       "categories",
       "browser",
       // Phase 8, subphase 8B: a capture goes with the browser's session; 8C: the tools; 8D:
-      // the media manager's probe and thumbnails.
+      // the media manager's probe and thumbnails. Phase 9, subphase 9B: the jobs of the media
+      // manager.
       "session",
       "tools",
       "media",
+      "jobs",
     ],
     schema_version: 1,
     paths: {
@@ -805,9 +803,12 @@ export class FakeEngine implements Transport {
         throw new Refusal("bad_request", "format: the page offers no format of that name");
       }
       if (format.shape === "pair") {
+        // The engine queues a pair where it finds FFmpeg and FFprobe (Phase 9, subphase 9B);
+        // this fake has neither, and refuses as the engine does without them. The dialog
+        // offers the pair from 9C.
         throw new Refusal(
-          "bad_request",
-          "format: a pair of streams needs FFmpeg, which a later version brings",
+          "tool_missing",
+          "the two streams of this format are merged by FFmpeg after the transfer, and FFmpeg and FFprobe are not installed: fetch them on the Media page, or name your own copy, and queue the format again",
         );
       }
       const delegated = format.transfer === "delegated";
@@ -959,6 +960,12 @@ export class FakeEngine implements Transport {
       this.playlists.delete(id);
       this.send("media.playlist.updated", asItWas);
       return {};
+    },
+    // The jobs of the media manager (Phase 9, subphase 9B): this fake has none on record; the
+    // page of the jobs, which puts some here, comes with 9C.
+    "media.jobs.list": () => ({ jobs: [] }),
+    "media.job.cancel": ({ id }) => {
+      throw new Refusal("not_found", `no job ${String(id)} is on record`);
     },
   };
 

@@ -6,7 +6,7 @@
 //! tested on any of them.
 //!
 //! It is also the only crate that contains `unsafe` code, and it contains it in one file:
-//! `windows.rs`, with nineteen calls to Windows that have no safe form, one read of what two
+//! `windows.rs`, with twenty-two calls to Windows that have no safe form, one read of what two
 //! of them hand out, and one entry into Tokio that takes raw security attributes (rule 10;
 //! docs/roadmap.md, D26, D41, D50, D65, D81, D116 and D128). Everything else here, and
 //! everything outside, reaches those calls through the safe functions of [`volume`],

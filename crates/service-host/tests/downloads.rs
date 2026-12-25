@@ -418,7 +418,8 @@ impl Session {
                 Capability::Browser,
                 Capability::Session,
                 Capability::Tools,
-                Capability::Media
+                Capability::Media,
+                Capability::Jobs
             ]
         );
         if !topics.is_empty() {
@@ -1204,7 +1205,8 @@ fn a_change_of_mode_takes_no_place_away_and_gives_the_new_places_at_once() {
         assert_eq!(info.mode, Some(ResourceMode::Balanced));
         // The queues among the capabilities since Phase 6, subphase 6B, the limits since 6C,
         // the scheduler since 6D and the categories since 6E; the browser's bridge since
-        // Phase 7, subphase 7D; the session and the tools since Phase 8, subphases 8B and 8C.
+        // Phase 7, subphase 7D; the session and the tools since Phase 8, subphases 8B and 8C;
+        // the jobs of the media manager since Phase 9, subphase 9B.
         assert_eq!(
             info.capabilities,
             [
@@ -1217,7 +1219,8 @@ fn a_change_of_mode_takes_no_place_away_and_gives_the_new_places_at_once() {
                 Capability::Browser,
                 Capability::Session,
                 Capability::Tools,
-                Capability::Media
+                Capability::Media,
+                Capability::Jobs
             ]
         );
         assert_eq!(info.speed_limit, None);

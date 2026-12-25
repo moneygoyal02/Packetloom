@@ -81,6 +81,7 @@ describe("EngineConnection", () => {
       "session",
       "tools",
       "media",
+      "jobs",
     ]);
     const address = `${SECURE}files.example/SHA256SUMS`;
     engine.serverHasChecksumFile(address, "0123  ubuntu.iso\n");

@@ -10,6 +10,8 @@ use std::pin::Pin;
 
 use tokio::io::AsyncRead;
 
+pub use platform_services::processes::Restraint;
+
 /// A pipe of a started tool, read by the wrapper.
 pub type Output = Box<dyn AsyncRead + Send + Unpin>;
 
@@ -26,7 +28,8 @@ pub trait Started: Send {
 }
 
 /// Starts a tool: `program` by its absolute path, `arguments` as given, `environment` as its
-/// whole environment, in `working_folder`.
+/// whole environment, in `working_folder`, held back as `restraint` says (Phase 9, Decision B:
+/// the cap of the mode on the tool's processor time, where there is one).
 pub trait Starter: Send + Sync {
     /// # Errors
     ///
@@ -38,6 +41,7 @@ pub trait Starter: Send + Sync {
         arguments: &[OsString],
         environment: &[(OsString, OsString)],
         working_folder: &Path,
+        restraint: Restraint,
     ) -> io::Result<Box<dyn Started>>;
 }
 
@@ -52,8 +56,15 @@ impl Starter for SystemStarter {
         arguments: &[OsString],
         environment: &[(OsString, OsString)],
         working_folder: &Path,
+        restraint: Restraint,
     ) -> io::Result<Box<dyn Started>> {
-        let tool = platform_services::processes::start_tool(program, arguments, environment, working_folder)?;
+        let tool = platform_services::processes::start_tool(
+            program,
+            arguments,
+            environment,
+            working_folder,
+            restraint,
+        )?;
         Ok(Box::new(SystemTool { tool }))
     }
 }
@@ -89,7 +100,7 @@ mod tests {
     #[test]
     fn the_system_starter_starts_by_an_absolute_path_alone() {
         let folder = test_support::scratch_dir();
-        let refused = SystemStarter.start(Path::new("yt-dlp.exe"), &[], &[], folder.path());
+        let refused = SystemStarter.start(Path::new("yt-dlp.exe"), &[], &[], folder.path(), Restraint::NONE);
         assert_eq!(
             refused.err().map(|error| error.kind()),
             Some(io::ErrorKind::InvalidInput)

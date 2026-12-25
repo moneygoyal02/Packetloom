@@ -1479,15 +1479,17 @@ pub(crate) fn list(connection: &Connection) -> Result<Vec<DownloadRow>, StorageE
 
 /// What the start of an engine does with the record of the run before it: a download that was at
 /// work becomes `queued`, with the row of `events` that says so, and is marked as not stopped
-/// cleanly; one whose file was being finished is named, for its engine to look at what is on the
-/// disk. One transaction, with full durability.
+/// cleanly (one that was `processing`, the merge of its two streams under way, among them since
+/// Phase 9, subphase 9B: the streams are on the disk, and a start merges them again); one whose
+/// file was being finished is named, for its engine to look at what is on the disk. One
+/// transaction, with full durability.
 pub(crate) fn recover(connection: &mut Connection, now: i64) -> Result<Recovered, StorageError> {
     with_durability(connection, Durability::Full, |connection| {
         let transaction = connection.transaction()?;
         let interrupted = {
             let mut statement = transaction.prepare(
                 "UPDATE downloads SET status = 'queued', clean_stop = 0, part_fingerprint = NULL, updated_at = ?1
-                 WHERE status IN ('connecting', 'downloading', 'waiting_retry')
+                 WHERE status IN ('connecting', 'downloading', 'waiting_retry', 'processing')
                  RETURNING id",
             )?;
             let mut ids = statement

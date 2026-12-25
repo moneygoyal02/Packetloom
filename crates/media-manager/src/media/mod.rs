@@ -22,4 +22,4 @@ pub use reader::{
 pub use thumbnails::{
     CACHE_BYTES, Cache, Candidate, LEAST_PIXELS, MOST_BYTES, ThumbnailError, base64, choose, sniff,
 };
-pub use transfer::{TransferEnd, TransferOrder, leftovers_of, transfer, transfer_run, with_suffix};
+pub use transfer::{TransferEnd, TransferOrder, followed, leftovers_of, transfer, transfer_run, with_suffix};

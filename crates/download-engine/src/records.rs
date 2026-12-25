@@ -820,7 +820,8 @@ pub mod memory {
                     match record.state {
                         DownloadState::Connecting
                         | DownloadState::Downloading
-                        | DownloadState::WaitingRetry => {
+                        | DownloadState::WaitingRetry
+                        | DownloadState::Processing => {
                             record.state = DownloadState::Queued;
                             record.clean_stop = false;
                             record.fingerprint = None;
@@ -831,7 +832,6 @@ pub mod memory {
                         | DownloadState::NeedsAttention
                         | DownloadState::Paused
                         | DownloadState::Stopped
-                        | DownloadState::Processing
                         | DownloadState::Completed
                         | DownloadState::Failed => {}
                     }
@@ -1173,6 +1173,7 @@ mod tests {
                     id_of(DownloadState::Connecting),
                     id_of(DownloadState::Downloading),
                     id_of(DownloadState::WaitingRetry),
+                    id_of(DownloadState::Processing),
                 ],
                 verifying: vec![id_of(DownloadState::Verifying)],
             }
@@ -1184,7 +1185,10 @@ mod tests {
         for (state, id) in &by_state {
             let record = records.get(*id);
             match state {
-                DownloadState::Connecting | DownloadState::Downloading | DownloadState::WaitingRetry => {
+                DownloadState::Connecting
+                | DownloadState::Downloading
+                | DownloadState::WaitingRetry
+                | DownloadState::Processing => {
                     assert_eq!(record.state, DownloadState::Queued, "{state}");
                     // It did not stop in order, so what was noted of its partial file at a stop
                     // in order no longer counts. An attempt that was not due yet stays not due.

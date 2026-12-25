@@ -202,6 +202,9 @@ const CAPABILITIES: &[Capability] = &[
     // Phase 8, subphase 8D: the media manager's probe, its thumbnails and what the rows say of
     // the media a download is; the transfers and the playlists follow in 8E and 8F.
     Capability::Media,
+    // Phase 9, subphase 9B: the jobs of the media manager, their list and their cancel, the
+    // merge of a pair and the job on a download's row; the operations follow in 9C.
+    Capability::Jobs,
 ];
 
 struct Session {
@@ -1622,7 +1625,8 @@ mod tests {
                     Capability::Browser,
                     Capability::Session,
                     Capability::Tools,
-                    Capability::Media
+                    Capability::Media,
+                    Capability::Jobs
                 ]
             );
 

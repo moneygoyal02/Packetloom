@@ -17,3 +17,21 @@ at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2026-12-25T14:46:55,9A,9a-final-targeted-tests,0,70,587.3,669.8,86
 2026-12-25T16:10:59,9A,9a-fix-run95-checks,1,126,617,785.2,166
 2026-12-25T16:13:29,9A,9a-fix-run95-checks-2,0,60,35.7,62,103
+2026-12-25T17:05:45,9B,9b-platform-services-tests,101,27,68.4,122.7,7
+2026-12-25T17:06:41,9B,9b-platform-services-tests-2,101,11,28,51.8,18
+2026-12-25T17:07:20,9B,9b-platform-services-tests-3,0,8,27,18.5,18
+2026-12-25T17:14:27,9B,9b-media-manager-build,101,8,27.9,21.9,6
+2026-12-25T17:15:18,9B,9b-media-manager-build-2,0,17,57,62.2,24
+2026-12-25T17:16:42,9B,9b-media-manager-tests,101,18,96.2,96,66
+2026-12-25T17:17:27,9B,9b-media-manager-tests-2,0,18,75.5,60.7,60
+2026-12-25T17:46:51,9B,service-host jobs test (first run),0,107,579.9,974.1,176
+2026-12-25T17:48:54,9B,service-host every test and storage lib,101,66,883.6,985.5,26
+2026-12-25T17:52:54,9B,media-manager and platform-services tests and download-engine lib (one failure to fix),101,92,438.7,436.6,103
+2026-12-25T17:55:27,9B,download-engine lib and service-host downloads test,101,181,654.9,930.8,16
+2026-12-25T18:00:51,9B,audit-binary engine (release build with the job object names watched),1,373,276.6,601.4,23
+2026-12-25T18:08:38,9B,audits engine platform-tests cli bridge,0,95,105.4,214.5,28
+2026-12-25T18:12:01,9B,xtask tests and check-architecture and check-types and fmt,1,118,43.3,217.8,97
+2026-12-25T18:18:42,9B,clippy workspace all targets,101,44,8.6,67.9,25
+2026-12-25T18:19:58,9B,clippy workspace all targets (second),101,20,4.3,31.2,29
+2026-12-25T18:22:06,9B,service-host jobs and host and media tests after the refactors and xtask tests,0,220,1472.4,1771.5,260
+2026-12-25T18:37:04,9B,storage tests and media-manager wrapper after the last edits,0,110,641.7,709.5,139

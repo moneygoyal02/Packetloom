@@ -27,7 +27,7 @@ pub use inventory::{Inventory, OwnError};
 pub use output::{OutputEnd, OutputLimits, Progress, redacted};
 pub use pins::{FFMPEG_KEEP, PINS, Pin, home_of, pin_of};
 pub use run::{
-    Argument, FIXED_FLAGS, Limits, Outcome, PROGRESS_TEMPLATE, Run, RunError, execute, make_folders,
-    refused_flags, sweep_temporary,
+    Argument, FFMPEG_FIXED_FLAGS, FFPROBE_FIXED_FLAGS, FIXED_FLAGS, FfmpegArgument, Limits, Outcome,
+    PROGRESS_TEMPLATE, Run, RunError, StreamKind, execute, make_folders, refused_flags, sweep_temporary,
 };
-pub use starter::{Started, Starter, SystemStarter};
+pub use starter::{Restraint, Started, Starter, SystemStarter};

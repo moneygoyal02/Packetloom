@@ -561,6 +561,7 @@ async fn the_start_of_an_engine_sorts_what_the_run_before_left() {
                 id_of(DownloadState::Connecting),
                 id_of(DownloadState::Downloading),
                 id_of(DownloadState::WaitingRetry),
+                id_of(DownloadState::Processing),
             ],
             verifying: vec![id_of(DownloadState::Verifying)],
         }
@@ -569,7 +570,10 @@ async fn the_start_of_an_engine_sorts_what_the_run_before_left() {
     for (state, id) in &by_state {
         let row = row_of(&database, *id).await;
         match state {
-            DownloadState::Connecting | DownloadState::Downloading | DownloadState::WaitingRetry => {
+            DownloadState::Connecting
+            | DownloadState::Downloading
+            | DownloadState::WaitingRetry
+            | DownloadState::Processing => {
                 assert_eq!(row.status, DownloadState::Queued, "{state}");
                 // It did not stop cleanly, so what was noted of its partial file at a clean
                 // stop no longer counts. An attempt that was not due yet stays not due.

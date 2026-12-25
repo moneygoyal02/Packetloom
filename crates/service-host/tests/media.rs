@@ -290,7 +290,10 @@ fn an_address_is_probed_through_the_tool_and_what_it_says_is_answered_or_refused
         assert!(item.has_thumbnail);
         assert_eq!(item.formats.len(), 7);
         assert_eq!(item.formats[0].shape, FormatShape::Pair);
-        assert_eq!(item.formats[0].note.as_deref(), Some("needs FFmpeg: Phase 9"));
+        assert_eq!(
+            item.formats[0].note.as_deref(),
+            Some("merged by FFmpeg after the transfer")
+        );
         assert!(
             item.formats
                 .iter()
@@ -645,11 +648,12 @@ fn a_probed_item_is_transferred_by_the_tool_with_its_progress_a_pause_a_resume_a
                 .all(|format| format.transfer == TransferWay::Delegated)
         );
 
-        // What the page does not offer is refused: a format of no such name, the pair that
-        // needs FFmpeg, sound alone of a format that is not.
+        // What the page does not offer is refused: a format of no such name, a pair of no such
+        // name (the page's own pair, 137+140, is queued since Phase 9, subphase 9B, where
+        // FFmpeg is found: `tests/jobs.rs`), sound alone of a format that is not.
         for (what, params) in [
             ("no such format", json!({ "format": "9999" })),
-            ("the pair", json!({ "format": "v+a" })),
+            ("a pair of no such name", json!({ "format": "v+a" })),
             ("not sound alone", json!({ "format": "18", "audio_only": true })),
         ] {
             let refused = call(

@@ -183,6 +183,9 @@ fn capabilities() -> Vec<Capability> {
         Capability::Session,
         Capability::Tools,
         Capability::Media,
+        // And since Phase 9 (subphase 9B) the jobs of the media manager: the line, the merge
+        // of a pair, the list and the cancel.
+        Capability::Jobs,
     ]
 }
 
@@ -370,28 +373,24 @@ fn parameters_of(method_name: &str) -> Value {
 
 /// The words of Phase 9 are in the protocol before the service serves them (docs/phase-9-plan.md,
 /// section 5, 9A), as the words of Phase 8 were: each is refused as a method this build does not
-/// serve, after its parameters and the role were judged, and the handshake lists no capability
-/// for them, so that a page built against the words finds the engine honest. The subphases that
-/// serve them take each out of the list and put its capability into the handshake: the line, the
-/// merge of a pair, the list and the cancel in 9B, the operations in 9C. The topic of the jobs
-/// can be followed already: nothing is sent under it yet.
+/// serve, after its parameters and the role were judged, so that a page built against the words
+/// finds the engine honest. The subphases that serve them take each out of the list and put its
+/// capability into the handshake: the line, the merge of a pair, the list and the cancel in 9B
+/// (the capability `jobs` is listed since, the list is served, and a cancel of a job that is not
+/// on record is `not_found`), the operations in 9C. The topic of the jobs can be followed.
 #[test]
 fn the_words_of_phase_9_are_refused_as_unsupported_until_they_are_served() {
     let folder = test_support::scratch_dir();
     let host = start_in(folder.path());
     let client = host.connect();
     let browser = host.connect();
-    let of_the_window = [
-        method::MEDIA_OPERATIONS,
-        method::MEDIA_CONVERT,
-        method::MEDIA_JOBS_LIST,
-        method::MEDIA_JOB_CANCEL,
-    ];
+    let of_the_window = [method::MEDIA_OPERATIONS, method::MEDIA_CONVERT];
+    let served_since_9b = [method::MEDIA_JOBS_LIST, method::MEDIA_JOB_CANCEL];
 
     run(async {
         let hello: HelloResult = result_of(hello_as(&client, "ui").await);
         assert_eq!(hello.capabilities, capabilities());
-        assert!(!hello.capabilities.contains(&Capability::Jobs));
+        assert!(hello.capabilities.contains(&Capability::Jobs));
         assert!(hello_as(&browser, "browser").await.ok);
 
         for (id, method_name) in (10_u64..).zip(of_the_window) {
@@ -410,6 +409,22 @@ fn the_words_of_phase_9_are_refused_as_unsupported_until_they_are_served() {
                 "{method_name}"
             );
         }
+        // The list and the cancel are served (subphase 9B): nothing is on record yet.
+        for (id, method_name) in (30_u64..).zip(served_since_9b) {
+            let wrong = call(&client, id, method_name, json!({ "nonsense": 1 })).await;
+            assert_eq!(error_code(&wrong), ErrorCode::BadRequest, "{method_name}");
+            let forbidden = call(&browser, id, method_name, parameters_of(method_name)).await;
+            assert_eq!(
+                error_code(&forbidden),
+                ErrorCode::ForbiddenForRole,
+                "{method_name}"
+            );
+        }
+        let listed = call(&client, 32, method::MEDIA_JOBS_LIST, Value::Null).await;
+        assert!(listed.ok, "{listed:?}");
+        assert_eq!(listed.result.unwrap(), json!({ "jobs": [] }));
+        let unknown = call(&client, 33, method::MEDIA_JOB_CANCEL, json!({ "id": 12 })).await;
+        assert_eq!(error_code(&unknown), ErrorCode::NotFound);
         // A conversion that names what its operation does not take is wrong before it is
         // unsupported (the protocol's own judgement, `ipc-protocol`).
         let wrong_operation = call(
@@ -1159,9 +1174,10 @@ fn the_words_of_phase_6_are_all_served_and_judged_for_their_parameters_first() {
     run(async {
         let hello: HelloResult = result_of(hello_as(&client, "ui").await);
         assert_eq!(hello.capabilities, capabilities());
-        // Every capability of Phase 6 and Phase 7 is listed, and the session (subphase 8B),
-        // the tools (8C) and the media manager (8D) of Phase 8; ten in all.
-        assert_eq!(hello.capabilities.len(), 10);
+        // Every capability of Phase 6 and Phase 7 is listed, the session (subphase 8B), the
+        // tools (8C) and the media manager (8D) of Phase 8, and the jobs (9B) of Phase 9;
+        // eleven in all.
+        assert_eq!(hello.capabilities.len(), 11);
         // The checksum file is served (subphase 6G): a request that is wrong learns of its own
         // mistake, and an address the rules refuse is refused before anything is connected to.
         // No address of a server is given here: the one that is served is the test's own

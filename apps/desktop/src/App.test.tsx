@@ -118,7 +118,7 @@ describe("App", () => {
     // session and the tools since Phase 8 (8B, 8C).
     expect(
       within(panel).getByText(
-        "settings, downloads, queues, limits, scheduler, categories, browser, session, tools, media",
+        "settings, downloads, queues, limits, scheduler, categories, browser, session, tools, media, jobs",
       ),
     ).toBeInTheDocument();
     expect(within(panel).getByText("9.9.9")).toBeInTheDocument();

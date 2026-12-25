@@ -18,7 +18,7 @@ use std::time::Duration;
 use ipc_protocol::{JsRuntime, Tool};
 
 use super::output::{OutputEnd, OutputLimits, read_capped, read_tail};
-use super::starter::Starter;
+use super::starter::{Restraint, Starter};
 
 /// One option of a run, as a typed variant. What each renders is fixed here and nowhere else.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,7 +57,71 @@ pub enum Argument {
     /// The encoders a copy of FFmpeg has, and nothing else (`-hide_banner -encoders`; Phase 9,
     /// subphase 9A, docs/phase-9-plan.md, section 4.1): FFmpeg's alone.
     Encoders,
+    /// An option of a job of FFmpeg or of a question to FFprobe (Phase 9, subphase 9B): the
+    /// variants of those two tools, kept apart from yt-dlp's in an enum of their own, rendered
+    /// after the fixed flags of the tool.
+    Ffmpeg(FfmpegArgument),
 }
+
+/// Which stream of an input a `-map` names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamKind {
+    Video,
+    Audio,
+}
+
+/// One option of a run of FFmpeg or FFprobe (Phase 9, subphase 9B; docs/phase-9-plan.md,
+/// sections 4.4 to 4.6). What each renders is fixed here and nowhere else; the order is the
+/// caller's, which puts an input's options (`Seek`, `Length`) before its `Input`, and the
+/// `Muxer` and the `Output` last.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FfmpegArgument {
+    /// An input file, by its absolute path (`-i <path>`).
+    Input(PathBuf),
+    /// Where the input that follows is read from, in whole seconds (`-ss <s>`): before the
+    /// input, so that the seek lands on a key frame at or before it, which a stream copy can
+    /// begin with.
+    Seek(u64),
+    /// How much of the input that follows is read, in whole seconds (`-t <s>`).
+    Length(u64),
+    /// One stream of one input into the output (`-map <input>:v:<index>` or `:a:`).
+    Map { input: u8, kind: StreamKind, index: u8 },
+    /// Every stream copied as it is (`-c copy`).
+    CopyAll,
+    /// The sound copied as it is (`-c:a copy`).
+    CopyAudio,
+    /// The picture copied as it is (`-c:v copy`).
+    CopyVideo,
+    /// No picture in the output (`-vn`).
+    NoVideo,
+    /// The index of an `mp4` moved to its front at the end (`-movflags +faststart`).
+    FastStart,
+    /// The first timestamps moved to zero after a seek with a stream copy
+    /// (`-avoid_negative_ts make_zero`).
+    AvoidNegativeTimestamps,
+    /// The threads of the mode (`-threads <n>`; 0 for all).
+    Threads(u32),
+    /// Progress on the standard output, a block of `key=value` lines every half second
+    /// (`-progress pipe:1 -stats_period 0.5`).
+    Progress,
+    /// The container of the output, named, since the output is a `.part` from whose name the
+    /// tool guesses none (`-f <muxer>`).
+    Muxer(String),
+    /// The output file, by its absolute path, last.
+    Output(PathBuf),
+    /// FFprobe: the file's streams and format as one JSON document on the standard output
+    /// (`-print_format json -show_format -show_streams <path>`).
+    Probe(PathBuf),
+}
+
+/// The flags fixed for every job of FFmpeg, first on its command line: no banner, no reading
+/// of the standard input, no statistics on the standard error (progress goes to the standard
+/// output as the job asks), errors alone in the log, and the output written over, since the
+/// output is a `.part` of the program's own naming.
+pub const FFMPEG_FIXED_FLAGS: &[&str] = &["-hide_banner", "-nostdin", "-nostats", "-loglevel", "error", "-y"];
+
+/// The flags fixed for every question to FFprobe.
+pub const FFPROBE_FIXED_FLAGS: &[&str] = &["-hide_banner", "-loglevel", "error"];
 
 /// The flags fixed for every run of yt-dlp, first on its command line: no configuration file
 /// of the user's, no plugin, no component fetched from the network, no cache, no colour, UTF-8,
@@ -190,6 +254,9 @@ pub struct Run {
     pub working_folder: PathBuf,
     pub tools_folder: PathBuf,
     pub limits: Limits,
+    /// How the tool is held back while it runs (Phase 9, Decision B): the cap of the mode on
+    /// its processor time, where there is one; none for a version, a probe or a listing.
+    pub restraint: Restraint,
 }
 
 impl Run {
@@ -203,6 +270,7 @@ impl Run {
             working_folder,
             tools_folder,
             limits: Limits::PROBE,
+            restraint: Restraint::NONE,
         }
     }
 
@@ -224,6 +292,13 @@ impl Run {
         self
     }
 
+    /// Held back as `restraint` says: the cap of the mode (Phase 9, Decision B).
+    #[must_use]
+    pub fn held_back(mut self, restraint: Restraint) -> Self {
+        self.restraint = restraint;
+        self
+    }
+
     /// The command line, as the tool is given it: the fixed flags, the variants in their order,
     /// then `--` and the address. For a tool that is not yt-dlp (a runtime, FFmpeg) the fixed
     /// flags of yt-dlp are not written: those tools are only ever asked for their version.
@@ -233,6 +308,18 @@ impl Run {
         let only_the_version = self.arguments == [Argument::Version];
         if is_yt_dlp && !only_the_version {
             rendered.extend(FIXED_FLAGS.iter().map(OsString::from));
+        }
+        // A job of FFmpeg, or a question to FFprobe: the tool's fixed flags first (Phase 9).
+        let a_job = self
+            .arguments
+            .iter()
+            .any(|argument| matches!(argument, Argument::Ffmpeg(_)));
+        if a_job {
+            let fixed = match self.tool {
+                Tool::Ffprobe => FFPROBE_FIXED_FLAGS,
+                _ => FFMPEG_FIXED_FLAGS,
+            };
+            rendered.extend(fixed.iter().map(OsString::from));
         }
         for argument in &self.arguments {
             match argument {
@@ -285,6 +372,7 @@ impl Run {
                     rendered.push("-hide_banner".into());
                     rendered.push("-encoders".into());
                 }
+                Argument::Ffmpeg(argument) => render_ffmpeg(argument, &mut rendered),
             }
         }
         if let Some(address) = &self.address {
@@ -301,6 +389,75 @@ impl Run {
     /// of this process's environment is in it but the root folder's name.
     pub fn environment(&self) -> Vec<(OsString, OsString)> {
         environment_for(&self.program, &self.tools_folder)
+    }
+}
+
+/// What a variant of FFmpeg's renders, in the order the tool reads them.
+fn render_ffmpeg(argument: &FfmpegArgument, rendered: &mut Vec<OsString>) {
+    match argument {
+        FfmpegArgument::Input(path) => {
+            rendered.push("-i".into());
+            rendered.push(path.as_os_str().to_owned());
+        }
+        FfmpegArgument::Seek(seconds) => {
+            rendered.push("-ss".into());
+            rendered.push(seconds.to_string().into());
+        }
+        FfmpegArgument::Length(seconds) => {
+            rendered.push("-t".into());
+            rendered.push(seconds.max(&1).to_string().into());
+        }
+        FfmpegArgument::Map { input, kind, index } => {
+            let kind = match kind {
+                StreamKind::Video => 'v',
+                StreamKind::Audio => 'a',
+            };
+            rendered.push("-map".into());
+            rendered.push(format!("{input}:{kind}:{index}").into());
+        }
+        FfmpegArgument::CopyAll => {
+            rendered.push("-c".into());
+            rendered.push("copy".into());
+        }
+        FfmpegArgument::CopyAudio => {
+            rendered.push("-c:a".into());
+            rendered.push("copy".into());
+        }
+        FfmpegArgument::CopyVideo => {
+            rendered.push("-c:v".into());
+            rendered.push("copy".into());
+        }
+        FfmpegArgument::NoVideo => rendered.push("-vn".into()),
+        FfmpegArgument::FastStart => {
+            rendered.push("-movflags".into());
+            rendered.push("+faststart".into());
+        }
+        FfmpegArgument::AvoidNegativeTimestamps => {
+            rendered.push("-avoid_negative_ts".into());
+            rendered.push("make_zero".into());
+        }
+        FfmpegArgument::Threads(count) => {
+            rendered.push("-threads".into());
+            rendered.push(count.to_string().into());
+        }
+        FfmpegArgument::Progress => {
+            rendered.push("-progress".into());
+            rendered.push("pipe:1".into());
+            rendered.push("-stats_period".into());
+            rendered.push("0.5".into());
+        }
+        FfmpegArgument::Muxer(name) => {
+            rendered.push("-f".into());
+            rendered.push(name.into());
+        }
+        FfmpegArgument::Output(path) => rendered.push(path.as_os_str().to_owned()),
+        FfmpegArgument::Probe(path) => {
+            rendered.push("-print_format".into());
+            rendered.push("json".into());
+            rendered.push("-show_format".into());
+            rendered.push("-show_streams".into());
+            rendered.push(path.as_os_str().to_owned());
+        }
     }
 }
 
@@ -425,7 +582,13 @@ pub async fn execute(starter: &dyn Starter, run: &Run) -> Result<Outcome, RunErr
     let arguments = run.render();
     let environment = run.environment();
     let mut started = starter
-        .start(&run.program, &arguments, &environment, &run.working_folder)
+        .start(
+            &run.program,
+            &arguments,
+            &environment,
+            &run.working_folder,
+            run.restraint,
+        )
         .map_err(RunError::NotStarted)?;
     let stdout = started.take_stdout();
     let stderr = started.take_stderr();

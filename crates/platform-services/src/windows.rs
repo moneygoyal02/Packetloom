@@ -1,6 +1,6 @@
-//! The nineteen calls to Windows that have no safe form in Rust's standard library, the one
+//! The twenty-two calls to Windows that have no safe form in Rust's standard library, the one
 //! read of what two of them hand out, and the one entry into Tokio that takes raw security
-//! attributes (docs/roadmap.md, decisions D26, D41, D50, D65, D81, D116 and D128).
+//! attributes (docs/roadmap.md, decisions D26, D41, D50, D65, D81, D116, D128 and D154).
 //!
 //! This is the only file of the project that contains `unsafe` code. The compiler refuses it in
 //! every other crate, and in every other file of this one; `cargo xtask check-architecture` checks
@@ -11,7 +11,7 @@
 //! | `GetVolumeInformationByHandleW` | Whether the volume of a file supports sparse files, and which filesystem it is |
 //! | `DeviceIoControl` with `FSCTL_SET_SPARSE` | Marking a partial file sparse, so that a write far beyond its data does not zero-fill what lies between |
 //! | `GetDiskFreeSpaceExW` | The free space of a volume, before a file is given its length |
-//! | `GetProcessTimes` | The processor time this process has used |
+//! | `GetProcessTimes` | The processor time this process has used, and since Phase 9 that of a tool it started, for the measurement of a cap |
 //! | `GlobalMemoryStatusEx` | How much memory the system has, and how much of it is free |
 //! | `RegGetValueW` | One value of the user's settings in the registry: the system's proxy setting is kept there (D41), the theme of the taskbar (D121), and the host manifest a browser of the user's is told of (D128) |
 //! | `RegSetKeyValueW` | Writing the one value that tells a browser of the user's where the host manifest of this program is (D128): a text, the unnamed value of a key in the user's own hive, which is made if it is not there |
@@ -27,9 +27,13 @@
 //! | `CloseHandle` | Giving back the handles the two calls above hand out |
 //! | `GetNamedPipeClientProcessId` | The process that connected to a pipe this program serves |
 //! | `GetNamedPipeServerProcessId` | The process that serves a pipe this program connected to |
+//! | `CreateJobObjectW` | A job object for a tool of the media manager (Phase 9, Decision B; D154): the handle the tool's process is put under, closed with the tool, so that the system ends the tool's whole tree when the engine lets go of it, by a quit or by force |
+//! | `SetInformationJobObject` | The job's limits, set twice through one function: the end of the tree with the handle (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), and the hard cap on the processor time of the tree as a share of the machine, in Economy and Balanced |
+//! | `AssignProcessToJobObject` | The tool's process put under the job, the moment it is started |
 //!
 //! Each is behind a function that is safe to call, with the reason written at the call. None of
-//! them opens a connection or reads the content of a file. None writes a setting of the system:
+//! them opens a connection or reads the content of a file. The three of the job object start
+//! nothing: the tool is started by the standard library as before, and put under the job after. None writes a setting of the system:
 //! the two that write the registry write below `HKEY_CURRENT_USER`, the hive of the user who
 //! runs the program, which is the one root this file names; they take a key by its path from
 //! that root and hold no key open, so that there is no key to open, to close or to lose (the
@@ -80,11 +84,21 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetVolumeInformationByHandleW};
 use windows_sys::Win32::System::IO::{DeviceIoControl, OVERLAPPED};
+#[cfg(feature = "tools")]
+use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_CPU_RATE_CONTROL_ENABLE,
+    JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOBOBJECT_BASIC_LIMIT_INFORMATION, JOBOBJECT_CPU_RATE_CONTROL_INFORMATION,
+    JOBOBJECT_CPU_RATE_CONTROL_INFORMATION_0, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOBOBJECTINFOCLASS,
+    JobObjectCpuRateControlInformation, JobObjectExtendedLimitInformation, SetInformationJobObject,
+};
 use windows_sys::Win32::System::Pipes::{GetNamedPipeClientProcessId, GetNamedPipeServerProcessId};
 use windows_sys::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_SZ, RRF_RT_ANY, RegDeleteKeyExW, RegGetValueW, RegSetKeyValueW,
 };
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+#[cfg(feature = "tools")]
+use windows_sys::Win32::System::Threading::IO_COUNTERS;
 use windows_sys::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
 };
@@ -213,16 +227,23 @@ pub(crate) fn free_bytes(folder: &Path) -> io::Result<u64> {
 /// The processor time this process has used since it started: in its own code, and in the
 /// system's on its behalf.
 pub(crate) fn process_times() -> io::Result<(Duration, Duration)> {
+    process_times_of(THIS_PROCESS)
+}
+
+/// The processor time the process behind `process` has used: this one (the pseudo handle), or
+/// a tool this program started and still holds (Phase 9: the measurement of a cap).
+pub(crate) fn process_times_of(process: HANDLE) -> io::Result<(Duration, Duration)> {
     const NO_TIME: FILETIME = FILETIME {
         dwLowDateTime: 0,
         dwHighDateTime: 0,
     };
     let (mut created, mut exited, mut kernel, mut user) = (NO_TIME, NO_TIME, NO_TIME, NO_TIME);
-    // SAFETY: the pseudo handle of the calling process is valid for as long as the process runs.
-    // The four outputs point to locals of the type the function writes, which live across the call.
+    // SAFETY: the handle is the pseudo handle of the calling process, valid for as long as the
+    // process runs, or that of a child this program holds for the whole call. The four outputs
+    // point to locals of the type the function writes, which live across the call.
     let succeeded = unsafe {
         GetProcessTimes(
-            THIS_PROCESS,
+            process,
             &raw mut created,
             &raw mut exited,
             &raw mut kernel,
@@ -573,7 +594,7 @@ const TOKEN_USER_ROOM: usize = 256;
 /// The user who runs this process, as the bytes of their SID in the form Windows keeps it.
 pub(crate) fn user_sid() -> io::Result<Vec<u8>> {
     let token = process_token(THIS_PROCESS)?;
-    token_user(token.0)
+    token_user(token.handle())
 }
 
 /// The user of the process with the number `process_id`, as the bytes of their SID. The process
@@ -585,20 +606,156 @@ pub(crate) fn user_sid_of_process(process_id: u32) -> io::Result<Vec<u8>> {
     if handle.is_null() {
         return Err(io::Error::last_os_error());
     }
-    let process = Owned(handle);
-    let token = process_token(process.0)?;
-    token_user(token.0)
+    let process = Owned::of(handle);
+    let token = process_token(process.handle())?;
+    token_user(token.handle())
 }
 
-/// A handle this program was handed out and must give back.
-struct Owned(HANDLE);
+/// A handle this program was handed out and must give back. Held as a number, so that what
+/// holds it can be sent between threads (a job object lives with the tool it holds, which the
+/// wrapper follows on tokio's threads); it is a handle again at the one call that closes it.
+struct Owned(usize);
+
+impl Owned {
+    fn of(handle: HANDLE) -> Self {
+        Self(handle as usize)
+    }
+
+    fn handle(&self) -> HANDLE {
+        self.0 as HANDLE
+    }
+}
 
 impl Drop for Owned {
     fn drop(&mut self) {
-        let handle = self.0;
+        let handle = self.handle();
         // SAFETY: the handle was handed out by a call that succeeded, is given back once, here,
         // and is not used afterwards. If the function fails there is nothing to be done.
         let _ = unsafe { CloseHandle(handle) };
+    }
+}
+
+/// A job object for a tool of the media manager (Phase 9, Decision B; docs/phase-9-plan.md,
+/// section 4.10): the tool's process is put under it the moment it is started, and the job's
+/// limits are the end of the whole tree when the handle is closed (which happens when the
+/// tool is let go of, by a quit or by force) and, where `cap_percent` names one, a hard cap on
+/// the processor time of the tree as a share of the machine's whole capacity. With the tools
+/// of the media manager (the feature `tools`), which alone start a program under a job.
+#[cfg(feature = "tools")]
+pub(crate) struct JobObject(Owned);
+
+#[cfg(feature = "tools")]
+impl JobObject {
+    /// Makes the job with its limits set. `cap_percent` is the share of the machine the tree
+    /// may use at most, 1 to 100; `None` sets no cap (Performance).
+    pub(crate) fn new(cap_percent: Option<u8>) -> io::Result<Self> {
+        let no_attributes: *const SECURITY_ATTRIBUTES = std::ptr::null();
+        let no_name: *const u16 = std::ptr::null();
+        // SAFETY: both arguments are null, which the function documents as allowed: default
+        // attributes, and no name, so that no other process can open the job.
+        let handle = unsafe { CreateJobObjectW(no_attributes, no_name) };
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let job = Self(Owned::of(handle));
+        let extended = JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
+            BasicLimitInformation: JOBOBJECT_BASIC_LIMIT_INFORMATION {
+                LimitFlags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+                ..zeroed_basic_limits()
+            },
+            ..zeroed_extended_limits()
+        };
+        let extended_pointer: *const core::ffi::c_void = (&raw const extended).cast();
+        set_job_information(
+            handle,
+            JobObjectExtendedLimitInformation,
+            extended_pointer,
+            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        )?;
+        if let Some(percent) = cap_percent {
+            let rate = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION {
+                ControlFlags: JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
+                // In hundredths of a percent of the whole machine.
+                Anonymous: JOBOBJECT_CPU_RATE_CONTROL_INFORMATION_0 {
+                    CpuRate: u32::from(percent.clamp(1, 100)) * 100,
+                },
+            };
+            let rate_pointer: *const core::ffi::c_void = (&raw const rate).cast();
+            set_job_information(
+                handle,
+                JobObjectCpuRateControlInformation,
+                rate_pointer,
+                size_of::<JOBOBJECT_CPU_RATE_CONTROL_INFORMATION>() as u32,
+            )?;
+        }
+        Ok(job)
+    }
+
+    /// Puts the process behind `process` under the job.
+    pub(crate) fn assign(&self, process: HANDLE) -> io::Result<()> {
+        let job = self.0.handle();
+        // SAFETY: the job handle is one `CreateJobObjectW` handed out and that is held by
+        // `self`; the process handle is that of a child this program holds for the whole call.
+        let succeeded = unsafe { AssignProcessToJobObject(job, process) };
+        if succeeded == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+/// Sets one kind of information on a job: the one place the call is made, for both kinds.
+#[cfg(feature = "tools")]
+fn set_job_information(
+    job: HANDLE,
+    class: JOBOBJECTINFOCLASS,
+    information: *const core::ffi::c_void,
+    length: u32,
+) -> io::Result<()> {
+    // SAFETY: the job handle is one `CreateJobObjectW` handed out and that is still held; the
+    // information points to a structure of the class named, which lives across the call, with
+    // its true length given.
+    let succeeded = unsafe { SetInformationJobObject(job, class, information, length) };
+    if succeeded == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// The basic limits of a job with nothing set: every field a zero, as the structure is
+/// documented to be read with only the flagged fields meaning anything.
+#[cfg(feature = "tools")]
+fn zeroed_basic_limits() -> JOBOBJECT_BASIC_LIMIT_INFORMATION {
+    JOBOBJECT_BASIC_LIMIT_INFORMATION {
+        PerProcessUserTimeLimit: 0,
+        PerJobUserTimeLimit: 0,
+        LimitFlags: 0,
+        MinimumWorkingSetSize: 0,
+        MaximumWorkingSetSize: 0,
+        ActiveProcessLimit: 0,
+        Affinity: 0,
+        PriorityClass: 0,
+        SchedulingClass: 0,
+    }
+}
+
+/// The extended limits of a job with nothing set.
+#[cfg(feature = "tools")]
+fn zeroed_extended_limits() -> JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
+        BasicLimitInformation: zeroed_basic_limits(),
+        IoInfo: IO_COUNTERS {
+            ReadOperationCount: 0,
+            WriteOperationCount: 0,
+            OtherOperationCount: 0,
+            ReadTransferCount: 0,
+            WriteTransferCount: 0,
+            OtherTransferCount: 0,
+        },
+        ProcessMemoryLimit: 0,
+        JobMemoryLimit: 0,
+        PeakProcessMemoryUsed: 0,
+        PeakJobMemoryUsed: 0,
     }
 }
 
@@ -612,7 +769,7 @@ fn process_token(process: HANDLE) -> io::Result<Owned> {
     if succeeded == 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(Owned(token))
+    Ok(Owned::of(token))
 }
 
 /// The user of `token`, as the bytes of their SID.

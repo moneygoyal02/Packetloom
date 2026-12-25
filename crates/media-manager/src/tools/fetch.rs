@@ -673,6 +673,7 @@ pub(crate) mod tests {
             arguments: &[OsString],
             environment: &[(OsString, OsString)],
             working_folder: &Path,
+            _restraint: super::super::starter::Restraint,
         ) -> io::Result<Box<dyn Started>> {
             if !program.is_absolute() {
                 return Err(io::Error::new(io::ErrorKind::InvalidInput, "not absolute"));

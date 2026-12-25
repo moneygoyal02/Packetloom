@@ -111,16 +111,53 @@ pub async fn transfer<F>(
 where
     F: Future<Output = ()>,
 {
+    followed(
+        starter,
+        run,
+        |line| take_progress(line, &mut on_progress),
+        || false,
+        until,
+    )
+    .await
+}
+
+/// Runs a tool to its end while its standard output is followed line by line (a transfer of
+/// yt-dlp, a job of FFmpeg; Phase 9, subphase 9B): starts the tool through `starter`, hands
+/// every line to `take`, which says whether it was a line of progress (kept nowhere) or
+/// something else (counted against the run's cap), and ends the tool by force when `until`
+/// completes. A stall of the standard output of the run's limit ends the tool unless
+/// `still_working` says, at that moment, that the tool is at work all the same (a job that is
+/// writing its output in silence, docs/phase-9-plan.md, section 4.12): the wait begins anew.
+///
+/// # Errors
+///
+/// [`RunError`]: the tool could not be started, or a limit was passed.
+pub async fn followed<F>(
+    starter: &dyn Starter,
+    run: &Run,
+    mut take: impl FnMut(&[u8]) -> bool,
+    mut still_working: impl FnMut() -> bool,
+    until: F,
+) -> Result<TransferEnd, RunError>
+where
+    F: Future<Output = ()>,
+{
     let arguments = run.render();
     let environment = run.environment();
     let mut started = starter
-        .start(&run.program, &arguments, &environment, &run.working_folder)
+        .start(
+            &run.program,
+            &arguments,
+            &environment,
+            &run.working_folder,
+            run.restraint,
+        )
         .map_err(RunError::NotStarted)?;
     let stdout = started.take_stdout();
     let stderr = started.take_stderr();
     let mut reading_stdout = Box::pin(async {
         match stdout {
-            Some(reader) => read_lines(reader, run.limits, &mut on_progress).await,
+            Some(reader) => read_lines(reader, run.limits, &mut take, &mut still_working).await,
             None => Ok(()),
         }
     });
@@ -185,14 +222,16 @@ where
 /// sixty bytes; one beyond this is dropped unread, since nothing the program reads is that long.
 const LONGEST_LINE: usize = 4 * 1024;
 
-/// Reads `reader` line by line under the stall limit of `limits`: each line of progress goes
-/// to `on_progress`; every other line counts against the cap, so that a tool that prints a
-/// great deal is ended, while progress, which comes for as long as a transfer takes, costs
-/// nothing kept.
+/// Reads `reader` line by line under the stall limit of `limits`: each line goes to `take`,
+/// which says whether it was progress (kept nowhere, since it comes for as long as a run
+/// takes) or something else, which counts against the cap, so that a tool that prints a great
+/// deal is ended. A stall is told to `still_working` first: where the tool is at work all the
+/// same, the wait begins anew.
 async fn read_lines<R>(
     mut reader: R,
     limits: Limits,
-    on_progress: &mut impl FnMut(Progress),
+    take: &mut impl FnMut(&[u8]) -> bool,
+    still_working: &mut impl FnMut() -> bool,
 ) -> Result<(), OutputEnd>
 where
     R: AsyncRead + Unpin,
@@ -217,7 +256,7 @@ where
         match timeout(patience, reader.read(&mut chunk)).await {
             Ok(Ok(0)) => {
                 if !pending.is_empty() {
-                    take_line(&pending, &mut kept, on_progress);
+                    take_line(&pending, &mut kept, take);
                 }
                 return Ok(());
             }
@@ -225,7 +264,7 @@ where
                 pending.extend_from_slice(&chunk[..read]);
                 while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
                     let line: Vec<u8> = pending.drain(..=end).collect();
-                    take_line(&line, &mut kept, on_progress);
+                    take_line(&line, &mut kept, take);
                 }
                 if pending.len() > LONGEST_LINE {
                     // No line of the tool's is this long: what is pending is no progress, and
@@ -239,17 +278,30 @@ where
             }
             Ok(Err(error)) => return Err(OutputEnd::Io(error)),
             Err(_) if the_deadline_is_nearer => return Err(OutputEnd::TimedOut),
+            Err(_) if still_working() => {}
             Err(_) => return Err(OutputEnd::Stalled),
         }
     }
 }
 
-/// One line as the tool printed it: progress to whoever follows, anything else counted.
-fn take_line(line: &[u8], kept: &mut usize, on_progress: &mut impl FnMut(Progress)) {
+/// One line as the tool printed it: to `take`, and counted where it says the line was no
+/// progress.
+fn take_line(line: &[u8], kept: &mut usize, take: &mut impl FnMut(&[u8]) -> bool) {
+    if !take(line) {
+        *kept = kept.saturating_add(line.len());
+    }
+}
+
+/// A line of yt-dlp's progress template to whoever follows the transfer; anything else is no
+/// progress.
+fn take_progress(line: &[u8], on_progress: &mut impl FnMut(Progress)) -> bool {
     let text = String::from_utf8_lossy(line);
     match Progress::parse(&text) {
-        Some(progress) => on_progress(progress),
-        None => *kept = kept.saturating_add(line.len()),
+        Some(progress) => {
+            on_progress(progress);
+            true
+        }
+        None => false,
     }
 }
 
@@ -412,6 +464,7 @@ mod tests {
             _arguments: &[OsString],
             _environment: &[(OsString, OsString)],
             _working_folder: &Path,
+            _restraint: crate::tools::Restraint,
         ) -> io::Result<Box<dyn Started>> {
             let scripted = self.make.lock().unwrap().take().expect("one start");
             Ok(Box::new(scripted))

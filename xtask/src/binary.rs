@@ -849,7 +849,9 @@ const NETWORK_FUNCTIONS: &[&str] = &[
     "socketpair",
 ];
 
-/// Functions that start another program.
+/// Functions that start another program, and those that place a program under a job object
+/// (Phase 9, subphase 9B; docs/phase-9-plan.md, section 4.10): the engine alone imports the
+/// latter, for the tools of the media manager.
 const PROCESS_FUNCTIONS: &[&str] = &[
     // Windows
     "CreateProcessA",
@@ -861,6 +863,13 @@ const PROCESS_FUNCTIONS: &[&str] = &[
     "ShellExecuteExA",
     "ShellExecuteExW",
     "WinExec",
+    "CreateJobObjectA",
+    "CreateJobObjectW",
+    "OpenJobObjectA",
+    "OpenJobObjectW",
+    "AssignProcessToJobObject",
+    "SetInformationJobObject",
+    "TerminateJobObject",
     // Linux and macOS
     "execv",
     "execve",

@@ -709,6 +709,43 @@ mod tests {
         );
     }
 
+    /// A copy whose banner names a version that is no numbers (the GPL nightly on this
+    /// machine's `PATH`, `N-124716-g054dffd133-20260531`) is FFmpeg all the same: its version is
+    /// the banner's third word, it is not held to the floor, and its encoders are read (D153,
+    /// points 6 and 7; the owner's question at the close of 9A).
+    #[tokio::test]
+    async fn a_nightly_copy_whose_version_is_no_numbers_is_asked_for_its_encoders_all_the_same() {
+        let scratch = test_support::scratch_dir();
+        let tools = scratch.path().join("tools");
+        let bin = scratch.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let program = bin.join(exe("ffmpeg"));
+        std::fs::write(&program, b"a nightly").unwrap();
+        // The scripted starter answers every ask with the banner: the version is read from it,
+        // and the encoders' list, which is the banner too, is read as a list of none; what
+        // matters is that the list was asked for at all.
+        let starter = Arc::new(ScriptedStarter::default().answering(
+            &exe("ffmpeg"),
+            "ffmpeg version N-124716-g054dffd133-20260531 Copyright (c) 2000-2026 the FFmpeg developers\nbuilt with gcc 15.1.0\n",
+            0,
+        ));
+        let inventory = Inventory::with_path(
+            tools,
+            starter.clone(),
+            path_of(&[&bin]),
+            scratch.path().to_path_buf(),
+        );
+        let found = inventory.find(Tool::Ffmpeg, JsRuntimeChoice::Auto).await.unwrap();
+        assert_eq!(found.version, "N-124716-g054dffd133-20260531");
+        assert!(!found.too_old);
+        assert_eq!(found.source, ToolSource::Path);
+        let asked_before = starter.starts.lock().unwrap().len();
+        assert!(inventory.encoders_of(&found.path).await.is_some());
+        let starts = starter.starts.lock().unwrap();
+        assert_eq!(starts.len(), asked_before + 1);
+        assert_eq!(starts[asked_before].1, ["-hide_banner", "-encoders"]);
+    }
+
     #[tokio::test]
     async fn a_copy_that_does_not_answer_is_passed_over_and_a_too_old_one_is_reported_as_such() {
         let scratch = test_support::scratch_dir();

@@ -154,6 +154,17 @@ pub fn act(arguments: &[String]) -> Option<i32> {
         let _ = stdout.flush();
         return Some(exit_code);
     }
+    // FFprobe asked about a file (Phase 9, subphase 9B): what stands beside the program as
+    // `ffprobe.json`, or what the stand-in makes up of the file by its name and its size.
+    if arguments.iter().any(|argument| argument == "-show_streams") {
+        let file = std::path::PathBuf::from(arguments.last().cloned().unwrap_or_default());
+        return Some(probe_file(&file, beside("ffprobe.json"), exit_code));
+    }
+    // A job of FFmpeg (Phase 9, subphase 9B): the inputs after `-i`, the output last, progress
+    // on the standard output; what the job is to do stands beside the program in `job.txt`.
+    if arguments.iter().any(|argument| argument == "-progress") {
+        return Some(job(arguments, beside("job.txt").unwrap_or_default(), exit_code));
+    }
     // A transfer: the output named with `-o`, the address with what the transfer is to do.
     if command.is_empty()
         && let Some(at) = arguments.iter().position(|argument| argument == "-o")
@@ -281,6 +292,240 @@ pub fn playlist_document(title: &str, prefix: &str, count: usize) -> String {
     )
 }
 
+/// The seconds a file of `bytes` lasts, as the stand-in's FFprobe says it and its FFmpeg
+/// writes it: a hundred thousand bytes a second, so that a file of two million bytes is a
+/// recording of twenty seconds.
+pub const BYTES_A_SECOND: u64 = 100_000;
+
+/// The first bytes of a file the stand-in's FFmpeg wrote, by which its FFprobe knows it as a
+/// merged file with both streams.
+pub const MERGED_MARK: &[u8] = b"FAKE-MERGE\n";
+
+/// What the stand-in's FFprobe says of `file`: `ffprobe.json` beside the program where there
+/// is one; else a document made up by the file's name and size: a file `*.video` holds one
+/// video stream (`vp9` where the name says so, else `h264`), `*.audio` one audio stream (`opus`
+/// where the name says so, else `aac`), a file that begins with [`MERGED_MARK`] or ends in
+/// `.mp4`, `.mkv` or `.webm` both, a file named `*broken*` none; the duration is the size at
+/// [`BYTES_A_SECOND`]. A file that is not there is answered as the tool answers it: a line on
+/// the standard error and code 1.
+fn probe_file(file: &std::path::Path, scripted: Option<String>, exit_code: i32) -> i32 {
+    let mut stdout = std::io::stdout().lock();
+    if let Some(document) = scripted {
+        let _ = stdout.write_all(document.as_bytes());
+        let _ = stdout.flush();
+        return exit_code;
+    }
+    let Ok(metadata) = std::fs::metadata(file) else {
+        let mut stderr = std::io::stderr().lock();
+        let _ = writeln!(stderr, "{}: No such file or directory", file.display());
+        let _ = stderr.flush();
+        return if exit_code == 0 { 1 } else { exit_code };
+    };
+    let name = file
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_lowercase();
+    let size = metadata.len();
+    let duration = size as f64 / BYTES_A_SECOND as f64;
+    let begins_merged = std::fs::File::open(file)
+        .ok()
+        .and_then(|mut opened| {
+            let mut head = vec![0u8; MERGED_MARK.len()];
+            std::io::Read::read_exact(&mut opened, &mut head)
+                .ok()
+                .map(|()| head)
+        })
+        .is_some_and(|head| head == MERGED_MARK);
+    let video = format!(
+        r#"{{"index": 0, "codec_name": "{}", "codec_type": "video", "width": 1280, "height": 720, "bit_rate": "{}"}}"#,
+        if name.contains("vp9") { "vp9" } else { "h264" },
+        BYTES_A_SECOND * 8
+    );
+    let audio = format!(
+        r#"{{"index": 1, "codec_name": "{}", "codec_type": "audio", "bit_rate": "128000"}}"#,
+        if name.contains("opus") { "opus" } else { "aac" }
+    );
+    let streams: Vec<String> = if name.contains("broken") {
+        Vec::new()
+    } else if name.ends_with(".video") || name.contains(".video.") {
+        vec![video]
+    } else if name.ends_with(".audio") || name.contains(".audio.") {
+        vec![audio]
+    } else if begins_merged || name.ends_with(".mp4") || name.ends_with(".mkv") || name.ends_with(".webm") {
+        vec![video, audio]
+    } else {
+        Vec::new()
+    };
+    let format_name = if name.contains(".webm") || name.contains(".mkv") {
+        "matroska,webm"
+    } else {
+        "mov,mp4,m4a,3gp,3g2,mj2"
+    };
+    let _ = writeln!(
+        stdout,
+        r#"{{"streams": [{}], "format": {{"filename": "{}", "format_name": "{format_name}", "duration": "{duration:.6}", "size": "{size}", "bit_rate": "{}"}}}}"#,
+        streams.join(", "),
+        name,
+        BYTES_A_SECOND * 8
+    );
+    let _ = stdout.flush();
+    exit_code
+}
+
+/// A job of the stand-in's FFmpeg: the output, which is the last argument, is written step by
+/// step to the length of the longest input (the files after `-i`), beginning with
+/// [`MERGED_MARK`], with a block of progress on the standard output after each step as the
+/// tool prints one (`out_time_us`, `total_size`, `progress=continue`, and `progress=end` at the
+/// end); every start appends its arguments to `<output>.runs`. What `script` (the file
+/// `job.txt` beside the program) says, one `name=value` a line: `steps=<n>` (4), `ms=<n>` a
+/// wait between steps (50), `fail=<code>` ends with that code half way, with a line on the
+/// standard error, `stall=1` goes silent after the first step and never ends by itself,
+/// `silent_ms=<n>` writes the rest of the file in silence, a step every half second, for that
+/// long, before the progress goes on (the trailer of a real job), `no_output=1` ends with 0
+/// without writing the output, `short=1` writes half the length (a merge that is not whole),
+/// `busy=1` keeps a processor busy between the steps in place of sleeping (a job under a cap).
+fn job(arguments: &[String], script: String, exit_code: i32) -> i32 {
+    let settings: std::collections::HashMap<String, String> = script
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .map(|(name, value)| (name.trim().to_owned(), value.trim().to_owned()))
+        .collect();
+    let number = |name: &str, otherwise: u64| -> u64 {
+        settings
+            .get(name)
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(otherwise)
+    };
+    let output = std::path::PathBuf::from(arguments.last().cloned().unwrap_or_default());
+    let inputs: Vec<std::path::PathBuf> = arguments
+        .iter()
+        .enumerate()
+        .filter(|(_, argument)| *argument == "-i")
+        .filter_map(|(at, _)| arguments.get(at + 1))
+        .map(std::path::PathBuf::from)
+        .collect();
+    {
+        let mut runs = output.as_os_str().to_os_string();
+        runs.push(".runs");
+        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(runs) {
+            let _ = writeln!(file, "{}", arguments.join(" "));
+        }
+    }
+    let mut stderr = std::io::stderr().lock();
+    for input in &inputs {
+        if !input.is_file() {
+            let _ = writeln!(stderr, "{}: No such file or directory", input.display());
+            let _ = stderr.flush();
+            return if exit_code == 0 { 1 } else { exit_code };
+        }
+    }
+    let longest = inputs
+        .iter()
+        .filter_map(|input| std::fs::metadata(input).ok())
+        .map(|metadata| metadata.len())
+        .max()
+        .unwrap_or(BYTES_A_SECOND);
+    let length = if number("short", 0) == 1 {
+        longest / 2
+    } else {
+        longest
+    };
+    let duration_us = longest * 1_000_000 / BYTES_A_SECOND;
+    let steps = number("steps", 4).max(1);
+    let wait = std::time::Duration::from_millis(number("ms", 50));
+    let fail_with = settings.get("fail").and_then(|code| code.parse::<i32>().ok());
+    let stalls = number("stall", 0) == 1;
+    let silent = std::time::Duration::from_millis(number("silent_ms", 0));
+    let busy = number("busy", 0) == 1;
+    if number("no_output", 0) == 1 {
+        return exit_code;
+    }
+    let pass_the_time = |how_long: std::time::Duration| {
+        if busy {
+            let began = std::time::Instant::now();
+            let mut count: u64 = 0;
+            while began.elapsed() < how_long {
+                count = count.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                std::hint::black_box(count);
+            }
+        } else {
+            std::thread::sleep(how_long);
+        }
+    };
+    let mut file = match std::fs::File::create(&output) {
+        Ok(file) => file,
+        Err(error) => {
+            let _ = writeln!(stderr, "{}: {error}", output.display());
+            return if exit_code == 0 { 1 } else { exit_code };
+        }
+    };
+    let mut stdout = std::io::stdout().lock();
+    let mut written: u64 = 0;
+    let _ = file.write_all(MERGED_MARK);
+    written += MERGED_MARK.len() as u64;
+    let mut progress = |written: u64, ended: bool| -> bool {
+        let out_time_us = (written.min(length) as f64 / length.max(1) as f64 * duration_us as f64) as u64;
+        writeln!(
+            stdout,
+            "frame=1\nfps=0.00\nbitrate=N/A\ntotal_size={written}\nout_time_us={out_time_us}\nout_time_ms={out_time_us}\nspeed=N/A\nprogress={}",
+            if ended { "end" } else { "continue" }
+        )
+        .is_ok()
+            && stdout.flush().is_ok()
+    };
+    for step in 1..=steps {
+        pass_the_time(wait);
+        let target = length * step / steps;
+        if target > written {
+            let piece: Vec<u8> = (written..target).map(byte_at).collect();
+            if file.write_all(&piece).is_err() || file.flush().is_err() {
+                return if exit_code == 0 { 1 } else { exit_code };
+            }
+            written = target;
+        }
+        if let Some(code) = fail_with
+            && step * 2 >= steps
+        {
+            let _ = writeln!(stderr, "Invalid data found when processing input");
+            let _ = stderr.flush();
+            return code;
+        }
+        if stalls && step == 1 {
+            let _ = progress(written, false);
+            std::thread::sleep(std::time::Duration::from_secs(3_600));
+            return exit_code;
+        }
+        if !silent.is_zero() && step == 1 {
+            // The rest in silence, written a little at a time, as a trailer is written.
+            let began = std::time::Instant::now();
+            let base = written;
+            let rest = length.saturating_sub(written);
+            let pieces = (silent.as_millis() / 500).max(1) as u64;
+            for piece_number in 1..=pieces {
+                std::thread::sleep(std::time::Duration::from_millis(500).min(silent));
+                let target = base + rest * piece_number / pieces;
+                let piece: Vec<u8> = (written..target).map(byte_at).collect();
+                let _ = file.write_all(&piece);
+                let _ = file.flush();
+                written = target;
+                if began.elapsed() >= silent {
+                    break;
+                }
+            }
+            if !progress(written, true) {
+                return 1;
+            }
+            return exit_code;
+        }
+        if !progress(written, step == steps) {
+            // The parent is gone: the tool ends.
+            return 1;
+        }
+    }
+    exit_code
+}
+
 /// The byte at `offset` of every file the stand-in writes: made up, and the same for every
 /// test, so that a file can be checked whole.
 pub fn byte_at(offset: u64) -> u8 {
@@ -300,7 +545,10 @@ pub fn file_of(bytes: u64) -> Vec<u8> {
 /// query of the address: `bytes=<n>` (1,000,000 without),
 /// `step=<n>` bytes a step (65,536), `ms=<n>` a wait between steps (20), `fail=<code>` ends
 /// with that code half way, `stall=1` goes silent after the first step and never ends by
-/// itself, and `rename=0` leaves the part file as it is at the end (a tool that was ended).
+/// itself, and `rename=0` leaves the part file as it is at the end (a tool that was ended);
+/// each of them as `<name>_<format>` holds for the run whose `-f` names that format alone (the
+/// two streams of a pair, Phase 9). A file `<output>.fail` beside the output, holding a code,
+/// ends the run with that code half way and is removed, so that the next run goes through.
 /// Each start appends its arguments to `<output>.runs`, for a test to read how the tool was
 /// started. A standard output that cannot be written (the parent is gone) ends the tool at
 /// once, without its file being whole.
@@ -313,16 +561,41 @@ fn transfer(output: &std::path::Path, address: &str, arguments: &[String], exit_
         .filter_map(|pair| pair.split_once('='))
         .map(|(name, value)| (name.to_owned(), value.to_owned()))
         .collect();
+    let format = arguments
+        .windows(2)
+        .find(|pair| pair[0] == "-f")
+        .map(|pair| pair[1].clone());
+    let value_of = |name: &str| -> Option<&String> {
+        format
+            .as_ref()
+            .and_then(|format| query.get(&format!("{name}_{format}")))
+            .or_else(|| query.get(name))
+    };
     let number = |name: &str, otherwise: u64| -> u64 {
-        query
-            .get(name)
+        value_of(name)
             .and_then(|value| value.parse().ok())
             .unwrap_or(otherwise)
     };
     let bytes = number("bytes", 1_000_000);
     let step = number("step", 65_536).max(1);
     let wait = std::time::Duration::from_millis(number("ms", 20));
-    let fail_with = query.get("fail").and_then(|code| code.parse::<i32>().ok());
+    let fail_marker = {
+        let mut name = output
+            .file_name()
+            .map(|name| name.to_os_string())
+            .unwrap_or_default();
+        name.push(".fail");
+        output.with_file_name(name)
+    };
+    let fail_once = std::fs::read_to_string(&fail_marker)
+        .ok()
+        .and_then(|code| code.trim().parse::<i32>().ok());
+    if fail_once.is_some() {
+        let _ = std::fs::remove_file(&fail_marker);
+    }
+    let fail_with = value_of("fail")
+        .and_then(|code| code.parse::<i32>().ok())
+        .or(fail_once);
     let stalls = number("stall", 0) == 1;
     let renames = number("rename", 1) == 1;
     let resumes = arguments.iter().any(|argument| argument == "--continue");

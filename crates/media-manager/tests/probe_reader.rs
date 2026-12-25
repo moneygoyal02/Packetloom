@@ -293,7 +293,7 @@ fn a_video_whose_streams_come_apart_shows_every_format_the_pair_first_and_is_del
     assert_eq!(pair.audio_codec.as_deref(), Some("mp4a.40.2"));
     assert_eq!(pair.size, Some(198_765_432 + 12_218_834));
     assert!(!pair.size_is_estimate);
-    assert_eq!(pair.note.as_deref(), Some("needs FFmpeg: Phase 9"));
+    assert_eq!(pair.note.as_deref(), Some("merged by FFmpeg after the transfer"));
     assert_eq!(pair.transfer, TransferWay::Delegated);
     let low = &item.formats[1];
     assert_eq!(low.shape, FormatShape::AudioOnly);

@@ -77,3 +77,9 @@ harness = false
 [[test]]
 name = "playlists"
 harness = false
+
+# The jobs of the media manager: the same stand-in is yt-dlp, FFmpeg and FFprobe, fetching the
+# two streams of a pair and merging them (Phase 9, subphase 9B).
+[[test]]
+name = "jobs"
+harness = false

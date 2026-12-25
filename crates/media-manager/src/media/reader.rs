@@ -25,6 +25,10 @@ pub const EXTRACTOR_BYTES: usize = 128;
 pub const EXTRACTOR_ID_BYTES: usize = 256;
 /// The most bytes of the source's note on a format: a line.
 pub const NOTE_BYTES: usize = 256;
+
+/// The note of the pair of streams the tool itself would merge: since Phase 9 (subphase 9B)
+/// the engine fetches the two and has FFmpeg merge them after the transfer.
+pub const PAIR_NOTE: &str = "merged by FFmpeg after the transfer";
 /// The most bytes of an address the document names.
 pub const ADDRESS_BYTES: usize = 16 * 1024;
 /// The most formats read of an item; the rest are ignored (section 4.11).
@@ -402,7 +406,8 @@ fn read_format(
 }
 
 /// The pair the tool itself would merge (`requested_formats`: a video stream and an audio
-/// stream), shown with "needs FFmpeg: Phase 9" and never queued in Phase 8 (Decision G).
+/// stream), shown with the note [`PAIR_NOTE`]: never queued in Phase 8 (Decision G), and since
+/// Phase 9 (subphase 9B) fetched as two streams the engine has FFmpeg merge after the transfer.
 fn read_pair(
     object: &serde_json::Map<String, Value>,
     formats: &[MediaFormat],
@@ -446,7 +451,7 @@ fn read_pair(
             _ => None,
         },
         transfer: TransferWay::Delegated,
-        note: Some("needs FFmpeg: Phase 9".to_owned()),
+        note: Some(PAIR_NOTE.to_owned()),
     };
     let record = FormatRecord {
         id,

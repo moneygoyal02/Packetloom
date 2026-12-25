@@ -115,6 +115,25 @@ impl Media {
                 let _ = faults.internal("reading what the rows say of the media", &error);
             }
         }
+        // The job of each download that has one, as its row says it from the start (Phase 9,
+        // subphase 9B; Decision E).
+        match database.jobs_of_every_download().await {
+            Ok(jobs) => {
+                for job in jobs {
+                    if let Some(row) = rows.get_mut(&u64::try_from(job.download_id).unwrap_or(0)) {
+                        row.job = Some(ipc_protocol::MediaJobBrief {
+                            id: u64::try_from(job.id).unwrap_or(0),
+                            kind: job.kind,
+                            state: job.status,
+                            percent: (job.status == ipc_protocol::JobState::Completed).then_some(100),
+                        });
+                    }
+                }
+            }
+            Err(error) => {
+                let _ = faults.internal("reading what the rows say of the jobs", &error);
+            }
+        }
         Self {
             cache: Cache::new(thumbnails),
             fetcher,
@@ -425,6 +444,13 @@ impl Service {
         let (index, way) = choose_format(&probed.item, params.format.as_deref(), params.audio_only)?;
         let format = &probed.item.formats[index];
         let record = &probed.records[index];
+        if format.shape == FormatShape::Pair {
+            // The two streams are merged by FFmpeg after the transfer (Phase 9, subphase 9B,
+            // section 4.5): a pair is queued only where a copy of FFmpeg and one of FFprobe
+            // are found now, so that the download is not queued towards a merge that cannot
+            // run.
+            self.ffmpeg_and_ffprobe_found().await?;
+        }
         let (url, referrer, source_kind) = match way {
             TransferWay::Native => {
                 let Some(url) = record.url.clone() else {
@@ -482,9 +508,11 @@ impl Service {
     /// ([`super::delegated`]).
     pub(super) async fn place_delegated(&mut self, queue: i64, next: Next, row: DownloadRow) {
         let id = next.id;
-        let format = match self.database.media_metadata(number(id)).await {
-            Ok(Some(metadata)) => metadata.format_id.unwrap_or_else(|| "best".to_owned()),
-            Ok(None) => "best".to_owned(),
+        let wanted = match self.database.media_metadata(number(id)).await {
+            Ok(Some(metadata)) => {
+                delegated::Wanted::of(&metadata.format_id.unwrap_or_else(|| "best".to_owned()))
+            }
+            Ok(None) => delegated::Wanted::One("best".to_owned()),
             Err(error) => {
                 // The download stays `queued` on record and out of the line, as one the engine
                 // could not take up.
@@ -508,7 +536,7 @@ impl Service {
         let start = delegated::Start {
             id,
             row,
-            format,
+            wanted,
             inventory: Arc::clone(&self.tools.inventory),
             choice: self.settings.media.js_runtime,
             proxy,
@@ -517,6 +545,7 @@ impl Service {
             database: Arc::clone(&self.database),
             faults: self.faults.clone(),
             engine: self.engine.clone(),
+            jobs: self.jobs.clone(),
         };
         tokio::spawn(delegated::follow(
             start,
@@ -680,9 +709,9 @@ fn is_a_page(media_type: &str) -> bool {
     essence == "text/html" || essence == "application/xhtml+xml"
 }
 
-/// Which of the item's formats is to be transferred, and how: the one named, or the best file
-/// as the source orders them (the last of its kind in the list; Decision G: no pair), or the
-/// best of sound alone.
+/// Which of the item's formats is to be transferred, and how: the one named (a pair among
+/// them since Phase 9, subphase 9B), or the best file as the source orders them (the last of
+/// its kind in the list; never a pair unless named), or the best of sound alone.
 ///
 /// # Errors
 ///
@@ -699,11 +728,6 @@ fn choose_format(
                     "format: the page offers no format of that name",
                 ));
             };
-            if item.formats[index].shape == FormatShape::Pair {
-                return Err(ErrorBody::bad_request(
-                    "format: a pair of streams needs FFmpeg, which a later version brings",
-                ));
-            }
             if audio_only && item.formats[index].shape != FormatShape::AudioOnly {
                 return Err(ErrorBody::bad_request(
                     "format: sound alone was asked for, and the format is not sound alone",
@@ -733,8 +757,8 @@ fn choose_format(
             .rposition(|format| format.shape == FormatShape::File)
             .ok_or_else(|| {
                 ErrorBody::bad_request(
-                    "the page offers no single file: its streams come apart, and joining them needs FFmpeg, \
-                     which a later version brings",
+                    "the page offers no single file: its streams come apart; name the pair, which FFmpeg \
+                     merges after the transfer",
                 )
             })?,
     };
@@ -922,6 +946,42 @@ pub(super) async fn yt_dlp_found(inventory: &Inventory, choice: JsRuntimeChoice)
         ));
     }
     Ok(yt_dlp)
+}
+
+impl Service {
+    /// FFmpeg and FFprobe, as `tools.list` finds them, neither too old: what a pair needs
+    /// after its transfer (Phase 9, subphase 9B).
+    ///
+    /// # Errors
+    ///
+    /// `tool_missing`, with the words of the Media page.
+    async fn ffmpeg_and_ffprobe_found(&self) -> Result<(), ErrorBody> {
+        let choice = self.settings.media.js_runtime;
+        for tool in [Tool::Ffmpeg, Tool::Ffprobe] {
+            match self.tools.inventory.find(tool, choice).await {
+                Some(found) if !found.too_old => {}
+                Some(found) => {
+                    return Err(ErrorBody::new(
+                        ErrorCode::ToolMissing,
+                        format!(
+                            "the {tool} found is {}, older than the program needs to merge the two streams of \
+                             this format: fetch the pinned release on the Media page",
+                            found.version
+                        ),
+                    ));
+                }
+                None => {
+                    return Err(ErrorBody::new(
+                        ErrorCode::ToolMissing,
+                        "the two streams of this format are merged by FFmpeg after the transfer, and FFmpeg \
+                         and FFprobe are not installed: fetch them on the Media page, or name your own copy, \
+                         and queue the format again",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The last line of the tool's standard error that is not empty, cut short: already without

@@ -51,6 +51,7 @@ mod checksums;
 mod chooser;
 mod commands;
 mod delegated;
+mod jobs;
 mod media;
 mod playlists;
 mod queue_commands;
@@ -368,6 +369,12 @@ struct Service {
     media: media::Media,
     /// The lines of the playlists of the media manager ([`playlists`]).
     lines: playlists::Lines,
+    /// The line of the jobs of the media manager (Phase 9, subphase 9B; [`jobs`]), beside
+    /// this task; what it says of a download's job, for its row; and how many jobs are
+    /// queued or running, for whether the service has nothing to do.
+    jobs: jobs::Line,
+    job_changes: mpsc::UnboundedReceiver<jobs::JobChanged>,
+    jobs_at_work: usize,
 }
 
 /// Runs the service to its end: until the host ends, or a client has asked for the engine to
@@ -419,6 +426,15 @@ pub(crate) async fn run(
     let tools = tools::Tools::new(tools_dir, Arc::clone(&fetcher), tool_search_path);
     tools.read_own_copies(&database).await;
     let media = media::Media::new(thumbnails_dir, fetcher, &database, &faults).await;
+    // The line of the jobs (Phase 9, subphase 9B): what the run before left is swept first.
+    let (job_changed, job_changes) = mpsc::unbounded_channel();
+    let jobs = jobs::Line::start(
+        Arc::clone(&database),
+        router.clone(),
+        faults.clone(),
+        in_force.now.mode,
+        job_changed,
+    );
     let mut service = Service {
         engine,
         database,
@@ -450,6 +466,9 @@ pub(crate) async fn run(
         tools,
         media,
         lines: playlists::Lines::new(),
+        jobs,
+        job_changes,
+        jobs_at_work: 0,
     };
     service.start_up().await;
     service.snapshot_at_a_start();
@@ -484,6 +503,8 @@ pub(crate) async fn run(
             Some(end) = service.ends.recv() => service.ended(end).await,
             // A line of a playlist probed an item, or ended (Phase 8, subphase 8F).
             Some(step) = service.lines.steps.recv() => service.line_stepped(step).await,
+            // A job of a download changed its state, or came further (Phase 9, subphase 9B).
+            Some(change) = service.job_changes.recv() => service.job_changed(change).await,
             // Before the next request: a capture that is given up is given up on time, for
             // the browser that waits on it, however many requests wait.
             () = tokio::time::sleep_until(capture_due.unwrap_or_else(tokio::time::Instant::now)),
@@ -611,6 +632,28 @@ impl Service {
             mode: resource_mode(self.mode),
             speed_limit: self.limit,
         }));
+        // The jobs that start from here on take the share of the mode (Phase 9, Decision B).
+        self.jobs.ask(jobs::Request::Mode(resource_mode(self.mode)));
+    }
+
+    /// A job of a download changed (Phase 9, subphase 9B): its row says so, and whoever
+    /// follows the downloads is told the row.
+    async fn job_changed(&mut self, change: jobs::JobChanged) {
+        self.jobs_at_work = change.at_work;
+        let Some(mut row) = self.media.row_of(change.download) else {
+            return;
+        };
+        if row.job.as_ref() == Some(&change.brief) {
+            return;
+        }
+        row.job = Some(change.brief);
+        self.media.remember_row(change.download, row);
+        if let Ok(mut rows) = self.database.download_rows(vec![number(change.download)]).await
+            && let Some(Some(record)) = rows.pop()
+        {
+            let summary = self.summary(&record);
+            self.publish(Event::DownloadUpdated(summary));
+        }
     }
 
     fn is_to_end(&self) -> bool {
@@ -631,6 +674,7 @@ impl Service {
             && self.queues.nobody_asks()
             && self.batch.finals.is_empty()
             && self.lines.is_idle()
+            && self.jobs_at_work == 0
     }
 
     /// Says whether the service has nothing to do, where that changed ([`Setup::idle`]): nothing
@@ -1300,10 +1344,24 @@ impl Service {
             | Command::BrowsersRegister(_)
             | Command::BrowsersUnregister(_)
             | Command::MediaOperations(_)
-            | Command::MediaConvert(_)
-            | Command::MediaJobsList
-            | Command::MediaJobCancel(_)) => {
+            | Command::MediaConvert(_)) => {
                 respond.answer(Err(ErrorBody::unsupported(other.method())));
+            }
+            // The jobs of the media manager (Phase 9, subphase 9B; docs/phase-9-plan.md,
+            // section 4.2): the list and the cancel are the line's, answered beside this task.
+            Command::MediaJobsList => {
+                let line = self.jobs.clone();
+                self.beside(async move {
+                    let answer = line.list().await.and_then(encode);
+                    respond.answer(answer);
+                });
+            }
+            Command::MediaJobCancel(params) => {
+                let line = self.jobs.clone();
+                self.beside(async move {
+                    let answer = line.cancel(params.id).await.and_then(encode);
+                    respond.answer(answer);
+                });
             }
         }
     }
@@ -1380,6 +1438,9 @@ impl Service {
         while let Ok(change) = self.changes.try_recv() {
             self.written(change);
         }
+        // The line of the jobs ends: a job still running is ended by force and marked, and the
+        // line lets go of the database (Phase 9, subphase 9B).
+        self.jobs.end(END_GRACE).await;
         // The timer of the engine's checkpoints ends by itself a moment after its last file.
         while !self.engine.activity().is_at_rest() && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(5)).await;
