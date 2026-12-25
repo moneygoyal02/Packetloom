@@ -301,6 +301,12 @@ const BEFORE_THE_DOWNLOADS: &[&str] = &[
     method::MEDIA_PLAYLIST_ENQUEUE,
     method::MEDIA_PLAYLIST_REFRESH,
     method::MEDIA_PLAYLIST_DELETE,
+    // The words of Phase 9 (subphase 9A) have a test of their own below,
+    // `the_words_of_phase_9_are_refused_as_unsupported_until_they_are_served`.
+    method::MEDIA_OPERATIONS,
+    method::MEDIA_CONVERT,
+    method::MEDIA_JOBS_LIST,
+    method::MEDIA_JOB_CANCEL,
 ];
 
 /// Parameters that each of the other methods of the protocol takes.
@@ -353,8 +359,79 @@ fn parameters_of(method_name: &str) -> Value {
             json!({ "id": 3 })
         }
         method::BRIDGE_OFFER_MEDIA => json!({ "browser": "edge", "page": "https://media.example/page" }),
+        // The words of Phase 9 (docs/phase-9-plan.md, section 4.2).
+        method::MEDIA_OPERATIONS => json!({ "download": 1 }),
+        method::MEDIA_CONVERT => json!({ "download": 1, "operation": "remux", "container": "mkv" }),
+        method::MEDIA_JOBS_LIST => Value::Null,
+        method::MEDIA_JOB_CANCEL => json!({ "id": 12 }),
         other => panic!("{other} is not a method this test knows parameters for"),
     }
+}
+
+/// The words of Phase 9 are in the protocol before the service serves them (docs/phase-9-plan.md,
+/// section 5, 9A), as the words of Phase 8 were: each is refused as a method this build does not
+/// serve, after its parameters and the role were judged, and the handshake lists no capability
+/// for them, so that a page built against the words finds the engine honest. The subphases that
+/// serve them take each out of the list and put its capability into the handshake: the line, the
+/// merge of a pair, the list and the cancel in 9B, the operations in 9C. The topic of the jobs
+/// can be followed already: nothing is sent under it yet.
+#[test]
+fn the_words_of_phase_9_are_refused_as_unsupported_until_they_are_served() {
+    let folder = test_support::scratch_dir();
+    let host = start_in(folder.path());
+    let client = host.connect();
+    let browser = host.connect();
+    let of_the_window = [
+        method::MEDIA_OPERATIONS,
+        method::MEDIA_CONVERT,
+        method::MEDIA_JOBS_LIST,
+        method::MEDIA_JOB_CANCEL,
+    ];
+
+    run(async {
+        let hello: HelloResult = result_of(hello_as(&client, "ui").await);
+        assert_eq!(hello.capabilities, capabilities());
+        assert!(!hello.capabilities.contains(&Capability::Jobs));
+        assert!(hello_as(&browser, "browser").await.ok);
+
+        for (id, method_name) in (10_u64..).zip(of_the_window) {
+            // Judged for its parameters first: a request that is wrong learns of its own
+            // mistake, and one that is right is told that the word is not served.
+            let wrong = call(&client, id, method_name, json!({ "nonsense": true })).await;
+            assert_eq!(error_code(&wrong), ErrorCode::BadRequest, "{method_name}");
+            let right = call(&client, id, method_name, parameters_of(method_name)).await;
+            assert_eq!(error_code(&right), ErrorCode::Unsupported, "{method_name}");
+            assert_eq!(right.id, id);
+            // The browser's bridge may ask none of them.
+            let forbidden = call(&browser, id, method_name, parameters_of(method_name)).await;
+            assert_eq!(
+                error_code(&forbidden),
+                ErrorCode::ForbiddenForRole,
+                "{method_name}"
+            );
+        }
+        // A conversion that names what its operation does not take is wrong before it is
+        // unsupported (the protocol's own judgement, `ipc-protocol`).
+        let wrong_operation = call(
+            &client,
+            20,
+            method::MEDIA_CONVERT,
+            json!({ "download": 1, "operation": "extract_audio", "container": "mp4" }),
+        )
+        .await;
+        assert_eq!(error_code(&wrong_operation), ErrorCode::BadRequest);
+        // The topic of the jobs can be followed, beside the others.
+        let topics = call(
+            &client,
+            21,
+            method::EVENTS_SUBSCRIBE,
+            json!({ "topics": ["jobs", "media"] }),
+        )
+        .await;
+        assert!(topics.ok, "the topic of Phase 9 can be followed: {topics:?}");
+        assert_eq!(topics.result.unwrap(), json!({ "topics": ["media", "jobs"] }));
+    });
+    host.shutdown();
 }
 
 /// The words of Phase 8 were in the protocol before the service served them (docs/phase-8-plan.md,

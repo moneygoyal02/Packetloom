@@ -85,6 +85,14 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../migrations/0009_media.sql"),
         then: None,
     },
+    // Phase 9, subphase 9A (docs/phase-9-plan.md, section 4.3; docs/roadmap.md, D153): the jobs
+    // of the media manager, the one table of docs/database.md left for the worker that fills
+    // it; no row of any table changes.
+    Migration {
+        version: 10,
+        sql: include_str!("../migrations/0010_media_jobs.sql"),
+        then: None,
+    },
 ];
 
 /// The fourth migration writes every name a second time, in the form the lists compare
@@ -118,7 +126,7 @@ fn fold_the_names(transaction: &Transaction<'_>) -> Result<(), StorageError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: u32 = 9;
+pub const LATEST_SCHEMA_VERSION: u32 = 10;
 
 pub(crate) fn current_version(connection: &Connection) -> Result<u32, StorageError> {
     Ok(connection.pragma_query_value(None, "user_version", |row| row.get(0))?)
@@ -1829,7 +1837,6 @@ mod tests {
     #[test]
     fn the_ninth_migration_adds_the_tables_of_the_media_manager_and_keeps_every_row_of_each_earlier_version()
     {
-        assert_eq!(LATEST_SCHEMA_VERSION, 9);
         for version in 1..=8 {
             let mut connection = database_of_an_earlier_build(version.min(6));
             // What the eighth version makes of it is what the ninth has to keep.
@@ -1864,7 +1871,7 @@ mod tests {
                 "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name",
             );
 
-            apply(&mut connection).unwrap();
+            apply_up_to(&mut connection, 9).unwrap();
             assert_eq!(current_version(&connection).unwrap(), 9, "from version {version}");
 
             // Every table that was there is as it was, in every row and every value, and in
@@ -2022,5 +2029,193 @@ mod tests {
             .execute_batch("DELETE FROM playlists WHERE id = 1")
             .unwrap();
         assert_eq!(rows(&connection, "SELECT count(*) FROM playlist_items"), [["0"]]);
+    }
+
+    #[test]
+    fn the_tenth_migration_adds_the_jobs_of_the_media_manager_and_keeps_every_row_of_each_earlier_version() {
+        assert_eq!(LATEST_SCHEMA_VERSION, 10);
+        for version in 1..=9 {
+            let mut connection = database_of_an_earlier_build(version.min(6));
+            // What the ninth version makes of it is what the tenth has to keep.
+            apply_up_to(&mut connection, 9).unwrap();
+            if version == 9 {
+                // What a build of the ninth version recorded of the media manager: the metadata
+                // of a download, a playlist with an item made into that download.
+                connection
+                    .execute_batch(
+                        "INSERT INTO media_metadata (download_id, title, duration, media_kind, chapters)
+                           VALUES (9, 'A film', 61, 'video', '[{\"title\":\"One\",\"start\":0,\"end\":30}]');
+                         INSERT INTO playlists (id, source_url, title, item_count, imported_at)
+                           VALUES (1, 'https://media.example/list', 'A list', 1, 1000);
+                         INSERT INTO playlist_items (playlist_id, position, source_url, title, state, download_id)
+                           VALUES (1, 0, 'https://media.example/a', 'Item a', 'completed', 9);",
+                    )
+                    .unwrap();
+            }
+            let tables: Vec<String> = rows(
+                &connection,
+                "SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name",
+            )
+            .into_iter()
+            .map(|row| row[0].trim_matches('\'').to_owned())
+            .collect();
+            let everything = |connection: &Connection| -> Vec<Vec<Vec<String>>> {
+                tables
+                    .iter()
+                    .map(|table| rows(connection, &format!("SELECT * FROM {table} ORDER BY 1")))
+                    .collect()
+            };
+            let before = everything(&connection);
+            let schema_before = rows(
+                &connection,
+                "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name",
+            );
+
+            apply(&mut connection).unwrap();
+            assert_eq!(
+                current_version(&connection).unwrap(),
+                10,
+                "from version {version}"
+            );
+
+            // Every table that was there is as it was, in every row and every value, and in
+            // what was written to make it; one table and two indexes are new.
+            assert_eq!(everything(&connection), before, "from version {version}");
+            let schema_after = rows(
+                &connection,
+                "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name",
+            );
+            for written in &schema_before {
+                assert!(
+                    schema_after.contains(written),
+                    "from version {version}: {written:?}"
+                );
+            }
+            assert_eq!(
+                schema_after.len(),
+                schema_before.len() + 3,
+                "from version {version}"
+            );
+            let new_tables: Vec<String> = rows(
+                &connection,
+                "SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name",
+            )
+            .into_iter()
+            .map(|row| row[0].trim_matches('\'').to_owned())
+            .filter(|name| !tables.contains(name))
+            .collect();
+            assert_eq!(new_tables, ["media_jobs"], "from version {version}");
+            assert_eq!(
+                rows(
+                    &connection,
+                    "SELECT name FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'media_jobs' ORDER BY name"
+                ),
+                [["'idx_media_jobs_download'"], ["'idx_media_jobs_status'"]],
+                "from version {version}"
+            );
+            assert_eq!(rows(&connection, "PRAGMA integrity_check"), [["'ok'"]]);
+            assert!(rows(&connection, "PRAGMA foreign_key_check").is_empty());
+            assert_eq!(rows(&connection, "SELECT count(*) FROM media_jobs"), [["0"]]);
+            if version == 9 {
+                // What the ninth version recorded is read back whole.
+                assert_eq!(
+                    rows(&connection, "SELECT title, duration FROM media_metadata"),
+                    [["'A film'", "61"]]
+                );
+                assert_eq!(
+                    rows(&connection, "SELECT state, download_id FROM playlist_items"),
+                    [["'completed'", "9"]]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_table_of_the_tenth_migration_refuses_what_it_must() {
+        let mut connection = database_at(3);
+        connection.execute_batch(SETTINGS).unwrap();
+        fill(&connection);
+        apply(&mut connection).unwrap();
+
+        // A job has a kind of the five, a JSON list of inputs within its limit, paths within
+        // theirs, a status of the five, and a moment; a download that goes leaves it without one.
+        for (statement, taken) in [
+            (
+                "INSERT INTO media_jobs (id, download_id, kind, input_paths, temp_path, output_path, created_at)
+                   VALUES (1, 12, 'remux', '[\"C:\\\\Films\\\\a.webm\"]', 'C:\\Films\\a.mp4.part', 'C:\\Films\\a.mp4', 1000)",
+                true,
+            ),
+            (
+                "INSERT INTO media_jobs (id, download_id, kind, input_paths, created_at) VALUES (2, 9, 'thumbnail', '[]', 1001)",
+                true,
+            ),
+            (
+                "INSERT INTO media_jobs (id, kind, input_paths, created_at) VALUES (3, 'merge', '[]', 1002)",
+                true,
+            ),
+            (
+                "INSERT INTO media_jobs (id, download_id, kind, input_paths, created_at) VALUES (4, 9999, 'remux', '[]', 1003)",
+                false,
+            ),
+            (
+                "INSERT INTO media_jobs (id, kind, input_paths, created_at) VALUES (5, 'probe', '[]', 1004)",
+                false,
+            ),
+            (
+                "INSERT INTO media_jobs (id, kind, input_paths, created_at) VALUES (6, 'remux', '', 1005)",
+                false,
+            ),
+            (
+                "INSERT INTO media_jobs (id, kind, input_paths, created_at) VALUES (7, 'remux', printf('%.65537c', 'p'), 1006)",
+                false,
+            ),
+            (
+                "INSERT INTO media_jobs (id, kind, input_paths, temp_path, created_at) VALUES (8, 'remux', '[]', printf('%.32769c', 'p'), 1007)",
+                false,
+            ),
+            (
+                "INSERT INTO media_jobs (id, kind, input_paths, options, created_at) VALUES (9, 'remux', '[]', printf('%.16385c', 'o'), 1008)",
+                false,
+            ),
+            (
+                "INSERT INTO media_jobs (id, kind, input_paths, status, created_at) VALUES (10, 'remux', '[]', 'done', 1009)",
+                false,
+            ),
+            (
+                "INSERT INTO media_jobs (id, kind, input_paths, error_detail, created_at) VALUES (11, 'remux', '[]', printf('%.4097c', 'e'), 1010)",
+                false,
+            ),
+            (
+                "INSERT INTO media_jobs (id, kind, input_paths) VALUES (12, 'remux', '[]')",
+                false,
+            ),
+            (
+                "INSERT INTO media_jobs (id, kind, input_paths, status, error_code, finished_at, created_at)
+                   VALUES (13, 'convert', '[\"C:\\\\Films\\\\b.mkv\"]', 'failed', 'tool_failed', 2000, 1011)",
+                true,
+            ),
+        ] {
+            assert_eq!(connection.execute_batch(statement).is_ok(), taken, "{statement}");
+        }
+        assert_eq!(
+            rows(
+                &connection,
+                "SELECT id, status, options FROM media_jobs ORDER BY id"
+            ),
+            [
+                ["1", "'queued'", "'{}'"],
+                ["2", "'queued'", "'{}'"],
+                ["3", "'queued'", "'{}'"],
+                ["13", "'failed'", "'{}'"]
+            ]
+        );
+        // Download 12 goes; its job stays, without a download.
+        connection
+            .execute_batch("DELETE FROM downloads WHERE id = 12")
+            .unwrap();
+        assert_eq!(
+            rows(&connection, "SELECT id, download_id FROM media_jobs ORDER BY id"),
+            [["1", "NULL"], ["2", "9"], ["3", "NULL"], ["13", "NULL"]]
+        );
     }
 }

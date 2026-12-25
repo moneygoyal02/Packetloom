@@ -54,6 +54,9 @@ pub enum Argument {
     Progress,
     /// The version, and nothing else (finding).
     Version,
+    /// The encoders a copy of FFmpeg has, and nothing else (`-hide_banner -encoders`; Phase 9,
+    /// subphase 9A, docs/phase-9-plan.md, section 4.1): FFmpeg's alone.
+    Encoders,
 }
 
 /// The flags fixed for every run of yt-dlp, first on its command line: no configuration file
@@ -277,6 +280,10 @@ impl Run {
                     } else {
                         version_flag_of(self.tool).into()
                     });
+                }
+                Argument::Encoders => {
+                    rendered.push("-hide_banner".into());
+                    rendered.push("-encoders".into());
                 }
             }
         }
@@ -689,6 +696,16 @@ mod tests {
         )
         .with(Argument::Version);
         assert_eq!(texts(&ffmpeg.render()), ["-version"]);
+        // The encoders of a copy of FFmpeg (Phase 9, subphase 9A): the banner left out, the
+        // list and nothing else; no fixed flag of yt-dlp's before it.
+        let encoders = Run::new(
+            Tool::Ffmpeg,
+            PathBuf::from(r"C:\tools\ffmpeg.exe"),
+            PathBuf::from(r"C:\tools"),
+            PathBuf::from(r"C:\tools"),
+        )
+        .with(Argument::Encoders);
+        assert_eq!(texts(&encoders.render()), ["-hide_banner", "-encoders"]);
     }
 
     #[test]

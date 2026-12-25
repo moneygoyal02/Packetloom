@@ -116,10 +116,19 @@ type Answers = { [M in MethodName]?: (params: MethodMap[M]["params"]) => MethodM
  *
  * The words of Phase 8 (docs/phase-8-plan.md, section 4.6) filled it again since subphase 8A:
  * the tools, served since 8C, the probe and the thumbnails since 8D, the transfers since 8E,
- * and the playlists of the media manager since 8F, with which the list is empty again; the
+ * and the playlists of the media manager since 8F, with which the list was empty again; the
  * media a browser offers is the bridge's word, which no page asks.
+ *
+ * The words of Phase 9 (docs/phase-9-plan.md, section 4.2) fill it since subphase 9A: the jobs
+ * of the media manager, served from 9B (the list and the cancel, with the merge of a pair) and
+ * 9C (the operations and the conversion). Each is taken out as its subphase serves it.
  */
-const NOT_SERVED_YET: readonly MethodName[] = [];
+const NOT_SERVED_YET: readonly MethodName[] = [
+  "media.operations",
+  "media.convert",
+  "media.jobs.list",
+  "media.job.cancel",
+];
 
 /** What the tool lists of a playlist when it is imported (Phase 8, subphase 8F). */
 export interface PlaylistListing {

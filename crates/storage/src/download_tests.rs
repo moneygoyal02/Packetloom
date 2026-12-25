@@ -725,6 +725,7 @@ fn every_column_that_takes_text_or_bytes_has_a_limit_or_takes_one_of_a_few_words
             "engine_secrets",
             "event_kinds",
             "events",
+            "media_jobs",
             "media_metadata",
             "numbers_given",
             "playlist_items",
@@ -889,8 +890,9 @@ async fn a_database_of_the_first_version_gains_the_tables_and_keeps_its_settings
     // version, numbers of downloads that are given once; and with the sixth, of Phase 5B, the
     // kinds of an entry of the history as a table of words, with the word for a note; the
     // seventh brought the queues, the schedules and the categories, the eighth the browser of
-    // a download, and the ninth, of Phase 8, the three tables of the media manager.
-    assert_eq!(LATEST_SCHEMA_VERSION, 9);
+    // a download, the ninth, of Phase 8, the three tables of the media manager, and the tenth,
+    // of Phase 9, the jobs of the media manager.
+    assert_eq!(LATEST_SCHEMA_VERSION, 10);
     assert_eq!(database.load_settings().await.unwrap().general.theme, Theme::Dark);
     let id = database
         .add_download(plain("http://example.org/a"))

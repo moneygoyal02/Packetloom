@@ -8,7 +8,7 @@ use ipc_protocol::Tool;
 
 use super::fetch::{FetchError, Fetcher};
 use super::find::Version;
-use super::pins::{is_release_tag, latest_address, release_tag_prefix, version_of_tag};
+use super::pins::{is_release_tag, latest_address, pin_of, release_tag_prefix, version_of_tag};
 
 /// The latest release the project names.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +36,11 @@ impl Latest {
 pub enum CheckError {
     #[error("this build does not check that tool for releases")]
     NotCheckable,
+    /// FFmpeg and FFprobe (Phase 9, Decision D): the project's tags are rolling autobuilds,
+    /// which the check's rule of a release tag does not fit; the release is pinned, and a
+    /// newer one is a change of the program.
+    #[error("the release of that tool is pinned; a newer one is a change of the program")]
+    Pinned,
     #[error(transparent)]
     Fetch(FetchError),
     #[error("the release page answered without a redirect")]
@@ -79,7 +84,11 @@ pub fn release_of_location(tool: Tool, location: &str) -> Result<Latest, CheckEr
 ///
 /// [`CheckError`].
 pub async fn check(fetcher: &dyn Fetcher, tool: Tool) -> Result<Latest, CheckError> {
-    let address = latest_address(tool).ok_or(CheckError::NotCheckable)?;
+    let address = latest_address(tool).ok_or(if pin_of(tool).fetchable {
+        CheckError::Pinned
+    } else {
+        CheckError::NotCheckable
+    })?;
     let location = fetcher
         .redirect_target(address)
         .await
@@ -201,10 +210,24 @@ mod tests {
             check(&fetcher, Tool::JsRuntime).await,
             Err(CheckError::NoRedirect)
         ));
+        // FFmpeg and FFprobe are fetched since Phase 9 and never checked: the release is
+        // pinned (docs/phase-9-plan.md, Decision D).
         assert!(matches!(
             check(&fetcher, Tool::Ffprobe).await,
-            Err(CheckError::NotCheckable)
+            Err(CheckError::Pinned)
         ));
+        assert!(matches!(
+            check(&fetcher, Tool::Ffmpeg).await,
+            Err(CheckError::Pinned)
+        ));
+        assert!(
+            fetcher
+                .fetched
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|address| !address.contains("FFmpeg"))
+        );
         assert_eq!(
             *fetcher.fetched.lock().unwrap(),
             [

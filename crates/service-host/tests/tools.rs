@@ -51,6 +51,10 @@ fn main() {
             "the_runtime_of_the_settings_decides_which_copy_is_in_use",
             the_runtime_of_the_settings_decides_which_copy_is_in_use,
         ),
+        (
+            "ffmpeg_and_ffprobe_are_fetched_as_one_zip_into_one_folder_and_removed_together",
+            ffmpeg_and_ffprobe_are_fetched_as_one_zip_into_one_folder_and_removed_together,
+        ),
     ]);
 }
 
@@ -83,6 +87,16 @@ impl FakeReleaseHost {
     /// digest and size, as the release host would of the real asset.
     fn serving_this_program_as(self, address: &str, sha256: &str, size: u64) -> Self {
         let bytes = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+        self.files
+            .lock()
+            .unwrap()
+            .insert(address.to_owned(), (bytes, sha256.to_owned(), size));
+        self
+    }
+
+    /// Serves `bytes` under `address`, saying of them what the pin says of the real asset:
+    /// its digest and its size, as `serving_this_program_as` does for a program.
+    fn serving_bytes_as(self, address: &str, bytes: Vec<u8>, sha256: &str, size: u64) -> Self {
         self.files
             .lock()
             .unwrap()
@@ -260,7 +274,8 @@ fn the_tools_are_listed_with_their_pins_and_found_on_the_given_path() {
                 .starts_with(&bin.display().to_string())
         );
         let ffprobe = state_of(&tools, Tool::Ffprobe);
-        assert!(ffprobe.found && !ffprobe.pin.fetchable);
+        // Found on the path; fetchable since Phase 9 (subphase 9A), with FFmpeg.
+        assert!(ffprobe.found && ffprobe.pin.fetchable);
         assert!(ffprobe.version.as_deref().unwrap().starts_with("n9.1"));
         assert!(!state_of(&tools, Tool::Ffmpeg).found);
         assert_eq!(PathBuf::from(&tools.folder), paths_in(folder.path()).tools_dir());
@@ -430,8 +445,15 @@ fn a_tool_is_fetched_verified_listed_and_removed_with_the_events() {
         assert_eq!(release_host.fetched.lock().unwrap().len(), 1);
         let changed = event_named(&mut events, "tools.changed").await.unwrap();
         assert_eq!(changed.data["tools"][0]["found"], true);
-        // A tool this build does not fetch.
-        let ffmpeg = call(&client, 5, method::TOOLS_INSTALL, json!({ "tool": "ffmpeg" })).await;
+        // A version this build does not fetch: FFmpeg's release is pinned (Phase 9, Decision
+        // D), and the project's tags are no release tags.
+        let ffmpeg = call(
+            &client,
+            5,
+            method::TOOLS_INSTALL,
+            json!({ "tool": "ffmpeg", "version": "9.2" }),
+        )
+        .await;
         assert_eq!(error_code(&ffmpeg), ErrorCode::Unsupported);
         // Removed, and said; removed again, not there.
         let removed: ToolsResult = result_of(
@@ -600,6 +622,141 @@ fn the_runtime_of_the_settings_decides_which_copy_is_in_use() {
         );
         let tools: ToolsResult = result_of(call(&client, 6, method::TOOLS_LIST, Value::Null).await);
         assert!(!state_of(&tools, Tool::JsRuntime).found);
+    });
+    host.shutdown();
+}
+
+/// FFmpeg and FFprobe through the front door (Phase 9, subphase 9A; docs/phase-9-plan.md,
+/// section 4.1): one zip, the entries the pin names kept and no other, both programs found in
+/// FFmpeg's folder, the install of the other the same install, the check refused as pinned,
+/// and the removal of either removing both.
+fn ffmpeg_and_ffprobe_are_fetched_as_one_zip_into_one_folder_and_removed_together() {
+    let folder = test_support::scratch_dir();
+    let pin = pin_of(Tool::Ffmpeg);
+    let program = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+    // The zip of the test: the kept entries under `bin/` as the real zip has them (the licence
+    // at the root), the programs copies of this program, which acts as the tool, the libraries
+    // a few bytes each; and `ffplay.exe`, which is not kept.
+    let library = b"a library".to_vec();
+    let mut owned: Vec<(String, Vec<u8>)> = pin
+        .keep
+        .iter()
+        .map(|name| {
+            let data = if name.ends_with(".exe") {
+                program.clone()
+            } else if name.ends_with(".txt") {
+                b"GNU LESSER GENERAL PUBLIC LICENSE".to_vec()
+            } else {
+                library.clone()
+            };
+            let folder = if name.ends_with(".txt") { "" } else { "bin/" };
+            (format!("ffmpeg-n9.1-test/{folder}{name}"), data)
+        })
+        .collect();
+    owned.push(("ffmpeg-n9.1-test/bin/ffplay.exe".to_owned(), b"not kept".to_vec()));
+    let entries: Vec<test_support::zip::Entry<'_>> = owned
+        .iter()
+        .map(|(name, data)| test_support::zip::Entry { name, data })
+        .collect();
+    let archive = test_support::zip::stored_archive(&entries);
+    let release_host =
+        Arc::new(FakeReleaseHost::default().serving_bytes_as(pin.address, archive, pin.sha256, pin.size));
+    let host = start_in(folder.path(), Arc::clone(&release_host), &[]);
+    let client = host.connect();
+    run(async {
+        hello(&client).await;
+        let mut events = client.take_events().unwrap();
+        assert!(
+            call(
+                &client,
+                2,
+                method::EVENTS_SUBSCRIBE,
+                json!({ "topics": ["tools"] })
+            )
+            .await
+            .ok
+        );
+        // FFprobe asked for: the one zip fetched, both programs in place.
+        let tools: ToolsResult =
+            result_of(call(&client, 3, method::TOOLS_INSTALL, json!({ "tool": "ffprobe" })).await);
+        let version_folder = paths_in(folder.path())
+            .tools_dir()
+            .join("ffmpeg")
+            .join(pin.version);
+        for (tool, program_name) in [(Tool::Ffmpeg, "ffmpeg.exe"), (Tool::Ffprobe, "ffprobe.exe")] {
+            let state = state_of(&tools, tool);
+            assert!(state.found, "{tool}");
+            assert_eq!(state.source, Some(ToolSource::Fetched));
+            assert_eq!(state.version.as_deref(), Some("n9.1-7-gb19b76de55-20261130"));
+            assert!(!state.too_old);
+            assert!(state.pin.fetchable);
+            assert_eq!(
+                state.path.as_deref(),
+                Some(version_folder.join(program_name).display().to_string().as_str())
+            );
+        }
+        assert!(!paths_in(folder.path()).tools_dir().join("ffprobe").exists());
+        let mut names: Vec<String> = std::fs::read_dir(&version_folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        let mut kept: Vec<String> = pin.keep.iter().map(|name| (*name).to_owned()).collect();
+        kept.sort();
+        assert_eq!(
+            names, kept,
+            "the kept entries and nothing else: no ffplay, no zip"
+        );
+        assert_eq!(*release_host.fetched.lock().unwrap(), [pin.address]);
+        let progress = event_named(&mut events, "tools.progress").await.unwrap();
+        assert_eq!(progress.data["tool"], "ffprobe");
+        assert_eq!(progress.data["version"], pin.version);
+        let changed = event_named(&mut events, "tools.changed").await.unwrap();
+        let said: ToolsResult = serde_json::from_value(changed.data).unwrap();
+        assert_eq!(said, tools);
+
+        // FFmpeg asked for: the same install, nothing fetched again.
+        let again: ToolsResult =
+            result_of(call(&client, 4, method::TOOLS_INSTALL, json!({ "tool": "ffmpeg" })).await);
+        assert_eq!(again, tools);
+        assert_eq!(release_host.fetched.lock().unwrap().len(), 1);
+
+        // The check: the release is pinned.
+        for (id, tool) in [(5, "ffmpeg"), (6, "ffprobe")] {
+            let checked = call(&client, id, method::TOOLS_CHECK, json!({ "tool": tool })).await;
+            assert_eq!(error_code(&checked), ErrorCode::Unsupported, "{tool}");
+            assert!(
+                checked.error.as_ref().unwrap().message.contains("pinned"),
+                "{checked:?}"
+            );
+        }
+        assert_eq!(
+            release_host.fetched.lock().unwrap().len(),
+            1,
+            "a check asks nothing"
+        );
+
+        // The removal of FFmpeg removes FFprobe with it; FFprobe is then not there to remove.
+        let removed: ToolsResult = result_of(
+            call(
+                &client,
+                7,
+                method::TOOLS_REMOVE,
+                json!({ "tool": "ffmpeg", "version": pin.version }),
+            )
+            .await,
+        );
+        assert!(!state_of(&removed, Tool::Ffmpeg).found);
+        assert!(!state_of(&removed, Tool::Ffprobe).found);
+        assert!(!version_folder.exists());
+        let gone = call(
+            &client,
+            8,
+            method::TOOLS_REMOVE,
+            json!({ "tool": "ffprobe", "version": pin.version }),
+        )
+        .await;
+        assert_eq!(error_code(&gone), ErrorCode::NotFound);
     });
     host.shutdown();
 }

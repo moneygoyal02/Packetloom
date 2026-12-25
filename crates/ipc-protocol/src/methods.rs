@@ -5,11 +5,11 @@ use crate::{
     AddBatchParams, AddParams, AddUrlsParams, BrowserParams, CaptureParams, CheckToolParams,
     ComputeDigestParams, CreateCategoryParams, CreateQueueParams, CreateScheduleParams, DeleteQueueParams,
     ErrorBody, FetchChecksumParams, GetParams, HelloParams, IdParams, IdsParams, InstallToolParams,
-    ListParams, MediaEnqueueParams, MediaProbeParams, MediaThumbnailParams, OfferMediaParams,
-    PlaylistImportParams, PlaylistItemsParams, PlaylistSelectParams, ProbeParams, RefreshUrlParams,
-    RemoveParams, RemoveToolParams, ReorderQueueParams, ResolveParams, Role, SetModeParams, SettingsPatch,
-    ShutdownParams, TopicsParams, UpdateCategoryParams, UpdateParams, UpdateQueueParams,
-    UpdateScheduleParams, UseOwnToolParams,
+    ListParams, MediaConvertParams, MediaEnqueueParams, MediaOperationsParams, MediaProbeParams,
+    MediaThumbnailParams, OfferMediaParams, PlaylistImportParams, PlaylistItemsParams, PlaylistSelectParams,
+    ProbeParams, RefreshUrlParams, RemoveParams, RemoveToolParams, ReorderQueueParams, ResolveParams, Role,
+    SetModeParams, SettingsPatch, ShutdownParams, TopicsParams, UpdateCategoryParams, UpdateParams,
+    UpdateQueueParams, UpdateScheduleParams, UseOwnToolParams,
 };
 
 /// Method names as they appear on the wire.
@@ -83,6 +83,13 @@ pub mod method {
     pub const MEDIA_PLAYLIST_REFRESH: &str = "media.playlist.refresh";
     pub const MEDIA_PLAYLIST_DELETE: &str = "media.playlist.delete";
     pub const BRIDGE_OFFER_MEDIA: &str = "bridge.offer_media";
+    // Phase 9, subphase 9A (docs/phase-9-plan.md, section 4.2): the jobs of the media manager,
+    // served from 9B (the line, the merge of a pair, the list and the cancel) and 9C (the
+    // operations). Until then every host answers each with `unsupported`.
+    pub const MEDIA_OPERATIONS: &str = "media.operations";
+    pub const MEDIA_CONVERT: &str = "media.convert";
+    pub const MEDIA_JOBS_LIST: &str = "media.jobs.list";
+    pub const MEDIA_JOB_CANCEL: &str = "media.job.cancel";
 }
 
 /// One row of the method table: who may call a method, and the names of its parameter and result
@@ -252,6 +259,15 @@ pub const METHODS: &[MethodSpec] = &[
         result: "AddUrlsResult",
         roles: BROWSER_ONLY,
     },
+    // Phase 9, subphase 9A: the jobs of the media manager (docs/phase-9-plan.md, §4.2).
+    full_control(
+        method::MEDIA_OPERATIONS,
+        Some("MediaOperationsParams"),
+        "MediaOperations",
+    ),
+    full_control(method::MEDIA_CONVERT, Some("MediaConvertParams"), "MediaJob"),
+    full_control(method::MEDIA_JOBS_LIST, None, "MediaJobsResult"),
+    full_control(method::MEDIA_JOB_CANCEL, Some("IdParams"), "MediaJob"),
 ];
 
 /// True when `role` may call `method_name`. Unknown methods are never allowed.
@@ -328,6 +344,10 @@ pub enum Command {
     MediaPlaylistRefresh(IdParams),
     MediaPlaylistDelete(IdParams),
     BridgeOfferMedia(OfferMediaParams),
+    MediaOperations(MediaOperationsParams),
+    MediaConvert(MediaConvertParams),
+    MediaJobsList,
+    MediaJobCancel(IdParams),
 }
 
 impl Command {
@@ -428,6 +448,12 @@ impl Command {
             method::BRIDGE_OFFER_MEDIA => {
                 checked(params, OfferMediaParams::validate).map(Self::BridgeOfferMedia)
             }
+            method::MEDIA_OPERATIONS => {
+                checked(params, MediaOperationsParams::validate).map(Self::MediaOperations)
+            }
+            method::MEDIA_CONVERT => checked(params, MediaConvertParams::validate).map(Self::MediaConvert),
+            method::MEDIA_JOBS_LIST => no_parameters(params).map(|()| Self::MediaJobsList),
+            method::MEDIA_JOB_CANCEL => checked(params, IdParams::validate).map(Self::MediaJobCancel),
             other => Err(ErrorBody::unknown_method(other)),
         }
     }
@@ -495,6 +521,10 @@ impl Command {
             Self::MediaPlaylistRefresh(_) => method::MEDIA_PLAYLIST_REFRESH,
             Self::MediaPlaylistDelete(_) => method::MEDIA_PLAYLIST_DELETE,
             Self::BridgeOfferMedia(_) => method::BRIDGE_OFFER_MEDIA,
+            Self::MediaOperations(_) => method::MEDIA_OPERATIONS,
+            Self::MediaConvert(_) => method::MEDIA_CONVERT,
+            Self::MediaJobsList => method::MEDIA_JOBS_LIST,
+            Self::MediaJobCancel(_) => method::MEDIA_JOB_CANCEL,
         }
     }
 }

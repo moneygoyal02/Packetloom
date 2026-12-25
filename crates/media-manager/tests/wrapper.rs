@@ -9,8 +9,10 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use ipc_protocol::{JsRuntime, Tool};
-use media_manager::tools::{Argument, Limits, Run, RunError, SystemStarter, execute, make_folders};
+use ipc_protocol::{AudioCodec, JsRuntime, Tool};
+use media_manager::tools::{
+    Argument, Inventory, Limits, Run, RunError, SystemStarter, ask_encoders, execute, make_folders,
+};
 use test_support::fake_tool;
 
 fn main() {
@@ -50,6 +52,10 @@ fn main() {
         (
             "progress_lines_are_read_from_the_template",
             progress_lines_are_read_from_the_template,
+        ),
+        (
+            "the_encoders_of_a_copy_of_ffmpeg_are_asked_once_and_read",
+            the_encoders_of_a_copy_of_ffmpeg_are_asked_once_and_read,
         ),
     ]);
 }
@@ -385,5 +391,46 @@ fn progress_lines_are_read_from_the_template() {
         assert_eq!(progress[1].total, Some(1_048_576));
         assert_eq!(progress[1].speed, Some(2_160_446));
         assert_eq!(progress[2].eta, None);
+    });
+}
+
+/// A copy of FFmpeg is asked for its encoders through the wrapper (Phase 9, subphase 9A): the
+/// stand-in's usual list, read into the names the program knows; a list beside the program
+/// instead, where there is one; and the inventory asking once and remembering.
+fn the_encoders_of_a_copy_of_ffmpeg_are_asked_once_and_read() {
+    let stage = stage();
+    let ffmpeg = fake_tool::copy_as(&stage.tools.join("mine"), "ffmpeg");
+    runtime().block_on(async {
+        let encoders = ask_encoders(&SystemStarter, &stage.tools, &ffmpeg).await.unwrap();
+        assert_eq!(
+            encoders.audio_codecs(),
+            [
+                AudioCodec::Aac,
+                AudioCodec::Opus,
+                AudioCodec::Mp3,
+                AudioCodec::Flac
+            ]
+        );
+        assert_eq!(encoders.h264_encoders(), ["libopenh264"]);
+
+        // The inventory: the version first (a copy that says none is not FFmpeg), then the
+        // list, once; a copy whose list beside it names fewer is read as it says.
+        let inventory = Inventory::new(stage.tools.clone(), std::sync::Arc::new(SystemStarter));
+        let known = inventory.encoders_of(&ffmpeg).await.unwrap();
+        assert_eq!(known, encoders);
+        std::fs::write(
+            stage.tools.join("mine").join("encoders.txt"),
+            "Encoders:\n ------\n A....D aac                  AAC (Advanced Audio Coding)\n",
+        )
+        .unwrap();
+        // Remembered: the file beside the program changes nothing until the program does.
+        assert_eq!(inventory.encoders_of(&ffmpeg).await.unwrap(), encoders);
+        let fresh = Inventory::new(stage.tools.clone(), std::sync::Arc::new(SystemStarter));
+        let fewer = fresh.encoders_of(&ffmpeg).await.unwrap();
+        assert_eq!(fewer.audio_codecs(), [AudioCodec::Aac]);
+        assert!(fewer.h264_encoders().is_empty());
+        // A program that is not FFmpeg has no encoders, whatever it would list.
+        let yt_dlp = fake_tool::copy_as(&stage.tools.join("other"), "yt-dlp");
+        assert!(fresh.encoders_of(&yt_dlp).await.is_none());
     });
 }

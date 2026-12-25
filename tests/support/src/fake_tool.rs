@@ -21,7 +21,8 @@
 //! does not know, that the address is unsupported, and ends with code 1; `probe_ms=<ms>` in
 //! the query of the address makes the probe take that long. Asked for a transfer (`-o`,
 //! subphase 8E), it writes a file of bytes it makes up, step by step, with a line of progress
-//! for each, as [`transfer`] says.
+//! for each, as [`transfer`] says. Asked for its encoders as FFmpeg is (`-encoders`, Phase 9,
+//! subphase 9A), it prints `encoders.txt` beside it, or the usual list of an LGPL build.
 
 use std::io::Write;
 
@@ -45,6 +46,27 @@ pub fn usual_version_line(stem: &str) -> &'static str {
         _ => "",
     }
 }
+
+/// What the stand-in prints for `-encoders` where no `encoders.txt` stands beside it: the
+/// form of FFmpeg's table, with the encoders of the sound an LGPL build has and its software
+/// H.264 encoder, and none of the hardware's, so that a test needs no probe of a device.
+pub const USUAL_ENCODERS: &str = "Encoders:
+ V..... = Video
+ A..... = Audio
+ S..... = Subtitle
+ .F.... = Frame-level multithreading
+ ..S... = Slice-level multithreading
+ ...X.. = Codec is experimental
+ ....B. = Supports draw_horiz_band
+ .....D = Supports direct rendering method 1
+ ------
+ A....D aac                  AAC (Advanced Audio Coding)
+ A....D flac                 FLAC (Free Lossless Audio Codec)
+ V....D libopenh264          OpenH264 H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10 (codec h264)
+ A....D libmp3lame           libmp3lame MP3 (MPEG audio layer 3) (codec mp3)
+ A....D libopus              libopus Opus (codec opus)
+ VFS..D mjpeg                MJPEG (Motion JPEG)
+";
 
 /// The stem of a program's file name, if it is a tool's: `yt-dlp.exe`, `YT-DLP.EXE` and
 /// `yt-dlp` are all `yt-dlp`, on every system; `tools-1a2b3c` (a test program under its own
@@ -76,7 +98,8 @@ fn tool_stem() -> Option<String> {
 ///   then exit 0;
 /// - `fake:args`: every argument, one a line, then exit 0.
 ///
-/// `--version` and `-version` print the tool's version line, or `says.txt` beside the program.
+/// `--version` and `-version` print the tool's version line, or `says.txt` beside the program;
+/// `-encoders` prints `encoders.txt` beside the program, or [`USUAL_ENCODERS`].
 /// `--dump-single-json` prints `probe.json` beside the program, or fails as the tool fails for
 /// an address it does not know; `fake:sleep:<ms>` and `fake:spew:<bytes>` as the address hold
 /// for a probe too, since the address is looked at first.
@@ -96,6 +119,12 @@ pub fn act(arguments: &[String]) -> Option<i32> {
     {
         let line = beside("says.txt").unwrap_or_else(|| usual_version_line(&stem).to_owned());
         let _ = writeln!(stdout, "{}", line.trim_end());
+        let _ = stdout.flush();
+        return Some(exit_code);
+    }
+    if arguments.iter().any(|argument| argument == "-encoders") {
+        let list = beside("encoders.txt").unwrap_or_else(|| USUAL_ENCODERS.to_owned());
+        let _ = stdout.write_all(list.as_bytes());
         let _ = stdout.flush();
         return Some(exit_code);
     }

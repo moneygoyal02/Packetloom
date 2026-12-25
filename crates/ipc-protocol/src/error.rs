@@ -55,6 +55,16 @@ pub enum ErrorCode {
     /// The proxy of the settings has a sign-in, which is never given to a tool (Phase 8,
     /// Decision F): the word is refused while that proxy is set.
     ProxyNeedsSignIn,
+    /// A job of the download is queued or running already (Phase 9; docs/phase-9-plan.md,
+    /// section 4.11): the message names its kind and its number; cancel it, or wait.
+    JobActive,
+    /// The file of the download is not where the record says, so no job can be made of it.
+    JobInputMissing,
+    /// The operation cannot be done with what is at hand: the copy of FFmpeg in use has no
+    /// encoder for it, or the file has no stream of the kind it needs.
+    OperationUnavailable,
+    /// A split by chapter of a download whose record holds no chapters.
+    NoChapters,
 
     /// The connection was lost, reset or refused, or the body ended early.
     NetReset,
@@ -143,6 +153,10 @@ impl ErrorCode {
         Self::ToolFailed,
         Self::OutputTooLarge,
         Self::ProxyNeedsSignIn,
+        Self::JobActive,
+        Self::JobInputMissing,
+        Self::OperationUnavailable,
+        Self::NoChapters,
         Self::NetReset,
         Self::NetOffline,
         Self::NetDns,
@@ -194,6 +208,10 @@ impl ErrorCode {
             Self::ToolFailed => "tool_failed",
             Self::OutputTooLarge => "output_too_large",
             Self::ProxyNeedsSignIn => "proxy_needs_sign_in",
+            Self::JobActive => "job_active",
+            Self::JobInputMissing => "job_input_missing",
+            Self::OperationUnavailable => "operation_unavailable",
+            Self::NoChapters => "no_chapters",
             Self::NetReset => "net_reset",
             Self::NetOffline => "net_offline",
             Self::NetDns => "net_dns",

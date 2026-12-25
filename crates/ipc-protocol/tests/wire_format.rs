@@ -92,6 +92,10 @@ fn error_codes_are_stable_strings() {
         (ErrorCode::ToolFailed, "tool_failed"),
         (ErrorCode::OutputTooLarge, "output_too_large"),
         (ErrorCode::ProxyNeedsSignIn, "proxy_needs_sign_in"),
+        (ErrorCode::JobActive, "job_active"),
+        (ErrorCode::JobInputMissing, "job_input_missing"),
+        (ErrorCode::OperationUnavailable, "operation_unavailable"),
+        (ErrorCode::NoChapters, "no_chapters"),
         (ErrorCode::NetReset, "net_reset"),
         (ErrorCode::NetOffline, "net_offline"),
         (ErrorCode::NetDns, "net_dns"),
@@ -332,6 +336,7 @@ fn the_topics_are_stable_strings() {
         (Topic::Browser, "browser"),
         (Topic::Tools, "tools"),
         (Topic::Media, "media"),
+        (Topic::Jobs, "jobs"),
     ];
     assert_eq!(
         expected.iter().map(|(topic, _)| *topic).collect::<Vec<_>>(),
@@ -763,6 +768,10 @@ fn valid_parameters(name: &str) -> Value {
         method::BRIDGE_OFFER_MEDIA => json!({
             "browser": "edge", "page": "https://media.example/page", "urls": ["https://cdn.media.example/a.mp4"]
         }),
+        // Phase 9, subphase 9A: the jobs of the media manager (docs/phase-9-plan.md, §4.2).
+        method::MEDIA_OPERATIONS => json!({ "download": 17 }),
+        method::MEDIA_CONVERT => json!({ "download": 17, "operation": "remux", "container": "mkv" }),
+        method::MEDIA_JOB_CANCEL => json!({ "id": 12 }),
         _ => Value::Null,
     }
 }
@@ -870,7 +879,12 @@ fn the_tables_name_every_method_and_every_event_once() {
             "media.playlist.enqueue",
             "media.playlist.refresh",
             "media.playlist.delete",
-            "bridge.offer_media"
+            "bridge.offer_media",
+            // Phase 9, subphase 9A (docs/phase-9-plan.md, section 4.2).
+            "media.operations",
+            "media.convert",
+            "media.jobs.list",
+            "media.job.cancel"
         ]
     );
     // Section 1.7, with the topic each event is sent under.
@@ -912,7 +926,9 @@ fn the_tables_name_every_method_and_every_event_once() {
             ("browser.media_offered", "MediaOffered", Some(Topic::Browser)),
             ("tools.progress", "ToolProgress", Some(Topic::Tools)),
             ("tools.changed", "ToolsResult", Some(Topic::Tools)),
-            ("media.playlist.updated", "Playlist", Some(Topic::Media))
+            ("media.playlist.updated", "Playlist", Some(Topic::Media)),
+            // Phase 9, subphase 9A (docs/phase-9-plan.md, section 4.2).
+            ("media.job.updated", "MediaJob", Some(Topic::Jobs))
         ]
     );
 }

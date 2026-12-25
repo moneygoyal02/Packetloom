@@ -56,6 +56,11 @@ pub enum Capability {
     /// for the role `browser` with the event `browser.media_offered`. An engine that does not
     /// list it answers them with `unsupported`.
     Media,
+    /// The jobs of the media manager (Phase 9; docs/phase-9-plan.md, section 4.2): the
+    /// methods `media.operations`, `media.convert`, `media.jobs.list` and `media.job.cancel`,
+    /// the topic `jobs` with the event `media.job.updated`, and `job` in the media of a
+    /// download's row. An engine that does not list it answers them with `unsupported`.
+    Jobs,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

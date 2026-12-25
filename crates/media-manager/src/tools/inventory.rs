@@ -17,6 +17,7 @@ use ipc_protocol::{
 };
 
 use super::check::{self, CheckError};
+use super::encoders::{Encoders, ask_encoders};
 use super::fetch::{self, Fetcher, InstallError, Installed, OnProgress, Release, Unanswered, ask_version};
 use super::find::{self, Found, is_too_old, program_name, runtime_of_name};
 use super::pins::pin_of;
@@ -43,6 +44,9 @@ struct Known {
     size: u64,
     modified: Option<SystemTime>,
     version: Option<String>,
+    /// What a copy of FFmpeg can encode, read once beside its version (Phase 9, subphase 9A);
+    /// `None` until it is asked for.
+    encoders: Option<Encoders>,
 }
 
 /// The inventory.
@@ -217,9 +221,48 @@ impl Inventory {
                     size,
                     modified,
                     version: asked.as_ref().ok().cloned(),
+                    encoders: None,
                 },
             );
         asked
+    }
+
+    /// What the copy of FFmpeg at `path` can encode (Phase 9, subphase 9A; docs/phase-9-plan.md,
+    /// section 4.1): asked once through the wrapper and remembered beside the version, under
+    /// the file's size and time of modification, so that a copy is asked at most once in a run
+    /// of the engine while it does not change. `None` for a copy that does not answer as
+    /// FFmpeg does, or has no version.
+    pub async fn encoders_of(&self, path: &Path) -> Option<Encoders> {
+        let (size, modified) = marks_of(path)?;
+        {
+            let known = self
+                .known
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(entry) = known.get(path)
+                && entry.size == size
+                && entry.modified == modified
+                && let Some(encoders) = &entry.encoders
+            {
+                return Some(encoders.clone());
+            }
+        }
+        // A copy that says no version is not FFmpeg, whatever it lists.
+        self.version_of(Tool::Ffmpeg, None, path).await?;
+        let encoders = ask_encoders(self.starter.as_ref(), &self.folder, path)
+            .await
+            .ok()?;
+        let mut known = self
+            .known
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = known.get_mut(path)
+            && entry.size == size
+            && entry.modified == modified
+        {
+            entry.encoders = Some(encoders.clone());
+        }
+        Some(encoders)
     }
 
     /// Forgets what was known of the program at `path`, so that it is asked again.
@@ -503,7 +546,8 @@ mod tests {
                 && !listed.tools[3].found
         );
         assert_eq!(listed.tools[0].pin.version, "2026.12.12");
-        assert!(listed.tools[0].pin.fetchable && !listed.tools[2].pin.fetchable);
+        // Every tool is fetchable since Phase 9 (FFmpeg and FFprobe from subphase 9A).
+        assert!(listed.tools.iter().all(|tool| tool.pin.fetchable));
         assert_eq!(listed.folder, tools.to_string_lossy());
         assert_eq!(listed.folder_bytes, 7);
 
@@ -511,6 +555,155 @@ mod tests {
         inventory.remove(Tool::YtDlp, "2026.12.12").unwrap();
         let found = inventory.find(Tool::YtDlp, JsRuntimeChoice::Auto).await.unwrap();
         assert_eq!(found.source, ToolSource::Path);
+    }
+
+    /// FFmpeg and FFprobe come in one zip and live in one folder (Phase 9, subphase 9A;
+    /// docs/phase-9-plan.md, section 4.1): the install of either is the one fetch, the listing
+    /// finds both in `ffmpeg/<version>/`, the encoders of the copy are read once, and the
+    /// removal of either removes both.
+    #[tokio::test]
+    async fn ffmpeg_and_ffprobe_are_fetched_once_into_one_folder_and_removed_together() {
+        let scratch = test_support::scratch_dir();
+        let tools = scratch.path().join("tools");
+        let pin = pin_of(Tool::Ffmpeg);
+        assert_eq!(pin_of(Tool::Ffprobe).keep, pin.keep);
+        assert_eq!(pin_of(Tool::Ffprobe).shares_the_folder_of, Some(Tool::Ffmpeg));
+        assert_eq!(super::super::pins::home_of(Tool::Ffprobe), Tool::Ffmpeg);
+        assert_eq!(super::super::pins::home_of(Tool::Ffmpeg), Tool::Ffmpeg);
+        // A zip of the test's own, with every kept entry under `bin/` as the real one has them,
+        // the licence at the root, and what is not kept beside them.
+        let mut entries: Vec<super::super::zip::tests::TestEntry> = pin
+            .keep
+            .iter()
+            .map(|name| {
+                let folder = if name.ends_with(".txt") { "" } else { "bin/" };
+                super::super::zip::tests::TestEntry::new(
+                    &format!("ffmpeg-n9.1-shared/{folder}{name}"),
+                    name.as_bytes(),
+                    true,
+                )
+            })
+            .collect();
+        entries.push(super::super::zip::tests::TestEntry::new(
+            "ffmpeg-n9.1-shared/bin/ffplay.exe",
+            b"not kept",
+            true,
+        ));
+        let archive = super::super::zip::tests::archive(&entries, b"");
+        let fetcher = TableFetcher::default().with_file(pin.address, &archive);
+        let starter = Arc::new(
+            ScriptedStarter::default()
+                .answering(
+                    "ffmpeg.exe",
+                    "ffmpeg version n9.1-7-gb19b76de55-20261130 Copyright (c) 2000-2026 the FFmpeg developers\n",
+                    0,
+                )
+                .answering(
+                    "ffprobe.exe",
+                    "ffprobe version n9.1-7-gb19b76de55-20261130 Copyright (c) 2007-2026 the FFmpeg developers\n",
+                    0,
+                ),
+        );
+        let inventory = Inventory::with_path(
+            tools.clone(),
+            starter.clone(),
+            path_of(&[]),
+            scratch.path().to_path_buf(),
+        );
+        // The pin's digest is of the real asset; the fetcher of the test serves the test's zip,
+        // so the release carries its digest.
+        let mut release = Release::pinned(Tool::Ffmpeg).unwrap();
+        release.sha256 = sha256_hex(&archive);
+        release.size = Some(u64::try_from(archive.len()).unwrap());
+        let installed = fetch::install(&fetcher, starter.as_ref(), &tools, &release, &|_| {})
+            .await
+            .unwrap();
+        let version_folder = tools.join("ffmpeg").join("9.1");
+        assert_eq!(installed.program, version_folder.join("ffmpeg.exe"));
+        assert_eq!(installed.said, "n9.1-7-gb19b76de55-20261130");
+        let mut names: Vec<String> = std::fs::read_dir(&version_folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        let mut kept: Vec<String> = pin.keep.iter().map(|name| (*name).to_owned()).collect();
+        kept.sort();
+        assert_eq!(
+            names, kept,
+            "the kept entries, each under its last component, and no other"
+        );
+        assert!(
+            !tools.join("ffprobe").exists(),
+            "FFprobe has no folder of its own"
+        );
+
+        // Both are found, in the one folder, each by its own program.
+        let ffmpeg = inventory.find(Tool::Ffmpeg, JsRuntimeChoice::Auto).await.unwrap();
+        let ffprobe = inventory
+            .find(Tool::Ffprobe, JsRuntimeChoice::Auto)
+            .await
+            .unwrap();
+        assert_eq!(ffmpeg.path, version_folder.join("ffmpeg.exe"));
+        assert_eq!(ffprobe.path, version_folder.join("ffprobe.exe"));
+        assert_eq!(
+            (ffmpeg.source, ffprobe.source),
+            (ToolSource::Fetched, ToolSource::Fetched)
+        );
+        assert!(!ffmpeg.too_old && !ffprobe.too_old);
+        let listed = inventory.list(JsRuntimeChoice::Auto).await;
+        assert!(listed.tools[2].found && listed.tools[3].found);
+        assert_eq!(
+            listed.tools[3].path.as_deref(),
+            Some(&*version_folder.join("ffprobe.exe").to_string_lossy())
+        );
+
+        // The install of FFprobe is the same install: the program is in place, so nothing is
+        // fetched again and no digest is asked (the inventory's install carries the pin's
+        // digest, which is the real asset's).
+        let fetched_before = fetcher.fetched.lock().unwrap().len();
+        let again = inventory
+            .install(&fetcher, Tool::Ffprobe, None, &|_| {})
+            .await
+            .unwrap();
+        assert_eq!(again.program, version_folder.join("ffprobe.exe"));
+        assert_eq!(again.said, "n9.1-7-gb19b76de55-20261130");
+        assert_eq!(fetcher.fetched.lock().unwrap().len(), fetched_before);
+
+        // The encoders of the copy: asked once through the wrapper, remembered beside the
+        // version. The scripted copy answers `-encoders` with its banner, which is a list of
+        // none; a second ask starts nothing.
+        let starts_before = starter.starts.lock().unwrap().len();
+        let encoders = inventory.encoders_of(&ffmpeg.path).await.unwrap();
+        assert!(encoders.is_empty());
+        assert_eq!(starter.starts.lock().unwrap().len(), starts_before + 1);
+        assert_eq!(
+            starter.starts.lock().unwrap()[starts_before].1,
+            ["-hide_banner", "-encoders"]
+        );
+        assert_eq!(inventory.encoders_of(&ffmpeg.path).await.unwrap(), encoders);
+        assert_eq!(starter.starts.lock().unwrap().len(), starts_before + 1);
+        // A copy that says no version is not FFmpeg, whatever it would list: a starter that
+        // answers the list to every ask answers it to `-version` too, which is no banner.
+        let listing =
+            ScriptedStarter::default().answering("ffmpeg.exe", test_support::fake_tool::USUAL_ENCODERS, 0);
+        let fresh = Inventory::with_path(
+            tools.clone(),
+            Arc::new(listing),
+            path_of(&[]),
+            scratch.path().to_path_buf(),
+        );
+        assert!(fresh.encoders_of(&ffmpeg.path).await.is_none());
+        // The fake tool of the tests answers both (`tests/wrapper.rs`).
+
+        // The removal of either removes both.
+        inventory.remove(Tool::Ffprobe, "9.1").unwrap();
+        assert!(!version_folder.exists());
+        assert_eq!(inventory.find(Tool::Ffmpeg, JsRuntimeChoice::Auto).await, None);
+        assert_eq!(inventory.find(Tool::Ffprobe, JsRuntimeChoice::Auto).await, None);
+        assert_eq!(
+            inventory.remove(Tool::Ffmpeg, "9.1").unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
     }
 
     #[tokio::test]
@@ -670,14 +863,29 @@ mod tests {
             .unwrap();
         assert!(!checked.newer);
         assert_eq!(checked.installed.as_deref(), Some("2027.01.05"));
+        // FFmpeg's release is pinned and never checked (Phase 9, Decision D); a version other
+        // than the pin is not fetched, since the project's tags are no release tags.
         assert!(matches!(
             inventory
                 .check(&fetcher, Tool::Ffmpeg, JsRuntimeChoice::Auto)
                 .await,
-            Err(CheckError::NotCheckable)
+            Err(CheckError::Pinned)
         ));
         assert!(matches!(
-            inventory.install(&fetcher, Tool::Ffmpeg, None, &|_| {}).await,
+            inventory
+                .install(&fetcher, Tool::Ffmpeg, Some("9.2"), &|_| {})
+                .await,
+            Err(InstallError::NotFetchable)
+        ));
+        assert!(matches!(
+            inventory
+                .install(
+                    &fetcher,
+                    Tool::Ffprobe,
+                    Some("autobuild-2026-12-31-12-45"),
+                    &|_| {}
+                )
+                .await,
             Err(InstallError::NotFetchable)
         ));
     }

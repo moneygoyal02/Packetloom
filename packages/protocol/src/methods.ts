@@ -36,8 +36,13 @@ import type { IdsResult } from "./generated/IdsResult";
 import type { InstallToolParams } from "./generated/InstallToolParams";
 import type { ListParams } from "./generated/ListParams";
 import type { ListResult } from "./generated/ListResult";
+import type { MediaConvertParams } from "./generated/MediaConvertParams";
 import type { MediaEnqueueParams } from "./generated/MediaEnqueueParams";
+import type { MediaJob } from "./generated/MediaJob";
+import type { MediaJobsResult } from "./generated/MediaJobsResult";
 import type { MediaOffered } from "./generated/MediaOffered";
+import type { MediaOperations } from "./generated/MediaOperations";
+import type { MediaOperationsParams } from "./generated/MediaOperationsParams";
 import type { MediaProbeParams } from "./generated/MediaProbeParams";
 import type { MediaProbeResult } from "./generated/MediaProbeResult";
 import type { MediaThumbnailParams } from "./generated/MediaThumbnailParams";
@@ -238,6 +243,10 @@ export interface MethodMap {
   "media.playlist.refresh": { params: IdParams; result: Playlist };
   "media.playlist.delete": { params: IdParams; result: Nothing };
   "bridge.offer_media": { params: OfferMediaParams; result: AddUrlsResult };
+  "media.operations": { params: MediaOperationsParams; result: MediaOperations };
+  "media.convert": { params: MediaConvertParams; result: MediaJob };
+  "media.jobs.list": { params: null; result: MediaJobsResult };
+  "media.job.cancel": { params: IdParams; result: MediaJob };
 }
 
 /** Payload of every event the engine can send. */
@@ -266,6 +275,7 @@ export interface EventMap {
   "tools.progress": ToolProgress;
   "tools.changed": ToolsResult;
   "media.playlist.updated": Playlist;
+  "media.job.updated": MediaJob;
 }
 
 /**
@@ -297,4 +307,5 @@ export const EVENT_TOPICS: { readonly [E in keyof EventMap]: Topic | null } = {
   "tools.progress": "tools",
   "tools.changed": "tools",
   "media.playlist.updated": "media",
+  "media.job.updated": "jobs",
 };

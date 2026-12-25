@@ -3,9 +3,9 @@ use serde_json::Value;
 
 use crate::downloads::vocabulary;
 use crate::{
-    AnswerKind, AttentionKind, Category, DownloadSummary, EventEnvelope, InForce, MediaOffered, ModeChanged,
-    OnComplete, PROTOCOL_VERSION, Playlist, Queue, Schedule, Settings, ToolProgress, ToolsResult,
-    UrlsOffered,
+    AnswerKind, AttentionKind, Category, DownloadSummary, EventEnvelope, InForce, MediaJob, MediaOffered,
+    ModeChanged, OnComplete, PROTOCOL_VERSION, Playlist, Queue, Schedule, Settings, ToolProgress,
+    ToolsResult, UrlsOffered,
 };
 
 /// Event names as they appear on the wire.
@@ -37,6 +37,9 @@ pub mod event {
     pub const TOOLS_PROGRESS: &str = "tools.progress";
     pub const TOOLS_CHANGED: &str = "tools.changed";
     pub const MEDIA_PLAYLIST_UPDATED: &str = "media.playlist.updated";
+    // Phase 9, subphase 9A (docs/phase-9-plan.md, section 4.2): a job of the media manager as
+    // it changes.
+    pub const MEDIA_JOB_UPDATED: &str = "media.job.updated";
 }
 
 /// A group of events a client can subscribe to.
@@ -62,6 +65,10 @@ pub enum Topic {
     Tools,
     /// The playlists of the media manager (Phase 8): a playlist as it changes.
     Media,
+    /// The jobs of the media manager (Phase 9): a job at every change of its state, and with
+    /// its progress at most twice a second. Apart from `media`, so that a page that follows
+    /// the playlists is not sent the progress of a transcode.
+    Jobs,
 }
 
 impl Topic {
@@ -74,6 +81,7 @@ impl Topic {
         Self::Browser,
         Self::Tools,
         Self::Media,
+        Self::Jobs,
     ];
 
     /// The topic as it appears on the wire.
@@ -86,6 +94,7 @@ impl Topic {
             Self::Browser => "browser",
             Self::Tools => "tools",
             Self::Media => "media",
+            Self::Jobs => "jobs",
         }
     }
 }
@@ -259,6 +268,8 @@ pub enum Event {
     /// A playlist was imported, selected, queued, refreshed or removed. For a removal the
     /// playlist is as it was.
     PlaylistUpdated(Playlist),
+    /// A job of the media manager changed its state, or came further (Phase 9).
+    JobUpdated(MediaJob),
 }
 
 impl Event {
@@ -288,6 +299,7 @@ impl Event {
             Self::ToolsProgress(_) => event::TOOLS_PROGRESS,
             Self::ToolsChanged(_) => event::TOOLS_CHANGED,
             Self::PlaylistUpdated(_) => event::MEDIA_PLAYLIST_UPDATED,
+            Self::JobUpdated(_) => event::MEDIA_JOB_UPDATED,
         }
     }
 
@@ -317,6 +329,7 @@ impl Event {
             Self::UrlsOffered(_) | Self::MediaOffered(_) => Some(Topic::Browser),
             Self::ToolsProgress(_) | Self::ToolsChanged(_) => Some(Topic::Tools),
             Self::PlaylistUpdated(_) => Some(Topic::Media),
+            Self::JobUpdated(_) => Some(Topic::Jobs),
         }
     }
 
@@ -346,6 +359,7 @@ impl Event {
             Self::ToolsProgress(progress) => serde_json::to_value(progress),
             Self::ToolsChanged(tools) => serde_json::to_value(tools),
             Self::PlaylistUpdated(playlist) => serde_json::to_value(playlist),
+            Self::JobUpdated(job) => serde_json::to_value(job),
         };
         EventEnvelope {
             v: PROTOCOL_VERSION,
@@ -488,5 +502,11 @@ pub const EVENTS: &[EventSpec] = &[
         name: event::MEDIA_PLAYLIST_UPDATED,
         payload: "Playlist",
         topic: Some(Topic::Media),
+    },
+    // Phase 9, subphase 9A (docs/phase-9-plan.md, section 4.2).
+    EventSpec {
+        name: event::MEDIA_JOB_UPDATED,
+        payload: "MediaJob",
+        topic: Some(Topic::Jobs),
     },
 ];

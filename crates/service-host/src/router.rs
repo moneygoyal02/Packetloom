@@ -517,7 +517,14 @@ impl Router {
             | Command::MediaPlaylistSelect(_)
             | Command::MediaPlaylistEnqueue(_)
             | Command::MediaPlaylistRefresh(_)
-            | Command::MediaPlaylistDelete(_)) => self.hand_over(of_the_service, role, respond),
+            | Command::MediaPlaylistDelete(_)
+            // Phase 9, subphase 9A: the jobs of the media manager are the service's, which
+            // answers each with `unsupported` until the subphase that serves it (the line
+            // and the merge in 9B, the operations in 9C).
+            | Command::MediaOperations(_)
+            | Command::MediaConvert(_)
+            | Command::MediaJobsList
+            | Command::MediaJobCancel(_)) => self.hand_over(of_the_service, role, respond),
         }
     }
 

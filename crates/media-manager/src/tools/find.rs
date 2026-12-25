@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use ipc_protocol::{JsRuntime, Tool, ToolSource};
 
-use super::pins::{is_release_tag, pin_of, runtime_floor};
+use super::pins::{home_of, is_release_tag, pin_of, runtime_floor};
 
 /// A version as numbers: `2026.12.12`, `2.9.10`, `22.12.0`; `v` or `n` before the first
 /// number is passed over, and whatever follows the numbers (`-7-gb19b76de55`) is not read.
@@ -100,9 +100,11 @@ pub fn runtime_of_name(name: &str) -> Option<JsRuntime> {
         .find(|runtime| program_name(Tool::JsRuntime, Some(*runtime)).eq_ignore_ascii_case(name))
 }
 
-/// The folder under the tools folder in which the program keeps what it fetched of a tool.
+/// The folder under the tools folder in which the program keeps what it fetched of a tool:
+/// its own, or the one it shares with the tool whose asset holds both programs (FFprobe is
+/// kept in `ffmpeg/`; docs/phase-9-plan.md, section 4.1).
 pub fn tool_folder(tools_folder: &Path, tool: Tool) -> PathBuf {
-    tools_folder.join(tool.as_str())
+    tools_folder.join(home_of(tool).as_str())
 }
 
 /// The lowest version of a found copy that is used.
@@ -305,6 +307,22 @@ mod tests {
         assert!(is_too_old(Tool::Ffmpeg, None, "n4.3.1-static"));
         assert!(!is_too_old(Tool::Ffmpeg, None, "n7.1-7-gb19b76de55-20241130"));
         assert!(!is_too_old(Tool::Ffmpeg, None, "N-118000-g1234"));
+        // The two banners of this machine (Phase 9, subphase 9A; docs/phase-9-plan.md, section
+        // 4.13): the fetched autobuild's, read as 9.1 and held to the floor of 4.4; the GPL
+        // build's on the user's `PATH`, which begins with no number, parses as no version at
+        // all, and is not held to the floor: used as found, reported as it says itself.
+        assert_eq!(
+            Version::parse("n9.1-7-gb19b76de55-20261130").unwrap().numbers(),
+            [9, 1]
+        );
+        assert!(!is_too_old(Tool::Ffmpeg, None, "n9.1-7-gb19b76de55-20261130"));
+        assert!(!is_too_old(Tool::Ffprobe, None, "n9.1-7-gb19b76de55-20261130"));
+        assert_eq!(Version::parse("N-124716-g054dffd133-20260531"), None);
+        assert!(!is_too_old(Tool::Ffmpeg, None, "N-124716-g054dffd133-20260531"));
+        // Below the floor, in the autobuild's form and in a release's.
+        assert!(is_too_old(Tool::Ffmpeg, None, "n4.3-2-gabcdef-20210101"));
+        assert!(is_too_old(Tool::Ffmpeg, None, "4.3.9"));
+        assert!(!is_too_old(Tool::Ffmpeg, None, "4.4"));
     }
 
     #[test]
@@ -366,6 +384,39 @@ mod tests {
             Some("7.1")
         );
         assert_eq!(version_in(Tool::YtDlp, None, "2026.12.12\u{7}"), None);
+        // The banners of this machine (Phase 9, subphase 9A): the fetched LGPL build's, as
+        // `tests/fixtures/ffmpeg` keeps it whole, and the GPL build's on the `PATH`; the third
+        // word is the version, whatever its form.
+        let fetched = include_str!("../../tests/fixtures/ffmpeg/version-lgpl-shared-9.1.txt");
+        assert!(fetched.contains("--enable-version3") && !fetched.contains("--enable-gpl"));
+        assert_eq!(
+            version_in(Tool::Ffmpeg, None, fetched).as_deref(),
+            Some("n9.1-7-gb19b76de55-20261130")
+        );
+        assert_eq!(version_in(Tool::Ffprobe, None, fetched), None);
+        assert_eq!(
+            version_in(
+                Tool::Ffmpeg,
+                None,
+                "ffmpeg version N-124716-g054dffd133-20260531 Copyright (c) 2000-2026 the FFmpeg developers\nbuilt with gcc 15.1.0\n"
+            )
+            .as_deref(),
+            Some("N-124716-g054dffd133-20260531")
+        );
+        // What is not FFmpeg's banner is no version of FFmpeg: another program's, a line
+        // without the word, a version too long to be one.
+        assert_eq!(version_in(Tool::Ffmpeg, None, "2026.12.12\n"), None);
+        assert_eq!(version_in(Tool::Ffmpeg, None, "Python 3.12.1\n"), None);
+        assert_eq!(version_in(Tool::Ffmpeg, None, "ffmpeg 7.1\n"), None);
+        assert_eq!(version_in(Tool::Ffmpeg, None, "ffmpeg version\n"), None);
+        assert_eq!(
+            version_in(
+                Tool::Ffmpeg,
+                None,
+                &format!("ffmpeg version {} Copyright", "n".repeat(65))
+            ),
+            None
+        );
     }
 
     #[test]

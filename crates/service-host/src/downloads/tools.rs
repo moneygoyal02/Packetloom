@@ -210,6 +210,10 @@ fn own_refusal(error: &OwnError) -> ErrorBody {
 fn check_refusal(error: &CheckError) -> ErrorBody {
     match error {
         CheckError::NotCheckable => ErrorBody::unsupported("tools.check for that tool"),
+        CheckError::Pinned => ErrorBody::new(
+            ErrorCode::Unsupported,
+            "the release of that tool is pinned; a newer one is a change of the program",
+        ),
         CheckError::Fetch(FetchError::Refused(reason)) => {
             ErrorBody::new(ErrorCode::UrlBlocked, reason.clone())
         }

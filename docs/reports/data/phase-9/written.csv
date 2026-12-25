@@ -1,1 +1,17 @@
 at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
+2026-12-25T14:01:00,9A,9a-ffmpeg-zip-fetched-and-unpacked-by-hand-in-target-tmp,0,16,233.6,233.6,1
+2026-12-25T14:09:52,9A,9a-ipc-protocol-tests,0,22,166.4,158.1,18
+2026-12-25T14:10:23,9A,9a-gen-types,0,16,75.1,103,23
+2026-12-25T14:15:46,9A,9a-storage-tests,0,54,353.9,634.8,10
+2026-12-25T14:17:25,9A,9a-storage-tests-2,1,1,0,6.8,4
+2026-12-25T14:17:41,9A,9a-storage-tests-2,0,46,286.7,509.2,7
+2026-12-25T14:27:20,9A,9a-media-manager-tests,101,22,68.3,91.9,12
+2026-12-25T14:28:19,9A,9a-media-manager-tests-2,0,13,70.2,207,50
+2026-12-25T14:33:33,9A,9a-service-host-host-tools,101,66,596.3,711.2,44
+2026-12-25T14:35:24,9A,9a-service-host-tools-2,0,42,292.9,378.1,42
+2026-12-25T14:40:16,9A,9a-clippy-workspace,101,29,9.4,77.6,36
+2026-12-25T14:41:00,9A,9a-clippy-workspace-2,0,27,7.9,43.5,39
+2026-12-25T14:41:42,9A,9a-xtask-and-pnpm-checks,1,140,275.7,434.3,107
+2026-12-25T14:44:36,9A,9a-pnpm-checks-2,1,18,0,72.5,13
+2026-12-25T14:45:27,9A,9a-pnpm-checks-3,0,72,3.6,152.1,84
+2026-12-25T14:46:55,9A,9a-final-targeted-tests,0,70,587.3,669.8,86

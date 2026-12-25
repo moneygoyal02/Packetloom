@@ -22,6 +22,7 @@ pub mod proxy;
 pub mod server;
 pub mod sockets;
 pub mod tls;
+pub mod zip;
 
 use std::net::{IpAddr, Ipv6Addr};
 use std::path::{Path, PathBuf};

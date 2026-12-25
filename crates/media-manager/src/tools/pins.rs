@@ -15,7 +15,13 @@
 //!   move from `BtbN/FFmpeg-Builds`, which redirects), release `autobuild-2026-11-30-12-45`,
 //!   from its `checksums.sha256`. The project keeps the last build of each month for two years
 //!   and the last fourteen daily builds, and `latest` floats (its README): a month's last build
-//!   is the one that stays, and this one stays until 2028-11-30. Not fetched in Phase 8.
+//!   is the one that stays, and this one stays until 2028-11-30 (docs/roadmap.md, section 2.1:
+//!   the re-pin). Not fetched in Phase 8; fetched since Phase 9, subphase 9A, which read the
+//!   zip once on 2026-12-25 (82,792,900 bytes, the digest below; 239 entries, stored or
+//!   deflated, none ZIP64) and named the entries it keeps: the two programs, the seven shared
+//!   libraries beside them, and the licence text, 162,183,651 bytes of the 202,025,974 the
+//!   whole unpacks to (`ffplay.exe`, `lib`, `include`, `doc` and `presets` stay in the zip).
+//!   The zip's `LICENSE.txt` is the LGPL version 3: the build is configured `--enable-version3`.
 
 use ipc_protocol::{JsRuntime, Tool};
 
@@ -39,6 +45,11 @@ pub struct Pin {
     /// under its last component into the version's folder. Empty for an asset that is the
     /// program itself.
     pub keep: &'static [&'static str],
+    /// The tool whose folder this one's program is kept in, where one asset holds two
+    /// programs: FFprobe's is FFmpeg's (`<tools>/ffmpeg/<version>/`), so that one install
+    /// serves both and the removal of either removes both. `None` for a tool with a folder of
+    /// its own.
+    pub shares_the_folder_of: Option<Tool>,
     /// The name of the program once it is in place.
     pub program: &'static str,
     /// For a zip asset: the most bytes the kept entries may unpack to, together; the cap of
@@ -51,7 +62,25 @@ pub struct Pin {
     pub fetchable: bool,
 }
 
-/// The pins, one for each tool of `tools.list`; FFprobe shares FFmpeg's asset.
+/// The entries of the FFmpeg zip that are kept, by their last components (Decision D of
+/// Phase 8, point 5; docs/phase-9-plan.md, section 4.1): the two programs, the seven shared
+/// libraries they load, and the licence text, each once in the zip under `bin/` or at its
+/// root. Read from the zip on 2026-12-25; a re-pin reads them again, since the libraries
+/// carry their major versions in their names.
+pub const FFMPEG_KEEP: &[&str] = &[
+    "ffmpeg.exe",
+    "ffprobe.exe",
+    "avcodec-63.dll",
+    "avdevice-63.dll",
+    "avfilter-12.dll",
+    "avformat-63.dll",
+    "avutil-61.dll",
+    "swresample-7.dll",
+    "swscale-10.dll",
+    "LICENSE.txt",
+];
+
+/// The pins, one for each tool of `tools.list`; FFprobe shares FFmpeg's asset and its folder.
 pub const PINS: &[Pin] = &[
     Pin {
         tool: Tool::YtDlp,
@@ -62,6 +91,7 @@ pub const PINS: &[Pin] = &[
         sha256: "4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6",
         size: 23_676_803,
         keep: &[],
+        shares_the_folder_of: None,
         program: "yt-dlp.exe",
         unpacked: 0,
         // The pinned release's year and month, less twelve months (Decision D, point 2).
@@ -77,6 +107,7 @@ pub const PINS: &[Pin] = &[
         sha256: "a450f28de01bcad49005eb4a1963883e871c19a0a1f642292882e5d079f3482d",
         size: 44_231_544,
         keep: &["deno.exe"],
+        shares_the_folder_of: None,
         program: "deno.exe",
         // The program is about a hundred megabytes unpacked; this is the cap, not the size.
         unpacked: 256 * 1024 * 1024,
@@ -92,13 +123,13 @@ pub const PINS: &[Pin] = &[
         address: "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n9.1-7-gb19b76de55-win64-lgpl-shared-9.1.zip",
         sha256: "6a8af335105d39a89a4314b03d913e5e2d37a54301ba3c88e9d4a02b04fdced7",
         size: 82_792_900,
-        // Phase 9 names the entries it keeps when it fetches the asset: the two programs and
-        // the shared libraries beside them (Decision D, point 5).
-        keep: &[],
+        keep: FFMPEG_KEEP,
+        shares_the_folder_of: None,
         program: "ffmpeg.exe",
+        // The kept entries are 162,183,651 bytes; this is the cap of the reader, not the size.
         unpacked: 512 * 1024 * 1024,
         floor: "4.4",
-        fetchable: false,
+        fetchable: true,
     },
     Pin {
         tool: Tool::Ffprobe,
@@ -108,11 +139,12 @@ pub const PINS: &[Pin] = &[
         address: "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n9.1-7-gb19b76de55-win64-lgpl-shared-9.1.zip",
         sha256: "6a8af335105d39a89a4314b03d913e5e2d37a54301ba3c88e9d4a02b04fdced7",
         size: 82_792_900,
-        keep: &[],
+        keep: FFMPEG_KEEP,
+        shares_the_folder_of: Some(Tool::Ffmpeg),
         program: "ffprobe.exe",
         unpacked: 512 * 1024 * 1024,
         floor: "4.4",
-        fetchable: false,
+        fetchable: true,
     },
 ];
 
@@ -121,6 +153,12 @@ pub fn pin_of(tool: Tool) -> &'static Pin {
     PINS.iter()
         .find(|pin| pin.tool == tool)
         .expect("every tool of the vocabulary has a pin")
+}
+
+/// The tool whose folder under the tools folder holds the fetched copies of `tool`: itself,
+/// or the one it shares an asset with (FFprobe's is FFmpeg's).
+pub fn home_of(tool: Tool) -> Tool {
+    pin_of(tool).shares_the_folder_of.unwrap_or(tool)
 }
 
 /// The lowest version of a found runtime that is used, by its kind: Deno as the pin has it,
@@ -292,10 +330,39 @@ mod tests {
         }
         assert_eq!(pin_of(Tool::YtDlp).asset, "yt-dlp.exe");
         assert_eq!(pin_of(Tool::JsRuntime).keep, ["deno.exe"]);
-        // FFmpeg and FFprobe share one asset, and neither is fetched in Phase 8; its release is
-        // a month's last build, which the project keeps, and never `latest`.
+        // FFmpeg and FFprobe share one asset, one folder and one list of kept entries, fetched
+        // since Phase 9 (subphase 9A); its release is a month's last build, which the project
+        // keeps, and never `latest`.
         assert_eq!(pin_of(Tool::Ffmpeg).address, pin_of(Tool::Ffprobe).address);
-        assert!(!pin_of(Tool::Ffmpeg).fetchable && !pin_of(Tool::Ffprobe).fetchable);
+        assert!(pin_of(Tool::Ffmpeg).fetchable && pin_of(Tool::Ffprobe).fetchable);
+        assert_eq!(pin_of(Tool::Ffmpeg).keep, FFMPEG_KEEP);
+        assert_eq!(pin_of(Tool::Ffprobe).keep, FFMPEG_KEEP);
+        assert_eq!(pin_of(Tool::Ffprobe).shares_the_folder_of, Some(Tool::Ffmpeg));
+        assert_eq!(home_of(Tool::Ffprobe), Tool::Ffmpeg);
+        assert!(
+            PINS.iter()
+                .filter(|pin| pin.tool != Tool::Ffprobe)
+                .all(|pin| pin.shares_the_folder_of.is_none())
+        );
+        // The kept entries: the two programs, the seven libraries, the licence; each a name
+        // and no path, each once, the programs' names those of the pins.
+        assert_eq!(FFMPEG_KEEP.len(), 10);
+        assert!(
+            FFMPEG_KEEP
+                .iter()
+                .all(|name| !name.contains(['/', '\\']) && !name.starts_with('.'))
+        );
+        let mut once = FFMPEG_KEEP.to_vec();
+        once.sort_unstable();
+        once.dedup();
+        assert_eq!(once.len(), FFMPEG_KEEP.len());
+        assert!(FFMPEG_KEEP.contains(&pin_of(Tool::Ffmpeg).program));
+        assert!(FFMPEG_KEEP.contains(&pin_of(Tool::Ffprobe).program));
+        assert_eq!(
+            FFMPEG_KEEP.iter().filter(|name| name.ends_with(".dll")).count(),
+            7
+        );
+        assert!(!FFMPEG_KEEP.contains(&"ffplay.exe"));
         assert!(pin_of(Tool::Ffmpeg).tag.starts_with("autobuild-20"));
         assert!(pin_of(Tool::Ffmpeg).asset.contains("-win64-lgpl-shared-"));
         assert!(

@@ -5,4 +5,4 @@
  *
  * Clients show only what is listed. A variant is added when the feature works, never before.
  */
-export type Capability = "settings" | "downloads" | "queues" | "scheduler" | "categories" | "limits" | "browser" | "session" | "tools" | "media";
+export type Capability = "settings" | "downloads" | "queues" | "scheduler" | "categories" | "limits" | "browser" | "session" | "tools" | "media" | "jobs";

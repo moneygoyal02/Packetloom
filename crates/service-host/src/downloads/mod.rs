@@ -1285,7 +1285,11 @@ impl Service {
                 respond.answer(answer);
             }
             // The router answers these itself: nothing of them is this task's to do; the media
-            // a browser offers (Phase 8, subphase 8G) go to the window as the links do.
+            // a browser offers (Phase 8, subphase 8G) go to the window as the links do. And the
+            // words of Phase 9 (subphase 9A; docs/phase-9-plan.md, section 5), which this
+            // service knows and does not serve yet: the line of jobs and the merge of a pair
+            // from subphase 9B, the operations from 9C, with the capability `jobs` listed from
+            // then on.
             other @ (Command::EngineHello(_)
             | Command::EngineInfo
             | Command::EventsSubscribe(_)
@@ -1294,7 +1298,11 @@ impl Service {
             | Command::BridgeOfferMedia(_)
             | Command::BrowsersList
             | Command::BrowsersRegister(_)
-            | Command::BrowsersUnregister(_)) => {
+            | Command::BrowsersUnregister(_)
+            | Command::MediaOperations(_)
+            | Command::MediaConvert(_)
+            | Command::MediaJobsList
+            | Command::MediaJobCancel(_)) => {
                 respond.answer(Err(ErrorBody::unsupported(other.method())));
             }
         }

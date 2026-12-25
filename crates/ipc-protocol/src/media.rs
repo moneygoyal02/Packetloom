@@ -12,7 +12,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::downloads::vocabulary;
-use crate::{BrowserName, ErrorBody, Priority, browser_address, limits};
+use crate::{BrowserName, ErrorBody, MediaJobBrief, Priority, browser_address, limits};
 
 vocabulary! {
     /// A program the media manager runs or finds. Each is one row of `tools.list`.
@@ -695,7 +695,9 @@ impl PlaylistSelectParams {
 /// §4.7): the title, the creator, the kind, the duration and the resolution, for the columns of
 /// the Videos and Music views. `creator` was added in subphase 8D, when the row was first
 /// served, for the column §4.7 names; §4.6 had counted four fields. `delegated` was added in
-/// subphase 8E, for the row's state text "handled by yt-dlp" (§4.8).
+/// subphase 8E, for the row's state text "handled by yt-dlp" (§4.8). `job` was added in
+/// Phase 9, subphase 9A, for the state of the download's job on its row (docs/phase-9-plan.md,
+/// Decision E), served from 9B.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, optional_fields))]
 pub struct MediaRow {
@@ -713,6 +715,10 @@ pub struct MediaRow {
     /// where it is, left out where it is not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delegated: Option<bool>,
+    /// The download's active job, or its latest where none is active (Phase 9, Decision E);
+    /// left out where it has none, and never a thumbnail job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<MediaJobBrief>,
 }
 
 /// A chapter of a long mix, as its source divides it (docs/phase-8-plan.md, §4.9): shown in

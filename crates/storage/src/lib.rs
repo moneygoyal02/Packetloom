@@ -26,6 +26,7 @@ mod downloads;
 mod error;
 mod events;
 mod health;
+mod jobs;
 mod lists;
 mod media;
 mod migrations;
@@ -52,6 +53,7 @@ pub use downloads::{
 pub use error::StorageError;
 pub use events::{EVENT_DETAILS_LIMIT, EventKind, EventRetention, EventRow, Occasion, Said, StateChange};
 pub use health::Opened;
+pub use jobs::{ENDED_JOBS_KEPT, JOB_TEXT_LIMITS, JobEnd, JobOfDownload, JobRow, NewJob};
 pub use lists::{
     LIST_TEXT_LIMIT, LIST_WINDOW_LIMIT, ListOrder, ListQuery, ListSort, ListWindow, StateCounts,
 };
@@ -822,6 +824,95 @@ impl Database {
             .await
     }
 
+    // --- The jobs of the media manager (Phase 9, subphase 9A; docs/phase-9-plan.md, section 4.3) ---
+
+    /// Records a job, queued. A download that is named must be on record
+    /// ([`StorageError::NoSuchDownload`]).
+    pub async fn add_job(&self, new: NewJob) -> Result<JobRow, StorageError> {
+        self.writer
+            .call(move |connection| jobs::add(connection, &new))
+            .await
+    }
+
+    /// One job by its number. `None` where there is none.
+    pub async fn job(&self, id: i64) -> Result<Option<JobRow>, StorageError> {
+        self.reader
+            .call(move |connection| jobs::job(connection, id))
+            .await
+    }
+
+    /// Marks a queued job running, with the file it writes where one is named. `false` where
+    /// the job is not there or not queued.
+    pub async fn start_job(&self, id: i64, temp_path: Option<String>) -> Result<bool, StorageError> {
+        self.writer
+            .call(move |connection| jobs::start(connection, id, temp_path.as_deref()))
+            .await
+    }
+
+    /// Marks a job ended: completed, failed or cancelled. `false` where it had ended already.
+    pub async fn end_job(&self, id: i64, end: JobEnd) -> Result<bool, StorageError> {
+        self.writer
+            .call(move |connection| jobs::end(connection, id, &end))
+            .await
+    }
+
+    /// The job of a download that is queued or running and is not a thumbnail: the one that
+    /// refuses a second with `job_active` (docs/phase-9-plan.md, section 4.11).
+    pub async fn active_job_of_download(&self, download_id: i64) -> Result<Option<JobRow>, StorageError> {
+        self.reader
+            .call(move |connection| jobs::active_of_download(connection, download_id))
+            .await
+    }
+
+    /// The latest job of a download that is not a thumbnail, whatever its state (Decision E).
+    pub async fn latest_job_of_download(&self, download_id: i64) -> Result<Option<JobRow>, StorageError> {
+        self.reader
+            .call(move |connection| jobs::latest_of_download(connection, download_id))
+            .await
+    }
+
+    /// The job of every download that has one, as the rows say it at a start.
+    pub async fn jobs_of_every_download(&self) -> Result<Vec<JobOfDownload>, StorageError> {
+        self.reader
+            .call(|connection| jobs::of_every_download(connection))
+            .await
+    }
+
+    /// Every job that is queued or running, in the order they were made.
+    pub async fn unfinished_jobs(&self) -> Result<Vec<JobRow>, StorageError> {
+        self.reader.call(|connection| jobs::unfinished(connection)).await
+    }
+
+    /// What `media.jobs.list` answers with: every job that is queued or running, oldest first,
+    /// then the last `ended_most` that ended, newest first.
+    pub async fn jobs_for_listing(&self, ended_most: usize) -> Result<Vec<JobRow>, StorageError> {
+        self.reader
+            .call(move |connection| jobs::for_listing(connection, ended_most))
+            .await
+    }
+
+    /// Marks every job the run before left queued or running as failed, with the reason given,
+    /// and returns them as they were (the sweep at a start).
+    pub async fn fail_every_unfinished_job(
+        &self,
+        finished_at: i64,
+        error_code: String,
+        error_detail: String,
+    ) -> Result<Vec<JobRow>, StorageError> {
+        self.writer
+            .call(move |connection| {
+                jobs::fail_every_unfinished(connection, finished_at, &error_code, &error_detail)
+            })
+            .await
+    }
+
+    /// Removes the oldest jobs that ended beyond the newest `keep`; how many went.
+    pub async fn prune_ended_jobs(&self, keep: usize) -> Result<u64, StorageError> {
+        self.writer
+            .call(move |connection| jobs::prune_ended(connection, keep))
+            .await
+    }
+
     /// Every schedule, in the order they were made, each with its queues.
     pub async fn list_schedules(&self) -> Result<Vec<ScheduleRow>, StorageError> {
         self.reader.call(|connection| schedules::list(connection)).await
@@ -1025,6 +1116,8 @@ fn unix_milliseconds() -> i64 {
 mod download_tests;
 #[cfg(test)]
 mod event_tests;
+#[cfg(test)]
+mod job_tests;
 #[cfg(test)]
 mod list_tests;
 #[cfg(test)]

@@ -257,7 +257,7 @@ fn first_line_of(printed: &str) -> String {
 }
 
 /// The last line of `printed` that is not empty, as an excerpt.
-fn last_line_of(printed: &str) -> String {
+pub(crate) fn last_line_of(printed: &str) -> String {
     printed
         .lines()
         .rev()

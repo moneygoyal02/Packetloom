@@ -193,6 +193,7 @@ fn the_schema_contains_only_the_expected_tables_and_binary_columns_only_for_seal
             "engine_secrets",
             "event_kinds",
             "events",
+            "media_jobs",
             "media_metadata",
             "numbers_given",
             "playlist_items",

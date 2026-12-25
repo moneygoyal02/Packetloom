@@ -270,6 +270,11 @@ export const strings = {
       tool_failed: "The tool failed",
       output_too_large: "The tool printed too much",
       proxy_needs_sign_in: "The proxy has a sign-in, which no tool is given",
+      // The refusals of the jobs of the media manager (Phase 9, subphase 9A).
+      job_active: "A job of this download is at work",
+      job_input_missing: "The file of this download is not where the record says",
+      operation_unavailable: "This cannot be done with the file or the tool at hand",
+      no_chapters: "The download has no chapters",
       net_reset: "Connection lost",
       net_offline: "Network offline",
       net_dns: "Server name not found",

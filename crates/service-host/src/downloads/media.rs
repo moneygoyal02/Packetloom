@@ -105,6 +105,8 @@ impl Media {
                             duration: record.duration.and_then(|seconds| u64::try_from(seconds).ok()),
                             resolution: record.resolution,
                             delegated: record.delegated.then_some(true),
+                            // The job of the download on its row: Phase 9, subphase 9B.
+                            job: None,
                         },
                     );
                 }
@@ -802,6 +804,7 @@ fn metadata_of(
         duration: item.duration,
         resolution: format.resolution.clone(),
         delegated: (source_kind == SourceKind::MediaDelegated).then_some(true),
+        job: None,
     };
     (metadata, row)
 }

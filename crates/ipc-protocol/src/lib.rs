@@ -16,6 +16,7 @@ mod error;
 mod events;
 mod handshake;
 mod info;
+mod jobs;
 pub mod limits;
 mod media;
 mod methods;
@@ -57,6 +58,12 @@ pub use events::{
 };
 pub use handshake::{Capability, ClientInfo, HelloParams, HelloResult, Role, negotiate};
 pub use info::{EngineInfo, PathsInfo};
+pub use jobs::{
+    AUDIO_KBPS_LEAST, AUDIO_KBPS_MOST, AudioCodec, AudioOffer, Container, ENDED_JOBS_LISTED, ExtractOffer,
+    JobKind, JobState, MediaConvertParams, MediaJob, MediaJobBrief, MediaJobsResult, MediaOperation,
+    MediaOperations, MediaOperationsParams, RemuxOffer, SplitOffer, VIDEO_QUALITY_MOST, VideoCodec,
+    VideoOffer, output_name,
+};
 pub use media::{
     CheckToolParams, FORMAT_ID_BYTES, FormatShape, InstallToolParams, JsRuntime, JsRuntimeChoice,
     MEDIA_URLS_MOST, MediaChapter, MediaEnqueueParams, MediaFormat, MediaItem, MediaKind, MediaOffered,
