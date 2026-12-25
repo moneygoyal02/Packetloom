@@ -306,6 +306,61 @@ describe("the Media dialog", () => {
     expect(page().queryByRole("alert")).not.toBeInTheDocument();
   });
 
+  it("queues a pair like any format, and says the engine's refusal of it where FFmpeg is missing (subphase 9C)", async () => {
+    const user = userEvent.setup();
+    const engine = engineReady();
+    engine.toolSays(PAGE, theVideo());
+    const { onAdded } = await renderDialog(engine);
+    fill(addressField(), PAGE);
+    await user.click(page().getByRole("button", { name: "Look it up" }));
+    await waitFor(() => {
+      expect(page().getByText("A walk through the old town (4K)")).toBeInTheDocument();
+    });
+    const formats = within(page().getByRole("table", { name: "The format to fetch" }));
+    await user.click(
+      formats.getByRole("radio", {
+        name: /137\+140 \(picture and sound apart, merged by FFmpeg after the transfer\)/,
+      }),
+    );
+    // The engine refuses the pair without FFmpeg (the audit of 9C, N4): its words are said,
+    // nothing is added, and the format stays chosen for another try.
+    await user.click(page().getByRole("button", { name: "Add" }));
+    await waitFor(() => {
+      expect(page().getByRole("alert")).toHaveTextContent(
+        /The download was not added\. the two streams of this format are merged by FFmpeg after the transfer, and FFmpeg and FFprobe are not installed/,
+      );
+    });
+    expect(onAdded).not.toHaveBeenCalled();
+    expect(
+      formats.getByRole("radio", {
+        name: /137\+140 \(picture and sound apart, merged by FFmpeg after the transfer\)/,
+      }),
+    ).toBeChecked();
+    // With FFmpeg and FFprobe found, the pair is queued as any format is: by its two numbers.
+    for (const tool of ["ffmpeg", "ffprobe"] as const) {
+      engine.toolsFound.set(tool, {
+        found: true,
+        path: `C:\\Tools\\${tool}.exe`,
+        version: "9.1",
+        source: "own",
+        too_old: false,
+      });
+    }
+    await user.click(page().getByRole("button", { name: "Add" }));
+    await waitFor(() => {
+      expect(onAdded).toHaveBeenCalledTimes(1);
+    });
+    const enqueued = engine.requests.filter((request) => request.method === "media.enqueue");
+    expect(enqueued).toHaveLength(2);
+    expect(enqueued[1]?.params).toEqual({
+      url: PAGE,
+      format: "137+140",
+      audio_only: false,
+      folder: FOLDER,
+      category: 2,
+    });
+  });
+
   it("says that an engine of an earlier build serves no adding, and adds nothing", async () => {
     const user = userEvent.setup();
     const engine = engineReady();

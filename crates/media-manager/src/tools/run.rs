@@ -144,8 +144,9 @@ pub enum FfmpegArgument {
     ScaleWidth(u32),
     /// The quality of a JPEG, 2 to 31, lower is better (`-q:v <q>`).
     JpegQuality(u32),
-    /// A raw frame of yuv420p of 64 by 64 as the input that follows (`-f rawvideo -pix_fmt
-    /// yuv420p -s 64x64 -i <path>`): the probe of an encoder (section 4.1).
+    /// A raw frame of yuv420p of 320 by 240 as the input that follows (`-f rawvideo -pix_fmt
+    /// yuv420p -s 320x240 -i <path>`): the probe of an encoder (section 4.1; the size is
+    /// [`super::encoders::PROBE_FRAME_WIDTH`] by [`super::encoders::PROBE_FRAME_HEIGHT`]).
     RawFrameInput(PathBuf),
     /// No output file: the frames encoded and dropped (`-f null -`), last.
     NullOutput,
@@ -570,9 +571,18 @@ fn render_ffmpeg(argument: &FfmpegArgument, rendered: &mut Vec<OsString>) {
             rendered.push(quality.to_string().into());
         }
         FfmpegArgument::RawFrameInput(path) => {
-            for word in ["-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", "64x64", "-i"] {
+            for word in ["-f", "rawvideo", "-pix_fmt", "yuv420p", "-s"] {
                 rendered.push(word.into());
             }
+            rendered.push(
+                format!(
+                    "{}x{}",
+                    super::encoders::PROBE_FRAME_WIDTH,
+                    super::encoders::PROBE_FRAME_HEIGHT
+                )
+                .into(),
+            );
+            rendered.push("-i".into());
             rendered.push(path.as_os_str().to_owned());
         }
         FfmpegArgument::NullOutput => {

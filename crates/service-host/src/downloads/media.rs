@@ -81,7 +81,8 @@ pub(super) struct Media {
     /// Those that were told to stop for what their first answer was: handed to the tool as
     /// they come to rest.
     pub(super) handing: HashSet<u64>,
-    /// The downloads a thumbnail was taken from the file for in this run (subphase 9C).
+    /// The downloads a thumbnail job was queued for in this run (subphase 9C): counted when
+    /// the job is queued, not when the picture is first asked for.
     pub(super) thumbnails_made: Arc<Mutex<HashSet<u64>>>,
 }
 
@@ -400,7 +401,10 @@ impl Service {
 /// (Phase 9, subphase 9C; docs/phase-9-plan.md, section 4.6): kept in the cache under the key
 /// `file:<the file's absolute path>`, a key that is never fetched; made by a job of the line
 /// when the details are first shown, once a run for each download, the answer `not_found`
-/// until the job's end, at which the page asks again.
+/// until the job's end, at which the page asks again. A download is counted as made only
+/// when its job is queued: asked without FFmpeg, or before the file could be read, it is
+/// asked again later, so that FFmpeg fetched in the same run serves it (the audit of 9C,
+/// M-e).
 struct FromTheFile {
     inventory: Arc<Inventory>,
     choice: JsRuntimeChoice,
@@ -446,18 +450,14 @@ impl FromTheFile {
         if !file.is_file() {
             return none();
         }
-        let already = {
-            let mut made = self
-                .made
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            !made.insert(download)
-        };
-        if already {
-            return Err(ErrorBody::new(
+        let being_taken = || {
+            Err(ErrorBody::new(
                 ErrorCode::NotFound,
                 "the picture is being taken from the file, or could not be: ask again at the end of its job",
-            ));
+            ))
+        };
+        if self.made(download) {
+            return being_taken();
         }
         let (Some(ffmpeg), Some(ffprobe)) = (
             self.inventory.find(Tool::Ffmpeg, self.choice).await,
@@ -482,6 +482,11 @@ impl FromTheFile {
         let at = info
             .duration
             .map_or(0, |duration| (duration / 10.0).floor() as u64);
+        // Counted as made now that a job is queued, and only once: an ask that passed the
+        // checks above beside this one queues nothing.
+        if !self.mark_made(download) {
+            return being_taken();
+        }
         self.jobs.thumbnail(super::jobs::ThumbnailWork {
             download,
             input: file,
@@ -495,6 +500,22 @@ impl FromTheFile {
             ErrorCode::NotFound,
             "the picture is being taken from the file: ask again at the end of its job",
         ))
+    }
+
+    /// Whether a thumbnail job was queued for `download` in this run.
+    fn made(&self, download: u64) -> bool {
+        self.made
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&download)
+    }
+
+    /// Counts `download` as made: `true` where it was not counted before.
+    fn mark_made(&self, download: u64) -> bool {
+        self.made
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(download)
     }
 }
 

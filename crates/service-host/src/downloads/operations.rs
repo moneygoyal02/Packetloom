@@ -10,8 +10,12 @@
 //!   lists, from the H.264 encoder that passed the probe, and from the chapters on record.
 //! - **The names** (section 4.9): the stem of the source with the new ending; where that is
 //!   the source's own name, the operation's word in brackets (`film (remux).mp4`, `song
-//!   (aac).m4a`); a split into the folder named after the stem. A name that is taken by the
-//!   time the job ends is given the next free number (`free_name`); the source is never
+//!   (aac).m4a`); a split into the folder named after the stem (`<stem> (chapters)` where the
+//!   file has no ending and the stem is its own name). A name of the user's own is judged by
+//!   the sanitiser of the downloads and refused where that would alter it (a drive's prefix,
+//!   a name the file system reserves, a dot or a space at the end), so that nothing of the
+//!   request reaches the file system as a path (the audit of 9C, B1). A name that is taken by
+//!   the time the job ends is given the next free number (`free_name`); the source is never
 //!   deleted, moved or written to.
 //! - **One job a download** (section 4.11): a conversion for a download whose job is queued
 //!   or running is refused as `job_active`, naming the job; a thumbnail job counts for nothing
@@ -32,7 +36,7 @@ use media_manager::tools::{Encoders, H264Encoder, Inventory};
 use serde_json::{Value, json};
 use storage::{Database, DownloadRow};
 
-use super::jobs::{Cut, Line, OperationWork, What, stream_facts};
+use super::jobs::{Cut, Line, OperationWork, What, job_active, stream_facts};
 use super::media::chapters_of;
 use super::{Faults, Service, encode, number};
 use crate::router::Responder;
@@ -106,7 +110,7 @@ pub(super) fn offers(
     };
     let split = (chapters > 0 && (has_video || has_audio)).then(|| SplitOffer {
         chapters: chapters as u64,
-        folder: stem_of(name),
+        folder: split_folder_name(name),
     });
     MediaOperations {
         remux,
@@ -137,6 +141,55 @@ fn stem_of(name: &str) -> String {
         }
         _ => name.to_owned(),
     }
+}
+
+/// The folder a split goes into: the stem of the source; where the file has no ending, so
+/// that the stem is the file's own name, `<stem> (chapters)`, since a folder cannot take the
+/// name of a file beside it (the audit of 9C, M-b).
+fn split_folder_name(name: &str) -> String {
+    let stem = stem_of(name);
+    if stem.eq_ignore_ascii_case(name) {
+        format!("{stem} (chapters)")
+    } else {
+        stem
+    }
+}
+
+/// The name the output is given: the user's own where one was given, else `proposed`. A name
+/// of the user's is judged by the sanitiser of the downloads (`download_engine::naming`), the
+/// one judge of what a file name may be: a name the sanitiser would alter (a drive's prefix,
+/// a name the file system reserves such as `NUL.mp4` or `CON`, a dot or a space at the end,
+/// a space at the start, a character some system does not allow) is refused as `bad_request`
+/// with what the sanitiser would make of it, never changed in silence; so is the source's
+/// own name, which the output can never take (the audit of 9C, B1).
+fn chosen_output_name(given: Option<&str>, proposed: String, source: &str) -> Result<String, ErrorBody> {
+    let chosen = match given {
+        Some(given) => match download_engine::naming::sanitise(given) {
+            Some(clean) if clean == given => clean,
+            Some(clean) => {
+                return Err(refused(
+                    ErrorCode::BadRequest,
+                    format!(
+                        "output_name: the file system does not take {given:?} as it is; {clean:?} would be taken"
+                    ),
+                ));
+            }
+            None => {
+                return Err(refused(
+                    ErrorCode::BadRequest,
+                    format!("output_name: nothing of {given:?} can be a file name"),
+                ));
+            }
+        },
+        None => proposed,
+    };
+    if chosen.eq_ignore_ascii_case(source) {
+        return Err(refused(
+            ErrorCode::BadRequest,
+            format!("output_name: the output cannot take the name of the file itself, {source:?}"),
+        ));
+    }
+    Ok(chosen)
 }
 
 fn extension_of(name: &str) -> Option<&str> {
@@ -173,16 +226,6 @@ pub(super) fn work_of(params: &MediaConvertParams, facts: &Facts) -> Result<Oper
     let info = &facts.info;
     let has_video = info.has(StreamType::Video);
     let has_audio = info.has(StreamType::Audio);
-    let named_output = |proposed: String| -> Result<String, ErrorBody> {
-        let chosen = params.output_name.clone().unwrap_or(proposed);
-        if chosen.eq_ignore_ascii_case(name) {
-            return Err(refused(
-                ErrorCode::BadRequest,
-                "output_name: the output cannot take the name of the file itself",
-            ));
-        }
-        Ok(chosen)
-    };
     let (kind, what, proposed, options): (JobKind, What, String, Value) = match params.operation {
         MediaOperation::Remux => {
             let container = Container::of_protocol(params.container.unwrap_or(ipc_protocol::Container::Mkv));
@@ -332,12 +375,12 @@ pub(super) fn work_of(params: &MediaConvertParams, facts: &Facts) -> Result<Oper
                     muxer: container.muxer,
                     chapters,
                 },
-                stem_of(name),
+                split_folder_name(name),
                 json!({ "operation": "split_chapters", "chapters": count, "container": container.extension }),
             )
         }
     };
-    let output_name = named_output(proposed)?;
+    let output_name = chosen_output_name(params.output_name.as_deref(), proposed, name)?;
     Ok(OperationWork {
         download: u64::try_from(facts.row.id).unwrap_or(0),
         kind,
@@ -503,7 +546,8 @@ impl Service {
     }
 
     /// `media.convert`: one job queued, answered as queued; `job_active` where the download
-    /// has a job already.
+    /// has a job already: judged here before the facts are read, for a quick answer, and once
+    /// more in the line's own task, where it holds (the audit of 9C, M-a).
     pub(super) fn media_convert(&mut self, params: MediaConvertParams, respond: Responder) {
         let sources = self.sources();
         let line: Line = self.jobs.clone();
@@ -525,13 +569,7 @@ async fn convert(
         .await
         .map_err(|error| sources.faults.internal("reading the jobs of a download", &error))?;
     if let Some(job) = active {
-        return Err(ErrorBody::new(
-            ErrorCode::JobActive,
-            format!(
-                "a job of this download is at work: {} (job {}); cancel it, or wait for its end",
-                job.kind, job.id
-            ),
-        ));
+        return Err(job_active(job.kind, u64::try_from(job.id).unwrap_or(0)));
     }
     let facts = sources.facts_of(params.download).await?;
     let work = work_of(params, &facts)?;
@@ -586,6 +624,62 @@ mod tests {
         );
         assert_eq!(chapter_name(11, None, "mp4"), "12.mp4");
         assert_eq!(chapter_name(2, Some("   "), "mp4"), "03.mp4");
+        // The folder of a split: the stem, or `<stem> (chapters)` where the file has no
+        // ending, since the folder could not take the file's own name (the audit, M-b).
+        assert_eq!(split_folder_name("film.mp4"), "film");
+        assert_eq!(split_folder_name("film"), "film (chapters)");
+        assert_eq!(split_folder_name("a. b"), "a. b (chapters)");
+        let bare = file(vec![stream(StreamType::Video, "h264")], "mov,mp4");
+        let offered = offers("film", &bare, &lgpl_encoders(), None, 2);
+        assert_eq!(offered.split.unwrap().folder, "film (chapters)");
+        assert_eq!(offered.remux[0].name, "film.mkv");
+    }
+
+    /// A name of the user's own is taken as it is, or refused: never altered in silence (the
+    /// audit of 9C, B1). The sanitiser of the downloads is the judge: a drive's prefix (which
+    /// the protocol refuses before this, with any colon), a name the file system reserves, a
+    /// dot or a space at the end, a space at the start; and the source's own name.
+    #[test]
+    fn a_name_of_the_users_own_is_taken_as_it_is_or_refused_and_never_altered() {
+        let proposed = || "film.mkv".to_owned();
+        assert_eq!(
+            chosen_output_name(None, proposed(), "film.mp4").unwrap(),
+            "film.mkv"
+        );
+        assert_eq!(
+            chosen_output_name(Some("film sound.m4a"), proposed(), "film.mp4").unwrap(),
+            "film sound.m4a"
+        );
+        assert_eq!(
+            chosen_output_name(Some("Épisode 1.m4a"), proposed(), "film.mp4").unwrap(),
+            "Épisode 1.m4a"
+        );
+        for (wrong, said) in [
+            ("C:film.mkv", "\"film.mkv\" would be taken"),
+            ("NUL.mp4", "\"_NUL.mp4\" would be taken"),
+            ("CON", "\"_CON\" would be taken"),
+            ("com1.mkv", "\"_com1.mkv\" would be taken"),
+            ("film.mkv.", "\"film.mkv\" would be taken"),
+            ("film.mkv ", "\"film.mkv\" would be taken"),
+            (" film.mkv", "\"film.mkv\" would be taken"),
+            ("film?.mkv", "\"film_.mkv\" would be taken"),
+            ("film\u{202E}vkm.mkv", "\"filmvkm.mkv\" would be taken"),
+            ("...", "nothing of \"...\" can be a file name"),
+            ("film.mp4", "the name of the file itself"),
+            ("FILM.MP4", "the name of the file itself"),
+        ] {
+            let refusal = chosen_output_name(Some(wrong), proposed(), "film.mp4").unwrap_err();
+            assert_eq!(refusal.code, ErrorCode::BadRequest, "{wrong:?}");
+            assert!(refusal.message.contains(said), "{wrong:?}: {}", refusal.message);
+        }
+        // The proposed name is the record's, sanitised when the download was named: it is
+        // not judged again, and only the source's own name is refused.
+        assert_eq!(
+            chosen_output_name(None, "film.mp4".to_owned(), "film.mp4")
+                .unwrap_err()
+                .code,
+            ErrorCode::BadRequest
+        );
     }
 
     /// What the fetched build offers for a film of H.264 and AAC in Matroska: a remux to

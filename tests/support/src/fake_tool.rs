@@ -334,9 +334,9 @@ pub const JPEG_HEAD: &[u8] = &[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b
 /// is one; else a document made up by the file's name and size: a file `*.video` holds one
 /// video stream (`vp9` where the name says so, else `h264`), `*.audio` one audio stream (`opus`
 /// where the name says so, else `aac`), a file that begins with [`MERGED_MARK`] or ends in
-/// `.mp4`, `.mkv` or `.webm` both, a file named `*broken*` none; the duration is the size at
-/// [`BYTES_A_SECOND`]. A file that is not there is answered as the tool answers it: a line on
-/// the standard error and code 1.
+/// `.mp4`, `.mkv` or `.webm`, or has no ending at all, both, a file named `*broken*` none; the
+/// duration is the size at [`BYTES_A_SECOND`]. A file that is not there is answered as the
+/// tool answers it: a line on the standard error and code 1.
 fn probe_file(file: &std::path::Path, scripted: Option<String>, exit_code: i32) -> i32 {
     let mut stdout = std::io::stdout().lock();
     if let Some(document) = scripted {
@@ -395,7 +395,14 @@ fn probe_file(file: &std::path::Path, scripted: Option<String>, exit_code: i32) 
         vec![video]
     } else if name.ends_with(".audio") || name.contains(".audio.") || sound_alone {
         vec![audio]
-    } else if begins_merged || name.ends_with(".mp4") || name.ends_with(".mkv") || name.ends_with(".webm") {
+    } else if begins_merged
+        || name.ends_with(".mp4")
+        || name.ends_with(".mkv")
+        || name.ends_with(".webm")
+        || !name.contains('.')
+    {
+        // A film; a file without an ending at all is one too (the split of such a file goes
+        // into `<name> (chapters)`, which a test of 9C holds).
         vec![video, audio]
     } else {
         Vec::new()

@@ -256,6 +256,24 @@ fn first_line_of(printed: &str) -> String {
         .unwrap_or_default()
 }
 
+/// The first line of `printed` that is not empty, redacted as every excerpt is and held to
+/// `most` characters: for the reason an encoder gives the probe, whose numbers come after
+/// the eightieth character ("Driver does not support the required nvenc API version.
+/// Required: 13.1 Found: 12.1").
+pub(crate) fn first_line_within(printed: &str, most: usize) -> String {
+    printed
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .map(|line| {
+            redacted(line.trim())
+                .chars()
+                .filter(|character| !character.is_control())
+                .take(most)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// The last line of `printed` that is not empty, as an excerpt.
 pub(crate) fn last_line_of(printed: &str) -> String {
     printed
@@ -617,6 +635,8 @@ pub(crate) mod tests {
     pub(crate) struct ScriptedStarter {
         pub answers: Mutex<HashMap<String, (String, i32)>>,
         pub answers_at: Mutex<HashMap<PathBuf, (String, i32)>>,
+        /// What a program of a name prints on its standard error, where a test says.
+        pub complaints: Mutex<HashMap<String, String>>,
         pub starts: Mutex<Vec<Start>>,
     }
 
@@ -627,6 +647,15 @@ pub(crate) mod tests {
                 .lock()
                 .unwrap()
                 .insert(program_name.to_owned(), (stdout.to_owned(), code));
+            self
+        }
+
+        /// What a program of `program_name` prints on its standard error.
+        pub(crate) fn complaining(self, program_name: &str, stderr: &str) -> Self {
+            self.complaints
+                .lock()
+                .unwrap()
+                .insert(program_name.to_owned(), stderr.to_owned());
             self
         }
 
@@ -642,6 +671,7 @@ pub(crate) mod tests {
 
     pub(crate) struct ScriptedTool {
         stdout: Option<Vec<u8>>,
+        stderr: Option<Vec<u8>>,
         code: i32,
     }
 
@@ -653,7 +683,9 @@ pub(crate) mod tests {
         }
 
         fn take_stderr(&mut self) -> Option<Output> {
-            None
+            self.stderr
+                .take()
+                .map(|bytes| Box::new(std::io::Cursor::new(bytes)) as Output)
         }
 
         fn wait(&mut self) -> Pin<Box<dyn Future<Output = io::Result<Option<i32>>> + Send + '_>> {
@@ -700,8 +732,10 @@ pub(crate) mod tests {
             let (stdout, code) = at
                 .or_else(|| self.answers.lock().unwrap().get(&name).cloned())
                 .unwrap_or_else(|| (String::new(), 1));
+            let stderr = self.complaints.lock().unwrap().get(&name).cloned();
             Ok(Box::new(ScriptedTool {
                 stdout: Some(stdout.into_bytes()),
+                stderr: stderr.map(String::into_bytes),
                 code,
             }))
         }

@@ -216,9 +216,20 @@ pub async fn ask_encoders(
     Ok(Encoders::parse(&printed))
 }
 
-/// The frame the probe of an encoder encodes: 64 by 64 of yuv420p, which is 6,144 bytes, all
-/// zero (a black frame).
-pub const PROBE_FRAME_BYTES: usize = 64 * 64 * 3 / 2;
+/// The frame the probe of an encoder encodes: 320 by 240 of yuv420p, which is 115,200 bytes,
+/// all zero (a black frame). Large enough for every hardware encoder's least width and
+/// height (NVENC wants about 145 by 49 or more), so that none is refused for the frame's size
+/// (the audit of 9C, M-c).
+pub const PROBE_FRAME_BYTES: usize = PROBE_FRAME_WIDTH * PROBE_FRAME_HEIGHT * 3 / 2;
+pub const PROBE_FRAME_WIDTH: usize = 320;
+pub const PROBE_FRAME_HEIGHT: usize = 240;
+
+/// The most characters of an encoder's reason that are kept: enough for the numbers NVENC
+/// gives after its sentence.
+const REASON_CHARACTERS: usize = 200;
+
+/// The probes begun in this process, for the name of each one's frame.
+static PROBES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// What the probe of the H.264 encoders found: the first that passed, and why each before
 /// it did not (for the log of the service; this crate keeps no log).
@@ -226,17 +237,22 @@ pub const PROBE_FRAME_BYTES: usize = 64 * 64 * 3 / 2;
 pub struct H264Probe {
     pub passed: Option<H264Encoder>,
     /// The encoders tried before the one that passed, or all of them, each with the tool's
-    /// code and last line, or why the run did not come to a code.
+    /// code and the first line of its standard error (the encoder's own reason, since the
+    /// tool is run at the level `error`, where the lines that follow are the consequences:
+    /// "Error while opening encoder", "Conversion failed"), or why the run did not come to
+    /// a code.
     pub refused: Vec<(&'static str, String)>,
 }
 
 /// Tries the H.264 encoders the copy at `program` lists, in their order, each by a null-sink
-/// encode of one black frame (`-f rawvideo -pix_fmt yuv420p -s 64x64 -i <tools>/tmp/frame.yuv
-/// -frames:v 1 -c:v <encoder> -f null -`, under the limits of a version), until one ends with
-/// 0: that one is the copy's H.264 encoder (docs/phase-9-plan.md, section 4.1). A hardware
-/// encoder the build lists fails at its first frame where its device or driver is absent,
-/// which is what the probe is for. The frame is written before and removed after. Nothing
-/// passed where the frame could not be written.
+/// encode of one black frame (`-f rawvideo -pix_fmt yuv420p -s 320x240 -i
+/// <tools>/tmp/frame-<pid>-<n>.yuv -frames:v 1 -c:v <encoder> -f null -`, under the limits of
+/// a version), until one ends with 0: that one is the copy's H.264 encoder
+/// (docs/phase-9-plan.md, section 4.1). A hardware encoder the build lists fails at its first
+/// frame where its device or driver is absent, which is what the probe is for. The frame is
+/// written before and removed after, under a name of this process's and this probe's own, so
+/// that two probes at once (two copies asked for the first time together) never remove each
+/// other's frame. Nothing passed where the frame could not be written.
 pub async fn probe_h264(
     starter: &dyn Starter,
     tools_folder: &Path,
@@ -252,7 +268,8 @@ pub async fn probe_h264(
         ));
         return probe;
     }
-    let frame = temporary.join(format!("frame-{}.yuv", std::process::id()));
+    let count = PROBES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let frame = temporary.join(format!("frame-{}-{count}.yuv", std::process::id()));
     if std::fs::write(&frame, vec![0_u8; PROBE_FRAME_BYTES]).is_err() {
         probe
             .refused
@@ -291,7 +308,7 @@ pub async fn probe_h264(
                     outcome
                         .code
                         .map_or_else(|| "none".to_owned(), |code| code.to_string()),
-                    super::fetch::last_line_of(&outcome.stderr_tail)
+                    super::fetch::first_line_within(&outcome.stderr_tail, REASON_CHARACTERS)
                 ),
             )),
             Err(error) => probe.refused.push((encoder.name(), error.to_string())),
@@ -303,7 +320,10 @@ pub async fn probe_h264(
 
 #[cfg(test)]
 mod tests {
-    use super::super::fetch::tests::ScriptedStarter;
+    use std::path::PathBuf;
+
+    use super::super::fetch::tests::{ScriptedStarter, Start};
+    use super::super::run::FFMPEG_FIXED_FLAGS;
     use super::*;
 
     #[test]
@@ -398,5 +418,76 @@ mod tests {
             ask_encoders(&failing, &tools, &program).await,
             Err(Unanswered::Code { code: 1, .. })
         ));
+    }
+
+    /// The probe writes a frame of its own name for each probe, tries each encoder on it with
+    /// the fixed flags, keeps the first line the tool says of an encoder that failed (its own
+    /// reason, as the fetched build says it of `h264_nvenc` on a driver too old), and removes
+    /// the frame after (the audit of 9C, M-c).
+    #[tokio::test]
+    async fn the_probe_names_its_frame_for_itself_and_keeps_the_encoders_own_reason() {
+        assert_eq!(PROBE_FRAME_BYTES, 115_200);
+        let folder = test_support::scratch_dir();
+        let tools = folder.path().join("tools");
+        super::super::run::make_folders(&tools).unwrap();
+        let program = tools.join("ffmpeg.exe");
+        std::fs::write(&program, b"the program").unwrap();
+        let complaint = "[h264_nvenc @ 000001e446d966c0] Driver does not support the required nvenc API version. Required: 13.1 Found: 12.1\n\
+            [h264_nvenc @ 000001e446d966c0] The minimum required Nvidia driver for nvenc is 610.00 or newer\n\
+            [vost#0:0/h264_nvenc @ 000001e446e72d80] [enc:h264_nvenc @ 000001e446da78c0] Error while opening encoder - maybe incorrect parameters such as bit_rate, rate, width or height.\n\
+            Conversion failed!\n";
+        let starter = ScriptedStarter::default()
+            .answering("ffmpeg.exe", "", 1)
+            .complaining("ffmpeg.exe", complaint);
+        let probe = probe_h264(&starter, &tools, &program, &["h264_nvenc", "libx265"]).await;
+        assert_eq!(probe.passed, None);
+        assert_eq!(
+            probe.refused,
+            [(
+                "h264_nvenc",
+                "code 1: [h264_nvenc @ 000001e446d966c0] Driver does not support the required nvenc API version. Required: 13.1 Found: 12.1".to_owned()
+            )]
+        );
+        let frame_of = |start: &Start| -> PathBuf {
+            let arguments = &start.1;
+            let at = arguments.iter().position(|word| word == "-i").unwrap();
+            PathBuf::from(&arguments[at + 1])
+        };
+        let first = {
+            let starts = starter.starts.lock().unwrap();
+            assert_eq!(
+                starts.len(),
+                1,
+                "an encoder the program does not know is not tried"
+            );
+            let arguments = &starts[0].1;
+            assert_eq!(
+                &arguments[..FFMPEG_FIXED_FLAGS.len()],
+                FFMPEG_FIXED_FLAGS,
+                "{arguments:?}"
+            );
+            let rest = arguments[FFMPEG_FIXED_FLAGS.len()..].join(" ");
+            assert!(
+                rest.starts_with("-f rawvideo -pix_fmt yuv420p -s 320x240 -i ")
+                    && rest.ends_with("-frames:v 1 -c:v h264_nvenc -f null -"),
+                "{rest}"
+            );
+            frame_of(&starts[0])
+        };
+        let name = first.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(
+            name.starts_with(&format!("frame-{}-", std::process::id())) && name.ends_with(".yuv"),
+            "{name}"
+        );
+        assert_eq!(first.parent().unwrap(), tools.join("tmp"));
+        assert!(!first.exists(), "the frame is removed after the probe");
+        // A second probe names a frame of its own, never the first one's.
+        let passing = ScriptedStarter::default().answering("ffmpeg.exe", "", 0);
+        let probe = probe_h264(&passing, &tools, &program, &["h264_nvenc"]).await;
+        assert_eq!(probe.passed, Some(H264Encoder::Nvenc));
+        assert!(probe.refused.is_empty());
+        let second = frame_of(&passing.starts.lock().unwrap()[0]);
+        assert_ne!(first, second);
+        assert!(!second.exists());
     }
 }

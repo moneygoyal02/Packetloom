@@ -190,7 +190,8 @@ export const strings = {
       asking: "Asking what the file allows…",
       nothing: "The copy of FFmpeg in use can do nothing with this file.",
       refused: (reason: string) => `Nothing can be offered. ${reason}`,
-      remux: (container: string) => `Put into ${container} (stream copy)`,
+      remux: (container: string) =>
+        `Put into ${container} (stream copy of the picture and the sound; subtitles, attachments and data streams are left out)`,
       extract: (extension: string) => `Take the sound out, into ${extension} (stream copy)`,
       audio: (codec: string) => `Convert the sound to ${codec}`,
       video: (encoder: string, hardware: boolean) =>

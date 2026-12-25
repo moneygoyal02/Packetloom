@@ -205,7 +205,8 @@ impl MediaConvertParams {
     /// `bad_request` naming the field: a number beyond the wire; a field the operation does
     /// not take, or one it needs that is missing; both codecs of a conversion; a quality
     /// outside its scale, or one for `flac`; an output name that is empty, too long, holds a
-    /// separator or a control character, or is a folder's own name.
+    /// separator, a colon or a control character, ends with a dot or a space, or is a
+    /// folder's own name.
     pub fn validate(&self) -> Result<(), ErrorBody> {
         limits::whole("download", self.download)?;
         match self.operation {
@@ -299,9 +300,12 @@ impl MediaConvertParams {
     }
 }
 
-/// The name of an output: 1 to 255 bytes, no separator, no control character, and not a
-/// folder's own name. The engine makes it fit the file system as it makes every file name fit
-/// (the sanitiser of the downloads), and gives it the next free number where it is taken.
+/// The name of an output: 1 to 255 bytes, no separator, no colon (a drive's prefix, `C:film`,
+/// or a stream of NTFS, `film:hidden`), no control character, no dot or space at its end
+/// (Windows drops them), and not a folder's own name. The engine judges it once more by the
+/// sanitiser of the downloads, which knows the names the file system reserves, and refuses a
+/// name the sanitiser would alter rather than alter it; a name that is taken is given the
+/// next free number.
 ///
 /// # Errors
 ///
@@ -313,6 +317,11 @@ pub fn output_name(field: &str, name: &str) -> Result<(), ErrorBody> {
             "{field} is a name, not a path: it must not contain a separator"
         )));
     }
+    if name.contains(':') {
+        return Err(ErrorBody::bad_request(format!(
+            "{field} must not contain a colon, which names a drive or a stream"
+        )));
+    }
     if name.chars().any(char::is_control) {
         return Err(ErrorBody::bad_request(format!(
             "{field} must not contain control characters"
@@ -321,6 +330,11 @@ pub fn output_name(field: &str, name: &str) -> Result<(), ErrorBody> {
     if name.bytes().all(|byte| byte == b'.' || byte == b' ') {
         return Err(ErrorBody::bad_request(format!(
             "{field} must name something: not dots and spaces alone"
+        )));
+    }
+    if name.ends_with(['.', ' ']) {
+        return Err(ErrorBody::bad_request(format!(
+            "{field} must not end with a dot or a space, which the file system drops"
         )));
     }
     Ok(())
@@ -586,15 +600,25 @@ mod tests {
     fn an_output_name_is_a_name_and_never_a_path() {
         assert!(output_name("output_name", "film (remux).mp4").is_ok());
         assert!(output_name("output_name", "Épisode 1.m4a").is_ok());
+        // The names the file system reserves (`NUL.mp4`, `CON`) pass here and are refused
+        // by the engine, whose sanitiser knows them (`service-host`, `chosen_output_name`).
+        assert!(output_name("output_name", "NUL.mp4").is_ok());
+        assert!(output_name("output_name", "CON").is_ok());
         for wrong in [
             "",
             "a/b.mp4",
             "a\\b.mp4",
+            // A drive's prefix would replace the folder on Windows; a colon names a stream.
+            "C:film.mp4",
+            "c:film.mp4",
+            "film:hidden.mp4",
             "..",
             ".",
             "...",
             "  ",
             "film\n.mp4",
+            "film.mp4.",
+            "film.mp4 ",
             &"x".repeat(256),
         ] {
             assert_eq!(
@@ -607,6 +631,12 @@ mod tests {
         assert!(
             convert(
                 json!({ "download": 3, "operation": "remux", "container": "webm", "output_name": "a/b.webm" })
+            )
+            .is_err()
+        );
+        assert!(
+            convert(
+                json!({ "download": 3, "operation": "remux", "container": "webm", "output_name": "C:film.webm" })
             )
             .is_err()
         );

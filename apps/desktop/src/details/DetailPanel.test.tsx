@@ -258,6 +258,10 @@ it("shows what is on record of the media a download is, with its picture asked f
   expect(engine.count("media.thumbnail")).toBe(1);
 });
 
+/** The offer of a remux, which says what a stream copy leaves out (the audit of 9C, M-f). */
+const REMUX_TO_MKV =
+  "Put into mkv (stream copy of the picture and the sound; subtitles, attachments and data streams are left out)";
+
 /**
  * The conversions of a completed download (Phase 9, subphase 9C): on the click the engine is
  * asked what the file allows, each offer with the name its output would be given, which can
@@ -278,7 +282,7 @@ it("offers what the file allows, queues the job, shows it, and cancels the one a
     split: { chapters: 3, folder: "film" },
   });
   click("Convert…");
-  await screen.findByRole("radio", { name: "Put into mkv (stream copy)" });
+  await screen.findByRole("radio", { name: REMUX_TO_MKV });
   expect(
     screen.getByRole("radio", { name: "Take the sound out, into m4a (stream copy)" }),
   ).toBeVisible();
@@ -323,11 +327,48 @@ it("offers what the file allows, queues the job, shows it, and cancels the one a
   await screen.findByText("Conversion, running 42 % (job 1)");
   // A second job while the first is at work: refused with the job named, and cancelled here.
   click("Convert…");
-  await screen.findByRole("radio", { name: "Put into mkv (stream copy)" });
+  await screen.findByRole("radio", { name: REMUX_TO_MKV });
   click("Queue the job");
   await screen.findByText(/a job of this download is at work: convert \(job 1\)/u);
   click("Cancel that job");
   await screen.findByText("The job was cancelled.");
   await screen.findByText("Conversion, cancelled (job 1)");
   expect(engine.jobs.get(1)?.state).toBe("cancelled");
+});
+
+/**
+ * The engine's refusal of a conversion is said as it is (the audit of 9C, N5): what the file
+ * does not allow (`operation_unavailable`) and a name the file system would not take
+ * (`bad_request`) are shown with the engine's words, and the cancel of a job is offered for
+ * `job_active` alone.
+ */
+it("says the engine's refusal of a conversion as it is, and offers no cancel for it", async () => {
+  const media = { title: "Film", kind: "video" as const, duration: 600 };
+  const { engine, row } = await openPanel(undefined, { state: "completed", media });
+  engine.operations.set(row.id, {
+    remux: [{ container: "mkv", name: "film.mkv" }],
+    audio: [],
+  });
+  click("Convert…");
+  await screen.findByRole("radio", { name: REMUX_TO_MKV });
+  engine.failNext("media.convert", "operation_unavailable", "the file is in mkv already");
+  click("Queue the job");
+  const refused = await screen.findByRole("alert");
+  expect(refused).toHaveTextContent("the file is in mkv already");
+  expect(screen.queryByRole("button", { name: "Cancel that job" })).not.toBeInTheDocument();
+  // The offers stay, so that the name can be changed and the job asked for again.
+  type("Name of the output", "NUL.mkv");
+  engine.failNext(
+    "media.convert",
+    "bad_request",
+    'output_name: the file system does not take "NUL.mkv" as it is; "_NUL.mkv" would be taken',
+  );
+  click("Queue the job");
+  await screen.findByText(/"_NUL\.mkv" would be taken/u);
+  expect(screen.queryByRole("button", { name: "Cancel that job" })).not.toBeInTheDocument();
+  const asked = engine.requests
+    .filter((request) => request.method === "media.convert")
+    .map((request) => (request.params as { output_name?: string }).output_name);
+  expect(asked).toEqual([undefined, "NUL.mkv"]);
+  expect(engine.jobs.size).toBe(0);
 });

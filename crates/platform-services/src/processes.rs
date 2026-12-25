@@ -620,11 +620,15 @@ mod tests {
     /// no more than the cap's share of the machine. The tool is PowerShell with a busy thread
     /// on every logical processor for two seconds (a class compiled in the script, so that the
     /// work can take the whole machine, which one thread never could on a machine of more than
-    /// four processors); its processor time is read from its process at the end and held to
-    /// the cap with a margin. The cap of the test is a tenth of the machine, below the share
-    /// one processor is of any machine of up to ten, so that the check can fail: the same tool
-    /// is run once more under no cap, and must use more than the cap allows (the audit of 9B
-    /// found the test vacuous with one thread under a cap of a quarter).
+    /// four processors); its processor time is read from its process while it runs and held
+    /// to the cap with a margin. The cap of the test is a tenth of the machine, below the
+    /// share one processor is of any machine of up to ten, so that the check can fail: the
+    /// same tool is run once more under no cap, and must use more than the cap allows (the
+    /// audit of 9B found the test vacuous with one thread under a cap of a quarter). Both are
+    /// measured over the burn alone, between the script's words `burn` and `done` on its
+    /// standard output: the compiling of the class (`csc.exe`, seconds on a slow machine) and
+    /// the start of PowerShell are outside the measure, so that a slow compile cannot stretch
+    /// the elapsed time and with it what the cap allows (the audit of 9C, M-d).
     #[cfg(windows)]
     #[tokio::test]
     async fn a_tool_under_a_cap_uses_no_more_than_the_caps_share_of_the_machine() {
@@ -632,33 +636,57 @@ mod tests {
         let script = folder.path().join("burn.ps1");
         std::fs::write(&script, BURN_SCRIPT).unwrap();
         let cores = std::thread::available_parallelism().map_or(1, |cores| cores.get() as u32);
-        let (capped_used, capped_elapsed) =
-            busy_on_every_processor(folder.path(), &script, Restraint::capped(10)).await;
-        let (free_used, free_elapsed) =
-            busy_on_every_processor(folder.path(), &script, Restraint::NONE).await;
-        // The cap: a tenth of the machine over the run, with a third of margin and the start
-        // of PowerShell itself.
-        let allowed = |elapsed: std::time::Duration| {
-            elapsed.mul_f64(0.10 * f64::from(cores) * 1.34) + std::time::Duration::from_millis(400)
+        let capped = busy_on_every_processor(folder.path(), &script, Restraint::capped(10)).await;
+        let free = busy_on_every_processor(folder.path(), &script, Restraint::NONE).await;
+        // The cap: a tenth of the machine over the burn, with a margin of a half for the
+        // system's way of holding a job to its rate (over this machine's sixteen processors
+        // the burn under the cap read 4.4 s of 2.0 s, a seventh of the machine for a tenth
+        // asked: the rate is held over intervals, and the processor time is sampled) and a
+        // little for the words said around it. A free run uses the whole machine, many times
+        // this, on two processors as on sixteen.
+        let allowed = |burn: &Burn| {
+            burn.elapsed.mul_f64(0.10 * f64::from(cores) * 1.5) + std::time::Duration::from_millis(400)
         };
-        assert!(
-            capped_used <= allowed(capped_elapsed),
-            "capped: used {capped_used:?} of {capped_elapsed:?} on {cores} cores, allowed {:?}",
-            allowed(capped_elapsed)
+        // The measurements, for the record of a run (`--nocapture`).
+        println!(
+            "the burn on {cores} cores: capped {:?} of {:?} (allowed {:?}); free {:?} of {:?} (allowed {:?})",
+            capped.used,
+            capped.elapsed,
+            allowed(&capped),
+            free.used,
+            free.elapsed,
+            allowed(&free)
         );
         assert!(
-            capped_used >= std::time::Duration::from_millis(50),
-            "the loops ran under the cap: {capped_used:?}"
+            capped.used <= allowed(&capped),
+            "capped: used {:?} of {:?} on {cores} cores, allowed {:?}",
+            capped.used,
+            capped.elapsed,
+            allowed(&capped)
         );
         assert!(
-            free_used > allowed(free_elapsed),
-            "without the cap the same tool used {free_used:?} of {free_elapsed:?} on {cores} cores, which is within what the cap allows ({:?}): the check could not fail",
-            allowed(free_elapsed)
+            capped.used >= std::time::Duration::from_millis(50),
+            "the loops ran under the cap: {:?}",
+            capped.used
+        );
+        assert!(
+            capped.elapsed >= std::time::Duration::from_millis(1_900),
+            "the burn is two seconds of the clock: {:?}",
+            capped.elapsed
+        );
+        assert!(
+            free.used > allowed(&free),
+            "without the cap the same tool used {:?} of {:?} on {cores} cores, which is within what the cap allows ({:?}): the check could not fail",
+            free.used,
+            free.elapsed,
+            allowed(&free)
         );
     }
 
     /// A busy thread on every logical processor for two seconds, as a class the script
-    /// compiles (a script block of PowerShell runs on no thread but a runspace's).
+    /// compiles (a script block of PowerShell runs on no thread but a runspace's), the word
+    /// `burn` said and flushed just before and `done` just after, so that the test measures
+    /// the burn alone.
     #[cfg(windows)]
     const BURN_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @"
@@ -681,17 +709,26 @@ public static class Burn {
     }
 }
 "@
+[Console]::Out.WriteLine('burn')
+[Console]::Out.Flush()
 [Burn]::Run([System.Environment]::ProcessorCount, 2000)
+[Console]::Out.WriteLine('done')
+[Console]::Out.Flush()
 "#;
 
-    /// Starts PowerShell on `script`, under `restraint`, and answers the processor time its
-    /// process used and the time it took.
+    /// What a run of the burn measured: the processor time the tool's process used between
+    /// its words `burn` and `done`, and the time of the clock between them.
     #[cfg(windows)]
-    async fn busy_on_every_processor(
-        folder: &Path,
-        script: &Path,
-        restraint: Restraint,
-    ) -> (std::time::Duration, std::time::Duration) {
+    struct Burn {
+        used: std::time::Duration,
+        elapsed: std::time::Duration,
+    }
+
+    /// Starts PowerShell on `script`, under `restraint`, and measures its burn: the processor
+    /// time its process used and the time it took between the script's `burn` and `done`.
+    #[cfg(windows)]
+    async fn busy_on_every_processor(folder: &Path, script: &Path, restraint: Restraint) -> Burn {
+        use tokio::io::AsyncBufReadExt;
         let powershell = powershell_of_the_system();
         let arguments = [
             OsString::from("-NoProfile"),
@@ -707,21 +744,34 @@ public static class Burn {
             environment.push((OsString::from(name), folder.as_os_str().to_owned()));
         }
         let mut tool = start_tool(&powershell, &arguments, &environment, folder, restraint).unwrap();
+        let mut lines = tokio::io::BufReader::new(tool.take_stdout().unwrap()).lines();
+        // Read while the tool is held: once it is waited for, there is nothing to read. The
+        // reading of the processor time is taken at each of the two words.
+        let mut at_burn: Option<(std::time::Duration, std::time::Instant)> = None;
+        let mut at_done: Option<(std::time::Duration, std::time::Instant)> = None;
         let began = std::time::Instant::now();
-        // Read while the tool is held: once it is waited for, there is nothing to read.
-        let mut used = std::time::Duration::ZERO;
-        let code = loop {
-            if let Some(reading) = tool.processor_time() {
-                used = reading;
+        loop {
+            let line = tokio::time::timeout(std::time::Duration::from_secs(120), lines.next_line())
+                .await
+                .expect("the script says its words within two minutes")
+                .unwrap();
+            let Some(line) = line else {
+                break;
+            };
+            match line.trim() {
+                "burn" => at_burn = Some((tool.processor_time().unwrap(), std::time::Instant::now())),
+                "done" => at_done = Some((tool.processor_time().unwrap(), std::time::Instant::now())),
+                _ => {}
             }
-            if let Some(code) = tool.has_ended().unwrap() {
-                break code;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        };
-        let elapsed = began.elapsed();
-        assert_eq!(code, Some(0), "{restraint:?}");
-        (used, elapsed)
+        }
+        let code = tool.wait().await.unwrap();
+        assert_eq!(code, Some(0), "{restraint:?} after {:?}", began.elapsed());
+        let (used_at_burn, burn_began) = at_burn.expect("the script said `burn`");
+        let (used_at_done, burn_ended) = at_done.expect("the script said `done`");
+        Burn {
+            used: used_at_done.saturating_sub(used_at_burn),
+            elapsed: burn_ended.saturating_duration_since(burn_began),
+        }
     }
 
     #[cfg(windows)]

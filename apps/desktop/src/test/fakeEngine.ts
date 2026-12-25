@@ -816,10 +816,14 @@ export class FakeEngine implements Transport {
       if (format === undefined) {
         throw new Refusal("bad_request", "format: the page offers no format of that name");
       }
-      if (format.shape === "pair") {
-        // The engine queues a pair where it finds FFmpeg and FFprobe (Phase 9, subphase 9B);
-        // this fake has neither, and refuses as the engine does without them. The dialog
-        // offers the pair from 9C.
+      if (
+        format.shape === "pair" &&
+        !(this.toolsFound.has("ffmpeg") && this.toolsFound.has("ffprobe"))
+      ) {
+        // The engine queues a pair where it finds FFmpeg and FFprobe (Phase 9, subphase 9B),
+        // and refuses one without them: this fake does the same by its own list of the tools
+        // found (a test puts both there to have the pair queued). The dialog offers the pair
+        // from 9C.
         throw new Refusal(
           "tool_missing",
           "the two streams of this format are merged by FFmpeg after the transfer, and FFmpeg and FFprobe are not installed: fetch them on the Media page, or name your own copy, and queue the format again",

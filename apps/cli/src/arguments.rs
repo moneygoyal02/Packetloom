@@ -49,7 +49,8 @@ Commands:
   convert <id> <operation> [options]
                               Queues a job of FFmpeg on the file of a completed download: a
                               new file beside it, the file itself never changed.
-      --remux <container>     Puts the file into mp4, mkv or webm by stream copy.
+      --remux <container>     Puts the picture and the sound into mp4, mkv or webm by stream
+                              copy; subtitles, attachments and data streams are left out.
       --extract-audio         Takes the sound out by stream copy, into its codec's container.
       --audio <codec>         Encodes the sound to aac, opus, mp3 or flac.
       --video h264            Encodes the picture to H.264 with the encoder that works here.
@@ -763,6 +764,16 @@ mod tests {
         );
         assert!(read("convert 7 --audio aac --name a/b.m4a").is_err());
         assert!(read("convert x --remux mkv").is_err());
+        // A name is judged by the protocol's rules before anything is sent: a drive's
+        // prefix, which would replace the folder on Windows, is refused here (the audit of
+        // 9C, B1); the engine refuses what the file system reserves (`NUL.mkv`) itself.
+        assert!(
+            read("convert 7 --remux mkv --name C:film.mkv")
+                .unwrap_err()
+                .contains("colon")
+        );
+        assert!(read("convert 7 --remux mkv --name film.mkv.").is_err());
+        assert!(read("convert 7 --remux mkv --name NUL.mkv").is_ok());
         assert!(
             read("convert 7 --remux mkv --bogus")
                 .unwrap_err()

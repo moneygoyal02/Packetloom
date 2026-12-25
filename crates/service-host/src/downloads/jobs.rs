@@ -441,7 +441,7 @@ impl State {
             Ok(left) => {
                 for job in &left {
                     if let Some(temp) = &job.temp_path {
-                        remove_quietly(Path::new(temp));
+                        let_go_of_temp(Path::new(temp));
                     }
                 }
                 if !left.is_empty() {
@@ -516,8 +516,32 @@ impl State {
         }
     }
 
-    /// `media.convert`: queued behind every job before it, and answered as queued.
+    /// `media.convert`: queued behind every job before it, and answered as queued. The one
+    /// job a download may have is judged here once more, in the line's own task, where
+    /// nothing else queues a job in between: two requests that both passed the service's
+    /// check before the first was on record cannot both be queued (the audit of 9C, M-a).
+    /// The folder of a split is settled and made here, so that the record names the
+    /// temporary file where it will be (M-b).
     async fn queue_operation(&mut self, work: OperationWork) -> Result<MediaJob, ErrorBody> {
+        if let Some((kind, id)) = self.active_job_of(work.download).await? {
+            return Err(job_active(kind, id));
+        }
+        let work = match &work.what {
+            What::One(_) => work,
+            What::Split { .. } => {
+                let folder = free_name(&work.output);
+                if let Err(error) = std::fs::create_dir_all(&folder) {
+                    return Err(ErrorBody::new(
+                        ErrorCode::FsPermission,
+                        format!("the folder of the chapters could not be made: {error}"),
+                    ));
+                }
+                OperationWork {
+                    output: folder,
+                    ..work
+                }
+            }
+        };
         let new = NewJob {
             download_id: Some(number(work.download)),
             kind: work.kind,
@@ -528,8 +552,43 @@ impl State {
             options: work.options.clone(),
             created_at: now_milliseconds(),
         };
-        let row = self.queue(new, Work::Operation(work), false).await?;
+        let row = match self.queue(new, Work::Operation(work), false).await {
+            Ok(row) => row,
+            Err(failure) => {
+                if let Some(work) = self.taken_back.take() {
+                    let_go_of_queued(&work);
+                }
+                return Err(failure);
+            }
+        };
         Ok(job_of(&row, None))
+    }
+
+    /// The job of `download` that is queued or running and is not a thumbnail, by the line's
+    /// own lists and by the record: its kind and its number.
+    async fn active_job_of(&self, download: u64) -> Result<Option<(JobKind, u64)>, ErrorBody> {
+        let running = self
+            .running
+            .iter()
+            .find(|(_, running)| running.download == Some(download) && running.kind != JobKind::Thumbnail)
+            .map(|(id, running)| (running.kind, *id));
+        if running.is_some() {
+            return Ok(running);
+        }
+        let queued = self
+            .queued
+            .iter()
+            .find(|queued| queued.work.download() == download && queued.work.kind() != JobKind::Thumbnail)
+            .map(|queued| (queued.work.kind(), u64::try_from(queued.row.id).unwrap_or(0)));
+        if queued.is_some() {
+            return Ok(queued);
+        }
+        let on_record = self
+            .database
+            .active_job_of_download(number(download))
+            .await
+            .map_err(|error| self.faults.internal("reading the jobs of a download", &error))?;
+        Ok(on_record.map(|row| (row.kind, u64::try_from(row.id).unwrap_or(0))))
     }
 
     async fn queue_thumbnail(&mut self, work: ThumbnailWork) {
@@ -758,6 +817,7 @@ impl State {
                 .end_job(queued.row.id, end)
                 .await
                 .map_err(|error| self.faults.internal("cancelling a job", &error))?;
+            let_go_of_queued(&queued.work);
             if let Work::Merge(_, reply) = queued.work {
                 let _ = reply.send(MergeEnd::Cancelled { job: id });
             }
@@ -833,6 +893,7 @@ impl State {
                 finished_at: now_milliseconds(),
             };
             let _ = self.database.end_job(queued.row.id, end).await;
+            let_go_of_queued(&queued.work);
             if let Work::Merge(_, reply) = queued.work {
                 let _ = reply.send(MergeEnd::Cancelled {
                     job: u64::try_from(queued.row.id).unwrap_or(0),
@@ -879,11 +940,46 @@ pub(super) fn temp_of(output: &Path) -> PathBuf {
     media_manager::media::with_suffix(output, ".part")
 }
 
+/// The name of the one temporary file of a split, inside its folder.
+const CHAPTER_PART: &str = "chapter.part";
+
+/// The refusal of a second job of a download while one is queued or running (section 4.11),
+/// naming the job: the service's words before the facts are read, and the line's own.
+pub(super) fn job_active(kind: JobKind, id: u64) -> ErrorBody {
+    ErrorBody::new(
+        ErrorCode::JobActive,
+        format!("a job of this download is at work: {kind} (job {id}); cancel it, or wait for its end"),
+    )
+}
+
 fn remove_quietly(path: &Path) {
     match std::fs::remove_file(path) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => tracing::warn!(%error, "the file a job wrote could not be removed"),
+    }
+}
+
+/// Removes the temporary file a job named on its record, and, where that is the chapter of a
+/// split, the folder of the split as well if nothing is in it (a split that was queued and
+/// never ran, or failed at its first chapter, leaves no empty folder behind); a folder with
+/// chapters whole in it stays.
+fn let_go_of_temp(temp: &Path) {
+    remove_quietly(temp);
+    if temp.file_name().is_some_and(|name| name == CHAPTER_PART)
+        && let Some(folder) = temp.parent()
+    {
+        let _ = std::fs::remove_dir(folder);
+    }
+}
+
+/// What a job that is taken out of the line before it ran leaves: the folder of a split,
+/// made when it was queued, empty.
+fn let_go_of_queued(work: &Work) {
+    if let Work::Operation(work) = work
+        && let What::Split { .. } = &work.what
+    {
+        let _ = std::fs::remove_dir(&work.output);
     }
 }
 
@@ -1060,20 +1156,24 @@ async fn merge_task(
 
 /// Where an operation writes while it runs: `<output>.part` beside a file, and
 /// `<folder>/chapter.part` inside the folder of a split, where every chapter is written in
-/// turn and renamed as its run ends, so that the record names one temporary file.
+/// turn and renamed as its run ends, so that the record names one temporary file. The
+/// folder of a split is the one settled when the job was queued (`queue_operation`), so that
+/// what the record names is where the job writes, whatever folder of that name was there
+/// before (the audit of 9C, M-b).
 pub(super) fn temp_of_work(work: &OperationWork) -> PathBuf {
     match &work.what {
         What::One(_) => temp_of(&work.output),
-        What::Split { .. } => work.output.join("chapter.part"),
+        What::Split { .. } => work.output.join(CHAPTER_PART),
     }
 }
 
 /// An operation of the user's, run to its end beside the line: one run of FFmpeg through the
 /// wrapper under the share, the output renamed to the name the user was shown (the next free
-/// number where that is taken by now); for a split one run a chapter into the folder, each
-/// chapter renamed as its run ends, a cancel in the middle keeping the chapters already whole
-/// (section 4.6). The temporary file is removed on any failure or cancel; the source is never
-/// touched.
+/// number where that is taken by now); for a split one run a chapter into the folder settled
+/// when the job was queued, each chapter renamed as its run ends, a cancel in the middle
+/// keeping the chapters already whole (section 4.6). The temporary file is removed on any
+/// failure or cancel, and with it the folder of a split that holds nothing; the source is
+/// never touched.
 async fn operation_task(
     work: &OperationWork,
     temp: &Path,
@@ -1107,18 +1207,18 @@ async fn operation_task(
             }
         }
         What::Split { muxer, chapters } => {
-            let folder = free_name(&work.output);
+            let folder = work.output.clone();
             if let Err(error) = std::fs::create_dir_all(&folder) {
                 return Ended::Failed {
                     code: ErrorCode::FsPermission,
                     detail: format!("the folder of the chapters could not be made: {error}"),
                 };
             }
-            let temp = folder.join("chapter.part");
+            let temp = folder.join(CHAPTER_PART);
             // `position` is the chapter under way, and the count of those whole before it.
             for (position, cut) in chapters.iter().enumerate() {
                 if *cancelled.borrow() {
-                    remove_quietly(&temp);
+                    let_go_of_temp(&temp);
                     tracing::info!(
                         whole = position,
                         of = chapters.len(),
@@ -1148,6 +1248,7 @@ async fn operation_task(
                 })
                 .await;
                 if let Err(ended) = ended {
+                    let_go_of_temp(&temp);
                     if matches!(ended, Ended::Cancelled) {
                         tracing::info!(
                             whole = position,
@@ -1159,7 +1260,7 @@ async fn operation_task(
                 }
                 let chapter = free_name(&folder.join(&cut.name));
                 if let Err(error) = std::fs::rename(&temp, &chapter) {
-                    remove_quietly(&temp);
+                    let_go_of_temp(&temp);
                     return Ended::Failed {
                         code: ErrorCode::FsPermission,
                         detail: format!("chapter {} could not be given its name: {error}", position + 1),

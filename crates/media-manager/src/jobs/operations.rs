@@ -152,12 +152,14 @@ pub fn source_bit_rate(info: &FileInfo) -> u64 {
     if let Some(whole) = info.bit_rate
         && whole > 0
     {
+        // Summed without overflow: the rates are numbers FFprobe printed of a file of the
+        // user's, and a hostile file could print anything.
         let sound: u64 = info
             .streams
             .iter()
             .filter(|stream| stream.kind == StreamType::Audio)
             .filter_map(|stream| stream.bit_rate)
-            .sum();
+            .fold(0, u64::saturating_add);
         if whole > sound {
             return whole - sound;
         }

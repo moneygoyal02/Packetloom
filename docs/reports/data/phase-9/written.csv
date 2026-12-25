@@ -45,3 +45,14 @@ at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2026-12-25T22:08:17,9C,cli tests,0,8,99,31.4,15
 2026-12-25T22:12:55,9C,fmt clippy workspace check-architecture check-types,101,19,7.4,105.7,48
 2026-12-25T22:15:40,9C,service-host every test and media-manager and platform-services and storage and xtask after the docs,0,353,2967.1,3545.8,603
+2026-12-25T23:41:02,9C,fix: ipc-protocol and media-manager lib tests,101,21,109.1,71.8,16
+2026-12-25T23:41:57,9C,fix: media-manager lib tests again,0,5,24.3,15,7
+2026-12-25T23:42:12,9C,fix: service-host lib and operations tests,101,93,803.3,749,227
+2026-12-25T23:44:41,9C,fix: operations tests again,0,52,404.4,427.6,222
+2026-12-25T23:45:51,9C,fix: race test teeth check,101,20,233.4,174.6,36
+2026-12-25T23:46:28,9C,fix: cap test and CLI tests,0,36,355.8,172.6,40
+2026-12-25T23:47:50,9C,fix: cap test with its numbers,0,9,27.4,18.9,16
+2026-12-25T23:48:49,9C,fix: cap test three runs,0,21,27.5,34.5,38
+2026-12-25T23:49:30,9C,fix: clippy on the touched crates,0,27,18.1,30.9,48
+2026-12-25T23:50:08,9C,fix: check-architecture and check-types,0,101,285.5,214.1,117
+2026-12-25T23:55:44,9C,fix: check-architecture and the desktop checks after the last edit,0,75,5.6,12.7,118

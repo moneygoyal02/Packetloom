@@ -50,6 +50,10 @@ fn main() {
             "a_thumbnail_is_taken_from_the_file_of_a_download_whose_source_named_no_picture",
             a_thumbnail_is_taken_from_the_file_of_a_download_whose_source_named_no_picture,
         ),
+        (
+            "two_conversions_asked_at_once_for_one_download_queue_one_and_refuse_the_other",
+            two_conversions_asked_at_once_for_one_download_queue_one_and_refuse_the_other,
+        ),
     ]);
 }
 
@@ -393,6 +397,34 @@ fn what_a_file_allows_is_offered_with_the_names_of_the_outputs_and_refused_where
             .await,
         );
         assert_eq!(code, ErrorCode::BadRequest, "{message}");
+        // A name of the user's own that the file system would not take as it is: refused,
+        // never altered in silence, and never a path (the audit of 9C, B1): a drive's prefix
+        // (refused by the protocol, with any colon), a name the system reserves, a dot at
+        // the end.
+        for (wrong, said) in [
+            ("C:film.mkv", "colon"),
+            ("film:hidden.mkv", "colon"),
+            ("NUL.mkv", "\"_NUL.mkv\" would be taken"),
+            ("CON", "\"_CON\" would be taken"),
+            ("film.mkv.", "dot or a space"),
+            ("a/b.mkv", "separator"),
+        ] {
+            let (code, message) = error_of(
+                &convert(
+                    &client,
+                    &mut numbers,
+                    json!({ "download": film.id, "operation": "remux", "container": "mkv", "output_name": wrong }),
+                )
+                .await,
+            );
+            assert_eq!(code, ErrorCode::BadRequest, "{wrong:?}: {message}");
+            assert!(message.contains(said), "{wrong:?}: {message}");
+        }
+        assert!(
+            jobs_listed(&client, &mut numbers).await.is_empty(),
+            "nothing was queued"
+        );
+        assert_eq!(files_in(&downloads), ["film.mp4"]);
         // A file without chapters on record has no split: a download of the same page whose
         // probe lists none.
         std::fs::write(bin.join("probe.json"), VIDEO).unwrap();
@@ -668,7 +700,7 @@ fn a_split_writes_one_file_a_chapter_into_a_folder_and_a_cancel_keeps_the_chapte
     let client = host.connect();
     let mut numbers = Numbers(100);
     let page = "https://media.example/watch?v=op-4&bytes=200000&step=50000&ms=5";
-    run(async {
+    let (cancelled, completed) = run(async {
         hello(&client).await;
         acknowledge(&client).await;
         let film = a_completed_download(&client, &mut numbers, page, &downloads, "film.mp4").await;
@@ -743,14 +775,86 @@ fn a_split_writes_one_file_a_chapter_into_a_folder_and_a_cancel_keeps_the_chapte
             "{runs:?}"
         );
         assert_eq!(done.percent, Some(100));
+        // A split of a file without an ending goes into `<stem> (chapters)`, since the
+        // folder cannot take the file's own name (the audit, M-b).
+        let bare = a_completed_download(
+            &client,
+            &mut numbers,
+            "https://media.example/watch?v=op-4b&bytes=100000&step=50000&ms=5",
+            &downloads,
+            "lecture",
+        )
+        .await;
+        let offered: MediaOperations = result_of(operations_of(&client, &mut numbers, bare.id).await);
+        assert_eq!(offered.split.unwrap().folder, "lecture (chapters)");
+        let split_bare: MediaJob = result_of(
+            convert(
+                &client,
+                &mut numbers,
+                json!({ "download": bare.id, "operation": "split_chapters" }),
+            )
+            .await,
+        );
+        let done = job_until(&client, &mut numbers, split_bare.id, JobState::Completed).await;
+        assert_eq!(done.output.as_deref(), Some("lecture (chapters)"));
+        assert_eq!(files_in(&downloads.join("lecture (chapters)")).len(), 3);
+        (split.id, again.id)
     });
     host.shutdown();
+    // The record names the temporary file where the job wrote it: the folder of the second
+    // split was settled when it was queued, so that a sweep after a crash removes
+    // `film (1)/chapter.part` and not a `film/chapter.part` that was never there (the audit,
+    // M-b). The database is read once the engine has let go of it.
+    let database = storage::Database::open(&paths_in(folder.path()).database_file()).unwrap();
+    let (first, second) = run(async {
+        (
+            database
+                .job(i64::try_from(cancelled).unwrap())
+                .await
+                .unwrap()
+                .unwrap(),
+            database
+                .job(i64::try_from(completed).unwrap())
+                .await
+                .unwrap()
+                .unwrap(),
+        )
+    });
+    let temp_of = |row: &storage::JobRow| -> (String, String) {
+        let temp = std::path::PathBuf::from(row.temp_path.as_deref().unwrap());
+        (
+            temp.parent()
+                .unwrap()
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            temp.file_name().unwrap().to_string_lossy().into_owned(),
+        )
+    };
+    assert_eq!(temp_of(&first), ("film".to_owned(), "chapter.part".to_owned()));
+    assert_eq!(
+        temp_of(&second),
+        ("film (1)".to_owned(), "chapter.part".to_owned())
+    );
+    assert_eq!(
+        second
+            .output_path
+            .as_deref()
+            .map(|path| std::path::Path::new(path)
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()),
+        Some("film (1)".to_owned())
+    );
+    assert_eq!(second.status, JobState::Completed);
 }
 
 fn a_thumbnail_is_taken_from_the_file_of_a_download_whose_source_named_no_picture() {
     let folder = test_support::scratch_dir();
     let bin = folder.path().join("bin");
-    tools_in(&bin, "steps=2\nms=20\n", true);
+    let ffmpeg = tools_in(&bin, "steps=2\nms=20\n", true);
     let downloads = folder.path().join("downloads");
     std::fs::create_dir_all(&downloads).unwrap();
     let host = start_in(folder.path(), &[&bin]);
@@ -772,8 +876,23 @@ fn a_thumbnail_is_taken_from_the_file_of_a_download_whose_source_named_no_pictur
             .ok
         );
         let film = a_completed_download(&client, &mut numbers, page, &downloads, "film.mp4").await;
-        // Asked for the first time: not there yet, the job queued; asked again at once: the
-        // same, and no second job.
+        // Asked without FFmpeg: nothing, and no job; the download is not counted as made, so
+        // that FFmpeg fetched later in the run serves it (the audit of 9C, M-e).
+        std::fs::rename(&ffmpeg, bin.join("ffmpeg.aside")).unwrap();
+        let without = call(
+            &client,
+            numbers.next(),
+            method::MEDIA_THUMBNAIL,
+            json!({ "download": film.id }),
+        )
+        .await;
+        let (code, message) = error_of(&without);
+        assert_eq!(code, ErrorCode::NotFound);
+        assert!(!message.contains("taken from the file"), "{message}");
+        assert!(jobs_listed(&client, &mut numbers).await.is_empty());
+        std::fs::rename(bin.join("ffmpeg.aside"), &ffmpeg).unwrap();
+        // Asked for the first time with FFmpeg: not there yet, the job queued; asked again at
+        // once: the same, and no second job.
         let first = call(
             &client,
             numbers.next(),
@@ -862,6 +981,62 @@ fn a_thumbnail_is_taken_from_the_file_of_a_download_whose_source_named_no_pictur
             .await,
         );
         job_until(&client, &mut numbers, remux.id, JobState::Completed).await;
+    });
+    host.shutdown();
+}
+
+/// Two requests for one download at once (the audit of 9C, M-a): both pass the service's
+/// check of the record before either is on it, and the line, in its own task, queues the
+/// first and refuses the second with `job_active` naming the first; the folder holds one
+/// output, not one output and a numbered twin of it.
+fn two_conversions_asked_at_once_for_one_download_queue_one_and_refuse_the_other() {
+    let folder = test_support::scratch_dir();
+    let bin = folder.path().join("bin");
+    tools_in(&bin, "steps=4\nms=100\n", false);
+    let downloads = folder.path().join("downloads");
+    std::fs::create_dir_all(&downloads).unwrap();
+    let host = start_in(folder.path(), &[&bin]);
+    let client = host.connect();
+    let mut numbers = Numbers(100);
+    let page = "https://media.example/watch?v=op-6&bytes=100000&step=50000&ms=5";
+    run(async {
+        hello(&client).await;
+        acknowledge(&client).await;
+        let film = a_completed_download(&client, &mut numbers, page, &downloads, "film.mp4").await;
+        // Ten rounds, since the race is one of timing: in each, both are sent before either
+        // is answered, and exactly one is queued.
+        for round in 0..10 {
+            let remux = json!({ "download": film.id, "operation": "remux", "container": "mkv" });
+            let extract = json!({ "download": film.id, "operation": "extract_audio" });
+            let (first, second) = (numbers.next(), numbers.next());
+            let (one, other) = tokio::join!(
+                call(&client, first, method::MEDIA_CONVERT, remux),
+                call(&client, second, method::MEDIA_CONVERT, extract),
+            );
+            let (queued, refused) = match (one.ok, other.ok) {
+                (true, false) => (one, other),
+                (false, true) => (other, one),
+                _ => panic!("round {round}: one is queued and one refused, not {one:?} and {other:?}"),
+            };
+            let queued: MediaJob = result_of(queued);
+            let (code, message) = error_of(&refused);
+            assert_eq!(code, ErrorCode::JobActive, "round {round}: {message}");
+            assert!(
+                message.contains(&format!("job {}", queued.id)),
+                "round {round}: {message}"
+            );
+            job_until(&client, &mut numbers, queued.id, JobState::Completed).await;
+        }
+        let jobs = jobs_listed(&client, &mut numbers).await;
+        assert_eq!(jobs.len(), 10, "{jobs:?}");
+        assert!(
+            jobs.iter().all(|job| job.state == JobState::Completed),
+            "{jobs:?}"
+        );
+        // Each round wrote one output: ten files beside the source, and no `.part`.
+        let mut names = files_in(&downloads);
+        names.retain(|name| !name.ends_with(".part"));
+        assert_eq!(names.len(), 11, "{names:?}");
     });
     host.shutdown();
 }
