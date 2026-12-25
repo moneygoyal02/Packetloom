@@ -69,6 +69,19 @@ export const strings = {
     // What the cell of the state says of a transfer yt-dlp makes while it is at work (Phase 8,
     // subphase 8E).
     handledByTool: (state: string) => `${state} (handled by yt-dlp)`,
+    // What the cell of the state says of the download's job while one is queued or running,
+    // or where the latest failed (Phase 9, subphase 9C; docs/phase-9-plan.md, section 4.7).
+    jobs: {
+      queued: {
+        merge: "Merge waiting",
+        remux: "Remux waiting",
+        convert: "Conversion waiting",
+        split: "Split waiting",
+      },
+      running: { merge: "Merging", remux: "Remuxing", convert: "Converting", split: "Splitting" },
+      withPercent: (what: string, percent: string) => `${what} ${percent}`,
+      failed: "Job failed",
+    },
     states: {
       queued: "Waiting",
       connecting: "Connecting",
@@ -150,13 +163,59 @@ export const strings = {
       transfer: "Transfer",
       byTheEngine: "By the engine's own connections",
       byTheTool: "Handled by yt-dlp",
+      // The download's job, where it has one (Phase 9, subphase 9C).
+      job: "Job",
+      jobOf: (kind: string, state: string, number: string) => `${kind}, ${state} (job ${number})`,
+      jobKinds: {
+        merge: "Merge",
+        remux: "Remux",
+        convert: "Conversion",
+        split: "Split",
+        thumbnail: "Thumbnail",
+      },
+      jobStates: {
+        queued: "waiting",
+        running: "running",
+        completed: "completed",
+        failed: "failed",
+        cancelled: "cancelled",
+      },
+    },
+    // What the copy of FFmpeg in use can do with the file (Phase 9, subphase 9C;
+    // docs/phase-9-plan.md, section 4.6): asked of the engine on the click, each operation
+    // with the name its output would be given, which can be changed.
+    convert: {
+      heading: "Convert",
+      open: "Convert…",
+      asking: "Asking what the file allows…",
+      nothing: "The copy of FFmpeg in use can do nothing with this file.",
+      refused: (reason: string) => `Nothing can be offered. ${reason}`,
+      remux: (container: string) => `Put into ${container} (stream copy)`,
+      extract: (extension: string) => `Take the sound out, into ${extension} (stream copy)`,
+      audio: (codec: string) => `Convert the sound to ${codec}`,
+      video: (encoder: string, hardware: boolean) =>
+        hardware
+          ? `Convert the picture to H.264 (${encoder}, by the hardware)`
+          : `Convert the picture to H.264 (${encoder})`,
+      split: (count: string, folder: string) =>
+        `Split by chapter: ${count} files into the folder ${folder}`,
+      outputName: "Name of the output",
+      folderName: "Name of the folder",
+      kbps: "Bit rate of the sound (kbit/s, 32 to 512)",
+      quality: "Quality of the picture (0 to 51, lower is better; 23 is usual)",
+      queue: "Queue the job",
+      queued: (number: string) => `Queued as job ${number}. The row says how it goes.`,
+      jobActive: (reason: string) => `${reason}`,
+      cancelThat: "Cancel that job",
+      cancelled: "The job was cancelled.",
+      note: "The file is never changed: the output is written beside it, under the next free name where this one is taken.",
     },
     // The chapters of a long mix (subphase 8F).
     chapters: {
       heading: (count: string) => `Chapters (${count})`,
       span: (start: string, end: string) => `${start} to ${end}`,
       untitled: (number: string) => `Chapter ${number}`,
-      note: "As the source lists them. Splitting the file by chapter is a later version's.",
+      note: "As the source lists them. A completed download is split by them under Convert…",
     },
     partial: "Partial file",
     generation: "Restarts from zero",
@@ -1106,7 +1165,9 @@ export const strings = {
         "The proxy of the settings has a sign-in, which is never given to a tool: a probe or a transfer by yt-dlp is refused while that proxy is set. The tools are fetched through the proxy all the same.",
       toolsHeading: "The tools",
       toolsIntro:
-        "None of these programs is part of Packetloom. On your click, one is fetched from its project's own release page, checked against the digest the project published, kept in the folder below, and run as a separate program. FFmpeg and FFprobe are found and reported here; a later version of this program fetches them.",
+        "None of these programs is part of Packetloom. On your click, one is fetched from its project's own release page, checked against the digest the project published, kept in the folder below, and run as a separate program. FFmpeg and FFprobe come as one download, into one folder: removing either removes both.",
+      sharedFolder: (other: string) =>
+        `Fetched with ${other} into one folder: removing it removes ${other} with it.`,
       reading: "Looking for the tools…",
       notRead: (reason: string) => `The tools could not be listed. ${reason}`,
       names: {
@@ -1158,6 +1219,26 @@ export const strings = {
       forgotten: (tool: string) => `Your copy of ${tool} is no longer named.`,
       refused: (tool: string, reason: string) => `${tool}: ${reason}`,
       folder: (path: string, size: string) => `The tools folder: ${path} (${size}).`,
+      // The jobs of FFmpeg (Phase 9, subphase 9C; docs/phase-9-plan.md, section 4.7): the
+      // queued and the running ones, each with a cancel, and the last that ended.
+      jobs: {
+        heading: "Jobs",
+        intro:
+          "What FFmpeg is doing for Packetloom: the merge of a pair of streams after its transfer, and what Convert… in the details of a download asks for.",
+        reading: "Asking for the jobs…",
+        notRead: (reason: string) => `The jobs could not be listed. ${reason}`,
+        none: "No job is queued or running, and none has ended yet.",
+        atWork: "Queued and running",
+        ended: "Ended",
+        line: (kind: string, state: string, download: string) =>
+          `${kind}, ${state} · download ${download}`,
+        percent: (percent: string) => `${percent}`,
+        output: (name: string) => `→ ${name}`,
+        error: (reason: string) => `Failed: ${reason}`,
+        cancel: "Cancel",
+        cancelled: (number: string) => `Job ${number} was cancelled.`,
+        cancelFailed: (reason: string) => `The job could not be cancelled. ${reason}`,
+      },
     },
     // The Playlists page (Phase 8, subphase 8F; docs/phase-8-plan.md, section 4.9): the
     // playlists on record, the items of one to choose from, and the line that queues them.

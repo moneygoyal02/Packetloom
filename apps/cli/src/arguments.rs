@@ -7,7 +7,10 @@
 
 use std::path::PathBuf;
 
-use ipc_protocol::{AddOptions, DownloadState, ListParams, ShutdownMode, limits};
+use ipc_protocol::{
+    AddOptions, AudioCodec, Container, DownloadState, ListParams, MediaConvertParams, MediaOperation,
+    ShutdownMode, VideoCodec, limits,
+};
 use serde_json::Value;
 
 /// The text printed for `--help`, and after a mistake in the command line.
@@ -43,6 +46,20 @@ Commands:
   queues start <id>...        Starts queues.
   queues stop <id>...         Stops queues.
   shutdown [--when-idle]      Ends the engine in order: now, or once nothing is at work.
+  convert <id> <operation> [options]
+                              Queues a job of FFmpeg on the file of a completed download: a
+                              new file beside it, the file itself never changed.
+      --remux <container>     Puts the file into mp4, mkv or webm by stream copy.
+      --extract-audio         Takes the sound out by stream copy, into its codec's container.
+      --audio <codec>         Encodes the sound to aac, opus, mp3 or flac.
+      --video h264            Encodes the picture to H.264 with the encoder that works here.
+      --split-chapters        One file a chapter, into a folder named after the file.
+      --quality <n>           For --audio, kbit/s (32 to 512; 128 without); for --video, the
+                              H.264 scale (0 to 51, lower is better; 23 without).
+      --name <name>           The name of the output, or of the folder of a split.
+  jobs                        The jobs queued or running, and the last that ended.
+  job cancel <id>             Cancels a job: ended by force where it runs, taken out of the
+                              line where it waits.
   request <method> [<json>]   Any request of the protocol, with its parameters as JSON.
 
 Options:
@@ -97,6 +114,12 @@ pub enum Command {
         ids: Vec<u64>,
     },
     Shutdown(ShutdownMode),
+    /// `convert`: one job of FFmpeg on a completed download (Phase 9, subphase 9C).
+    Convert(MediaConvertParams),
+    /// `jobs`: the jobs queued or running, and the last that ended.
+    Jobs,
+    /// `job cancel <id>`.
+    JobCancel(u64),
     Request {
         method: String,
         params: Value,
@@ -183,6 +206,12 @@ pub fn parse(words: impl Iterator<Item = String>) -> Result<Invocation, String> 
         "settings" => parse_settings(rest)?,
         "queues" => parse_queues(rest)?,
         "shutdown" => parse_shutdown(rest)?,
+        "convert" => parse_convert(rest)?,
+        "jobs" => {
+            nothing_more("jobs", rest)?;
+            Command::Jobs
+        }
+        "job" => parse_job(rest)?,
         "request" => parse_request(rest)?,
         other if other.starts_with('-') => return Err(format!("unknown option: {other}")),
         other => return Err(format!("unknown command: {other}")),
@@ -382,6 +411,105 @@ fn parse_shutdown(rest: impl Iterator<Item = String>) -> Result<Command, String>
     Ok(Command::Shutdown(mode))
 }
 
+/// `convert <id> <one operation> [--quality <n>] [--name <name>]`: the parameters of
+/// `media.convert`, judged as the protocol judges them before anything is sent.
+fn parse_convert(mut rest: impl Iterator<Item = String>) -> Result<Command, String> {
+    let id = rest
+        .next()
+        .ok_or_else(|| "convert needs the number of a download".to_owned())?;
+    let download: u64 = id
+        .parse()
+        .map_err(|_| format!("convert needs the number of a download, not `{id}`"))?;
+    let mut operation: Option<MediaOperation> = None;
+    let mut container = None;
+    let mut audio_codec = None;
+    let mut video_codec = None;
+    let mut quality = None;
+    let mut output_name = None;
+    let one = |chosen: MediaOperation, operation: &mut Option<MediaOperation>| -> Result<(), String> {
+        if operation.replace(chosen).is_some() {
+            return Err("convert takes one operation".to_owned());
+        }
+        Ok(())
+    };
+    while let Some(word) = rest.next() {
+        match word.as_str() {
+            "--remux" => {
+                let name = value_of("--remux", &mut rest)?;
+                container = Some(match name.as_str() {
+                    "mp4" => Container::Mp4,
+                    "mkv" => Container::Mkv,
+                    "webm" => Container::Webm,
+                    other => return Err(format!("--remux takes mp4, mkv or webm, not `{other}`")),
+                });
+                one(MediaOperation::Remux, &mut operation)?;
+            }
+            "--extract-audio" => one(MediaOperation::ExtractAudio, &mut operation)?,
+            "--audio" => {
+                let name = value_of("--audio", &mut rest)?;
+                audio_codec = Some(match name.as_str() {
+                    "aac" => AudioCodec::Aac,
+                    "opus" => AudioCodec::Opus,
+                    "mp3" => AudioCodec::Mp3,
+                    "flac" => AudioCodec::Flac,
+                    other => return Err(format!("--audio takes aac, opus, mp3 or flac, not `{other}`")),
+                });
+                one(MediaOperation::Convert, &mut operation)?;
+            }
+            "--video" => {
+                let name = value_of("--video", &mut rest)?;
+                if name != "h264" {
+                    return Err(format!("--video takes h264, not `{name}`"));
+                }
+                video_codec = Some(VideoCodec::H264);
+                one(MediaOperation::Convert, &mut operation)?;
+            }
+            "--split-chapters" => one(MediaOperation::SplitChapters, &mut operation)?,
+            "--quality" => {
+                let number = value_of("--quality", &mut rest)?;
+                quality = Some(
+                    number
+                        .parse::<u32>()
+                        .map_err(|_| format!("--quality needs a whole number, not `{number}`"))?,
+                );
+            }
+            "--name" => output_name = Some(value_of("--name", &mut rest)?),
+            other => return Err(format!("convert takes no `{other}`")),
+        }
+    }
+    let Some(operation) = operation else {
+        return Err(
+            "convert needs one operation: --remux, --extract-audio, --audio, --video or --split-chapters"
+                .to_owned(),
+        );
+    };
+    let params = MediaConvertParams {
+        download,
+        operation,
+        container,
+        audio_codec,
+        video_codec,
+        quality,
+        output_name,
+    };
+    params.validate().map_err(|refusal| refusal.message)?;
+    Ok(Command::Convert(params))
+}
+
+fn parse_job(mut rest: impl Iterator<Item = String>) -> Result<Command, String> {
+    match rest.next().as_deref() {
+        Some("cancel") => {
+            let ids = parse_ids("job cancel", rest)?;
+            match ids.as_slice() {
+                [id] => Ok(Command::JobCancel(*id)),
+                _ => Err("job cancel takes the number of one job".to_owned()),
+            }
+        }
+        Some(other) => Err(format!("job takes `cancel`, not `{other}`")),
+        None => Err("job needs `cancel <id>`".to_owned()),
+    }
+}
+
 fn parse_request(mut rest: impl Iterator<Item = String>) -> Result<Command, String> {
     let method =
         value_of("request", &mut rest).map_err(|_| "request needs the name of a method".to_owned())?;
@@ -552,5 +680,99 @@ mod tests {
         assert!(read("dance").unwrap_err().contains("unknown command"));
         assert!(read("--dance").unwrap_err().contains("unknown option"));
         assert!(read("status now").unwrap_err().contains("takes no"));
+    }
+
+    /// The words of Phase 9 (subphase 9C): one operation of `convert` with what it takes,
+    /// judged as the protocol judges it before anything is sent; `jobs`; `job cancel`.
+    #[test]
+    fn a_conversion_is_read_with_one_operation_and_the_jobs_are_asked_for() {
+        let remux = read("convert 7 --remux mkv --name film.mkv").unwrap().command;
+        assert_eq!(
+            remux,
+            Command::Convert(MediaConvertParams {
+                download: 7,
+                operation: MediaOperation::Remux,
+                container: Some(Container::Mkv),
+                audio_codec: None,
+                video_codec: None,
+                quality: None,
+                output_name: Some("film.mkv".to_owned()),
+            })
+        );
+        let audio = read("convert 7 --audio opus --quality 96").unwrap().command;
+        assert!(matches!(
+            audio,
+            Command::Convert(MediaConvertParams {
+                operation: MediaOperation::Convert,
+                audio_codec: Some(AudioCodec::Opus),
+                quality: Some(96),
+                ..
+            })
+        ));
+        let video = read("convert 7 --video h264").unwrap().command;
+        assert!(matches!(
+            video,
+            Command::Convert(MediaConvertParams {
+                video_codec: Some(VideoCodec::H264),
+                quality: None,
+                ..
+            })
+        ));
+        assert!(matches!(
+            read("convert 7 --extract-audio").unwrap().command,
+            Command::Convert(MediaConvertParams {
+                operation: MediaOperation::ExtractAudio,
+                ..
+            })
+        ));
+        assert!(matches!(
+            read("convert 7 --split-chapters --name parts").unwrap().command,
+            Command::Convert(MediaConvertParams {
+                operation: MediaOperation::SplitChapters,
+                ..
+            })
+        ));
+        // What is refused before anything is sent: no operation, two of them, a quality the
+        // operation does not take or beyond its scale, a container that is none, a name that
+        // is a path.
+        assert!(read("convert 7").unwrap_err().contains("one operation"));
+        assert!(
+            read("convert 7 --remux mkv --extract-audio")
+                .unwrap_err()
+                .contains("one operation")
+        );
+        assert!(
+            read("convert 7 --remux avi")
+                .unwrap_err()
+                .contains("mp4, mkv or webm")
+        );
+        assert!(
+            read("convert 7 --remux mkv --quality 3")
+                .unwrap_err()
+                .contains("quality")
+        );
+        assert!(
+            read("convert 7 --audio flac --quality 128")
+                .unwrap_err()
+                .contains("flac")
+        );
+        assert!(
+            read("convert 7 --video h264 --quality 52")
+                .unwrap_err()
+                .contains("51")
+        );
+        assert!(read("convert 7 --audio aac --name a/b.m4a").is_err());
+        assert!(read("convert x --remux mkv").is_err());
+        assert!(
+            read("convert 7 --remux mkv --bogus")
+                .unwrap_err()
+                .contains("bogus")
+        );
+        assert_eq!(read("jobs").unwrap().command, Command::Jobs);
+        assert!(read("jobs 1").is_err());
+        assert_eq!(read("job cancel 12").unwrap().command, Command::JobCancel(12));
+        assert!(read("job cancel 1 2").unwrap_err().contains("one job"));
+        assert!(read("job").is_err());
+        assert!(read("job start 1").is_err());
     }
 }

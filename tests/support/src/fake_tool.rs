@@ -160,6 +160,32 @@ pub fn act(arguments: &[String]) -> Option<i32> {
         let file = std::path::PathBuf::from(arguments.last().cloned().unwrap_or_default());
         return Some(probe_file(&file, beside("ffprobe.json"), exit_code));
     }
+    // The probe of an H.264 encoder (Phase 9, subphase 9C): one frame encoded and dropped
+    // (`-f null -`); it passes for the encoders `working-encoders.txt` beside the program
+    // names, one a line, or, without that file, for the software encoders alone (the
+    // hardware's fail where its device is absent, as on the machine of a test).
+    if arguments.last().is_some_and(|last| last == "-") && arguments.iter().any(|argument| argument == "null")
+    {
+        let encoder = arguments
+            .windows(2)
+            .find(|pair| pair[0] == "-c:v")
+            .map(|pair| pair[1].clone())
+            .unwrap_or_default();
+        let working: Vec<String> = beside("working-encoders.txt")
+            .map(|text| text.lines().map(|line| line.trim().to_owned()).collect())
+            .unwrap_or_else(|| vec!["libx264".to_owned(), "libopenh264".to_owned()]);
+        if working.contains(&encoder) {
+            return Some(exit_code);
+        }
+        let mut stderr = std::io::stderr().lock();
+        let _ = writeln!(stderr, "[{encoder} @ 0x1] Cannot load the driver of the device");
+        let _ = writeln!(
+            stderr,
+            "Error while opening encoder - maybe incorrect parameters such as bit_rate, rate, width or height."
+        );
+        let _ = stderr.flush();
+        return Some(if exit_code == 0 { 1 } else { exit_code });
+    }
     // A job of FFmpeg (Phase 9, subphase 9B): the inputs after `-i`, the output last, progress
     // on the standard output; what the job is to do stands beside the program in `job.txt`.
     if arguments.iter().any(|argument| argument == "-progress") {
@@ -301,6 +327,9 @@ pub const BYTES_A_SECOND: u64 = 100_000;
 /// merged file with both streams.
 pub const MERGED_MARK: &[u8] = b"FAKE-MERGE\n";
 
+/// The first bytes of the picture the stand-in writes for a thumbnail: those of a JPEG.
+pub const JPEG_HEAD: &[u8] = &[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F', 0x00];
+
 /// What the stand-in's FFprobe says of `file`: `ffprobe.json` beside the program where there
 /// is one; else a document made up by the file's name and size: a file `*.video` holds one
 /// video stream (`vp9` where the name says so, else `h264`), `*.audio` one audio stream (`opus`
@@ -337,28 +366,48 @@ fn probe_file(file: &std::path::Path, scripted: Option<String>, exit_code: i32) 
                 .map(|()| head)
         })
         .is_some_and(|head| head == MERGED_MARK);
+    // The codecs: of the web for a `.webm` or where the name says so, else H.264 and AAC;
+    // a file of sound alone by its ending (`.m4a`, `.mp3`, `.opus`, `.flac`, `.mka`).
+    let of_the_web = name.contains("vp9") || name.contains("opus") || name.ends_with(".webm");
     let video = format!(
         r#"{{"index": 0, "codec_name": "{}", "codec_type": "video", "width": 1280, "height": 720, "bit_rate": "{}"}}"#,
-        if name.contains("vp9") { "vp9" } else { "h264" },
+        if of_the_web { "vp9" } else { "h264" },
         BYTES_A_SECOND * 8
     );
+    let audio_codec = if name.ends_with(".mp3") {
+        "mp3"
+    } else if name.ends_with(".flac") {
+        "flac"
+    } else if of_the_web {
+        "opus"
+    } else {
+        "aac"
+    };
     let audio = format!(
-        r#"{{"index": 1, "codec_name": "{}", "codec_type": "audio", "bit_rate": "128000"}}"#,
-        if name.contains("opus") { "opus" } else { "aac" }
+        r#"{{"index": 1, "codec_name": "{audio_codec}", "codec_type": "audio", "bit_rate": "128000"}}"#
     );
+    let sound_alone = [".m4a", ".mp3", ".opus", ".flac", ".mka"]
+        .iter()
+        .any(|ending| name.ends_with(ending));
     let streams: Vec<String> = if name.contains("broken") {
         Vec::new()
     } else if name.ends_with(".video") || name.contains(".video.") {
         vec![video]
-    } else if name.ends_with(".audio") || name.contains(".audio.") {
+    } else if name.ends_with(".audio") || name.contains(".audio.") || sound_alone {
         vec![audio]
     } else if begins_merged || name.ends_with(".mp4") || name.ends_with(".mkv") || name.ends_with(".webm") {
         vec![video, audio]
     } else {
         Vec::new()
     };
-    let format_name = if name.contains(".webm") || name.contains(".mkv") {
+    let format_name = if name.contains(".webm") || name.contains(".mkv") || name.ends_with(".mka") {
         "matroska,webm"
+    } else if name.ends_with(".mp3") {
+        "mp3"
+    } else if name.ends_with(".flac") {
+        "flac"
+    } else if name.ends_with(".opus") {
+        "ogg"
     } else {
         "mov,mp4,m4a,3gp,3g2,mj2"
     };
@@ -461,6 +510,25 @@ fn job(arguments: &[String], script: String, exit_code: i32) -> i32 {
         }
     };
     let mut stdout = std::io::stdout().lock();
+    // A thumbnail (`-f image2`; Phase 9, subphase 9C): a small file that begins as a JPEG
+    // does, written at once, with one block of progress.
+    if arguments
+        .windows(2)
+        .any(|pair| pair[0] == "-f" && pair[1] == "image2")
+    {
+        let mut picture = JPEG_HEAD.to_vec();
+        picture.extend((0..4_000_u64).map(byte_at));
+        if file.write_all(&picture).is_err() || file.flush().is_err() {
+            return if exit_code == 0 { 1 } else { exit_code };
+        }
+        let _ = writeln!(
+            stdout,
+            "frame=1\nfps=0.00\nbitrate=N/A\ntotal_size={}\nout_time_us=0\nout_time_ms=0\nspeed=N/A\nprogress=end",
+            picture.len()
+        );
+        let _ = stdout.flush();
+        return exit_code;
+    }
     let mut written: u64 = 0;
     let _ = file.write_all(MERGED_MARK);
     written += MERGED_MARK.len() as u64;

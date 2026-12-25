@@ -259,12 +259,13 @@ describe("the Media dialog", () => {
     expect(
       holds.getByText(/The picture is fetched once the item is on record/),
     ).toBeInTheDocument();
-    // Every format the source reports, the pair first and not to be chosen, the rest by radio.
+    // Every format the source reports, the pair first, to be chosen like the rest since
+    // Phase 9, subphase 9C (the engine fetches the two streams and has FFmpeg merge them).
     const formats = within(page().getByRole("table", { name: "The format to fetch" }));
     const pair = formats.getByRole("radio", {
       name: /137\+140 \(picture and sound apart, merged by FFmpeg after the transfer\)/,
     });
-    expect(pair).toBeDisabled();
+    expect(pair).toBeEnabled();
     expect(formats.getByText("about 94.2 MiB")).toBeInTheDocument();
     expect(formats.getAllByText("yt-dlp")).toHaveLength(4);
     expect(

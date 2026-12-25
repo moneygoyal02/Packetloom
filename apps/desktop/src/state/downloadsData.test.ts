@@ -25,8 +25,9 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-/** The topics the page follows while it can be seen: the downloads, their numbers, and the queues' records. */
-const FOLLOWED = ["downloads", "progress", "queues"];
+/** The topics the page follows while it can be seen: the downloads, their numbers, the queues'
+ * records, and since Phase 9 (subphase 9C) the jobs, for the picture the engine takes from a file. */
+const FOLLOWED = ["downloads", "jobs", "progress", "queues"];
 
 /** What is read once the engine is followed, in the order of the names. */
 const FIRST_READINGS = [

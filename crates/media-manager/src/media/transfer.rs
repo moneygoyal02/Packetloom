@@ -152,7 +152,7 @@ where
             &run.working_folder,
             run.restraint,
         )
-        .map_err(RunError::NotStarted)?;
+        .map_err(RunError::of_a_start)?;
     let stdout = started.take_stdout();
     let stderr = started.take_stderr();
     let mut reading_stdout = Box::pin(async {

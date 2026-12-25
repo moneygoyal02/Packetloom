@@ -43,6 +43,8 @@ pub use lock::{FolderLock, LockError};
 pub use moving::{MoveError, Moved, move_replacing, move_without_replacing, staging_path};
 pub use origin::{OriginMark, mark_as_downloaded};
 pub use paths::{AppPaths, PathsError, user_downloads_dir};
+#[cfg(feature = "tools")]
+pub use processes::NotHeld;
 pub use proxy::{ProxyEnvironment, SystemProxyValues, WindowsProxyValues, system_proxy_values};
 pub use system::{ProcessorTime, SystemMemory, processor_time, system_memory};
 pub use theme::{Taskbar, taskbar};

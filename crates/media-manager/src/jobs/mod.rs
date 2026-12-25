@@ -5,6 +5,7 @@
 //! (`crates/service-host/src/downloads/jobs.rs`); this is the wrapper's side, which knows the
 //! tool and no record.
 
+pub mod operations;
 pub mod probe;
 pub mod progress;
 
@@ -15,12 +16,20 @@ use ipc_protocol::{ResourceMode, Tool};
 
 use crate::media::transfer::{TransferEnd, followed};
 use crate::tools::{Argument, FfmpegArgument, Limits, Restraint, Run, RunError, Starter, StreamKind};
+pub use operations::{
+    AudioContainer, FLAC_FILE, M4A, MKA, MP3_FILE, OPUS_FILE, Operation, OperationOrder, container_of_file,
+    container_of_video_conversion, operation_run, source_bit_rate,
+};
 pub use probe::{FileInfo, ProbeFileError, StreamInfo, StreamType, probe_file, probe_file_run};
 pub use progress::JobProgress;
 
 /// The limits of a job: no end set (a transcode of a long recording takes as long as it
-/// takes), a stall of 120 s without a line of progress (section 4.12 says what resets it), and
-/// what is kept of a standard output that is no progress.
+/// takes); a stall of 120 s, which is the wrapper's patience for one read of the standard
+/// output (a per-read timeout: any byte the tool prints, progress or not, begins it anew, and
+/// a tool at work in silence is asked for through `still_working`, section 4.12), and not a
+/// clock of parsed progress lines; and 1 MiB kept of a standard output that is no progress,
+/// beyond which the run is ended as a flood (the standard error is read apart, its last 64 KiB
+/// kept, `STDERR_TAIL`).
 pub const JOB_LIMITS: Limits = Limits {
     stall: Duration::from_secs(120),
     overall: None,

@@ -83,3 +83,9 @@ harness = false
 [[test]]
 name = "jobs"
 harness = false
+
+# The operations of the user: the same stand-ins, FFprobe reading the file and FFmpeg running
+# the job (Phase 9, subphase 9C).
+[[test]]
+name = "operations"
+harness = false

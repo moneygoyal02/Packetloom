@@ -194,6 +194,7 @@ export function DownloadsView({
         store={downloads.detail}
         pickFolder={pickFolder}
         thumbnails={downloads.thumbnails}
+        jobs={downloads.jobs}
       />
       <Announcements announcer={announcer} />
     </section>

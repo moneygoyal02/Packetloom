@@ -268,27 +268,54 @@ pub fn start_tool(
     held_back(command, restraint)
 }
 
+/// Why a tool that the system started could not be held: the process could not be put under
+/// the job object made for it (Phase 9, subphase 9B; docs/phase-9-plan.md, section 4.10).
+/// Carried inside the `io::Error` of [`start_tool`] (`io::Error::get_ref`), so that the
+/// wrapper tells it from a program that could not be started at all, which is the one error
+/// that means the tool is missing.
+#[cfg(feature = "tools")]
+#[derive(Debug)]
+pub struct NotHeld {
+    /// What the system said.
+    pub reason: String,
+}
+
+#[cfg(feature = "tools")]
+impl std::fmt::Display for NotHeld {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "the tool could not be placed under the engine's control (job object): {}",
+            self.reason
+        )
+    }
+}
+
+#[cfg(feature = "tools")]
+impl std::error::Error for NotHeld {}
+
 /// Windows: the job is made before the process, with the limits of `restraint`, and the process
 /// is put under it the moment `CreateProcessW` has returned. In the moment between, the process
 /// runs under no job, which is accepted (docs/phase-9-plan.md, section 4.10): FFmpeg starts no
 /// process, and yt-dlp's bootloader unpacks itself for a second before it starts its interpreter.
-/// An assignment that fails ends the process and fails the start.
+/// An assignment that fails ends the process by force (`start_kill`) and fails the start with
+/// [`NotHeld`]; the process is waited for by nobody here, since the handle goes with this
+/// function and the runtime reaps the process (`kill_on_drop`).
 #[cfg(all(feature = "tools", windows))]
 fn held_back(mut command: tokio::process::Command, restraint: Restraint) -> io::Result<Tool> {
     let job = crate::windows::JobObject::new(restraint.cap_percent)?;
     let mut child = command.spawn()?;
     let Some(handle) = child.raw_handle() else {
         let _ = child.start_kill();
-        return Err(io::Error::other(
-            "the tool could not be placed under the engine's control (job object): the system gave no handle",
-        ));
+        return Err(io::Error::other(NotHeld {
+            reason: "the system gave no handle of the process".to_owned(),
+        }));
     };
     if let Err(error) = job.assign(handle) {
         let _ = child.start_kill();
-        return Err(io::Error::new(
-            error.kind(),
-            format!("the tool could not be placed under the engine's control (job object): {error}"),
-        ));
+        return Err(io::Error::other(NotHeld {
+            reason: error.to_string(),
+        }));
     }
     Ok(Tool { child, _job: job })
 }
@@ -590,29 +617,96 @@ mod tests {
     }
 
     /// Windows (Phase 9, Decision B): under a hard cap, a tool that burns processor time gets
-    /// no more than the cap's share of the machine. The tool is PowerShell in a busy loop for
-    /// two seconds; its processor time is read from its process at the end, and held to the
-    /// cap with a margin (the cap is of the whole machine; the loop is one thread, so it is
-    /// also under one core).
+    /// no more than the cap's share of the machine. The tool is PowerShell with a busy thread
+    /// on every logical processor for two seconds (a class compiled in the script, so that the
+    /// work can take the whole machine, which one thread never could on a machine of more than
+    /// four processors); its processor time is read from its process at the end and held to
+    /// the cap with a margin. The cap of the test is a tenth of the machine, below the share
+    /// one processor is of any machine of up to ten, so that the check can fail: the same tool
+    /// is run once more under no cap, and must use more than the cap allows (the audit of 9B
+    /// found the test vacuous with one thread under a cap of a quarter).
     #[cfg(windows)]
     #[tokio::test]
     async fn a_tool_under_a_cap_uses_no_more_than_the_caps_share_of_the_machine() {
         let folder = test_support::scratch_dir();
+        let script = folder.path().join("burn.ps1");
+        std::fs::write(&script, BURN_SCRIPT).unwrap();
+        let cores = std::thread::available_parallelism().map_or(1, |cores| cores.get() as u32);
+        let (capped_used, capped_elapsed) =
+            busy_on_every_processor(folder.path(), &script, Restraint::capped(10)).await;
+        let (free_used, free_elapsed) =
+            busy_on_every_processor(folder.path(), &script, Restraint::NONE).await;
+        // The cap: a tenth of the machine over the run, with a third of margin and the start
+        // of PowerShell itself.
+        let allowed = |elapsed: std::time::Duration| {
+            elapsed.mul_f64(0.10 * f64::from(cores) * 1.34) + std::time::Duration::from_millis(400)
+        };
+        assert!(
+            capped_used <= allowed(capped_elapsed),
+            "capped: used {capped_used:?} of {capped_elapsed:?} on {cores} cores, allowed {:?}",
+            allowed(capped_elapsed)
+        );
+        assert!(
+            capped_used >= std::time::Duration::from_millis(50),
+            "the loops ran under the cap: {capped_used:?}"
+        );
+        assert!(
+            free_used > allowed(free_elapsed),
+            "without the cap the same tool used {free_used:?} of {free_elapsed:?} on {cores} cores, which is within what the cap allows ({:?}): the check could not fail",
+            allowed(free_elapsed)
+        );
+    }
+
+    /// A busy thread on every logical processor for two seconds, as a class the script
+    /// compiles (a script block of PowerShell runs on no thread but a runspace's).
+    #[cfg(windows)]
+    const BURN_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @"
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Threading;
+public static class Burn {
+    public static void Run(int count, int milliseconds) {
+        List<Thread> threads = new List<Thread>();
+        for (int i = 0; i < count; i++) {
+            Thread thread = new Thread(() => {
+                Stopwatch watch = Stopwatch.StartNew();
+                long x = 0;
+                while (watch.ElapsedMilliseconds < milliseconds) { x++; }
+            });
+            thread.Start();
+            threads.Add(thread);
+        }
+        foreach (Thread thread in threads) { thread.Join(); }
+    }
+}
+"@
+[Burn]::Run([System.Environment]::ProcessorCount, 2000)
+"#;
+
+    /// Starts PowerShell on `script`, under `restraint`, and answers the processor time its
+    /// process used and the time it took.
+    #[cfg(windows)]
+    async fn busy_on_every_processor(
+        folder: &Path,
+        script: &Path,
+        restraint: Restraint,
+    ) -> (std::time::Duration, std::time::Duration) {
         let powershell = powershell_of_the_system();
         let arguments = [
             OsString::from("-NoProfile"),
             OsString::from("-NonInteractive"),
-            OsString::from("-Command"),
-            OsString::from("$end = (Get-Date).AddSeconds(2); while ((Get-Date) -lt $end) { $x = 1 + 1 }"),
+            OsString::from("-ExecutionPolicy"),
+            OsString::from("Bypass"),
+            OsString::from("-File"),
+            script.as_os_str().to_owned(),
         ];
-        let mut tool = start_tool(
-            &powershell,
-            &arguments,
-            &system_environment(),
-            folder.path(),
-            Restraint::capped(25),
-        )
-        .unwrap();
+        // The class is compiled in a temporary folder: the script's own, in the scratch folder.
+        let mut environment = system_environment();
+        for name in ["TEMP", "TMP"] {
+            environment.push((OsString::from(name), folder.as_os_str().to_owned()));
+        }
+        let mut tool = start_tool(&powershell, &arguments, &environment, folder, restraint).unwrap();
         let began = std::time::Instant::now();
         // Read while the tool is held: once it is waited for, there is nothing to read.
         let mut used = std::time::Duration::ZERO;
@@ -626,21 +720,8 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         };
         let elapsed = began.elapsed();
-        assert_eq!(code, Some(0));
-        assert!(tool.processor_time().is_some() || used > std::time::Duration::ZERO);
-        let cores = std::thread::available_parallelism().map_or(1, |cores| cores.get() as u32);
-        // The cap: a quarter of the machine over the run, with a third of margin and the start
-        // of PowerShell itself; and never more than one core, the loop being one thread.
-        let allowed = elapsed.mul_f64(0.25 * f64::from(cores) * 1.34).min(elapsed)
-            + std::time::Duration::from_millis(400);
-        assert!(
-            used <= allowed,
-            "used {used:?} of {elapsed:?} on {cores} cores, allowed {allowed:?}"
-        );
-        assert!(
-            used >= std::time::Duration::from_millis(50),
-            "the loop ran: {used:?}"
-        );
+        assert_eq!(code, Some(0), "{restraint:?}");
+        (used, elapsed)
     }
 
     #[cfg(windows)]

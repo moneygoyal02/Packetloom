@@ -51,11 +51,11 @@ use download_engine::{
 use ipc_protocol::{JsRuntime, JsRuntimeChoice, NoteKind, Tool};
 use media_manager::jobs::{StreamType, container_of_pair};
 use media_manager::media::{TransferEnd, TransferOrder, leftovers_of, transfer, transfer_run, with_suffix};
-use media_manager::tools::{Inventory, RunError, SystemStarter, make_folders};
+use media_manager::tools::{Inventory, SystemStarter, make_folders};
 use storage::{Database, DownloadPatch, DownloadRow, Durability, Occasion};
 use tokio::sync::{mpsc, watch};
 
-use super::jobs::{Line, Merge, MergeEnd, stream_facts};
+use super::jobs::{Line, Merge, MergeEnd, code_of, stream_facts};
 use super::{Ended, Faults, Tell, number};
 
 /// What a delegated transfer is started with: the download as its record has it, the format
@@ -209,6 +209,10 @@ struct Transfer {
     jobs: Line,
     /// The name the record holds for the file, as this transfer last wrote it.
     named: String,
+    /// Whether this run has written `downloading` to the record: once, at the first bytes
+    /// the tool reports, whatever the record held before (a resume is `connecting` until
+    /// then, as a download of the engine is), and not again for the second stream of a pair.
+    said_downloading: bool,
 }
 
 impl Transfer {
@@ -228,6 +232,7 @@ impl Transfer {
             faults: start.faults,
             engine: start.engine,
             jobs: start.jobs,
+            said_downloading: false,
         }
     }
 
@@ -687,10 +692,6 @@ impl Transfer {
         let part = with_suffix(output, ".part");
         let mut held = order.held;
         let mut resume = order.resume;
-        // The record says `downloading` once the tool reports bytes, whatever it held before
-        // (a resume is `connecting` until then, as a download of the engine is); the second
-        // stream of a pair finds it said.
-        let mut said_downloading = before > 0;
         loop {
             let order = TransferOrder {
                 address: self.row.url.clone(),
@@ -769,10 +770,13 @@ impl Transfer {
                         }
                         _ = looking.tick() => {
                             let now = *numbers.borrow();
-                            if now.bytes > checkpointed || (now.bytes > 0 && !said_downloading) {
+                            if now.bytes > checkpointed || (now.bytes > 0 && !self.said_downloading) {
                                 let due = last_checkpoint.elapsed() >= CHECKPOINT_EVERY;
-                                if !said_downloading {
-                                    said_downloading = true;
+                                // The first bytes of the run: the state, and a checkpoint at
+                                // once.
+                                let first_bytes = !self.said_downloading;
+                                if first_bytes {
+                                    self.said_downloading = true;
                                     self.write(
                                         DownloadPatch::new()
                                             .status(DownloadState::Downloading)
@@ -781,7 +785,7 @@ impl Transfer {
                                     )
                                     .await;
                                 }
-                                if due || !said_downloading {
+                                if due || first_bytes {
                                     self.checkpoint(now.bytes, now.total).await;
                                     checkpointed = now.bytes;
                                     last_checkpoint = tokio::time::Instant::now();
@@ -827,14 +831,9 @@ impl Transfer {
                     };
                 }
                 Err(error) => {
-                    let code = match error {
-                        RunError::NotStarted(_) => ErrorCode::ToolMissing,
-                        RunError::OutputTooLarge { .. } => ErrorCode::OutputTooLarge,
-                        _ => ErrorCode::ToolFailed,
-                    };
                     self.checkpoint(held, now.total).await;
                     return StreamEnd::Failed {
-                        code,
+                        code: code_of(&error),
                         detail: error.to_string(),
                     };
                 }

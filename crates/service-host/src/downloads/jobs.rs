@@ -7,13 +7,14 @@
 //! tells the service the state of a download's job for its row, answers `media.jobs.list` and
 //! `media.job.cancel`, and sweeps at a start what the run before left.
 //!
-//! The one kind of job of this subphase is the merge of a pair (section 4.5), which a
-//! delegated transfer asks for when both streams are whole and waits for; the operations of
-//! the user come in 9C. Every job writes to its `temp_path` and is renamed at the end, once
-//! FFmpeg ended with 0, the output is a file of more than zero bytes, and — for a merge —
-//! FFprobe finds a video stream and an audio stream in it with the duration of the longer
-//! input (section 4.9). A job that fails or is cancelled removes its temporary file; its
-//! inputs are never touched.
+//! The jobs: the merge of a pair (section 4.5), which a delegated transfer asks for when both
+//! streams are whole and waits for; since 9C the operations of the user (section 4.6; a remux,
+//! the extraction of the sound, a conversion, a split by chapter, each `media.convert`), and
+//! the thumbnail the service takes from a file for the cache. Every job writes to its
+//! `temp_path` and is renamed at the end, once FFmpeg ended with 0, the output is a file of
+//! more than zero bytes, and — for a merge — FFprobe finds a video stream and an audio stream
+//! in it with the duration of the longer input (section 4.9). A job that fails or is cancelled
+//! removes its temporary file; its inputs are never touched.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -25,10 +26,10 @@ use ipc_protocol::{
     MediaJobsResult, ResourceMode,
 };
 use media_manager::jobs::{
-    Container, FileInfo, JobProgress, MergeOrder, Share, Watch, merge_run, probe_file, probe_file_run,
-    run_job, verify_merge,
+    Container, FileInfo, JobProgress, MergeOrder, Operation, OperationOrder, Share, Watch, merge_run,
+    operation_run, probe_file, probe_file_run, run_job, verify_merge,
 };
-use media_manager::media::TransferEnd;
+use media_manager::media::{Cache, TransferEnd, thumbnails};
 use media_manager::tools::{RunError, SystemStarter};
 use storage::{Database, JobEnd, JobRow, NewJob};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -58,6 +59,14 @@ pub(super) enum Request {
     /// engine's end): the job is cancelled, queued or running, and the transfer is answered
     /// `Cancelled` as for any cancel.
     Withdraw { download: u64 },
+    /// `media.convert`: an operation of the user's, queued behind the jobs before it and
+    /// answered as queued (subphase 9C).
+    Operation {
+        work: Box<OperationWork>,
+        reply: oneshot::Sender<Result<MediaJob, ErrorBody>>,
+    },
+    /// A thumbnail from a file, the service's own job (section 4.6): queued, nobody waits.
+    Thumbnail { work: Box<ThumbnailWork> },
     /// The mode changed: the share of the jobs that start from here on, and how many at once.
     Mode(ResourceMode),
     /// The engine ends: every running job is ended by force and marked, the queued ones too;
@@ -81,6 +90,56 @@ pub(super) struct Merge {
     pub(super) longer_duration: Option<f64>,
     pub(super) ffmpeg: PathBuf,
     pub(super) ffprobe: PathBuf,
+    pub(super) tools_folder: PathBuf,
+}
+
+/// An operation of the user's (subphase 9C): the file, where the output goes, and what FFmpeg
+/// is to do, as `media.convert` judged it.
+#[derive(Debug, Clone)]
+pub(super) struct OperationWork {
+    pub(super) download: u64,
+    pub(super) kind: JobKind,
+    pub(super) input: PathBuf,
+    /// The file the output is given, or the folder of a split; the next free number where
+    /// that is taken by the time the job ends.
+    pub(super) output: PathBuf,
+    pub(super) what: What,
+    /// The file's duration, for the percentage.
+    pub(super) duration: Option<f64>,
+    /// What the job was asked, as JSON, for the record.
+    pub(super) options: String,
+    pub(super) ffmpeg: PathBuf,
+    pub(super) tools_folder: PathBuf,
+}
+
+/// What an operation does: one run of FFmpeg, or one a chapter.
+#[derive(Debug, Clone)]
+pub(super) enum What {
+    One(Operation),
+    Split { muxer: &'static str, chapters: Vec<Cut> },
+}
+
+/// One chapter of a split: where it begins and how long it is (to the end where it has no
+/// length), and the name of its file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Cut {
+    pub(super) start: u64,
+    pub(super) length: Option<u64>,
+    pub(super) name: String,
+}
+
+/// A thumbnail from a file (section 4.6): the service's own job, which writes into the cache
+/// of 8D under the key `file:<the file's absolute path>`.
+#[derive(Debug, Clone)]
+pub(super) struct ThumbnailWork {
+    pub(super) download: u64,
+    pub(super) input: PathBuf,
+    /// Where the picture is kept once it is a JPEG of a size the cache admits.
+    pub(super) place: PathBuf,
+    pub(super) cache: Cache,
+    /// A tenth of the way in, in seconds.
+    pub(super) at: u64,
+    pub(super) ffmpeg: PathBuf,
     pub(super) tools_folder: PathBuf,
 }
 
@@ -151,6 +210,23 @@ impl Line {
         self.ask(Request::Withdraw { download });
     }
 
+    /// Queues an operation of the user's and answers the job as queued (subphase 9C).
+    pub(super) async fn operation(&self, work: OperationWork) -> Result<MediaJob, ErrorBody> {
+        let (reply, answer) = oneshot::channel();
+        self.ask(Request::Operation {
+            work: Box::new(work),
+            reply,
+        });
+        answer
+            .await
+            .unwrap_or_else(|_| Err(ErrorBody::engine_unavailable()))
+    }
+
+    /// Queues a thumbnail from a file, the service's own job (subphase 9C).
+    pub(super) fn thumbnail(&self, work: ThumbnailWork) {
+        self.ask(Request::Thumbnail { work: Box::new(work) });
+    }
+
     pub(super) async fn cancel(&self, id: u64) -> Result<MediaJob, ErrorBody> {
         let (reply, answer) = oneshot::channel();
         self.ask(Request::Cancel { id, reply });
@@ -208,10 +284,44 @@ enum Ended {
     Cancelled,
 }
 
-/// A job that waits for its turn.
+/// A job that waits for its turn, and what it is to do.
 struct Queued {
     row: JobRow,
-    merge: Option<(Merge, oneshot::Sender<MergeEnd>)>,
+    work: Work,
+}
+
+/// What a queued job does.
+enum Work {
+    Merge(Merge, oneshot::Sender<MergeEnd>),
+    Operation(OperationWork),
+    Thumbnail(ThumbnailWork),
+}
+
+impl Work {
+    fn download(&self) -> u64 {
+        match self {
+            Self::Merge(merge, _) => merge.download,
+            Self::Operation(work) => work.download,
+            Self::Thumbnail(work) => work.download,
+        }
+    }
+
+    fn kind(&self) -> JobKind {
+        match self {
+            Self::Merge(..) => JobKind::Merge,
+            Self::Operation(work) => work.kind,
+            Self::Thumbnail(_) => JobKind::Thumbnail,
+        }
+    }
+
+    /// The duration the percentage is of.
+    fn duration(&self) -> Option<f64> {
+        match self {
+            Self::Merge(merge, _) => merge.longer_duration,
+            Self::Operation(work) => work.duration,
+            Self::Thumbnail(_) => None,
+        }
+    }
 }
 
 struct State {
@@ -226,6 +336,8 @@ struct State {
     replies: HashMap<u64, oneshot::Sender<MergeEnd>>,
     tasks: JoinSet<()>,
     from_jobs: mpsc::UnboundedSender<FromJob>,
+    /// The work of a job that could not be put on record, for its asker to be answered.
+    taken_back: Option<Work>,
 }
 
 async fn run(
@@ -248,6 +360,7 @@ async fn run(
         replies: HashMap::new(),
         tasks: JoinSet::new(),
         from_jobs,
+        taken_back: None,
     };
     state.sweep().await;
     loop {
@@ -263,6 +376,11 @@ async fn run(
                         let _ = reply.send(state.list().await);
                     }
                     Some(Request::Withdraw { download }) => state.withdraw(download).await,
+                    Some(Request::Operation { work, reply }) => {
+                        let answer = state.queue_operation(*work).await;
+                        let _ = reply.send(answer);
+                    }
+                    Some(Request::Thumbnail { work }) => state.queue_thumbnail(*work).await,
                     Some(Request::Mode(mode)) => {
                         state.share = Share::of(mode, processors());
                         state.start_what_can_start().await;
@@ -386,26 +504,72 @@ impl State {
             options: format!("{{\"container\":\"{}\"}}", merge.container.extension),
             created_at: now_milliseconds(),
         };
+        // The merge of a pair goes before the jobs of the user (section 4.4).
+        if let Err(failure) = self.queue(new, Work::Merge(merge, reply), true).await
+            && let Some(Work::Merge(_, reply)) = self.taken_back.take()
+        {
+            let _ = reply.send(MergeEnd::Failed {
+                job: 0,
+                code: failure.code,
+                detail: failure.message,
+            });
+        }
+    }
+
+    /// `media.convert`: queued behind every job before it, and answered as queued.
+    async fn queue_operation(&mut self, work: OperationWork) -> Result<MediaJob, ErrorBody> {
+        let new = NewJob {
+            download_id: Some(number(work.download)),
+            kind: work.kind,
+            input_paths: serde_json::to_string(&[work.input.to_string_lossy().as_ref()])
+                .unwrap_or_else(|_| "[]".to_owned()),
+            output_path: Some(work.output.to_string_lossy().into_owned()),
+            temp_path: Some(temp_of_work(&work).to_string_lossy().into_owned()),
+            options: work.options.clone(),
+            created_at: now_milliseconds(),
+        };
+        let row = self.queue(new, Work::Operation(work), false).await?;
+        Ok(job_of(&row, None))
+    }
+
+    async fn queue_thumbnail(&mut self, work: ThumbnailWork) {
+        let new = NewJob {
+            download_id: Some(number(work.download)),
+            kind: JobKind::Thumbnail,
+            input_paths: serde_json::to_string(&[work.input.to_string_lossy().as_ref()])
+                .unwrap_or_else(|_| "[]".to_owned()),
+            output_path: Some(work.place.to_string_lossy().into_owned()),
+            temp_path: Some(temp_of(&work.place).to_string_lossy().into_owned()),
+            options: format!("{{\"at\":{}}}", work.at),
+            created_at: now_milliseconds(),
+        };
+        let _ = self.queue(new, Work::Thumbnail(work), false).await;
+    }
+
+    /// Puts a job on record and in the line, at its front where `first`, and starts what can
+    /// start. The work of a job that could not be recorded is handed back in `taken_back`.
+    async fn queue(&mut self, new: NewJob, work: Work, first: bool) -> Result<JobRow, ErrorBody> {
         let row = match self.database.add_job(new).await {
             Ok(row) => row,
             Err(error) => {
-                let failure = self.faults.internal("recording a merge", &error);
-                let _ = reply.send(MergeEnd::Failed {
-                    job: 0,
-                    code: failure.code,
-                    detail: failure.message,
-                });
-                return;
+                let failure = self.faults.internal("recording a job", &error);
+                self.taken_back = Some(work);
+                return Err(failure);
             }
         };
         let job = job_of(&row, None);
         self.say(&job);
-        // The merge of a pair goes before the jobs of the user (section 4.4).
-        self.queued.push_front(Queued {
-            row,
-            merge: Some((merge, reply)),
-        });
+        let queued = Queued {
+            row: row.clone(),
+            work,
+        };
+        if first {
+            self.queued.push_front(queued);
+        } else {
+            self.queued.push_back(queued);
+        }
         self.start_what_can_start().await;
+        Ok(row)
     }
 
     async fn start_what_can_start(&mut self) {
@@ -419,25 +583,29 @@ impl State {
 
     async fn start(&mut self, next: Queued) {
         let id = u64::try_from(next.row.id).unwrap_or(0);
-        let Some((merge, reply)) = next.merge else {
-            // No job of another kind is queued in this subphase.
-            return;
-        };
-        let temp = temp_of(&merge.output);
+        let temp = next
+            .row
+            .temp_path
+            .as_deref()
+            .map_or_else(PathBuf::new, PathBuf::from);
         match self.database.start_job(next.row.id, None).await {
             Ok(true) => {}
             Ok(false) => {
                 // Cancelled while it waited: it is not started.
-                let _ = reply.send(MergeEnd::Cancelled { job: id });
+                if let Work::Merge(_, reply) = next.work {
+                    let _ = reply.send(MergeEnd::Cancelled { job: id });
+                }
                 return;
             }
             Err(error) => {
                 let failure = self.faults.internal("starting a job", &error);
-                let _ = reply.send(MergeEnd::Failed {
-                    job: id,
-                    code: failure.code,
-                    detail: failure.message,
-                });
+                if let Work::Merge(_, reply) = next.work {
+                    let _ = reply.send(MergeEnd::Failed {
+                        job: id,
+                        code: failure.code,
+                        detail: failure.message,
+                    });
+                }
                 return;
             }
         }
@@ -445,28 +613,47 @@ impl State {
         self.running.insert(
             id,
             Running {
-                download: Some(merge.download),
-                kind: JobKind::Merge,
+                download: Some(next.work.download()),
+                kind: next.work.kind(),
                 cancel,
                 progress: JobProgress::default(),
-                duration: merge.longer_duration,
+                duration: next.work.duration(),
                 said_at: Instant::now() - PROGRESS_EVERY,
             },
         );
-        self.replies.insert(id, reply);
         if let Ok(Some(row)) = self.database.job(next.row.id).await {
             self.say(&job_of(&row, None));
         }
         let share = self.share;
         let from_jobs = self.from_jobs.clone();
-        tracing::info!(job = id, download = merge.download, "a merge starts");
-        self.tasks.spawn(async move {
-            let ended = merge_task(&merge, &temp, share, cancelled, |progress| {
+        let progress_of = {
+            let from_jobs = from_jobs.clone();
+            move |progress: JobProgress| {
                 let _ = from_jobs.send(FromJob::Progress(id, progress));
-            })
-            .await;
-            let _ = from_jobs.send(FromJob::Ended(id, ended));
-        });
+            }
+        };
+        tracing::info!(job = id, download = next.work.download(), kind = %next.work.kind(), "a job starts");
+        match next.work {
+            Work::Merge(merge, reply) => {
+                self.replies.insert(id, reply);
+                self.tasks.spawn(async move {
+                    let ended = merge_task(&merge, &temp, share, cancelled, progress_of).await;
+                    let _ = from_jobs.send(FromJob::Ended(id, ended));
+                });
+            }
+            Work::Operation(work) => {
+                self.tasks.spawn(async move {
+                    let ended = operation_task(&work, &temp, share, cancelled, progress_of).await;
+                    let _ = from_jobs.send(FromJob::Ended(id, ended));
+                });
+            }
+            Work::Thumbnail(work) => {
+                self.tasks.spawn(async move {
+                    let ended = thumbnail_task(&work, &temp, share, cancelled).await;
+                    let _ = from_jobs.send(FromJob::Ended(id, ended));
+                });
+            }
+        }
     }
 
     async fn progressed(&mut self, id: u64, progress: JobProgress) {
@@ -571,7 +758,7 @@ impl State {
                 .end_job(queued.row.id, end)
                 .await
                 .map_err(|error| self.faults.internal("cancelling a job", &error))?;
-            if let Some((_, reply)) = queued.merge {
+            if let Work::Merge(_, reply) = queued.work {
                 let _ = reply.send(MergeEnd::Cancelled { job: id });
             }
         }
@@ -594,12 +781,14 @@ impl State {
         let running = self
             .running
             .iter()
-            .find(|(_, running)| running.download == Some(download))
+            .find(|(_, running)| running.download == Some(download) && running.kind == JobKind::Merge)
             .map(|(id, _)| *id);
         let queued = self
             .queued
             .iter()
-            .find(|queued| queued.row.download_id == Some(number(download)))
+            .find(|queued| {
+                queued.row.download_id == Some(number(download)) && queued.row.kind == JobKind::Merge
+            })
             .map(|queued| u64::try_from(queued.row.id).unwrap_or(0));
         if let Some(id) = running.or(queued)
             && let Err(error) = self.cancel(id).await
@@ -644,7 +833,7 @@ impl State {
                 finished_at: now_milliseconds(),
             };
             let _ = self.database.end_job(queued.row.id, end).await;
-            if let Some((_, reply)) = queued.merge {
+            if let Work::Merge(_, reply) = queued.work {
                 let _ = reply.send(MergeEnd::Cancelled {
                     job: u64::try_from(queued.row.id).unwrap_or(0),
                 });
@@ -667,6 +856,20 @@ impl State {
             if let Some(reply) = self.replies.remove(&id) {
                 let _ = reply.send(MergeEnd::Cancelled { job: id });
             }
+        }
+    }
+}
+
+/// The code a run that came to no outcome is answered with: a program that could not be
+/// started is the tool missing; one that started and could not be held under the job object,
+/// a flood, a stall or a read that failed is the tool failing (the audit of 9B: a refused job
+/// object said `tool_missing` of a tool that was there).
+pub(super) fn code_of(error: &RunError) -> ErrorCode {
+    match error {
+        RunError::NotStarted(_) => ErrorCode::ToolMissing,
+        RunError::OutputTooLarge { .. } => ErrorCode::OutputTooLarge,
+        RunError::NotHeld(_) | RunError::Stalled(_) | RunError::TimedOut(_) | RunError::Output(_) => {
+            ErrorCode::ToolFailed
         }
     }
 }
@@ -808,14 +1011,7 @@ async fn merge_task(
                 },
             ))
         }
-        Err(error) => Err((
-            match error {
-                RunError::NotStarted(_) => ErrorCode::ToolMissing,
-                RunError::OutputTooLarge { .. } => ErrorCode::OutputTooLarge,
-                _ => ErrorCode::ToolFailed,
-            },
-            error.to_string(),
-        )),
+        Err(error) => Err((code_of(&error), error.to_string())),
     };
     if let Err((code, detail)) = ended {
         remove_quietly(temp);
@@ -857,6 +1053,253 @@ async fn merge_task(
             Ended::Failed {
                 code: ErrorCode::FsPermission,
                 detail: format!("the merged file could not be given its name: {error}"),
+            }
+        }
+    }
+}
+
+/// Where an operation writes while it runs: `<output>.part` beside a file, and
+/// `<folder>/chapter.part` inside the folder of a split, where every chapter is written in
+/// turn and renamed as its run ends, so that the record names one temporary file.
+pub(super) fn temp_of_work(work: &OperationWork) -> PathBuf {
+    match &work.what {
+        What::One(_) => temp_of(&work.output),
+        What::Split { .. } => work.output.join("chapter.part"),
+    }
+}
+
+/// An operation of the user's, run to its end beside the line: one run of FFmpeg through the
+/// wrapper under the share, the output renamed to the name the user was shown (the next free
+/// number where that is taken by now); for a split one run a chapter into the folder, each
+/// chapter renamed as its run ends, a cancel in the middle keeping the chapters already whole
+/// (section 4.6). The temporary file is removed on any failure or cancel; the source is never
+/// touched.
+async fn operation_task(
+    work: &OperationWork,
+    temp: &Path,
+    share: Share,
+    mut cancelled: watch::Receiver<bool>,
+    mut on_progress: impl FnMut(JobProgress),
+) -> Ended {
+    match &work.what {
+        What::One(operation) => {
+            remove_quietly(temp);
+            let order = OperationOrder {
+                input: work.input.clone(),
+                temp: temp.to_path_buf(),
+                operation: operation.clone(),
+                share,
+            };
+            let run = operation_run(&work.ffmpeg, &work.tools_folder, &order);
+            if let Err(ended) = one_run(&run, temp, &mut cancelled, &mut on_progress).await {
+                return ended;
+            }
+            let output = free_name(&work.output);
+            match std::fs::rename(temp, &output) {
+                Ok(()) => Ended::Completed { output },
+                Err(error) => {
+                    remove_quietly(temp);
+                    Ended::Failed {
+                        code: ErrorCode::FsPermission,
+                        detail: format!("the output could not be given its name: {error}"),
+                    }
+                }
+            }
+        }
+        What::Split { muxer, chapters } => {
+            let folder = free_name(&work.output);
+            if let Err(error) = std::fs::create_dir_all(&folder) {
+                return Ended::Failed {
+                    code: ErrorCode::FsPermission,
+                    detail: format!("the folder of the chapters could not be made: {error}"),
+                };
+            }
+            let temp = folder.join("chapter.part");
+            // `position` is the chapter under way, and the count of those whole before it.
+            for (position, cut) in chapters.iter().enumerate() {
+                if *cancelled.borrow() {
+                    remove_quietly(&temp);
+                    tracing::info!(
+                        whole = position,
+                        of = chapters.len(),
+                        "a split was cancelled with chapters whole"
+                    );
+                    return Ended::Cancelled;
+                }
+                remove_quietly(&temp);
+                let order = OperationOrder {
+                    input: work.input.clone(),
+                    temp: temp.clone(),
+                    operation: Operation::Chapter {
+                        start: cut.start,
+                        length: cut.length,
+                        muxer,
+                    },
+                    share,
+                };
+                let run = operation_run(&work.ffmpeg, &work.tools_folder, &order);
+                // The progress of the whole: this chapter's start and its own progress.
+                let offset = cut.start.saturating_mul(1_000_000);
+                let ended = one_run(&run, &temp, &mut cancelled, |progress| {
+                    on_progress(JobProgress {
+                        out_time_us: progress.out_time_us.map(|us| us.saturating_add(offset)),
+                        ..progress
+                    });
+                })
+                .await;
+                if let Err(ended) = ended {
+                    if matches!(ended, Ended::Cancelled) {
+                        tracing::info!(
+                            whole = position,
+                            of = chapters.len(),
+                            "a split was cancelled with chapters whole"
+                        );
+                    }
+                    return ended;
+                }
+                let chapter = free_name(&folder.join(&cut.name));
+                if let Err(error) = std::fs::rename(&temp, &chapter) {
+                    remove_quietly(&temp);
+                    return Ended::Failed {
+                        code: ErrorCode::FsPermission,
+                        detail: format!("chapter {} could not be given its name: {error}", position + 1),
+                    };
+                }
+            }
+            Ended::Completed { output: folder }
+        }
+    }
+}
+
+/// One run of FFmpeg for a job: the tool followed through its progress, ended by force on a
+/// cancel, the output a file of more than zero bytes at the end; the temporary file removed
+/// where it is not.
+///
+/// # Errors
+///
+/// How the job ended, where it did not complete.
+async fn one_run(
+    run: &media_manager::tools::Run,
+    temp: &Path,
+    cancelled: &mut watch::Receiver<bool>,
+    on_progress: impl FnMut(JobProgress),
+) -> Result<(), Ended> {
+    let mut watch = Watch::of(temp);
+    let ended = run_job(
+        &SystemStarter,
+        run,
+        on_progress,
+        || watch.still_working(),
+        async {
+            while !*cancelled.borrow() {
+                if cancelled.changed().await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            }
+        },
+    )
+    .await;
+    match ended {
+        Ok(TransferEnd::Told) => {
+            remove_quietly(temp);
+            Err(Ended::Cancelled)
+        }
+        Ok(TransferEnd::Ended { code: Some(0), .. }) => match std::fs::metadata(temp) {
+            Ok(metadata) if metadata.is_file() && metadata.len() > 0 => Ok(()),
+            _ => {
+                remove_quietly(temp);
+                Err(Ended::Failed {
+                    code: ErrorCode::ToolFailed,
+                    detail: "ffmpeg ended well, and the file it was to write is not there".to_owned(),
+                })
+            }
+        },
+        Ok(TransferEnd::Ended { code, stderr_tail }) => {
+            remove_quietly(temp);
+            let last = stderr_tail
+                .lines()
+                .rev()
+                .find(|line| !line.trim().is_empty())
+                .map(|line| line.chars().take(200).collect::<String>())
+                .unwrap_or_default();
+            Err(Ended::Failed {
+                code: ErrorCode::ToolFailed,
+                detail: match (code, last.is_empty()) {
+                    (Some(code), true) => format!("ffmpeg ended with code {code}"),
+                    (Some(code), false) => format!("ffmpeg ended with code {code}, saying {last:?}"),
+                    (None, true) => "ffmpeg was ended by the system, with no code".to_owned(),
+                    (None, false) => format!("ffmpeg was ended by the system, saying {last:?}"),
+                },
+            })
+        }
+        Err(error) => {
+            remove_quietly(temp);
+            Err(Ended::Failed {
+                code: code_of(&error),
+                detail: error.to_string(),
+            })
+        }
+    }
+}
+
+/// A thumbnail from a file (section 4.6): one frame a tenth of the way in, as a JPEG into the
+/// cache of 8D, admitted as a fetched picture is admitted: sniffed as a JPEG, at most
+/// [`thumbnails::MOST_BYTES`], the cache trimmed to its cap after.
+async fn thumbnail_task(
+    work: &ThumbnailWork,
+    temp: &Path,
+    share: Share,
+    mut cancelled: watch::Receiver<bool>,
+) -> Ended {
+    if let Err(error) = std::fs::create_dir_all(work.cache.folder()) {
+        return Ended::Failed {
+            code: ErrorCode::FsPermission,
+            detail: format!("the cache of the thumbnails could not be made: {error}"),
+        };
+    }
+    remove_quietly(temp);
+    let order = OperationOrder {
+        input: work.input.clone(),
+        temp: temp.to_path_buf(),
+        operation: Operation::Thumbnail { at: work.at },
+        share: Share { threads: 1, ..share },
+    };
+    let run = operation_run(&work.ffmpeg, &work.tools_folder, &order);
+    if let Err(ended) = one_run(&run, temp, &mut cancelled, |_| {}).await {
+        return ended;
+    }
+    let admitted = match std::fs::metadata(temp) {
+        Ok(metadata) if metadata.len() > thumbnails::MOST_BYTES => Err(format!(
+            "the picture is {} bytes, more than the {} the cache admits",
+            metadata.len(),
+            thumbnails::MOST_BYTES
+        )),
+        Ok(_) => match std::fs::read(temp) {
+            Ok(bytes) if thumbnails::sniff(&bytes) == Some(ipc_protocol::ThumbnailKind::Jpeg) => Ok(()),
+            Ok(_) => Err("what ffmpeg wrote is not a JPEG".to_owned()),
+            Err(error) => Err(format!("the picture could not be read: {error}")),
+        },
+        Err(error) => Err(format!("the picture is not there: {error}")),
+    };
+    if let Err(why) = admitted {
+        remove_quietly(temp);
+        return Ended::Failed {
+            code: ErrorCode::ToolFailed,
+            detail: why,
+        };
+    }
+    match std::fs::rename(temp, &work.place) {
+        Ok(()) => {
+            work.cache.trim();
+            Ended::Completed {
+                output: work.place.clone(),
+            }
+        }
+        Err(error) => {
+            remove_quietly(temp);
+            Ended::Failed {
+                code: ErrorCode::FsPermission,
+                detail: format!("the picture could not be put into the cache: {error}"),
             }
         }
     }
@@ -957,6 +1400,27 @@ mod tests {
             Some(ErrorCode::ToolFailed)
         );
         assert_eq!(job.output, None);
+    }
+
+    #[test]
+    fn a_program_that_could_not_be_started_is_missing_and_one_that_could_not_be_held_has_failed() {
+        let not_there = RunError::NotStarted(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "no such program",
+        ));
+        assert_eq!(code_of(&not_there), ErrorCode::ToolMissing);
+        let not_held = RunError::NotHeld(std::io::Error::other(platform_services::NotHeld {
+            reason: "access is denied".to_owned(),
+        }));
+        assert_eq!(code_of(&not_held), ErrorCode::ToolFailed);
+        assert_eq!(
+            code_of(&RunError::Stalled(Duration::from_secs(120))),
+            ErrorCode::ToolFailed
+        );
+        assert_eq!(
+            code_of(&RunError::OutputTooLarge { limit: 1 }),
+            ErrorCode::OutputTooLarge
+        );
     }
 
     #[test]

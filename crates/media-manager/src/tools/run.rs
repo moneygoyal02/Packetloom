@@ -112,6 +112,43 @@ pub enum FfmpegArgument {
     /// FFprobe: the file's streams and format as one JSON document on the standard output
     /// (`-print_format json -show_format -show_streams <path>`).
     Probe(PathBuf),
+    /// Every stream of a kind of the first input, where there is one (`-map 0:v?`, `-map
+    /// 0:a?`): a remux and a chapter take the picture and the sound and nothing else (a
+    /// subtitle or a data stream is what a container refuses; subphase 9C).
+    MapEvery(StreamKind),
+    /// The encoder of the sound (`-c:a <encoder>`), by the name FFmpeg lists it under.
+    AudioEncoder(String),
+    /// The bit rate of the sound, in kilobits a second (`-b:a <k>k`).
+    AudioBitRate(u32),
+    /// A variable bit rate, for `libopus` (`-vbr on`).
+    VariableBitRate,
+    /// The encoder of the picture (`-c:v <encoder>`).
+    VideoEncoder(String),
+    /// The quality of an H.264 encoder, by the flag of its own (docs/phase-9-plan.md, section
+    /// 4.6): `libx264` `-crf <q>`; `h264_nvenc` `-rc vbr -cq <q> -b:v 0`; `h264_qsv`
+    /// `-global_quality <q>`; `h264_amf` `-rc cqp -qp_i <q> -qp_p <q> -qp_b <q>`; `h264_mf`
+    /// `-rate_control quality -quality <round((51 − q) × 100 / 51)>`; `libopenh264`, which
+    /// takes a bit rate and no quality, `-rc_mode quality -b:v <bits>`, the bits from the
+    /// source's rate and the quality ([`super::encoders::openh264_bit_rate`]).
+    H264Quality {
+        encoder: super::encoders::H264Encoder,
+        quality: u32,
+        /// For `libopenh264`: the bit rate of the source's picture, in bits a second, or the
+        /// fallback the caller chose.
+        source_bit_rate: u64,
+    },
+    /// So many frames of the picture and no more (`-frames:v <n>`).
+    Frames(u32),
+    /// The picture scaled to a width, its height following in even numbers (`-vf
+    /// scale=<w>:-2`).
+    ScaleWidth(u32),
+    /// The quality of a JPEG, 2 to 31, lower is better (`-q:v <q>`).
+    JpegQuality(u32),
+    /// A raw frame of yuv420p of 64 by 64 as the input that follows (`-f rawvideo -pix_fmt
+    /// yuv420p -s 64x64 -i <path>`): the probe of an encoder (section 4.1).
+    RawFrameInput(PathBuf),
+    /// No output file: the frames encoded and dropped (`-f null -`), last.
+    NullOutput,
 }
 
 /// The flags fixed for every job of FFmpeg, first on its command line: no banner, no reading
@@ -451,6 +488,98 @@ fn render_ffmpeg(argument: &FfmpegArgument, rendered: &mut Vec<OsString>) {
             rendered.push(name.into());
         }
         FfmpegArgument::Output(path) => rendered.push(path.as_os_str().to_owned()),
+        FfmpegArgument::MapEvery(kind) => {
+            rendered.push("-map".into());
+            rendered.push(
+                match kind {
+                    StreamKind::Video => "0:v?",
+                    StreamKind::Audio => "0:a?",
+                }
+                .into(),
+            );
+        }
+        FfmpegArgument::AudioEncoder(encoder) => {
+            rendered.push("-c:a".into());
+            rendered.push(encoder.into());
+        }
+        FfmpegArgument::AudioBitRate(kbps) => {
+            rendered.push("-b:a".into());
+            rendered.push(format!("{kbps}k").into());
+        }
+        FfmpegArgument::VariableBitRate => {
+            rendered.push("-vbr".into());
+            rendered.push("on".into());
+        }
+        FfmpegArgument::VideoEncoder(encoder) => {
+            rendered.push("-c:v".into());
+            rendered.push(encoder.into());
+        }
+        FfmpegArgument::H264Quality {
+            encoder,
+            quality,
+            source_bit_rate,
+        } => {
+            use super::encoders::H264Encoder;
+            let quality = (*quality).min(51);
+            let flags: Vec<String> = match encoder {
+                H264Encoder::X264 => vec!["-crf".into(), quality.to_string()],
+                H264Encoder::Nvenc => vec![
+                    "-rc".into(),
+                    "vbr".into(),
+                    "-cq".into(),
+                    quality.to_string(),
+                    "-b:v".into(),
+                    "0".into(),
+                ],
+                H264Encoder::Qsv => vec!["-global_quality".into(), quality.to_string()],
+                H264Encoder::Amf => vec![
+                    "-rc".into(),
+                    "cqp".into(),
+                    "-qp_i".into(),
+                    quality.to_string(),
+                    "-qp_p".into(),
+                    quality.to_string(),
+                    "-qp_b".into(),
+                    quality.to_string(),
+                ],
+                H264Encoder::Mf => vec![
+                    "-rate_control".into(),
+                    "quality".into(),
+                    "-quality".into(),
+                    (((51 - quality) * 100 + 25) / 51).to_string(),
+                ],
+                H264Encoder::OpenH264 => vec![
+                    "-rc_mode".into(),
+                    "quality".into(),
+                    "-b:v".into(),
+                    super::encoders::openh264_bit_rate(*source_bit_rate, quality).to_string(),
+                ],
+            };
+            rendered.extend(flags.into_iter().map(OsString::from));
+        }
+        FfmpegArgument::Frames(count) => {
+            rendered.push("-frames:v".into());
+            rendered.push(count.to_string().into());
+        }
+        FfmpegArgument::ScaleWidth(width) => {
+            rendered.push("-vf".into());
+            rendered.push(format!("scale={width}:-2").into());
+        }
+        FfmpegArgument::JpegQuality(quality) => {
+            rendered.push("-q:v".into());
+            rendered.push(quality.to_string().into());
+        }
+        FfmpegArgument::RawFrameInput(path) => {
+            for word in ["-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", "64x64", "-i"] {
+                rendered.push(word.into());
+            }
+            rendered.push(path.as_os_str().to_owned());
+        }
+        FfmpegArgument::NullOutput => {
+            rendered.push("-f".into());
+            rendered.push("null".into());
+            rendered.push("-".into());
+        }
         FfmpegArgument::Probe(path) => {
             rendered.push("-print_format".into());
             rendered.push("json".into());
@@ -559,8 +688,14 @@ pub struct Outcome {
 /// Why a run did not come to an outcome.
 #[derive(Debug, thiserror::Error)]
 pub enum RunError {
+    /// The program could not be started: it is not there, or the system refused to run it.
     #[error("the tool could not be started: {0}")]
     NotStarted(#[source] std::io::Error),
+    /// The program started, and could not be placed under the engine's control (the job
+    /// object of Windows; Phase 9, subphase 9B): it was ended at once. The tool is there; the
+    /// run failed.
+    #[error("{0}")]
+    NotHeld(#[source] std::io::Error),
     #[error("the tool printed more than {limit} bytes")]
     OutputTooLarge { limit: usize },
     #[error("the tool printed nothing for {} s", .0.as_secs())]
@@ -589,7 +724,7 @@ pub async fn execute(starter: &dyn Starter, run: &Run) -> Result<Outcome, RunErr
             &run.working_folder,
             run.restraint,
         )
-        .map_err(RunError::NotStarted)?;
+        .map_err(RunError::of_a_start)?;
     let stdout = started.take_stdout();
     let stderr = started.take_stderr();
     let limits = OutputLimits {
@@ -649,6 +784,22 @@ pub async fn execute(starter: &dyn Starter, run: &Run) -> Result<Outcome, RunErr
                 OutputEnd::TimedOut => RunError::TimedOut(run.limits.overall.unwrap_or_default()),
                 OutputEnd::Io(error) => RunError::Output(error),
             })
+        }
+    }
+}
+
+impl RunError {
+    /// The error of a start: a program that was started and could not be held is
+    /// [`RunError::NotHeld`] (the error carries [`platform_services::NotHeld`]); any other is
+    /// [`RunError::NotStarted`].
+    pub fn of_a_start(error: std::io::Error) -> Self {
+        if error
+            .get_ref()
+            .is_some_and(|inner| inner.is::<platform_services::NotHeld>())
+        {
+            Self::NotHeld(error)
+        } else {
+            Self::NotStarted(error)
         }
     }
 }
@@ -935,6 +1086,57 @@ mod tests {
             assert!(value(name).is_none(), "{name}");
         }
         assert!(environment.len() < 12);
+    }
+
+    /// A starter that refuses every start: as the system does for a program that is not
+    /// there, or for one it started and could not hold under the job object (Phase 9,
+    /// subphase 9B; the audit of 9B found the two told apart nowhere).
+    struct RefusingStarter(fn() -> std::io::Error);
+
+    impl super::super::starter::Starter for RefusingStarter {
+        fn start(
+            &self,
+            _program: &Path,
+            _arguments: &[OsString],
+            _environment: &[(OsString, OsString)],
+            _working_folder: &Path,
+            _restraint: super::super::starter::Restraint,
+        ) -> std::io::Result<Box<dyn super::super::starter::Started>> {
+            Err((self.0)())
+        }
+    }
+
+    /// A program that could not be started is a missing tool; one that was started and could
+    /// not be held is not: the run failed, and the tool is there.
+    #[tokio::test]
+    async fn a_tool_that_started_and_could_not_be_held_is_told_from_one_that_is_not_there() {
+        let run = a_run();
+        let not_there =
+            RefusingStarter(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no such program"));
+        let ended = execute(&not_there, &run).await;
+        assert!(matches!(ended, Err(RunError::NotStarted(_))), "{ended:?}");
+        let not_held = RefusingStarter(|| {
+            std::io::Error::other(platform_services::NotHeld {
+                reason: "access is denied (5)".to_owned(),
+            })
+        });
+        let ended = execute(&not_held, &run).await;
+        match ended {
+            Err(RunError::NotHeld(error)) => {
+                assert_eq!(
+                    error.to_string(),
+                    "the tool could not be placed under the engine's control (job object): access is denied (5)"
+                );
+            }
+            other => panic!("not told apart: {other:?}"),
+        }
+        // Any other refusal of a start is a start that failed.
+        let refused =
+            RefusingStarter(|| std::io::Error::new(std::io::ErrorKind::PermissionDenied, "refused"));
+        assert!(matches!(
+            execute(&refused, &run).await,
+            Err(RunError::NotStarted(_))
+        ));
     }
 
     #[test]

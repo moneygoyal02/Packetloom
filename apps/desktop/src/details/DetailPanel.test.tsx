@@ -29,6 +29,7 @@ async function openPanel(
       store={downloads.detail}
       pickFolder={async () => "/chosen"}
       thumbnails={downloads.thumbnails}
+      jobs={downloads.jobs}
     />,
   );
   await screen.findByText("Saved parts");
@@ -255,4 +256,78 @@ it("shows what is on record of the media a download is, with its picture asked f
   expect(downloads.thumbnails.shown(row.id)).toBe("data:image/jpeg;base64,/9j/4AAQ");
   await downloads.thumbnails.ask(row.id);
   expect(engine.count("media.thumbnail")).toBe(1);
+});
+
+/**
+ * The conversions of a completed download (Phase 9, subphase 9C): on the click the engine is
+ * asked what the file allows, each offer with the name its output would be given, which can
+ * be changed; the job is queued and shown on the row's media; a second job while one is at
+ * work is refused with the job named, and can be cancelled from here.
+ */
+it("offers what the file allows, queues the job, shows it, and cancels the one at work", async () => {
+  const media = { title: "Film", kind: "video" as const, duration: 600 };
+  const { engine, row } = await openPanel(undefined, { state: "completed", media });
+  engine.operations.set(row.id, {
+    remux: [{ container: "mkv", name: "film.mkv" }],
+    extract_audio: { extension: "m4a", name: "film.m4a" },
+    audio: [
+      { codec: "aac", name: "film.m4a" },
+      { codec: "flac", name: "film.flac" },
+    ],
+    video: { encoder: "libopenh264", name: "film (h264).mp4" },
+    split: { chapters: 3, folder: "film" },
+  });
+  click("Convert…");
+  await screen.findByRole("radio", { name: "Put into mkv (stream copy)" });
+  expect(
+    screen.getByRole("radio", { name: "Take the sound out, into m4a (stream copy)" }),
+  ).toBeVisible();
+  expect(screen.getByRole("radio", { name: "Convert the sound to flac" })).toBeVisible();
+  expect(
+    screen.getByRole("radio", { name: "Convert the picture to H.264 (libopenh264)" }),
+  ).toBeVisible();
+  expect(
+    screen.getByRole("radio", { name: "Split by chapter: 3 files into the folder film" }),
+  ).toBeVisible();
+  // The first offer is chosen, with its name; the sound's conversion takes a bit rate, the
+  // picture's a quality, a split the name of a folder.
+  expect(screen.getByLabelText("Name of the output")).toHaveValue("film.mkv");
+  fireEvent.click(screen.getByRole("radio", { name: "Convert the sound to aac" }));
+  expect(screen.getByLabelText("Name of the output")).toHaveValue("film.m4a");
+  expect(screen.getByLabelText("Bit rate of the sound (kbit/s, 32 to 512)")).toHaveValue(128);
+  fireEvent.click(
+    screen.getByRole("radio", { name: "Split by chapter: 3 files into the folder film" }),
+  );
+  expect(screen.getByLabelText("Name of the folder")).toHaveValue("film");
+  fireEvent.click(
+    screen.getByRole("radio", { name: "Convert the picture to H.264 (libopenh264)" }),
+  );
+  type("Quality of the picture (0 to 51, lower is better; 23 is usual)", "29");
+  type("Name of the output", "film small.mp4");
+  click("Queue the job");
+  await screen.findByText("Queued as job 1. The row says how it goes.");
+  expect(engine.converted).toEqual([
+    {
+      download: row.id,
+      operation: "convert",
+      video_codec: "h264",
+      quality: 29,
+      output_name: "film small.mp4",
+    },
+  ]);
+  // The row's media says the job as it goes.
+  await screen.findByText("Conversion, waiting (job 1)");
+  act(() => {
+    engine.jobRuns(1, 42);
+  });
+  await screen.findByText("Conversion, running 42 % (job 1)");
+  // A second job while the first is at work: refused with the job named, and cancelled here.
+  click("Convert…");
+  await screen.findByRole("radio", { name: "Put into mkv (stream copy)" });
+  click("Queue the job");
+  await screen.findByText(/a job of this download is at work: convert \(job 1\)/u);
+  click("Cancel that job");
+  await screen.findByText("The job was cancelled.");
+  await screen.findByText("Conversion, cancelled (job 1)");
+  expect(engine.jobs.get(1)?.state).toBe("cancelled");
 });

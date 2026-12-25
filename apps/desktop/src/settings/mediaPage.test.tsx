@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useEffect } from "react";
 import { describe, expect, it } from "vitest";
@@ -88,6 +88,61 @@ describe("the Media page", () => {
     });
     expect(words).toHaveTextContent(/Acknowledged on /u);
     expect(engine.settings.media?.acknowledged).toBeTypeOf("number");
+  });
+
+  it("lists the jobs of FFmpeg with a cancel for each at work, follows them, and says that FFmpeg and FFprobe share a folder (Phase 9, subphase 9C)", async () => {
+    const { engine, user } = await renderPage();
+    engine.add({ state: "completed", media: { kind: "video", title: "Film" } });
+    const jobs = page().getByRole("region", { name: "Jobs" });
+    await waitFor(() => {
+      expect(jobs).toHaveTextContent("No job is queued or running, and none has ended yet.");
+    });
+    // A job queued by the engine: listed at work, with its cancel; run on, its percentage.
+    const queued = engine.answers["media.convert"]?.({
+      download: 1,
+      operation: "remux",
+      container: "mkv",
+    });
+    expect(queued).toMatchObject({ id: 1, state: "queued" });
+    await waitFor(() => {
+      expect(jobs).toHaveTextContent("Remux, waiting · download 1");
+    });
+    act(() => {
+      engine.jobRuns(1, 42);
+    });
+    await waitFor(() => {
+      expect(jobs).toHaveTextContent("Remux, running · download 1 · 42 %");
+    });
+    await user.click(within(jobs).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => {
+      expect(jobs).toHaveTextContent("Job 1 was cancelled.");
+    });
+    expect(jobs).toHaveTextContent("Remux, cancelled · download 1");
+    expect(within(jobs).queryByRole("button", { name: "Cancel" })).toBeNull();
+    // One that ended well shows its output, one that failed its reason.
+    const second = engine.answers["media.convert"]?.({ download: 1, operation: "extract_audio" });
+    expect(second).toMatchObject({ id: 2 });
+    act(() => {
+      engine.jobEnds(2, { output: "film.m4a" });
+    });
+    await waitFor(() => {
+      expect(jobs).toHaveTextContent("Remux, completed · download 1 → film.m4a");
+    });
+    const third = engine.answers["media.convert"]?.({ download: 1, operation: "split_chapters" });
+    expect(third).toMatchObject({ id: 3 });
+    act(() => {
+      engine.jobEnds(3, { error: "ffmpeg ended with code 1" });
+    });
+    await waitFor(() => {
+      expect(jobs).toHaveTextContent("Split, failed · download 1 Failed: ffmpeg ended with code 1");
+    });
+    // FFmpeg and FFprobe share one folder: each says so beside its pin.
+    expect(page().getByRole("group", { name: "FFmpeg" })).toHaveTextContent(
+      "removing it removes FFprobe with it",
+    );
+    expect(page().getByRole("group", { name: "FFprobe" })).toHaveTextContent(
+      "removing it removes FFmpeg with it",
+    );
   });
 
   it("sends the runtime and the policy as chosen", async () => {

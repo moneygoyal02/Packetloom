@@ -25,10 +25,15 @@ import {
   type EventMap,
   type EventName,
   type IdsResult,
+  type JobKind,
   type ListParams,
   type ListResult,
+  type MediaConvertParams,
   type MediaEnqueueParams,
+  type MediaJob,
+  type MediaJobBrief,
   type MediaOffered,
+  type MediaOperations,
   type MediaProbeResult,
   type MethodMap,
   type MethodName,
@@ -121,10 +126,11 @@ type Answers = { [M in MethodName]?: (params: MethodMap[M]["params"]) => MethodM
  *
  * The words of Phase 9 (docs/phase-9-plan.md, section 4.2) fill it since subphase 9A: the jobs
  * of the media manager, served from 9B (the list and the cancel, with the merge of a pair) and
- * 9C (the operations and the conversion). Each is taken out as its subphase serves it: the
- * list and the cancel since 9B, answered below as an engine with no job on record answers.
+ * 9C (the operations and the conversion). Each was taken out as its subphase served it: the
+ * list and the cancel since 9B, the operations and the conversion since 9C, with which the
+ * list is empty again.
  */
-const NOT_SERVED_YET: readonly MethodName[] = ["media.operations", "media.convert"];
+const NOT_SERVED_YET: readonly MethodName[] = [];
 
 /** What the tool lists of a playlist when it is imported (Phase 8, subphase 8F). */
 export interface PlaylistListing {
@@ -440,6 +446,14 @@ export class FakeEngine implements Transport {
   readonly enqueued: MediaEnqueueParams[] = [];
   /** The thumbnails of the downloads on record, by number: what `media.thumbnail` answers. */
   readonly thumbnails = new Map<number, Thumbnail>();
+  /** What `media.operations` answers for a download (Phase 9, subphase 9C): put here by a
+   * test; a download without an entry is offered nothing. */
+  readonly operations = new Map<number, MediaOperations>();
+  /** The jobs of the media manager, by their number, in the order made. */
+  readonly jobs = new Map<number, MediaJob>();
+  private nextJob = 1;
+  /** What `media.convert` was asked, in order. */
+  readonly converted: MediaConvertParams[] = [];
   /** Every address `media.probe` was asked about, in order. */
   readonly probed: string[] = [];
   /**
@@ -961,13 +975,132 @@ export class FakeEngine implements Transport {
       this.send("media.playlist.updated", asItWas);
       return {};
     },
-    // The jobs of the media manager (Phase 9, subphase 9B): this fake has none on record; the
-    // page of the jobs, which puts some here, comes with 9C.
-    "media.jobs.list": () => ({ jobs: [] }),
+    // The jobs of the media manager (Phase 9, subphases 9B and 9C): what a test put here as
+    // offered, a job queued for it and said as a test runs it on (`jobRuns`, `jobEnds`), the
+    // list with the queued and the running first, then those that ended, newest first.
+    "media.operations": ({ download }) => {
+      const row = this.row(download);
+      if (row === undefined) {
+        throw new Refusal("not_found", `no download ${String(download)} is on record`);
+      }
+      if (row.state !== "completed") {
+        throw new Refusal(
+          "bad_request",
+          `download ${String(download)} is not completed: a job takes a completed download`,
+        );
+      }
+      return this.operations.get(download) ?? { remux: [], audio: [] };
+    },
+    "media.convert": (params) => {
+      const row = this.row(params.download);
+      if (row === undefined) {
+        throw new Refusal("not_found", `no download ${String(params.download)} is on record`);
+      }
+      const active = [...this.jobs.values()].find(
+        (job) =>
+          job.download === params.download &&
+          job.kind !== "thumbnail" &&
+          (job.state === "queued" || job.state === "running"),
+      );
+      if (active !== undefined) {
+        throw new Refusal(
+          "job_active",
+          `a job of this download is at work: ${active.kind} (job ${String(active.id)}); cancel it, or wait for its end`,
+        );
+      }
+      this.converted.push(params);
+      const kind: JobKind =
+        params.operation === "remux" || params.operation === "extract_audio"
+          ? "remux"
+          : params.operation === "convert"
+            ? "convert"
+            : "split";
+      const job: MediaJob = {
+        id: this.nextJob,
+        download: params.download,
+        kind,
+        state: "queued",
+        created_at: Date.now(),
+      };
+      this.nextJob += 1;
+      this.jobs.set(job.id, job);
+      this.jobSaid(job);
+      return job;
+    },
+    "media.jobs.list": () => {
+      const all = [...this.jobs.values()];
+      const atWork = all.filter((job) => job.state === "queued" || job.state === "running");
+      const ended = all
+        .filter((job) => job.state !== "queued" && job.state !== "running")
+        .reverse();
+      return { jobs: [...atWork, ...ended] };
+    },
     "media.job.cancel": ({ id }) => {
-      throw new Refusal("not_found", `no job ${String(id)} is on record`);
+      const job = this.jobs.get(id);
+      if (job === undefined) {
+        throw new Refusal("not_found", `no job ${String(id)} is on record`);
+      }
+      if (job.state === "queued" || job.state === "running") {
+        const cancelled: MediaJob = { ...job, state: "cancelled", finished_at: Date.now() };
+        this.jobs.set(id, cancelled);
+        this.jobSaid(cancelled);
+        return cancelled;
+      }
+      return job;
     },
   };
+
+  /** A test runs a job on: running, so far. */
+  jobRuns(id: number, percent?: number): void {
+    const job = this.jobs.get(id);
+    if (job === undefined) {
+      throw new Error(`no job ${String(id)}`);
+    }
+    const running: MediaJob = {
+      ...job,
+      state: "running",
+      ...(percent === undefined ? {} : { percent }),
+    };
+    this.jobs.set(id, running);
+    this.jobSaid(running);
+  }
+
+  /** A test ends a job: completed with its output, or failed with a reason. */
+  jobEnds(id: number, end: { output: string } | { error: string }): void {
+    const job = this.jobs.get(id);
+    if (job === undefined) {
+      throw new Error(`no job ${String(id)}`);
+    }
+    const ended: MediaJob =
+      "output" in end
+        ? { ...job, state: "completed", percent: 100, output: end.output, finished_at: Date.now() }
+        : {
+            ...job,
+            state: "failed",
+            error: { code: "tool_failed", message: end.error, retryable: false },
+            finished_at: Date.now(),
+          };
+    this.jobs.set(id, ended);
+    this.jobSaid(ended);
+  }
+
+  /** Says a job under the topic, and on the row of its download, as the engine does. */
+  private jobSaid(job: MediaJob): void {
+    this.send("media.job.updated", job);
+    if (job.download === undefined || job.kind === "thumbnail") {
+      return;
+    }
+    const row = this.row(job.download);
+    if (row?.media !== undefined) {
+      const brief: MediaJobBrief = {
+        id: job.id,
+        kind: job.kind,
+        state: job.state,
+        ...(job.percent === undefined ? {} : { percent: job.percent }),
+      };
+      this.change(job.download, { media: { ...row.media, job: brief } });
+    }
+  }
 
   private mustBeAcknowledged(): void {
     if (this.settings.media?.acknowledged === undefined) {

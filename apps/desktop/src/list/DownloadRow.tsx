@@ -15,6 +15,7 @@ import { formatSeconds } from "../state/media";
 import type { Numbers, ProgressStore } from "../state/progressStore";
 import { isSelected, type SelectionStore } from "../state/selectionStore";
 import { strings } from "../strings";
+import { jobText } from "../state/jobs";
 import { connectionsOf, nameOf, progressOf, rateOf, secondsLeft } from "./cells";
 import type { Column, ColumnId } from "./columns";
 import { useKeyed } from "./useKeyed";
@@ -211,12 +212,19 @@ export function textOf(
       const left = secondsLeft(row, numbers);
       return left === undefined ? "" : formatDuration(left);
     }
-    case "state":
-      // A transfer the tool makes says so beside its state while it is at work (Phase 8,
-      // subphase 8E; docs/phase-8-plan.md, section 4.8).
+    case "state": {
+      // The download's job, while one is queued or running or where the latest failed (Phase
+      // 9, subphase 9C; docs/phase-9-plan.md, section 4.7); else a transfer the tool makes
+      // says so beside its state while it is at work (Phase 8, subphase 8E; docs/phase-8-plan.md,
+      // section 4.8).
+      const job = jobText(row.media?.job);
+      if (job !== null) {
+        return job;
+      }
       return row.media?.delegated === true && AT_WORK.has(row.state)
         ? strings.list.handledByTool(strings.list.states[row.state])
         : strings.list.states[row.state];
+    }
     case "added":
       return formatMoment(row.added_at);
     case "completed":

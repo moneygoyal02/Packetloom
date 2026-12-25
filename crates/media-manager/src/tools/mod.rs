@@ -14,7 +14,10 @@ pub mod starter;
 pub mod zip;
 
 pub use check::{CheckError, Latest, check as check_latest, release_of_location};
-pub use encoders::{Encoders, H264_ENCODERS, ask_encoders};
+pub use encoders::{
+    Encoders, H264_ENCODERS, H264Encoder, H264Probe, OPENH264_LEAST_BITS, OPENH264_MOST_BITS,
+    PROBE_FRAME_BYTES, ask_encoders, openh264_bit_rate, probe_h264,
+};
 pub use fetch::{
     FetchError, FetchFuture, Fetched, Fetcher, InstallError, Installed, LARGEST_ASSET, LONGEST_CHECKSUMS,
     OnProgress, Release, Unanswered, ask_version, folder_bytes, install, remove_fetched,

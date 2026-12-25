@@ -81,6 +81,8 @@ pub(super) struct Media {
     /// Those that were told to stop for what their first answer was: handed to the tool as
     /// they come to rest.
     pub(super) handing: HashSet<u64>,
+    /// The downloads a thumbnail was taken from the file for in this run (subphase 9C).
+    pub(super) thumbnails_made: Arc<Mutex<HashSet<u64>>>,
 }
 
 impl Media {
@@ -143,6 +145,7 @@ impl Media {
             recent: Arc::new(Mutex::new(VecDeque::new())),
             firsts: HashSet::new(),
             handing: HashSet::new(),
+            thumbnails_made: Arc::new(Mutex::new(HashSet::new())),
         }
     }
 
@@ -343,6 +346,12 @@ impl Service {
         let faults = self.faults.clone();
         let cache = self.media.cache.clone();
         let fetcher = Arc::clone(&self.media.fetcher);
+        let from_the_file = FromTheFile {
+            inventory: Arc::clone(&self.tools.inventory),
+            choice: self.settings.media.js_runtime,
+            jobs: self.jobs.clone(),
+            made: Arc::clone(&self.media.thumbnails_made),
+        };
         self.beside(async move {
             let found = match (params.download, params.playlist) {
                 (Some(download), _) => database
@@ -370,15 +379,122 @@ impl Service {
                         Err(thumbnail_refusal(&error))
                     }
                 },
-                Ok(None) => Err(ErrorBody::new(
-                    ErrorCode::NotFound,
-                    "nothing on record names a thumbnail for that",
-                )),
+                // The source named no picture: one taken from the file, once it is there
+                // (Phase 9, subphase 9C; docs/phase-9-plan.md, section 4.6).
+                Ok(None) => match params.download {
+                    Some(download) => from_the_file.answer(&database, &cache, download).await,
+                    None => Err(ErrorBody::new(
+                        ErrorCode::NotFound,
+                        "nothing on record names a thumbnail for that",
+                    )),
+                },
                 Err(refusal) => Err(refusal),
             };
             drop(database);
             respond.answer(answer);
         });
+    }
+}
+
+/// The thumbnail the service takes from the file of a download whose source named no picture
+/// (Phase 9, subphase 9C; docs/phase-9-plan.md, section 4.6): kept in the cache under the key
+/// `file:<the file's absolute path>`, a key that is never fetched; made by a job of the line
+/// when the details are first shown, once a run for each download, the answer `not_found`
+/// until the job's end, at which the page asks again.
+struct FromTheFile {
+    inventory: Arc<Inventory>,
+    choice: JsRuntimeChoice,
+    jobs: super::jobs::Line,
+    /// The downloads a thumbnail job was queued for in this run, so that one is queued once.
+    made: Arc<Mutex<HashSet<u64>>>,
+}
+
+impl FromTheFile {
+    /// The key of the picture of `file` in the cache.
+    fn key_of(file: &std::path::Path) -> String {
+        format!("file:{}", file.display())
+    }
+
+    async fn answer(&self, database: &Database, cache: &Cache, download: u64) -> Result<Value, ErrorBody> {
+        let rows = database
+            .download_rows(vec![number(download)])
+            .await
+            .map_err(|error| ErrorBody::new(ErrorCode::Internal, error.to_string()))?;
+        let Some(Some(row)) = rows.into_iter().next() else {
+            return Err(ErrorBody::new(
+                ErrorCode::NotFound,
+                "nothing on record names a thumbnail for that",
+            ));
+        };
+        let none = || {
+            Err(ErrorBody::new(
+                ErrorCode::NotFound,
+                "nothing on record names a thumbnail for that",
+            ))
+        };
+        if row.status != DownloadState::Completed || row.file_name.is_empty() {
+            return none();
+        }
+        let file = std::path::Path::new(&row.destination).join(&row.file_name);
+        let key = Self::key_of(&file);
+        if let Some((kind, bytes)) = cache.read(&key) {
+            return encode(Thumbnail {
+                kind,
+                bytes: base64(&bytes),
+            });
+        }
+        if !file.is_file() {
+            return none();
+        }
+        let already = {
+            let mut made = self
+                .made
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            !made.insert(download)
+        };
+        if already {
+            return Err(ErrorBody::new(
+                ErrorCode::NotFound,
+                "the picture is being taken from the file, or could not be: ask again at the end of its job",
+            ));
+        }
+        let (Some(ffmpeg), Some(ffprobe)) = (
+            self.inventory.find(Tool::Ffmpeg, self.choice).await,
+            self.inventory.find(Tool::Ffprobe, self.choice).await,
+        ) else {
+            return none();
+        };
+        if ffmpeg.too_old || ffprobe.too_old {
+            return none();
+        }
+        let tools_folder = self.inventory.folder().to_path_buf();
+        if make_folders(&tools_folder).is_err() {
+            return none();
+        }
+        // A tenth of the way in, where the file has a picture and a duration.
+        let Ok(info) = super::jobs::stream_facts(&ffprobe.path, &tools_folder, &file).await else {
+            return none();
+        };
+        if !info.has(media_manager::jobs::StreamType::Video) {
+            return none();
+        }
+        let at = info
+            .duration
+            .map_or(0, |duration| (duration / 10.0).floor() as u64);
+        self.jobs.thumbnail(super::jobs::ThumbnailWork {
+            download,
+            input: file,
+            place: cache.path_for(&key),
+            cache: cache.clone(),
+            at,
+            ffmpeg: ffmpeg.path,
+            tools_folder,
+        });
+        Err(ErrorBody::new(
+            ErrorCode::NotFound,
+            "the picture is being taken from the file: ask again at the end of its job",
+        ))
     }
 }
 

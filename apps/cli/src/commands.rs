@@ -4,8 +4,8 @@ use std::io::BufRead;
 
 use ipc_protocol::{
     AddBatchParams, AddBatchResult, AddParams, BatchItem, BrowserName, DownloadOrigin, DownloadSummary,
-    EngineInfo, IdsParams, IdsResult, ListResult, QueuesResult, RemoveParams, ShutdownParams, ShutdownResult,
-    limits, method,
+    EngineInfo, IdParams, IdsParams, IdsResult, ListResult, MediaJob, MediaJobsResult, QueuesResult,
+    RemoveParams, ShutdownParams, ShutdownResult, limits, method,
 };
 use serde_json::{Value, json};
 
@@ -110,11 +110,66 @@ pub(crate) async fn carry_out(session: &mut Session, command: Command) -> Result
             };
             Ok(Answer::plain(text.to_owned(), result))
         }
+        // The jobs of FFmpeg (Phase 9, subphase 9C; docs/phase-9-plan.md, section 4.8).
+        Command::Convert(params) => {
+            let result = session.ask(method::MEDIA_CONVERT, encode(&params)?).await?;
+            let job: MediaJob = decode(&result)?;
+            Ok(Answer::plain(
+                format!("queued as job {}: {}\n", job.id, job_text(&job)),
+                result,
+            ))
+        }
+        Command::Jobs => {
+            let result = session.ask(method::MEDIA_JOBS_LIST, Value::Null).await?;
+            let jobs: MediaJobsResult = decode(&result)?;
+            Ok(Answer::plain(jobs_text(&jobs), result))
+        }
+        Command::JobCancel(id) => {
+            let result = session
+                .ask(method::MEDIA_JOB_CANCEL, encode(&IdParams { id })?)
+                .await?;
+            let job: MediaJob = decode(&result)?;
+            Ok(Answer::plain(
+                format!("job {}: {}\n", job.id, job_text(&job)),
+                result,
+            ))
+        }
         Command::Request { method, params } => {
             let result = session.ask(&method, params).await?;
             Ok(Answer::plain(pretty(&result), result))
         }
     }
+}
+
+/// One job on a line: its kind and its state, its download, its percentage where it has one,
+/// its output once it is there, and why it failed.
+fn job_text(job: &MediaJob) -> String {
+    let mut text = format!("{} {}", job.kind, job.state);
+    if let Some(download) = job.download {
+        text.push_str(&format!(", download {download}"));
+    }
+    if let Some(percent) = job.percent {
+        text.push_str(&format!(", {percent} %"));
+    }
+    if let Some(output) = &job.output {
+        text.push_str(&format!(" -> {output}"));
+    }
+    if let Some(error) = &job.error {
+        text.push_str(&format!(" ({}: {})", error.code, error.message));
+    }
+    text
+}
+
+/// `jobs`: the queued and the running ones, then those that ended, one a line.
+fn jobs_text(jobs: &MediaJobsResult) -> String {
+    if jobs.jobs.is_empty() {
+        return "no job is queued or running, and none has ended yet\n".to_owned();
+    }
+    let mut text = String::new();
+    for job in &jobs.jobs {
+        text.push_str(&format!("{:>6}  {}\n", job.id, job_text(job)));
+    }
+    text
 }
 
 impl Answer {

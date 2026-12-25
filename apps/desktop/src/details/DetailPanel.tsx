@@ -1,9 +1,18 @@
-import type { DownloadDetail, HistoryEntry, MediaChapter, MediaRow } from "@dlm/protocol";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type {
+  DownloadDetail,
+  HistoryEntry,
+  MediaChapter,
+  MediaConvertParams,
+  MediaOperations,
+  MediaRow,
+} from "@dlm/protocol";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useStore } from "zustand";
+import { EngineError } from "../bridge/engine";
 import type { OpenItem } from "../bridge/shell";
 import type { DetailStore } from "../state/detailStore";
 import { formatCount, formatBytes, formatMoment } from "../state/format";
+import { jobLine, type Jobs } from "../state/jobs";
 import { formatSeconds, type Thumbnails } from "../state/media";
 import { nameOf } from "../state/names";
 import { strings } from "../strings";
@@ -18,9 +27,11 @@ interface Props {
   pickFolder: PickFolder | undefined;
   /** The thumbnails of the media the downloads are (Phase 8, subphase 8D). Left out: none shown. */
   thumbnails?: Thumbnails | undefined;
+  /** The jobs of the media manager (Phase 9, subphase 9C). Left out: no conversion offered. */
+  jobs?: Jobs | undefined;
 }
 
-export function DetailPanel({ store, pickFolder, openItem, thumbnails }: Props) {
+export function DetailPanel({ store, pickFolder, openItem, thumbnails, jobs }: Props) {
   const { id, detail, busy, failure, notice, problem } = useStore(store.state);
   const dialog = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
@@ -97,6 +108,11 @@ export function DetailPanel({ store, pickFolder, openItem, thumbnails }: Props) 
                 <Media id={id} media={detail.download.media} thumbnails={thumbnails} />
               )}
               {detail.chapters !== undefined && <Chapters chapters={detail.chapters} />}
+              {jobs !== undefined &&
+                detail.download.state === "completed" &&
+                detail.download.media !== undefined && (
+                  <Convert id={id} jobs={jobs} job={detail.download.media.job} />
+                )}
               <Saved detail={detail} />
               <section className="rounded border border-line p-3">
                 <h3 className="font-semibold">{words.integrity}</h3>
@@ -176,13 +192,23 @@ function Media({
       return undefined;
     }
     let live = true;
-    void thumbnails.ask(id).then((had) => {
-      if (live) {
-        setPicture(had);
+    const ask = () => {
+      void thumbnails.ask(id).then((had) => {
+        if (live) {
+          setPicture(had);
+        }
+      });
+    };
+    ask();
+    // A picture the engine takes from the file arrives later (Phase 9, subphase 9C).
+    const endListening = thumbnails.onAgain((again) => {
+      if (again === id) {
+        ask();
       }
     });
     return () => {
       live = false;
+      endListening();
     };
   }, [id, thumbnails]);
   const facts: [string, string][] = [
@@ -199,6 +225,9 @@ function Media({
       media.delegated === true ? words.media.byTheTool : words.media.byTheEngine,
     ],
   ];
+  if (media.job !== undefined) {
+    facts.push([words.media.job, jobLine(media.job)]);
+  }
   return (
     <section className="rounded border border-line p-3">
       <h3 className="font-semibold">{words.media.heading}</h3>
@@ -223,10 +252,286 @@ function Media({
   );
 }
 
+/** One operation the engine offers, as the section lists it to be chosen. */
+interface Choice {
+  readonly key: string;
+  readonly label: string;
+  /** The name the output would be given, as proposed, or the folder of a split. */
+  readonly name: string;
+  readonly isFolder: boolean;
+  /** What `media.convert` is asked, apart from the download and the name. */
+  readonly params: Omit<MediaConvertParams, "download" | "output_name" | "quality">;
+  readonly quality: "kbps" | "video" | null;
+}
+
+/** What the section has asked and been answered. */
+type Offered =
+  | { readonly phase: "closed" }
+  | { readonly phase: "asking" }
+  | { readonly phase: "refused"; readonly reason: string }
+  | { readonly phase: "offered"; readonly choices: readonly Choice[] };
+
+function choicesOf(offered: MediaOperations): Choice[] {
+  const words = strings.detail.convert;
+  const choices: Choice[] = offered.remux.map((offer) => ({
+    key: `remux-${offer.container}`,
+    label: words.remux(offer.container),
+    name: offer.name,
+    isFolder: false,
+    params: { operation: "remux", container: offer.container },
+    quality: null,
+  }));
+  if (offered.extract_audio !== undefined) {
+    choices.push({
+      key: "extract",
+      label: words.extract(offered.extract_audio.extension),
+      name: offered.extract_audio.name,
+      isFolder: false,
+      params: { operation: "extract_audio" },
+      quality: null,
+    });
+  }
+  for (const offer of offered.audio) {
+    choices.push({
+      key: `audio-${offer.codec}`,
+      label: words.audio(offer.codec),
+      name: offer.name,
+      isFolder: false,
+      params: { operation: "convert", audio_codec: offer.codec },
+      quality: offer.codec === "flac" ? null : "kbps",
+    });
+  }
+  if (offered.video !== undefined) {
+    const hardware = !offered.video.encoder.startsWith("lib");
+    choices.push({
+      key: "video",
+      label: words.video(offered.video.encoder, hardware),
+      name: offered.video.name,
+      isFolder: false,
+      params: { operation: "convert", video_codec: "h264" },
+      quality: "video",
+    });
+  }
+  if (offered.split !== undefined) {
+    choices.push({
+      key: "split",
+      label: words.split(formatCount(offered.split.chapters), offered.split.folder),
+      name: offered.split.folder,
+      isFolder: true,
+      params: { operation: "split_chapters" },
+      quality: null,
+    });
+  }
+  return choices;
+}
+
+/**
+ * The conversions of a completed download (Phase 9, subphase 9C; docs/phase-9-plan.md,
+ * sections 4.6, 4.7 and 4.11): on the click the engine is asked what the copy of FFmpeg in
+ * use can do with the file, each operation is offered with the name its output would be
+ * given, which can be changed, with the bit rate or the quality where the operation takes
+ * one; the job is queued, and the row says how it goes. A download whose job is at work is
+ * refused with the job named, and the cancel is offered here.
+ */
+function Convert({ id, jobs, job }: { id: number; jobs: Jobs; job: MediaRow["job"] }) {
+  const words = strings.detail.convert;
+  const [offered, setOffered] = useState<Offered>({ phase: "closed" });
+  const [chosen, setChosen] = useState<string | null>(null);
+  const [name, setName] = useState("");
+  const [kbps, setKbps] = useState("128");
+  const [quality, setQuality] = useState("23");
+  const [busy, setBusy] = useState(false);
+  const [said, setSaid] = useState("");
+  const [problem, setProblem] = useState<string | null>(null);
+  const [activeJob, setActiveJob] = useState<number | null>(null);
+  const nameId = useId();
+  const qualityId = useId();
+  const choice =
+    offered.phase === "offered"
+      ? (offered.choices.find((candidate) => candidate.key === chosen) ?? null)
+      : null;
+
+  const ask = () => {
+    setOffered({ phase: "asking" });
+    setSaid("");
+    setProblem(null);
+    setActiveJob(null);
+    jobs.operations(id).then(
+      (answer) => {
+        const choices = choicesOf(answer);
+        setOffered({ phase: "offered", choices });
+        const first = choices[0];
+        setChosen(first?.key ?? null);
+        setName(first?.name ?? "");
+      },
+      (error: unknown) => {
+        setOffered({ phase: "refused", reason: messageOf(error) });
+      },
+    );
+  };
+  const choose = (next: Choice) => {
+    setChosen(next.key);
+    setName(next.name);
+  };
+  const queue = () => {
+    if (choice === null) {
+      return;
+    }
+    const params: MediaConvertParams = { download: id, ...choice.params };
+    if (name.trim() !== "" && name.trim() !== choice.name) {
+      params.output_name = name.trim();
+    }
+    if (choice.quality === "kbps") {
+      const number = Number.parseInt(kbps, 10);
+      if (Number.isFinite(number)) {
+        params.quality = number;
+      }
+    } else if (choice.quality === "video") {
+      const number = Number.parseInt(quality, 10);
+      if (Number.isFinite(number)) {
+        params.quality = number;
+      }
+    }
+    setBusy(true);
+    setProblem(null);
+    setActiveJob(null);
+    jobs.convert(params).then(
+      (queued) => {
+        setBusy(false);
+        setSaid(words.queued(String(queued.id)));
+        setOffered({ phase: "closed" });
+      },
+      (error: unknown) => {
+        setBusy(false);
+        setProblem(messageOf(error));
+        if (error instanceof EngineError && error.code === "job_active") {
+          setActiveJob(job?.id ?? null);
+        }
+      },
+    );
+  };
+  const cancelThat = () => {
+    if (activeJob === null) {
+      return;
+    }
+    setBusy(true);
+    jobs.cancel(activeJob).then(
+      () => {
+        setBusy(false);
+        setProblem(null);
+        setActiveJob(null);
+        setSaid(words.cancelled);
+      },
+      (error: unknown) => {
+        setBusy(false);
+        setProblem(messageOf(error));
+      },
+    );
+  };
+
+  return (
+    <section className="rounded border border-line p-3">
+      <h3 className="font-semibold">{words.heading}</h3>
+      <p className="text-xs text-content-muted">{words.note}</p>
+      {offered.phase === "closed" && (
+        <button type="button" className={`${button} mt-2`} onClick={ask} disabled={busy}>
+          {words.open}
+        </button>
+      )}
+      {offered.phase === "asking" && <p className="text-content-muted">{words.asking}</p>}
+      {offered.phase === "refused" && (
+        <p role="alert" className="text-danger">
+          {words.refused(offered.reason)}
+        </p>
+      )}
+      {offered.phase === "offered" && offered.choices.length === 0 && <p>{words.nothing}</p>}
+      {offered.phase === "offered" && offered.choices.length > 0 && (
+        <fieldset className="mt-2 flex flex-col gap-2" disabled={busy}>
+          <legend className="sr-only">{words.heading}</legend>
+          {offered.choices.map((candidate) => (
+            <label key={candidate.key} className="flex items-center gap-2">
+              <input
+                type="radio"
+                name={`convert-${id}`}
+                checked={chosen === candidate.key}
+                onChange={() => choose(candidate)}
+              />
+              {candidate.label}
+            </label>
+          ))}
+          {choice !== null && (
+            <div className="flex items-center gap-2">
+              <label htmlFor={nameId}>
+                {choice.isFolder ? words.folderName : words.outputName}
+              </label>
+              <input
+                id={nameId}
+                className="flex-1 rounded border border-line bg-surface px-2 py-1"
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+              />
+            </div>
+          )}
+          {choice?.quality === "kbps" && (
+            <div className="flex items-center gap-2">
+              <label htmlFor={qualityId}>{words.kbps}</label>
+              <input
+                id={qualityId}
+                type="number"
+                min={32}
+                max={512}
+                className="w-24 rounded border border-line bg-surface px-2 py-1"
+                value={kbps}
+                onChange={(event) => setKbps(event.target.value)}
+              />
+            </div>
+          )}
+          {choice?.quality === "video" && (
+            <div className="flex items-center gap-2">
+              <label htmlFor={qualityId}>{words.quality}</label>
+              <input
+                id={qualityId}
+                type="number"
+                min={0}
+                max={51}
+                className="w-24 rounded border border-line bg-surface px-2 py-1"
+                value={quality}
+                onChange={(event) => setQuality(event.target.value)}
+              />
+            </div>
+          )}
+          <div>
+            <button type="button" className={button} onClick={queue} disabled={choice === null}>
+              {words.queue}
+            </button>
+          </div>
+        </fieldset>
+      )}
+      <p role="status" className="text-accent">
+        {said}
+      </p>
+      {problem !== null && (
+        <p role="alert" className="text-danger">
+          {problem}{" "}
+          {activeJob !== null && (
+            <button type="button" className={button} onClick={cancelThat} disabled={busy}>
+              {words.cancelThat}
+            </button>
+          )}
+        </p>
+      )}
+    </section>
+  );
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 /**
  * The chapters of a long mix, as the probe found them and the record keeps them (Phase 8,
  * subphase 8F): each with where it begins, where it ends if the source said, and its title.
- * Splitting by chapter is a later version's.
+ * A completed download is split by them under Convert… (Phase 9, subphase 9C).
  */
 function Chapters({ chapters }: { chapters: readonly MediaChapter[] }) {
   return (

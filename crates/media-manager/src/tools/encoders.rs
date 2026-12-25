@@ -15,7 +15,7 @@ use std::path::Path;
 use ipc_protocol::{AudioCodec, Tool};
 
 use super::fetch::Unanswered;
-use super::run::{Argument, Limits, Run, execute};
+use super::run::{Argument, FfmpegArgument, Limits, Run, execute};
 use super::starter::Starter;
 
 /// The H.264 encoders the program knows, in the order they are tried: the hardware's first
@@ -30,6 +30,67 @@ pub const H264_ENCODERS: &[&str] = &[
     "libx264",
     "libopenh264",
 ];
+
+/// An H.264 encoder the program knows (subphase 9C), each with the quality flag of its own
+/// ([`super::run::FfmpegArgument::H264Quality`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum H264Encoder {
+    Nvenc,
+    Qsv,
+    Amf,
+    Mf,
+    X264,
+    OpenH264,
+}
+
+impl H264Encoder {
+    /// The name FFmpeg lists the encoder under.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Nvenc => "h264_nvenc",
+            Self::Qsv => "h264_qsv",
+            Self::Amf => "h264_amf",
+            Self::Mf => "h264_mf",
+            Self::X264 => "libx264",
+            Self::OpenH264 => "libopenh264",
+        }
+    }
+
+    /// The encoder of that name, where the program knows it.
+    pub fn of(name: &str) -> Option<Self> {
+        [
+            Self::Nvenc,
+            Self::Qsv,
+            Self::Amf,
+            Self::Mf,
+            Self::X264,
+            Self::OpenH264,
+        ]
+        .into_iter()
+        .find(|encoder| encoder.name() == name)
+    }
+
+    /// Whether the machine's hardware does the work (the dialog says so).
+    pub const fn is_hardware(self) -> bool {
+        matches!(self, Self::Nvenc | Self::Qsv | Self::Amf | Self::Mf)
+    }
+}
+
+/// The least and the most bit rate `libopenh264` is told, in bits a second: a quality on the
+/// H.264 scale is mapped onto the source's rate, and held within these bounds whatever the
+/// source said (the owner's note for 9C).
+pub const OPENH264_LEAST_BITS: u64 = 200_000;
+pub const OPENH264_MOST_BITS: u64 = 50_000_000;
+
+/// The bit rate `libopenh264`, which takes a rate and no quality, is told for `quality` of the
+/// H.264 scale: the source's rate halved for every six steps above 23 and doubled for every
+/// six below, which is what the scale itself means (docs/phase-9-plan.md, section 4.6),
+/// `b = b_source × 2^((23 − q) / 6)`, held to the bounds.
+pub fn openh264_bit_rate(source_bits_a_second: u64, quality: u32) -> u64 {
+    let quality = f64::from(quality.min(51));
+    let scaled = source_bits_a_second as f64 * 2_f64.powf((23.0 - quality) / 6.0);
+    (scaled.round() as u64).clamp(OPENH264_LEAST_BITS, OPENH264_MOST_BITS)
+}
 
 /// The encoders of a copy, of those the program cares about.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -155,10 +216,113 @@ pub async fn ask_encoders(
     Ok(Encoders::parse(&printed))
 }
 
+/// The frame the probe of an encoder encodes: 64 by 64 of yuv420p, which is 6,144 bytes, all
+/// zero (a black frame).
+pub const PROBE_FRAME_BYTES: usize = 64 * 64 * 3 / 2;
+
+/// What the probe of the H.264 encoders found: the first that passed, and why each before
+/// it did not (for the log of the service; this crate keeps no log).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct H264Probe {
+    pub passed: Option<H264Encoder>,
+    /// The encoders tried before the one that passed, or all of them, each with the tool's
+    /// code and last line, or why the run did not come to a code.
+    pub refused: Vec<(&'static str, String)>,
+}
+
+/// Tries the H.264 encoders the copy at `program` lists, in their order, each by a null-sink
+/// encode of one black frame (`-f rawvideo -pix_fmt yuv420p -s 64x64 -i <tools>/tmp/frame.yuv
+/// -frames:v 1 -c:v <encoder> -f null -`, under the limits of a version), until one ends with
+/// 0: that one is the copy's H.264 encoder (docs/phase-9-plan.md, section 4.1). A hardware
+/// encoder the build lists fails at its first frame where its device or driver is absent,
+/// which is what the probe is for. The frame is written before and removed after. Nothing
+/// passed where the frame could not be written.
+pub async fn probe_h264(
+    starter: &dyn Starter,
+    tools_folder: &Path,
+    program: &Path,
+    candidates: &[&'static str],
+) -> H264Probe {
+    let mut probe = H264Probe::default();
+    let temporary = tools_folder.join("tmp");
+    if std::fs::create_dir_all(&temporary).is_err() {
+        probe.refused.push((
+            "",
+            "the temporary folder of the tools could not be made".to_owned(),
+        ));
+        return probe;
+    }
+    let frame = temporary.join(format!("frame-{}.yuv", std::process::id()));
+    if std::fs::write(&frame, vec![0_u8; PROBE_FRAME_BYTES]).is_err() {
+        probe
+            .refused
+            .push(("", "the frame of the probe could not be written".to_owned()));
+        return probe;
+    }
+    for candidate in candidates {
+        let Some(encoder) = H264Encoder::of(candidate) else {
+            continue;
+        };
+        let run = Run::new(
+            Tool::Ffmpeg,
+            program.to_path_buf(),
+            tools_folder.to_path_buf(),
+            tools_folder.to_path_buf(),
+        )
+        .with(Argument::Ffmpeg(FfmpegArgument::RawFrameInput(frame.clone())))
+        .with(Argument::Ffmpeg(FfmpegArgument::Frames(1)))
+        .with(Argument::Ffmpeg(FfmpegArgument::VideoEncoder(
+            encoder.name().to_owned(),
+        )))
+        .with(Argument::Ffmpeg(FfmpegArgument::NullOutput))
+        .within(Limits {
+            output: MOST_BYTES,
+            ..Limits::VERSION
+        });
+        match execute(starter, &run).await {
+            Ok(outcome) if outcome.code == Some(0) => {
+                probe.passed = Some(encoder);
+                break;
+            }
+            Ok(outcome) => probe.refused.push((
+                encoder.name(),
+                format!(
+                    "code {}: {}",
+                    outcome
+                        .code
+                        .map_or_else(|| "none".to_owned(), |code| code.to_string()),
+                    super::fetch::last_line_of(&outcome.stderr_tail)
+                ),
+            )),
+            Err(error) => probe.refused.push((encoder.name(), error.to_string())),
+        }
+    }
+    let _ = std::fs::remove_file(&frame);
+    probe
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::fetch::tests::ScriptedStarter;
     use super::*;
+
+    #[test]
+    fn the_rate_of_openh264_follows_the_scale_and_is_held_to_its_bounds() {
+        assert_eq!(openh264_bit_rate(4_000_000, 23), 4_000_000);
+        assert_eq!(openh264_bit_rate(4_000_000, 29), 2_000_000);
+        assert_eq!(openh264_bit_rate(4_000_000, 17), 8_000_000);
+        assert!((600_000..660_000).contains(&openh264_bit_rate(16_000_000, 51)));
+        // Held to the bounds: the least where the source is small or the quality low, the
+        // most where the source is large or the quality high.
+        assert_eq!(openh264_bit_rate(100_000, 51), OPENH264_LEAST_BITS);
+        assert_eq!(openh264_bit_rate(40_000_000, 0), OPENH264_MOST_BITS);
+        assert_eq!(H264Encoder::of("h264_nvenc"), Some(H264Encoder::Nvenc));
+        assert_eq!(H264Encoder::of("libx265"), None);
+        assert!(H264Encoder::Qsv.is_hardware() && !H264Encoder::OpenH264.is_hardware());
+        for name in H264_ENCODERS {
+            assert_eq!(H264Encoder::of(name).map(H264Encoder::name), Some(*name));
+        }
+    }
 
     /// What the fetched LGPL build prints, read on 2026-12-25 (`tests/fixtures/ffmpeg`).
     const LGPL_BUILD: &str = include_str!("../../tests/fixtures/ffmpeg/encoders-lgpl-shared-9.1.txt");

@@ -77,9 +77,14 @@ export async function importPlaylist(
   }
 }
 
-/** The formats of an item that can be queued in Phase 8: everything but a pair that needs a merge. */
+/**
+ * The formats of an item that can be queued: every one, the pair of streams the engine fetches
+ * as two transfers and has FFmpeg merge after among them since Phase 9, subphase 9C (in Phase
+ * 8 a pair could not be, Decision G); the engine refuses a pair where it finds no FFmpeg
+ * (`tool_missing`), and the dialog says so.
+ */
 export function queueable(formats: readonly MediaFormat[]): MediaFormat[] {
-  return formats.filter((format) => format.shape !== "pair");
+  return [...formats];
 }
 
 /**
@@ -135,6 +140,8 @@ export const THUMBNAILS_KEPT = 50;
 export class Thumbnails {
   private readonly kept = new Map<number, string | null>();
   private readonly asking = new Map<number, Promise<string | null>>();
+  /** Who is to be told that a download's picture is to be asked for again. */
+  private readonly listeners = new Set<(id: number) => void>();
 
   constructor(private readonly connection: EngineConnection) {}
 
@@ -178,6 +185,25 @@ export class Thumbnails {
       }
       this.kept.delete(oldest);
     }
+  }
+
+  /** The engine took a picture from the file (Phase 9, subphase 9C): what was kept of the
+   * refusal goes, and whoever shows the download is told to ask again. */
+  again(id: number): void {
+    if (this.kept.get(id) === null) {
+      this.kept.delete(id);
+    }
+    for (const listener of this.listeners) {
+      listener(id);
+    }
+  }
+
+  /** Tells `listener` of every download whose picture is to be asked for again; what ends it. */
+  onAgain(listener: (id: number) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
   }
 
   /** A download is gone: its picture with it. */

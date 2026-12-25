@@ -53,6 +53,7 @@ mod commands;
 mod delegated;
 mod jobs;
 mod media;
+mod operations;
 mod playlists;
 mod queue_commands;
 mod queues;
@@ -1329,11 +1330,7 @@ impl Service {
                 respond.answer(answer);
             }
             // The router answers these itself: nothing of them is this task's to do; the media
-            // a browser offers (Phase 8, subphase 8G) go to the window as the links do. And the
-            // words of Phase 9 (subphase 9A; docs/phase-9-plan.md, section 5), which this
-            // service knows and does not serve yet: the line of jobs and the merge of a pair
-            // from subphase 9B, the operations from 9C, with the capability `jobs` listed from
-            // then on.
+            // a browser offers (Phase 8, subphase 8G) go to the window as the links do.
             other @ (Command::EngineHello(_)
             | Command::EngineInfo
             | Command::EventsSubscribe(_)
@@ -1342,11 +1339,13 @@ impl Service {
             | Command::BridgeOfferMedia(_)
             | Command::BrowsersList
             | Command::BrowsersRegister(_)
-            | Command::BrowsersUnregister(_)
-            | Command::MediaOperations(_)
-            | Command::MediaConvert(_)) => {
+            | Command::BrowsersUnregister(_)) => {
                 respond.answer(Err(ErrorBody::unsupported(other.method())));
             }
+            // The operations of the user (Phase 9, subphase 9C; docs/phase-9-plan.md, section
+            // 4.6): what the file allows, and one job queued.
+            Command::MediaOperations(params) => self.media_operations(params, respond),
+            Command::MediaConvert(params) => self.media_convert(params, respond),
             // The jobs of the media manager (Phase 9, subphase 9B; docs/phase-9-plan.md,
             // section 4.2): the list and the cancel are the line's, answered beside this task.
             Command::MediaJobsList => {

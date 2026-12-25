@@ -439,7 +439,8 @@ fn a_stream_that_fails_keeps_the_other_and_a_start_fetches_the_rest_and_merges()
     let host = start_in(folder.path(), &[&bin]);
     let client = host.connect();
     let mut numbers = Numbers(100);
-    let page = "https://media.example/watch?v=pair-2&bytes=400000&step=20000&ms=10";
+    // The audio stream takes its time, so that its states can be seen.
+    let page = "https://media.example/watch?v=pair-2&bytes=400000&step=20000&ms=10&ms_140=60";
     run(async {
         hello(&client).await;
         acknowledge(&client).await;
@@ -467,8 +468,20 @@ fn a_stream_that_fails_keeps_the_other_and_a_start_fetches_the_rest_and_merges()
         assert!(jobs_listed(&client, &mut numbers).await.is_empty());
 
         // A start: the whole stream is not fetched again, the other goes on from its part
-        // file, and the merge follows.
+        // file, and the download is `downloading` while it does (the audit of 9B found a
+        // resumed pair left `connecting` where its first stream was whole already); then the
+        // merge follows.
         a_word(&client, &mut numbers, method::DOWNLOADS_START, queued.id).await;
+        let resumed = until(
+            &client,
+            &mut numbers,
+            queued.id,
+            "the resumed second stream",
+            Duration::from_secs(30),
+            |row| row.state == DownloadState::Downloading && row.downloaded_size >= 400_000 + held,
+        )
+        .await;
+        assert!(resumed.downloaded_size < 800_000, "{resumed:?}");
         let completed = until(
             &client,
             &mut numbers,

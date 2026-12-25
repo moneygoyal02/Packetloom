@@ -700,7 +700,7 @@ function Playlist({ playlist }: { playlist: PlaylistPreview | undefined }) {
   );
 }
 
-/** The formats as a table, each to be chosen by its radio button; a pair cannot be. */
+/** The formats as a table, each to be chosen by its radio button, a pair among them (Phase 9, subphase 9C). */
 function Formats({
   headingId,
   item,

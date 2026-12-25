@@ -17,7 +17,7 @@ use ipc_protocol::{
 };
 
 use super::check::{self, CheckError};
-use super::encoders::{Encoders, ask_encoders};
+use super::encoders::{Encoders, H264Probe, ask_encoders, probe_h264};
 use super::fetch::{self, Fetcher, InstallError, Installed, OnProgress, Release, Unanswered, ask_version};
 use super::find::{self, Found, is_too_old, program_name, runtime_of_name};
 use super::pins::pin_of;
@@ -47,6 +47,8 @@ struct Known {
     /// What a copy of FFmpeg can encode, read once beside its version (Phase 9, subphase 9A);
     /// `None` until it is asked for.
     encoders: Option<Encoders>,
+    /// What the probe of the H.264 encoders found (subphase 9C): `None` until it ran.
+    h264: Option<H264Probe>,
 }
 
 /// The inventory.
@@ -222,6 +224,7 @@ impl Inventory {
                     modified,
                     version: asked.as_ref().ok().cloned(),
                     encoders: None,
+                    h264: None,
                 },
             );
         asked
@@ -263,6 +266,52 @@ impl Inventory {
             entry.encoders = Some(encoders.clone());
         }
         Some(encoders)
+    }
+
+    /// The H.264 encoder of the copy of FFmpeg at `path` that works on this machine (Phase 9,
+    /// subphase 9C; docs/phase-9-plan.md, section 4.1): of the encoders the copy lists, in
+    /// their order, the first that passes a null-sink encode of one frame; probed at most once
+    /// a copy in a run of the engine, the answer remembered beside the encoders, with why each
+    /// encoder before it was refused, for the service's log. `None` where the copy is not
+    /// FFmpeg; a probe with nothing passed where it lists no H.264 encoder, or none passed.
+    pub async fn h264_encoder_of(&self, path: &Path) -> Option<H264Probe> {
+        let encoders = self.encoders_of(path).await?;
+        let (size, modified) = marks_of(path)?;
+        {
+            let known = self
+                .known
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(entry) = known.get(path)
+                && entry.size == size
+                && entry.modified == modified
+                && let Some(probed) = &entry.h264
+            {
+                return Some(probed.clone());
+            }
+        }
+        let probed = if encoders.h264_encoders().is_empty() {
+            H264Probe::default()
+        } else {
+            probe_h264(
+                self.starter.as_ref(),
+                &self.folder,
+                path,
+                encoders.h264_encoders(),
+            )
+            .await
+        };
+        let mut known = self
+            .known
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = known.get_mut(path)
+            && entry.size == size
+            && entry.modified == modified
+        {
+            entry.h264 = Some(probed.clone());
+        }
+        Some(probed)
     }
 
     /// Forgets what was known of the program at `path`, so that it is asked again.

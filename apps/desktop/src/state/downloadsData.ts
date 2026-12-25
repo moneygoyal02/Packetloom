@@ -7,6 +7,7 @@ import { CommandRunner } from "./commandRunner";
 import { CountsStore } from "./countsStore";
 import { GROUP_STATES, countOf, isAtWork } from "./groups";
 import { ListStore, sameDownloads, textThatFinds } from "./listStore";
+import { Jobs } from "./jobs";
 import { Thumbnails } from "./media";
 import { Mover } from "./moving";
 import { nameOf } from "./names";
@@ -70,6 +71,8 @@ export class DownloadsData {
   readonly moving: Mover;
   /** The thumbnails of the media the downloads are, kept in memory (Phase 8, subphase 8D). */
   readonly thumbnails: Thumbnails;
+  /** The jobs of the media manager (Phase 9, subphase 9C). */
+  readonly jobs: Jobs;
 
   private readonly connection: EngineConnection;
   private readonly visibility: Visibility;
@@ -110,6 +113,7 @@ export class DownloadsData {
     this.categories = new RecordStore(connection, mayRead, CATEGORIES);
     this.moving = new Mover(connection);
     this.thumbnails = new Thumbnails(connection);
+    this.jobs = new Jobs(connection);
     this.list.window.subscribe((now, before) => {
       // Another group, another text, another queue or another category is another set of
       // downloads. What was selected of the one before may not be in it, and a command must
@@ -298,6 +302,13 @@ export class DownloadsData {
         this.list.removed();
         this.counts.stale();
         this.queues.stale();
+      }),
+      // A thumbnail the engine took from a file (Phase 9, subphase 9C): the picture that was
+      // asked for and not there is asked for again.
+      this.jobs.follow((job) => {
+        if (job.kind === "thumbnail" && job.state === "completed" && job.download !== undefined) {
+          this.thumbnails.again(job.download);
+        }
       }),
       this.connection.on("download.progress", (data) => {
         this.detail.progress(data);

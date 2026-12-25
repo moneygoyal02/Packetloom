@@ -340,6 +340,21 @@ fn the_settings_are_read_and_changed_and_the_queues_are_listed_stopped_and_start
         served.cli("queues list --json").json()["queues"][0]["running"],
         true
     );
+    // The jobs of FFmpeg (Phase 9, subphase 9C): none on record; a cancel of one that is not
+    // is the engine's refusal; a conversion of a download that is not on record too.
+    let jobs = served.cli("jobs");
+    assert_eq!(jobs.code, dlm_cli::EXIT_OK, "{}", jobs.err);
+    assert_eq!(jobs.out, "no job is queued or running, and none has ended yet\n");
+    assert_eq!(served.cli("jobs --json").json()["jobs"], serde_json::json!([]));
+    let cancelled = served.cli("job cancel 12");
+    assert_eq!(cancelled.code, dlm_cli::EXIT_REFUSED, "{}", cancelled.out);
+    assert!(cancelled.err.contains("(not_found)"), "{}", cancelled.err);
+    let converted = served.cli("convert 999 --remux mkv");
+    assert_eq!(converted.code, dlm_cli::EXIT_REFUSED, "{}", converted.out);
+    assert!(converted.err.contains("(not_found)"), "{}", converted.err);
+    let mistaken = served.cli("convert 999 --remux avi");
+    assert_eq!(mistaken.code, dlm_cli::EXIT_REFUSED, "{}", mistaken.out);
+    assert!(mistaken.err.contains("mp4, mkv or webm"), "{}", mistaken.err);
 }
 
 #[test]

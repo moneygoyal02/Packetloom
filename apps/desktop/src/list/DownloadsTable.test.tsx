@@ -770,4 +770,37 @@ describe("the columns of a view of media (Phase 8, subphase 8D)", () => {
     expect(stateAt(1)).toBe("Fetching");
     expect(stateAt(2)).toBe("Fetching (handled by yt-dlp)");
   });
+
+  it("say the download's job in the cell of the state while one is at work, or where the latest failed (Phase 9, subphase 9C)", async () => {
+    const engine = new FakeEngine();
+    const rows = [
+      { state: "processing", job: { id: 1, kind: "merge", state: "running" } },
+      { state: "completed", job: { id: 2, kind: "remux", state: "running", percent: 42 } },
+      { state: "completed", job: { id: 3, kind: "convert", state: "queued" } },
+      { state: "completed", job: { id: 4, kind: "split", state: "failed" } },
+      { state: "completed", job: { id: 5, kind: "convert", state: "completed", percent: 100 } },
+      { state: "completed", job: { id: 6, kind: "remux", state: "cancelled" } },
+    ] as const;
+    for (const given of rows) {
+      engine.seed(1, () => ({
+        file_name: `${given.job.kind}.mp4`,
+        state: given.state,
+        media: { kind: "video", title: given.job.kind, job: given.job },
+      }));
+    }
+    const { grid } = await renderTable(engine, shownColumns(undefined));
+    const heads = within(screen.getAllByRole("row")[0] ?? grid)
+      .getAllByRole("columnheader")
+      .map((head) => head.textContent);
+    const states = rows.map((_, index) => cells(rowAt(index))[heads.indexOf("State")]);
+    // The newest first: a job that ended well or was cancelled shows the download's state.
+    expect(states).toEqual([
+      "Completed",
+      "Completed",
+      "Job failed",
+      "Conversion waiting",
+      "Remuxing 42 %",
+      "Merging",
+    ]);
+  });
 });
