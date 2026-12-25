@@ -1,6 +1,8 @@
-# Store review: the browser extension as it would be submitted
+# Store review: the browser extension as it would be submitted (reference only)
 
-Drafted in subphase 8G of Phase 8 (`phase-8-plan.md` §4.10, Decision H; `roadmap.md`, D150). **Nothing has been submitted** (D8, D33): this is what the listing and the review forms of the Chrome Web Store and of addons.mozilla.org (AMO) would be given, written from the packages as they are built, so that the owner can read it against the code before anything is sent, and so that the manifests and the code are not changed for a store at the last moment. The packages are `apps/browser-extension/dist/{chrome,edge,firefox}`, one code base; Brave loads the package of Chrome; Microsoft Edge Add-ons takes the package of Edge with the same answers as the Chrome Web Store, in its own form.
+**No submission to any store is planned** (D152, 2026-12-25): the owner decided on 2026-12-25 that the extension is not to be submitted to the Chrome Web Store, to Microsoft Edge Add-ons or to addons.mozilla.org (AMO), and is distributed by the owner alone, loaded unpacked. This document stays as a reference of what the stores would ask and of what the extension sends: should a submission ever be wanted, the stores' policies and the data declarations below would have to be checked again against the policies of that day and against the extension as it then is, since both move; and permanent installs on a standard release Firefox would need AMO's signing even for an unlisted add-on (a release Firefox refuses an unsigned add-on; a temporary load lasts a session; Developer Edition, Nightly and ESR can be set to accept unsigned ones). With that decision the list of hosts the media action was kept from (section 2.4) went from the packages: the stores' rule it answered binds nobody here.
+
+Drafted in subphase 8G of Phase 8 (`phase-8-plan.md` §4.10, Decision H; `roadmap.md`, D150), and marked as reference only in 8H (D152). **Nothing has been submitted** (D8, D33): this is what the listing and the review forms of the Chrome Web Store and of addons.mozilla.org (AMO) would be given, written from the packages as they are built, so that the owner can read it against the code before anything is sent, and so that the manifests and the code are not changed for a store at the last moment. The packages are `apps/browser-extension/dist/{chrome,edge,firefox}`, one code base; Brave loads the package of Chrome; Microsoft Edge Add-ons takes the package of Edge with the same answers as the Chrome Web Store, in its own form.
 
 What the extension does, in one sentence, for every store: **it hands the downloads of the browser to Packetloom, the download manager on this computer, and nothing else; it sends nothing anywhere but to that program, through the browser's native messaging, and it never fetches anything itself.**
 
@@ -55,7 +57,9 @@ Certifications (all true): the data is not sold or transferred to third parties 
 
 ### 2.4 Prohibited-products and content policies
 
-The Chrome Web Store names the downloading of YouTube videos among the grounds for removal (facilitation of unauthorised access to content). The packages carry a compiled-in list of hosts on which "Find media on this page" is not offered: `youtube.com` and every host below it, `youtu.be`, `youtube-nocookie.com` and `googlevideo.com`; the popup says "Finding media is not available on this site." there, and nothing is read from the page. The list is one for every package and store (Decision H), held by a test with each host and a subdomain of each, and by the build of each package, which refuses a package without it. The ordinary capture of a download the browser itself started is not affected by the list: it is the user's own download, and the extension adds no way to get it.
+**As it stands since 8H (D152):** the packages carry no list of hosts any more, and "Find media on this page" is offered on every page of the web alike, a page of YouTube among them: with no submission planned, the rule below binds nobody, and the owner chose the feature whole. The popup and the Media page say that the features are for content the user has the right or the permission to download or copy. Were a submission ever wanted, the list would have to come back first, as this section had it. What the section said until then follows.
+
+The Chrome Web Store names the downloading of YouTube videos among the grounds for removal (facilitation of unauthorised access to content). The packages carried a compiled-in list of hosts on which "Find media on this page" was not offered: `youtube.com` and every host below it, `youtu.be`, `youtube-nocookie.com` and `googlevideo.com`; the popup says "Finding media is not available on this site." there, and nothing is read from the page. The list is one for every package and store (Decision H), held by a test with each host and a subdomain of each, and by the build of each package, which refuses a package without it. The ordinary capture of a download the browser itself started is not affected by the list: it is the user's own download, and the extension adds no way to get it.
 
 ### 2.5 For the reviewer
 
@@ -73,6 +77,8 @@ The same description as section 2.1, with the name "Packetloom Download Manager"
 The add-on is built from the repository with the same command; the packages hold minified code, and the source is given with the submission with the build instructions (policy 3.1). Every dependency comes from the npm registry through pnpm (`pnpm-lock.yaml`); no library of a third party is bundled into the package: the bundle holds the extension's own modules alone (of the protocol package of the repository it imports types only, which leave no code in the bundle).
 
 ### 3.3 `data_collection_permissions`
+
+*(Reference only since D152: no AMO submission is planned, and nothing of this section is queued for the manifest or for `src/browser/real.ts`.)*
 
 Firefox 140 and later show the data an add-on collects or transmits from `browser_specific_settings.gecko.data_collection_permissions`, and AMO requires the key of every add-on submitted since 3 November 2025. **The policies say in so many words that they apply to native messaging: "If the add-on uses native messaging, the Add-on Policies (including those related to user consent and control) apply to any data sent to the native application as well," and data transmission "refers to any data that is collected, used, transferred, shared, or handled outside of the add-on or the local browser."** The bridge is outside the add-on and the local browser, so `"required": ["none"]` would not be true of this add-on: the hand-offs of section 1 have to be declared, by the taxonomy of the Extension Workshop.
 
@@ -114,6 +120,8 @@ and, on the same day, the grant of the session in `browser/real.ts` asks for `da
 
 ### 3.4 `strict_min_version`
 
+*(Reference only since D152: the manifest stays at `128.0`, and no change is queued.)*
+
 The manifest of Firefox says `strict_min_version: "128.0"`, the first Firefox with `optional_host_permissions` (7E). The key `data_collection_permissions` is supported from Firefox 140 (desktop; 142 on Android, where the add-on is not offered): on 128 to 139 the key is ignored, the linter warns, and the policy (6.2.2) then wants a consent experience of the add-on's own, shown unmissably after the install, for those versions. The Extension Workshop's first option for a new add-on is to raise `strict_min_version` to `140.0`, which makes the built-in experience the one experience. **Decided (D150): `"strict_min_version": "140.0"` with the declaration, when the add-on is submitted, and `128.0` until then**; Firefox 140 was released in June 2025, and a user of 128 to 139 loses nothing but the add-on until the browser is updated. No `gecko_android` entry: the add-on is for the desktop, where Packetloom runs.
 
 ### 3.5 What else the reviewer sees
@@ -121,10 +129,11 @@ The manifest of Firefox says `strict_min_version: "128.0"`, the first Firefox wi
 - The add-on is self-contained: no remote code, no remote new-tab page, no change of security headers, no library of a third party (policy 4).
 - `activeTab` and `scripting` run the add-on's own code in a page at the user's click alone; `find-media.js` is a plain file of the package, readable as it is (policy 4.2, 3.1).
 - The data transmitted is what the primary function needs and no more (policy 6, 6.1.2); browsing activity is transmitted only as part of the primary function (6.1.3); nothing of a private window's session is stored (6.3.2); nothing of the computer reaches a website (6.3.1: the add-on changes nothing in any page and sends nothing to any).
-- The exclusion list of section 2.4 is the same in the package of Firefox: AMO's content policy wants add-ons lawful and as described, and the list keeps the one feature a store has named out of the one place it has named it.
+- The exclusion list of section 2.4 was the same in the package of Firefox: AMO's content policy wants add-ons lawful and as described, and the list kept the one feature a store has named out of the one place it has named it. Since 8H there is no list (D152); a submission would want it back.
 
-## 4. What is left for the submission
+## 4. What would be left for a submission (none is planned; D152)
 
+- The list of hosts of section 2.4 back in `src/media.ts`, with its test, its check in the build and the popup's words, as 8G had them (`git show 5ed0c01:apps/browser-extension/src/media.ts`).
 - The two changes of section 3.3 and 3.4, decided and not made: `data_collection_permissions` and `strict_min_version: "140.0"` in `apps/browser-extension/firefox/manifest.json` (with `manifest.test.ts`, which holds `128.0` today), and the request of `data_collection: ["websiteContent"]` with the grant in `src/browser/real.ts`. Both are made on the day of the submission, since the key is for Firefox 140 and later and the add-on is not submitted.
 - Whether the name, the kind and the size of a captured download are `websiteActivity`, as read here, or `websiteContent` in the reviewer's reading (section 3.3): the owner's call at the submission; the code does not change for it.
 - The trademark and commercial-use checks before publishing, and the Chrome manual check on the branded Chrome with the unpacked package, stay the owner's items (`reports/phase-7.md`).

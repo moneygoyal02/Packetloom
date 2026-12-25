@@ -49,7 +49,9 @@
       - With -Measure, M2 of the plan (docs/phase-7-plan.md, section 9) after the checks of
         Edge: that many downloads begun in Edge, each timed from the browser's request for the
         file, by the server's clock, to the engine's first request and to the engine's answer,
-        by the moment of its log.
+        by the moment of its log. With -MeasureSession, M4 of Phase 8 (docs/phase-8-plan.md,
+        section 9) after the checks of the session in Edge: the same timing of downloads behind
+        the server's sign-in, the host granted and a Cookie header of 4 KiB going with each.
       - The browser's session (Phase 8, subphase 8B; docs/phase-8-plan.md, section 4.1), last in
         each browser's part: the host of the server is granted the session, in Edge and Brave
         from the popup of the extension, opened as a tab and clicked through the debugging
@@ -98,6 +100,12 @@ param(
     [ValidateRange(0, 500)][int]$Measure = 0,
     # Where the timings of M2 are written, as CSV, with a line of their summary beside it (.txt).
     [string]$MeasureOutput,
+    # M4 of Phase 8 (docs/phase-8-plan.md, section 9): that many downloads begun in Edge behind
+    # the server's sign-in, with the host granted the browser's session and a Cookie header of
+    # 4 KiB, timed as M2's are, after the checks of the session. None without it.
+    [ValidateRange(0, 500)][int]$MeasureSession = 0,
+    # Where the timings of M4 are written. Beside M2's without this.
+    [string]$MeasureSessionOutput,
     # Use the test server as it was built before.
     [switch]$SkipBuild,
     # The browsers start the bridge of the run through a batch file that keeps what the bridge
@@ -814,13 +822,19 @@ function Test-BrowserThere {
 # a little after the engine: the two differences lengthen one time and shorten the other by a
 # few milliseconds. Each download must be taken, within the extension's wait.
 function Measure-Captures {
-    param([Parameter(Mandatory)]$Browser, [Parameter(Mandatory)][int]$Count)
+    param([Parameter(Mandatory)]$Browser, [Parameter(Mandatory)][int]$Count, [switch]$WithSession)
     $engineLog = Join-Path $folders "logs\engine.log"
     $rows = New-Object System.Collections.Generic.List[object]
     $styles = [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal
+    # M4 (Phase 8): the file behind the sign-in, the browser's session granted for the host, and
+    # a second cookie of 4 KiB from the page, so that the Cookie header is of that size; the
+    # engine's request then carries the cookie as the browser's does.
+    $measure = if ($WithSession) { "m4" } else { "m2" }
+    $case = if ($WithSession) { "login" } else { "plain" }
+    $query = if ($WithSession) { "?pad=4096" } else { "" }
     for ($index = 1; $index -le $Count; $index++) {
-        $name = "m2-$index-$($Browser.Name).zip"
-        $tab = Open-BrowserTab -Browser $Browser -Address "$base/browser/go/plain/$name"
+        $name = "$measure-$index-$($Browser.Name).zip"
+        $tab = Open-BrowserTab -Browser $Browser -Address "$base/browser/go/$case/$name$query"
         $row = Wait-Until -TimeoutMilliseconds 30000 -IntervalMilliseconds 100 -Condition {
             Get-EngineRows -Text $name | Where-Object { $_.file_name -eq $name -and $_.state -eq "completed" } | Select-Object -First 1
         }
@@ -832,9 +846,15 @@ function Measure-Captures {
         }
         Close-BrowserTab -Browser $Browser -Id $tab
         $log = (Send-ServerLine -Server $server -Line "log") | ConvertFrom-Json
-        $requests = @($log.requests | Where-Object { $_.path -eq "/browser/plain/$name" } | Sort-Object { [long]$_.at_us })
-        $byBrowser = @($requests | Where-Object { $_.signed_in }) | Select-Object -First 1
-        $byEngine = @($requests | Where-Object { -not $_.signed_in }) | Select-Object -First 1
+        $requests = @($log.requests | Where-Object { $_.path -eq "/browser/$case/$name" } | Sort-Object { [long]$_.at_us })
+        if ($WithSession) {
+            # Both ask with the cookie: the browser first, the engine after it.
+            $byBrowser = @($requests | Where-Object { $_.signed_in }) | Select-Object -First 1
+            $byEngine = @($requests | Where-Object { $_.signed_in }) | Select-Object -Skip 1 -First 1
+        } else {
+            $byBrowser = @($requests | Where-Object { $_.signed_in }) | Select-Object -First 1
+            $byEngine = @($requests | Where-Object { -not $_.signed_in }) | Select-Object -First 1
+        }
         $answeredUs = $null
         $inEngine = $null
         if ($null -ne $row) {
@@ -865,7 +885,9 @@ function Measure-Captures {
                 in_engine_ms         = $inEngine
             })
     }
-    $output = if ($MeasureOutput) { $MeasureOutput } else { Join-Path (Get-RepositoryRoot) "target\tmp\m2-captures.csv" }
+    $output = if ($WithSession) {
+        if ($MeasureSessionOutput) { $MeasureSessionOutput } else { Join-Path (Get-RepositoryRoot) "target\tmp\m4-captures.csv" }
+    } elseif ($MeasureOutput) { $MeasureOutput } else { Join-Path (Get-RepositoryRoot) "target\tmp\m2-captures.csv" }
     $null = New-Item -ItemType Directory -Force -Path (Split-Path -Parent $output)
     $culture = [Globalization.CultureInfo]::InvariantCulture
     $lines = @("index,taken,to_engine_request_ms,to_answer_ms,in_engine_ms") + @($rows | ForEach-Object {
@@ -884,9 +906,9 @@ function Measure-Captures {
     }
     $taken = @($rows | Where-Object { $_.taken }).Count
     $late = @($rows | Where-Object { $null -eq $_.to_answer_ms -or $_.to_answer_ms -ge 1500 }).Count
-    $said = "$($Browser.Label), $Count downloads: taken $taken; answered at or after 1,500 ms, or not timed: $late; $($summary -join '; ')"
+    $said = "$($Browser.Label), $Count downloads$(if ($WithSession) { ' behind the sign-in, with the session and a Cookie header of 4 KiB' }): taken $taken; answered at or after 1,500 ms, or not timed: $late; $($summary -join '; ')"
     [IO.File]::WriteAllText([IO.Path]::ChangeExtension($output, ".txt"), "$said`n", (New-Object System.Text.UTF8Encoding($false)))
-    Add-Check $checks "M2: every download begun in $($Browser.Label) for the measurement is taken, and the engine answered each within the extension's wait of 1,500 ms from the browser's request" (
+    Add-Check $checks "$($measure.ToUpperInvariant()): every download begun in $($Browser.Label) for the measurement$(if ($WithSession) { ', behind the sign-in with the session' }) is taken, and the engine answered each within the extension's wait of 1,500 ms from the browser's request" (
         $taken -eq $Count -and $late -eq 0) "$said; written to $(Hide-UserFolder $output)"
 }
 
@@ -1480,6 +1502,12 @@ try {
             # any download; both with the session, and both refused.
             Add-Check $checks "${label}: a download whose server wants more of the browser than its session, the headers of its navigation, stays with the browser, which completes it; the engine asked with the session and was refused, and nothing of it is on record or on the disk" (
                 $kept -and $clean -and $asked.Browser -ge 2 -and $asked.Browser -le 3 -and $asked.Engine -eq 0) "kept by the browser: $([bool]$kept); asked with the cookie $($asked.Browser) time(s) (the browser once, the engine the rest), without it $($asked.Engine); on record: $(@(Get-EngineRows -Text $name).Count); files of the engine: $(@(Get-RunFilesNamed -Name $name).Count)"
+
+            # M4 of Phase 8, in Edge, with the host granted: the downloads behind the sign-in,
+            # each with the session and a Cookie header of 4 KiB.
+            if ($MeasureSession -gt 0 -and $one.Name -eq "edge") {
+                Measure-Captures -Browser $browser -Count $MeasureSession -WithSession
+            }
 
             # --- Find media on this page (Phase 8, subphase 8G) ------------------------------------
             # In a browser built on Chromium: a page of the server with media elements is opened,

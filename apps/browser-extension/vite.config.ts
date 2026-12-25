@@ -18,24 +18,6 @@ type Browser = keyof typeof MANIFESTS;
 /** The files of the package beside the bundle, which a browser is given as they stand. */
 const PACKAGE_SCRIPTS = ["find-media.js"];
 
-/**
- * The hosts the media action is not offered on (Decision H of Phase 8), read from the one place
- * they are written, `src/media.ts`, as text: the build does not run the sources, and the list
- * has to be in every package as written there.
- */
-function excludedHosts(): string[] {
-  const source = readFileSync(new URL("./src/media.ts", import.meta.url), "utf8");
-  const list = /EXCLUDED_HOSTS: readonly string\[\] = \[([^\]]*)\]/u.exec(source)?.[1];
-  if (list === undefined) {
-    throw new Error("src/media.ts does not write the list of hosts in the form the build reads");
-  }
-  const hosts = [...list.matchAll(/"([^"]+)"/gu)].map((found) => found[1] ?? "");
-  if (hosts.length === 0) {
-    throw new Error("src/media.ts lists no host");
-  }
-  return hosts;
-}
-
 function browserOf(mode: string): Browser {
   return mode === "edge" || mode === "firefox" ? mode : "chrome";
 }
@@ -56,14 +38,14 @@ const NETWORK_APIS = [
  * Writes the manifest of the browser beside what is built, with the version of the package, and
  * refuses a build in which a script names a network API: what the lint holds of the sources is
  * held here of what a browser is given to run, whatever the bundler put in. The script of the
- * package that runs in a page is held to the same, and to standing alone; and the hosts the
- * media action is not offered on (Decision H of Phase 8) have to be in every package.
+ * package that runs in a page is held to the same, and to standing alone. (Until subphase 8H
+ * the build held every package to the list of hosts the media action was kept from; the list
+ * went with D152.)
  */
 function packageOf(browser: Browser): Plugin {
   return {
     name: "packetloom-extension-package",
     generateBundle(_options, bundle) {
-      let code = "";
       for (const [file, output] of Object.entries(bundle)) {
         const text =
           output.type === "chunk"
@@ -75,15 +57,6 @@ function packageOf(browser: Browser): Plugin {
           if (new RegExp(`\\b${name}\\b`, "u").test(text)) {
             this.error(`${file} names ${name}: a built package names no network API`);
           }
-        }
-        if (output.type === "chunk") {
-          code += `${output.code}\n`;
-        }
-      }
-      for (const host of excludedHosts()) {
-        // As a text, in whichever quotes the bundler writes one.
-        if (!new RegExp(`["'\`]${host.replaceAll(".", "\\.")}["'\`]`, "u").test(code)) {
-          this.error(`the package of ${browser} does not carry the host ${host} of the list`);
         }
       }
       for (const file of PACKAGE_SCRIPTS) {

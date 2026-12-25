@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { EXCLUDED_HOSTS, findMedia, isExcludedHost, pageOf, prepareMedia } from "./media";
+import { findMedia, pageOf, prepareMedia } from "./media";
 import { lastAnswer } from "./state";
 import { anApplication, answered, FakeBrowser, PLAIN, SECURE } from "./test/fakeBrowser";
 
@@ -12,44 +12,6 @@ function lookingAt(url: string | undefined, incognito = false): FakeBrowser {
   browser.media = { urls: [`${SECURE}cdn.example/film.mp4`, `${SECURE}cdn.example/film.mp3`] };
   return browser;
 }
-
-describe("the hosts the action is not offered on", () => {
-  it("are the four of the plan, each with every host below it, read in lower case and without a trailing dot", () => {
-    expect(EXCLUDED_HOSTS).toEqual([
-      "youtube.com",
-      "youtu.be",
-      "youtube-nocookie.com",
-      "googlevideo.com",
-    ]);
-    for (const host of EXCLUDED_HOSTS) {
-      expect(isExcludedHost(host), host).toBe(true);
-      expect(isExcludedHost(`www.${host}`), host).toBe(true);
-      expect(isExcludedHost(`m.media.${host}`), host).toBe(true);
-      expect(isExcludedHost(host.toUpperCase()), host).toBe(true);
-      expect(isExcludedHost(`${host}.`), host).toBe(true);
-      expect(isExcludedHost(`www.${host}..`), host).toBe(true);
-    }
-    expect(isExcludedHost("m.youtube.com")).toBe(true);
-    expect(isExcludedHost("music.youtube.com")).toBe(true);
-    expect(isExcludedHost("www.youtube.com.")).toBe(true);
-    expect(isExcludedHost("rr1---sn-x.googlevideo.com")).toBe(true);
-  });
-
-  it("are matched on the boundary of their labels: a name that merely ends with one, or holds one above, is not on the list", () => {
-    for (const host of [
-      "youtube.example.org",
-      "evil-youtube.com",
-      "notyoutube.com",
-      "youtube.com.example",
-      "youtu.be.example.org",
-      "example.org",
-      "127.0.0.1",
-      "",
-    ]) {
-      expect(isExcludedHost(host), host).toBe(false);
-    }
-  });
-});
 
 describe("what of a page is offered", () => {
   it("is a page of the web alone: nothing on a page of the browser, of a file, or of no address", () => {
@@ -143,23 +105,20 @@ describe("a click on Find media on this page", () => {
     expect(await lastAnswer(browser)).toEqual({ what: "media", outcome: "accepted", count: 0 });
   });
 
-  it("is refused on a host of the list before anything is read, and on a page of the browser, and says so", async () => {
-    for (const url of [
-      `${SECURE}www.youtube.com/watch?v=1`,
-      `${SECURE}YOUTU.BE./x`,
-      `${SECURE}music.youtube.com/`,
-      `${SECURE}www.youtube-nocookie.com/embed/x`,
-      `${SECURE}rr1---sn-x.googlevideo.com/videoplayback`,
-    ]) {
-      const browser = lookingAt(url);
-      await findMedia(browser);
-      expect(browser.mediaRead, url).toEqual([]);
-      expect(browser.sent, url).toEqual([]);
-      expect(await lastAnswer(browser), url).toEqual({
-        what: "media",
-        outcome: "not_available_here",
-      });
-    }
+  it("is offered on every page of the web alike, a page of a video site among them (D152), and refused on a page of the browser, which it says", async () => {
+    // A page whose player holds its media in no element with an address: offered with none,
+    // and the window looks the page itself up.
+    const player = lookingAt(`${SECURE}www.video.example/watch?v=1`);
+    player.media = { urls: [] };
+    await findMedia(player);
+    expect(player.mediaRead).toEqual([7]);
+    expect(player.sent).toHaveLength(1);
+    expect(player.sent[0]).toMatchObject({
+      type: "offer_media",
+      page: `${SECURE}www.video.example/watch?v=1`,
+      urls: [],
+    });
+    expect(await lastAnswer(player)).toEqual({ what: "media", outcome: "accepted", count: 0 });
     for (const url of [undefined, "about:blank", "chrome://downloads", "file:///C:/a.mp4"]) {
       const browser = lookingAt(url);
       await findMedia(browser);

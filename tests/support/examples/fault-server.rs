@@ -60,7 +60,7 @@
 //! | `/expires.bin` | At most 128 KiB, then 403 for later ranges |
 //! | `/reset` | The file, aborted before its first byte |
 //! | `/slow` | The file at one mebibyte per second |
-//! | `/browser/go/<case>/<name>` | A web page that signs the browser in, with a cookie, and sends it to `/browser/<case>/<name>` a second later |
+//! | `/browser/go/<case>/<name>` | A web page that signs the browser in, with a cookie, and sends it to `/browser/<case>/<name>` a second later; with `?pad=<bytes>` it sets a second cookie of that many bytes beside the first (Phase 8, M4: a `Cookie` header of 4 KiB) |
 //! | `/browser/media/<name>` | A web page that holds media elements (Phase 8, subphase 8G): a `video` and an `audio` with a `source`, each naming a file under `/browser/plain/`, one of them twice, and a `source` of a `data:` address; nothing is fetched (`preload="none"`), cookie or not |
 //! | `/browser/<case>/<name>` | With the cookie of that page: the file, as an attachment named `<name>`; for `dribble` and `login-dribble` at 256 KiB/s; for `fingerprint` only to a request that carries the headers of a browser's navigation (`Sec-Fetch-Mode: navigate`), and 403 to any other, cookie or not. Without it, by `<case>`: `plain` and `dribble` the same, at full speed; `login` and `login-dribble` 401; `page` a web page of a sign-in, with status 200; `slow` the file, its answer three seconds late |
 //! | anything else | The file, with the range support chosen on the command line |
@@ -201,10 +201,23 @@ fn for_a_browser(file: &FileResource, request: &Request, rest: &str) -> Reply {
         if !plain {
             return Reply::empty(404);
         }
+        // `?pad=<bytes>`: a second cookie of that many bytes of padding beside the sign-in, so
+        // that the `Cookie` header of the browser, and of the engine with the session, is of
+        // that size (Phase 8, M4). At most 8 KiB: a browser keeps a cookie to about 4 KiB.
+        let pad = request
+            .query()
+            .and_then(|query| query.split('&').find_map(|pair| pair.strip_prefix("pad=")))
+            .and_then(|bytes| bytes.parse::<usize>().ok())
+            .map_or(String::new(), |bytes| {
+                format!(
+                    "document.cookie = \"packetloom-pad={}; path=/\"; ",
+                    "x".repeat(bytes.min(8 * 1024))
+                )
+            });
         let page = format!(
             "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>A page of the test server</title></head>\n\
              <body><p>A page of the test server: it signs the browser in and sends it to a file.</p>\n\
-             <script>document.cookie = \"{SIGNED_IN}; path=/\"; \
+             <script>document.cookie = \"{SIGNED_IN}; path=/\"; {pad}\
              setTimeout(function () {{ location.href = \"/browser/{target}\"; }}, 1000);</script>\n\
              </body></html>\n"
         );

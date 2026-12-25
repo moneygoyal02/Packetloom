@@ -7,9 +7,12 @@
 //! video of YouTube (`recorded-youtube.json`: the formats as printed, with the signed and
 //! address-bearing parameters of their addresses, the node's name, the automatic captions
 //! (11.2 MB of 11.6 MB), the heatmap and the subtitles left out, and the video, its channel
-//! and its words made anonymous, the licence of the video being unstated); and, in the form of
-//! the tool's output, a video whose streams come apart, an audio item, a playlist and a mix
-//! with chapters, written for these tests. Nothing here reaches a network.
+//! and its words made anonymous, the licence of the video being unstated) and of an item of the
+//! Internet Archive under a public-domain dedication (`recorded-internet-archive.json`, as
+//! printed but for the values of the three identifying cookies the site set and the epoch,
+//! 2026-12-25); and, in the form of the tool's output, a video whose streams come apart, an
+//! audio item, a playlist and a mix with chapters, written for these tests. Nothing here
+//! reaches a network.
 
 // Test helpers outside `#[test]` functions may unwrap: a failure there should fail the test.
 #![allow(clippy::unwrap_used)]
@@ -20,6 +23,7 @@ use media_manager::media::{CHAPTERS_MOST, FORMATS_MOST, Probed, ReadError, TITLE
 const DIRECT_LINK: &[u8] = include_bytes!("fixtures/probe/direct-link.json");
 const RECORDED_WIKIMEDIA: &[u8] = include_bytes!("fixtures/probe/recorded-wikimedia.json");
 const RECORDED_YOUTUBE: &[u8] = include_bytes!("fixtures/probe/recorded-youtube.json");
+const RECORDED_INTERNET_ARCHIVE: &[u8] = include_bytes!("fixtures/probe/recorded-internet-archive.json");
 const VIDEO: &[u8] = include_bytes!("fixtures/probe/video.json");
 const AUDIO: &[u8] = include_bytes!("fixtures/probe/audio.json");
 const PLAYLIST: &[u8] = include_bytes!("fixtures/probe/playlist.json");
@@ -211,6 +215,55 @@ fn the_recorded_video_of_youtube_is_read_whole_and_every_format_is_delegated() {
             .as_deref()
             .is_none_or(|url| url.contains(".googlevideo.com/"))
     }));
+}
+
+/// The item of the Internet Archive as the pinned release printed it in the live check of 8H
+/// (D152's day): four plain files of `archive.org`, every one native, each with its exact
+/// size, an MP3 among them, which is a file of sound alone by its container; no creator, since
+/// the item names no uploader; the licence the document carries is not read (the program
+/// shows none). The cookies the site set are in the document and are not read either.
+#[test]
+fn the_recorded_item_of_the_internet_archive_is_four_native_files_with_their_exact_sizes() {
+    let asked = "https://archive.org/details/Countdow1960";
+    let probed = single(RECORDED_INTERNET_ARCHIVE, asked);
+    let item = &probed.item;
+    assert_eq!(
+        item.title.as_deref(),
+        Some("[Countdown Leader: Technicolor Corporation]")
+    );
+    assert_eq!(item.extractor.as_deref(), Some("archive.org"));
+    assert_eq!(item.extractor_id.as_deref(), Some("Countdow1960"));
+    assert_eq!(item.creator, None);
+    assert_eq!(item.duration, Some(14));
+    assert_eq!(item.chapters, 0);
+    let ids: Vec<&str> = item.formats.iter().map(|format| format.id.as_str()).collect();
+    assert_eq!(ids, ["0", "1", "2", "3"]);
+    for (format, record) in item.formats.iter().zip(&probed.records) {
+        assert_eq!(format.transfer, TransferWay::Native);
+        assert!(!format.size_is_estimate);
+        assert_eq!(record.protocol, "https");
+        assert!(
+            record
+                .url
+                .as_deref()
+                .is_some_and(|url| url.starts_with("https://archive.org/download/Countdow1960/")),
+            "{record:?}"
+        );
+        assert!(
+            record
+                .headers
+                .iter()
+                .all(|(name, _)| !name.eq_ignore_ascii_case("cookie")),
+            "{record:?}"
+        );
+    }
+    assert_eq!(item.formats[0].container.as_deref(), Some("mp3"));
+    assert_eq!(item.formats[0].size, Some(114_688));
+    assert_eq!(item.formats[1].container.as_deref(), Some("mp4"));
+    assert_eq!(item.formats[1].resolution.as_deref(), Some("321x240"));
+    assert_eq!(item.formats[1].size, Some(1_060_032));
+    assert_eq!(item.formats[3].resolution.as_deref(), Some("643x480"));
+    assert_eq!(item.formats[3].size, Some(1_471_490));
 }
 
 #[test]

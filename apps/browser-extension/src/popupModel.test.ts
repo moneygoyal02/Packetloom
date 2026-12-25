@@ -129,25 +129,23 @@ describe("the popup", () => {
     expect(lastInWords({ what: "media", outcome: "no_window", count: 2 })).toBe(
       "The page was not offered, because the window of Packetloom is not open.",
     );
-    expect(lastInWords({ what: "media", outcome: "not_available_here" })).toBe(
-      "The page was not offered, because finding media is not available on this site.",
-    );
     expect(lastInWords({ what: "media", outcome: "page_not_read" })).toBe(
       "The page was not offered, because the page could not be read.",
     );
   });
 
-  it("offers to find media on a page of the web, says that it is not available on a host of the list, and offers nothing on a page of the browser", async () => {
+  it("offers to find media on every page of the web alike, a page of a video site among them (D152), and offers nothing on a page of the browser", async () => {
     const browser = new FakeBrowser();
     browser.bridge = anApplication();
     browser.session.active = { id: 3, url: `${SECURE}example.org/watch`, incognito: false };
     expect((await viewOf(browser)).media).toEqual({ offered: true, note: undefined });
 
-    browser.session.active = { id: 3, url: `${SECURE}www.youtube.com/watch?v=1`, incognito: false };
-    expect((await viewOf(browser)).media).toEqual({
-      offered: false,
-      note: "Finding media is not available on this site.",
-    });
+    browser.session.active = {
+      id: 3,
+      url: `${SECURE}www.video.example/watch?v=1`,
+      incognito: false,
+    };
+    expect((await viewOf(browser)).media).toEqual({ offered: true, note: undefined });
 
     browser.session.active = { id: 3, url: "about:blank", incognito: false };
     expect((await viewOf(browser)).media).toEqual({ offered: false, note: undefined });

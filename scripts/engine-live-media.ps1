@@ -255,7 +255,7 @@ function Invoke-OneAddress {
         if ($null -eq $chosen) { throw "the format $Format is not one the page offers" }
     } else {
         $files = @($item.formats | Where-Object { $_.shape -eq "file" })
-        $native = @($files | Where-Object { $_.transfer -eq "native" -and $null -ne $_.size } | Sort-Object { [long]$_.size })
+        $native = @($files | Where-Object { $_.transfer -eq "native" -and $null -ne $_.PSObject.Properties["size"] } | Sort-Object { [long]$_.size })
         if ($native.Count -gt 0) {
             $chosen = $native[0]
         } else {
@@ -263,7 +263,7 @@ function Invoke-OneAddress {
             $chosen = $delegated | Where-Object { $_.id -eq "22" } | Select-Object -First 1
             if ($null -eq $chosen) { $chosen = $delegated | Where-Object { $_.id -eq "18" } | Select-Object -First 1 }
             if ($null -eq $chosen) {
-                $sized = @($delegated | Where-Object { $null -ne $_.size } | Sort-Object { [long]$_.size })
+                $sized = @($delegated | Where-Object { $null -ne $_.PSObject.Properties["size"] } | Sort-Object { [long]$_.size })
                 $chosen = if ($sized.Count -gt 0) { $sized[0] } elseif ($delegated.Count -gt 0) { $delegated[0] } else { $null }
             }
         }
@@ -273,8 +273,10 @@ function Invoke-OneAddress {
         $record.queued = $false
         return $record
     }
-    $record.format = [ordered]@{ id = "$($chosen.id)"; transfer = "$($chosen.transfer)"; container = "$($chosen.container)"; resolution = "$($chosen.resolution)"; size = $chosen.size; size_is_estimate = $chosen.size_is_estimate }
-    Write-Host "  format $($chosen.id) ($($chosen.transfer), $($chosen.container), $($chosen.resolution), $($chosen.size) bytes)"
+    # A field a format may leave out (the resolution of sound, the size the source does not state).
+    $field = { param($Object, $Name) if ($null -ne $Object.PSObject.Properties[$Name]) { $Object.$Name } else { $null } }
+    $record.format = [ordered]@{ id = "$($chosen.id)"; transfer = "$($chosen.transfer)"; container = "$(& $field $chosen 'container')"; resolution = "$(& $field $chosen 'resolution')"; size = (& $field $chosen 'size'); size_is_estimate = (& $field $chosen 'size_is_estimate') }
+    Write-Host "  format $($chosen.id) ($($chosen.transfer), $(& $field $chosen 'container'), $(& $field $chosen 'resolution'), $(& $field $chosen 'size') bytes)"
     $before = Get-ProcessCounters -Process $Service.Process
     $watch.Restart()
     $queued = Get-ServiceResult -Service $Service -Method "media.enqueue" -Params @{ url = $Address; folder = $downloads; format = "$($chosen.id)" }

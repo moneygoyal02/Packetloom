@@ -1,0 +1,1 @@
+Microsoft Edge, 50 downloads behind the sign-in, with the session and a Cookie header of 4 KiB: taken 50; answered at or after 1,500 ms, or not timed: 0; to_engine_request_ms: median 147.1, from 98.4 to 222.2, of 50; to_answer_ms: median 149.5, from 100.2 to 225.4, of 50; in_engine_ms: median 13.5, from 11.0 to 62.0, of 50

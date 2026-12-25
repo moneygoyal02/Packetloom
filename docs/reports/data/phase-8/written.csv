@@ -157,3 +157,16 @@ at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2026-12-25T00:06:47,8H,8h-closing-xtask-checks-and-notices,1,7,31.4,39.4,6
 2026-12-25T00:07:10,8H,8h-closing-xtask-checks-and-notices-2,0,253,77.1,291.5,129
 2026-12-24T18:45:00,8H,8h-uncounted-small-runs-estimated (the probe_reader test alone; the two unit tests by name; the fault-server build check; the digest test alone; the restore of batch B; the vitest and audits runs; by their counted twins),0,600,620,620,0
+2026-12-25T11:30:25,8H,8h-d152-extension-checks-and-build,1,5,0,11.8,4
+2026-12-25T11:30:59,8H,8h-d152-extension-checks-and-build-2,1,16,1,20.1,29
+2026-12-25T11:31:48,8H,8h-d152-architecture-desktop-checks,0,109,5.9,196.6,115
+2026-12-25T11:33:54,8H,8h-d152-desktop-release-build,0,315,125.1,980.1,38
+2026-12-25T11:41:48,8H,8h-m4-fault-server-rebuild,1,3,0.1,52.3,7
+2026-12-25T11:42:10,8H,8h-m4-fault-server-rebuild-2,0,31,24.1,76.2,34
+2026-12-25T11:43:04,8H,8h-window-desktop-e2e,1,3,0,1.2,2
+2026-12-25T11:43:55,8H,8h-window-desktop-e2e-2,0,311,860.6,2822,133
+2026-12-25T11:49:19,8H,8h-window-browsers-e2e-with-m4,1,1,0,1,2
+2026-12-25T11:49:35,8H,8h-window-browsers-e2e-with-m4-2,0,273,720.1,2532,625
+2026-12-25T11:54:22,8H,8h-window-smoke-isolation-d18,0,243,18.6,362.2,70
+2026-12-25T11:58:56,8H,8h-live-media-6-internet-archive,1,20,177.1,223.3,35
+2026-12-25T12:00:04,8H,8h-live-media-7-internet-archive,0,32,178.6,273.6,35

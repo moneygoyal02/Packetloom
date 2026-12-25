@@ -14,27 +14,15 @@ import { keepLastAnswer } from "./state";
  * browser's session goes with it, and nothing else of the page is read, not even its title
  * (D150): the offer is of addresses alone.
  *
- * On the hosts of the list below the action is not offered, in every package alike
- * (Decision H): the stores' rules name the downloading of YouTube videos, and one list is
- * simpler to hold and to explain than two. A host is on the list when it is a listed name or
- * ends with a dot and a listed name, read in lower case without a trailing dot.
+ * The action is offered on every page of the web alike (D152): the list of hosts it was kept
+ * from until subphase 8H, which the stores' rules had asked for, went with the owner's decision
+ * not to submit the extension to any store. A page whose player holds its media in no element
+ * with an address (a `blob:` source, a stream a script feeds) is offered with no address, and
+ * the window looks the page itself up.
  */
-export const EXCLUDED_HOSTS: readonly string[] = [
-  "youtube.com",
-  "youtu.be",
-  "youtube-nocookie.com",
-  "googlevideo.com",
-];
-
-/** Whether the action is kept from a host: a listed name, or a name below one. */
-export function isExcludedHost(host: string): boolean {
-  const name = host.toLowerCase().replace(/\.+$/u, "");
-  return EXCLUDED_HOSTS.some((listed) => name === listed || name.endsWith(`.${listed}`));
-}
 
 /** The reasons of the action's own, in the form of the bridge's reasons (`words.ts`). */
 export const NO_PAGE = "no_page";
-export const NOT_AVAILABLE_HERE = "not_available_here";
 export const PAGE_NOT_READ = "page_not_read";
 
 /**
@@ -73,10 +61,6 @@ export async function findMedia(api: BrowserApi): Promise<void> {
   const page = pageOf(tab?.url);
   if (tab === undefined || page === undefined) {
     await keepLastAnswer(api, { what: "media", outcome: NO_PAGE });
-    return;
-  }
-  if (isExcludedHost(page.host)) {
-    await keepLastAnswer(api, { what: "media", outcome: NOT_AVAILABLE_HERE });
     return;
   }
   const found = await api.mediaOfTab(tab.id).catch(() => undefined);

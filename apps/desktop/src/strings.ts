@@ -1080,7 +1080,7 @@ export const strings = {
       notServed: "This engine has no media manager.",
       acknowledgementHeading: "What the media features are for",
       acknowledgement:
-        "Packetloom's media features are for content you have the right to download: your own uploads, openly licensed or public-domain material, and sources that permit downloading. Packetloom does not check rights and cannot; the responsibility is yours. DRM-protected streams are not supported.",
+        "Packetloom's media features are for content you have the right to download: your own uploads, openly licensed or public-domain material, and sources that permit downloading. Packetloom does not check rights and cannot: you are responsible for having the right or the permission to download or copy whatever you fetch with it. DRM-protected streams are not supported.",
       understand: "I understand",
       acknowledgedOn: (date: string) => `Acknowledged on ${date}.`,
       runtime: "JavaScript runtime for yt-dlp",

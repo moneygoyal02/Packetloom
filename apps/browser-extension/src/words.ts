@@ -31,7 +31,6 @@ const WHY_NOT: Readonly<Record<string, string>> = {
   test_run_invalid: "the bridge is set up for a test, and wrongly",
   // The reasons of "Find media on this page" (Phase 8, subphase 8G), the extension's own.
   no_page: "no page of a site is open in this tab",
-  not_available_here: "finding media is not available on this site",
   page_not_read: "the page could not be read",
 };
 

@@ -1,6 +1,6 @@
 import { BRIDGE_UNREACHABLE } from "./bridge";
 import type { BrowserApi } from "./browser/api";
-import { findMedia as offerTheMedia, isExcludedHost } from "./media";
+import { findMedia as offerTheMedia } from "./media";
 import { PRODUCT_NAME } from "./names";
 import { patternsFor, siteOf } from "./session";
 import { isSwitchedOn, lastAnswer, setSwitch } from "./state";
@@ -120,9 +120,7 @@ function mediaView(session: SessionView): MediaView {
   if (session.tab === undefined) {
     return { offered: false, note: undefined };
   }
-  return isExcludedHost(session.tab.host)
-    ? { offered: false, note: "Finding media is not available on this site." }
-    : { offered: true, note: undefined };
+  return { offered: true, note: undefined };
 }
 
 /** The view of the popup, with the application asked now. */
