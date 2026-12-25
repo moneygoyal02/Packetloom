@@ -262,16 +262,22 @@ mod tests {
 
     #[test]
     fn the_question_is_rendered_with_the_fixed_flags_and_the_file_last() {
+        // Paths of this system's form, so that the folder of the file is read as the system
+        // reads one (a `C:\\Films` is a name without a folder on Linux).
+        let here = std::env::current_dir().unwrap();
+        let tools = here.join("tools");
+        let file = here.join("Films").join("a.mp4");
         let run = probe_file_run(
-            Path::new("C:\\tools\\ffmpeg\\9.1\\ffprobe.exe"),
-            Path::new("C:\\tools"),
-            Path::new("C:\\Films\\a.mp4"),
+            &tools.join("ffmpeg").join("9.1").join("ffprobe.exe"),
+            &tools,
+            &file,
         );
         let rendered: Vec<String> = run
             .render()
             .iter()
             .map(|word| word.to_string_lossy().into_owned())
             .collect();
+        let file_text = file.to_string_lossy().into_owned();
         assert_eq!(
             rendered,
             [
@@ -282,10 +288,10 @@ mod tests {
                 "json",
                 "-show_format",
                 "-show_streams",
-                "C:\\Films\\a.mp4"
+                file_text.as_str()
             ]
         );
-        assert_eq!(run.working_folder, Path::new("C:\\Films"));
+        assert_eq!(run.working_folder, here.join("Films"));
         assert_eq!(run.limits.output, MOST_BYTES);
     }
 }

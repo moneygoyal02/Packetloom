@@ -900,13 +900,17 @@ mod tests {
 
     #[test]
     fn a_job_is_said_from_its_record_and_its_progress() {
+        // Paths of this system's form on the record, so that the name of the output is read
+        // as the system reads one (a `C:\\Films\\clip.mp4` is one name on Linux).
+        let films = std::env::current_dir().unwrap().join("Films");
+        let in_films = |name: &str| films.join(name).to_string_lossy().into_owned();
         let row = JobRow {
             id: 12,
             download_id: Some(3),
             kind: JobKind::Merge,
             input_paths: "[]".to_owned(),
-            output_path: Some("C:\\Films\\clip.mp4".to_owned()),
-            temp_path: Some("C:\\Films\\clip.mp4.part".to_owned()),
+            output_path: Some(in_films("clip.mp4")),
+            temp_path: Some(in_films("clip.mp4.part")),
             options: "{}".to_owned(),
             status: JobState::Running,
             error_code: None,
@@ -930,7 +934,7 @@ mod tests {
         );
         let done = JobRow {
             status: JobState::Completed,
-            output_path: Some("C:\\Films\\clip (2).mp4".to_owned()),
+            output_path: Some(in_films("clip (2).mp4")),
             finished_at: Some(2_000),
             ..row.clone()
         };

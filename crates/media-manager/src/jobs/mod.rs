@@ -343,18 +343,26 @@ mod tests {
 
     #[test]
     fn a_merge_is_rendered_with_the_fixed_flags_the_maps_the_copy_and_the_temporary_file_last() {
+        // Paths of this system's form, so that the folder of the output is read as the
+        // system reads one (the ninety-seventh run of the workflow saw `C:\\Films` read as a
+        // name without a folder on Linux).
+        let here = std::env::current_dir().unwrap();
+        let films = here.join("Films");
+        let tools = here.join("tools");
         let order = MergeOrder {
-            video: PathBuf::from("C:\\Films\\clip.mp4.video"),
-            audio: PathBuf::from("C:\\Films\\clip.mp4.audio"),
-            temp: PathBuf::from("C:\\Films\\clip.mp4.part"),
+            video: films.join("clip.mp4.video"),
+            audio: films.join("clip.mp4.audio"),
+            temp: films.join("clip.mp4.part"),
             container: MP4,
             share: Share::of(ResourceMode::Balanced, 8),
         };
         let run = merge_run(
-            Path::new("C:\\tools\\ffmpeg\\9.1\\ffmpeg.exe"),
-            Path::new("C:\\tools"),
+            &tools.join("ffmpeg").join("9.1").join("ffmpeg.exe"),
+            &tools,
             &order,
         );
+        let path = |file: &Path| file.to_string_lossy().into_owned();
+        let (video, audio, temp) = (path(&order.video), path(&order.audio), path(&order.temp));
         assert_eq!(
             texts(&run.render()),
             [
@@ -365,9 +373,9 @@ mod tests {
                 "error",
                 "-y",
                 "-i",
-                "C:\\Films\\clip.mp4.video",
+                video.as_str(),
                 "-i",
-                "C:\\Films\\clip.mp4.audio",
+                audio.as_str(),
                 "-map",
                 "0:v:0",
                 "-map",
@@ -384,28 +392,25 @@ mod tests {
                 "0.5",
                 "-f",
                 "mp4",
-                "C:\\Films\\clip.mp4.part"
+                temp.as_str()
             ]
         );
-        assert_eq!(run.working_folder, Path::new("C:\\Films"));
+        assert_eq!(run.working_folder, films);
         assert_eq!(run.limits, JOB_LIMITS);
         assert_eq!(run.restraint, Restraint::capped(50));
         // No faststart for Matroska, and no cap in Performance.
         let mkv = merge_run(
-            Path::new("C:\\tools\\ffmpeg.exe"),
-            Path::new("C:\\tools"),
+            &tools.join("ffmpeg.exe"),
+            &tools,
             &MergeOrder {
                 container: MKV,
                 share: Share::of(ResourceMode::Performance, 8),
-                ..order
+                ..order.clone()
             },
         );
         let rendered = texts(&mkv.render());
         assert!(!rendered.contains(&"-movflags".to_owned()));
-        assert_eq!(
-            rendered[rendered.len() - 3..],
-            ["-f", "matroska", "C:\\Films\\clip.mp4.part"]
-        );
+        assert_eq!(rendered[rendered.len() - 3..], ["-f", "matroska", temp.as_str()]);
         assert_eq!(mkv.restraint, Restraint::NONE);
     }
 

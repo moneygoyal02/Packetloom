@@ -35,3 +35,5 @@ at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2026-12-25T18:19:58,9B,clippy workspace all targets (second),101,20,4.3,31.2,29
 2026-12-25T18:22:06,9B,service-host jobs and host and media tests after the refactors and xtask tests,0,220,1472.4,1771.5,260
 2026-12-25T18:37:04,9B,storage tests and media-manager wrapper after the last edits,0,110,641.7,709.5,139
+2026-12-25T20:14:53,9B,fix of the three path fixtures: media-manager and service-host lib tests and clippy,1,4,0.1,7.8,7
+2026-12-25T20:15:19,9B,fix of the three path fixtures: media-manager and service-host lib tests and clippy,0,93,317.1,374.9,112
