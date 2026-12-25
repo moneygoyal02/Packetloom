@@ -366,8 +366,16 @@ async fn fetch_and_place(
             ),
         ))));
     }
-    // A file the engine wrote is not one the system may run, on the systems that mark it so.
-    platform_services::processes::mark_executable(program)?;
+    // A file the engine wrote is not one the system may run, on the systems that mark it so:
+    // the program asked for, and every other program the asset put beside it (FFprobe's zip is
+    // FFmpeg's, and the one install serves both; Phase 9, subphase 9A, the ninety-fifth run of
+    // the workflow, on which the second program could not be started on Linux).
+    for kept in programs_kept_with(release.tool) {
+        let path = folder.join(kept);
+        if path.is_file() {
+            platform_services::processes::mark_executable(&path)?;
+        }
+    }
     super::run::make_folders(tools_folder)?;
     let said = ask_version(starter, tools_folder, release.tool, None, program)
         .await
@@ -378,6 +386,17 @@ async fn fetch_and_place(
         program: program.to_path_buf(),
         said,
     })
+}
+
+/// The programs an install of `tool` puts in its version's folder: its own, and those of every
+/// tool kept in the same folder (`pins::home_of`), each by the name the pin gives it.
+fn programs_kept_with(tool: Tool) -> Vec<&'static str> {
+    let home = pins::home_of(tool);
+    pins::PINS
+        .iter()
+        .filter(|pin| pins::home_of(pin.tool) == home)
+        .map(|pin| pin.program)
+        .collect()
 }
 
 /// Asks the program at `program` for its version through the wrapper, with `tools_folder` as

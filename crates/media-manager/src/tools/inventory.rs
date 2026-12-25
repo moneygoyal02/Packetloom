@@ -632,6 +632,9 @@ mod tests {
             names, kept,
             "the kept entries, each under its last component, and no other"
         );
+        // Whether both programs of the one install may be run, on the systems that mark a
+        // program so, is asked through a real start in `crates/service-host/tests/tools.rs`
+        // (the ninety-fifth run of the workflow); the scripted starter here looks at no mode.
         assert!(
             !tools.join("ffprobe").exists(),
             "FFprobe has no folder of its own"
