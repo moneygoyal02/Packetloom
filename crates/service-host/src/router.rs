@@ -1406,6 +1406,44 @@ mod tests {
             assert_eq!(told(&mut bench), ["numbers wanted: true"]);
         }
 
+        /// The samples of the resource monitor (Phase 10, subphase 10A) are wanted as the
+        /// numbers are: the service hears of the first session that follows `stats` and of
+        /// the last that leaves it, whether by a word or by going.
+        #[tokio::test]
+        async fn the_service_hears_when_the_first_session_wants_the_samples_and_when_the_last_has_gone() {
+            let mut bench = bench();
+            let _first = session(&mut bench.router, 1);
+            let _second = session(&mut bench.router, 2);
+
+            // The numbers and the other topics say nothing about the samples.
+            bench
+                .router
+                .change_topics(1, &[Topic::Progress, Topic::Jobs], true)
+                .unwrap();
+            assert_eq!(told(&mut bench), ["numbers wanted: true"]);
+
+            bench.router.change_topics(2, &[Topic::Stats], true).unwrap();
+            assert_eq!(told(&mut bench), ["stats wanted: true"]);
+            // The first wants them too, and the second asks once more: nothing new.
+            bench.router.change_topics(1, &[Topic::Stats], true).unwrap();
+            bench.router.change_topics(2, &[Topic::Stats], true).unwrap();
+            assert_eq!(told(&mut bench), Vec::<String>::new());
+
+            // The first leaves the topic by a word: the second still wants them.
+            bench.router.change_topics(1, &[Topic::Stats], false).unwrap();
+            assert_eq!(told(&mut bench), Vec::<String>::new());
+            // The second goes without a word, as a client does that is closed: the service
+            // hears that nobody wants the samples, and the numbers are still wanted by the
+            // first.
+            bench.router.sessions.remove(&2);
+            bench.router.subscriptions_changed();
+            assert_eq!(told(&mut bench), ["stats wanted: false"]);
+
+            // And again when one comes back.
+            bench.router.change_topics(1, &[Topic::Stats], true).unwrap();
+            assert_eq!(told(&mut bench), ["stats wanted: true"]);
+        }
+
         #[tokio::test]
         async fn the_numbers_of_the_downloads_are_encoded_for_a_session_that_asked_and_for_no_other() {
             let mut bench = bench();

@@ -63,7 +63,8 @@ Commands:
                               line where it waits.
   stats [--follow <seconds>]  One sample of the resource monitor: what the engine's process
                               costs and what it is busy with. With --follow, a sample a
-                              second for that many seconds (1 to 60), through the topic.
+                              second for that many seconds (1 to 60), through the topic,
+                              printed together once the seconds are over.
   request <method> [<json>]   Any request of the protocol, with its parameters as JSON.
 
 Options:

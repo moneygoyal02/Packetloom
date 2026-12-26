@@ -102,6 +102,9 @@ impl Sampler {
 fn build(readings: &Readings, at: u64, previous: Option<&Snapshot>, now: &Snapshot) -> StatsSample {
     let interval = previous.map(|earlier| now.at.saturating_duration_since(earlier.at));
     let interval_ms = interval.map(|interval| u64::try_from(interval.as_millis()).unwrap_or(u64::MAX));
+    let logical_processors = std::thread::available_parallelism()
+        .map(|count| u32::try_from(count.get()).unwrap_or(u32::MAX))
+        .unwrap_or(1);
     let processor_tenths = match (
         interval,
         previous.and_then(|earlier| earlier.processor),
@@ -109,9 +112,13 @@ fn build(readings: &Readings, at: u64, previous: Option<&Snapshot>, now: &Snapsh
     ) {
         (Some(interval), Some(earlier), Some(later)) if !interval.is_zero() => {
             let share = later.share_since(&earlier, interval);
-            // A share of one processor in tenths of a per cent, whole; a machine of n
-            // processors cannot be used more than n times over.
-            Some(saturated((share * 1_000.0).round()))
+            // A share of one processor in tenths of a per cent, whole, and no more than every
+            // processor of the machine used the whole interval: the system's clock of the
+            // process and the sampler's of the interval are not read at one instant, so a
+            // process busy on every processor can be measured a little over, and a sample
+            // may not say what no machine can do (`StatsSample::is_well_formed`).
+            let most = logical_processors.max(1).saturating_mul(1_000);
+            Some(saturated((share * 1_000.0).round()).min(most))
         }
         _ => None,
     };
@@ -133,9 +140,7 @@ fn build(readings: &Readings, at: u64, previous: Option<&Snapshot>, now: &Snapsh
             .map(|time| u64::try_from(time.total().as_millis()).unwrap_or(u64::MAX))
             .unwrap_or(0),
         processor_tenths,
-        logical_processors: std::thread::available_parallelism()
-            .map(|count| u32::try_from(count.get()).unwrap_or(u32::MAX))
-            .unwrap_or(1),
+        logical_processors,
         private_bytes: memory.map(|memory| memory.private),
         private_peak_bytes: memory.map(|memory| memory.private_peak),
         system_memory_bytes: system_memory.map(|memory| memory.total),
@@ -284,5 +289,30 @@ mod tests {
         assert_eq!(sample.written_bytes_per_second, Some(1_000));
         assert_eq!(sample.processor_ms, 700);
         assert!(sample.is_well_formed());
+    }
+
+    #[test]
+    fn a_share_beyond_every_processor_of_the_machine_is_said_as_every_processor() {
+        // The system's clock of the process and the sampler's of the interval are read a
+        // moment apart: a process busy on every processor can come out a little over the
+        // machine, and is said as the machine, so that the sample stays well formed.
+        let earlier = Snapshot {
+            at: Instant::now(),
+            processor: Some(ProcessorTime::default()),
+            io: None,
+        };
+        let later = Snapshot {
+            at: earlier.at + Duration::from_millis(1_000),
+            processor: Some(ProcessorTime {
+                user: Duration::from_secs(100_000),
+                kernel: Duration::ZERO,
+            }),
+            io: None,
+        };
+        let sample = build(&readings(), 9, Some(&earlier), &later);
+        let most = sample.logical_processors.max(1) * 1_000;
+        assert_eq!(sample.processor_tenths, Some(most), "{sample:?}");
+        assert_eq!(sample.read_bytes_per_second, None);
+        assert!(sample.is_well_formed(), "{sample:?}");
     }
 }

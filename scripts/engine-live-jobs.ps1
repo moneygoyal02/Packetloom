@@ -97,6 +97,9 @@ foreach ($place in @($data, $downloads, $results)) {
 }
 $tools = Join-Path $data "tools"
 $summaryFile = Join-Path $results "summary.json"
+# Every tool process seen beside the run's own (a PATH ffmpeg.exe at work for another program),
+# by Get-ToolProcesses, keyed by its pid and its name.
+$script:toolProcessesOutsideTheRun = @{}
 $summary = [ordered]@{
     started_at = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
     engine = $engine
@@ -238,24 +241,37 @@ function Wait-JobEnd {
 }
 
 # The tool's processes: yt-dlp (the PyInstaller bootloader and the program it unpacked), the
-# runtime under it, and FFmpeg and FFprobe.
+# runtime under it, and FFmpeg and FFprobe. Each with the path of its program (the audit of
+# 9D, N3) and with `of_the_run`: a copy the engine fetched lies below the tools folder of the
+# run, or runs under one that does; a copy of the PATH or of the user's own does not, and is
+# recorded and flagged rather than hidden (the audit of 10A, M-a), every one that was seen
+# listed in the summary as `tool_processes_outside_the_run`, expected empty. With -OfTheRun,
+# only the run's own are returned: those the kill of N2 waits for and ends.
 function Get-ToolProcesses {
+    param([switch]$OfTheRun)
     $filter = "Name='yt-dlp.exe' OR Name='node.exe' OR Name='deno.exe' OR Name='qjs.exe' OR Name='ffmpeg.exe' OR Name='ffprobe.exe'"
     $all = @(Get-CimInstance -ClassName Win32_Process -Filter $filter -ErrorAction SilentlyContinue)
+    $toolNames = @("yt-dlp.exe", "ffmpeg.exe", "ffprobe.exe")
     $ids = @{}
-    # Each with the path of its program (the audit of 9D, N3): a copy the engine fetched lies
-    # below the tools folder of the run, and a copy of the PATH or of the user's own does not.
-    foreach ($tool in @($all | Where-Object { $_.Name -in @("yt-dlp.exe", "ffmpeg.exe", "ffprobe.exe") })) {
-        if ("$($tool.ExecutablePath)".StartsWith($tools, [StringComparison]::OrdinalIgnoreCase)) {
-            $ids[[int]$tool.ProcessId] = [pscustomobject]@{ name = $tool.Name; path = "$($tool.ExecutablePath)" }
+    foreach ($tool in @($all | Where-Object { $_.Name -in $toolNames })) {
+        # (Named apart from the switch: a variable's name is read without regard to case.)
+        $belowTheRun = "$($tool.ExecutablePath)".StartsWith($tools, [StringComparison]::OrdinalIgnoreCase)
+        $ids[[int]$tool.ProcessId] = [pscustomobject]@{ name = $tool.Name; path = "$($tool.ExecutablePath)"; of_the_run = $belowTheRun }
+    }
+    # A runtime is a tool's process where a tool started it, and is of the run where that tool
+    # is; a runtime of anything else (an editor, a package manager) is no tool's.
+    foreach ($other in @($all | Where-Object { $_.Name -notin $toolNames })) {
+        $parent = [int]$other.ParentProcessId
+        if ($ids.ContainsKey($parent)) {
+            $ids[[int]$other.ProcessId] = [pscustomobject]@{ name = $other.Name; path = "$($other.ExecutablePath)"; of_the_run = $ids[$parent].of_the_run }
         }
     }
-    foreach ($other in @($all | Where-Object { $_.Name -notin @("yt-dlp.exe", "ffmpeg.exe", "ffprobe.exe") })) {
-        if ($ids.ContainsKey([int]$other.ParentProcessId)) {
-            $ids[[int]$other.ProcessId] = [pscustomobject]@{ name = $other.Name; path = "$($other.ExecutablePath)" }
-        }
+    $seen = @($ids.GetEnumerator() | ForEach-Object { [pscustomobject]@{ pid = $_.Key; name = $_.Value.name; path = $_.Value.path; of_the_run = $_.Value.of_the_run } })
+    foreach ($outside in @($seen | Where-Object { -not $_.of_the_run })) {
+        $script:toolProcessesOutsideTheRun["$($outside.pid)|$($outside.name)"] = [ordered]@{ pid = $outside.pid; name = $outside.name; path = $outside.path }
     }
-    return @($ids.GetEnumerator() | ForEach-Object { [pscustomobject]@{ pid = $_.Key; name = $_.Value.name; path = $_.Value.path } })
+    if ($OfTheRun) { return @($seen | Where-Object { $_.of_the_run }) }
+    return $seen
 }
 
 # Every connection the engine and the tools under it make, read from the system's table of
@@ -551,7 +567,7 @@ try {
         $alive = @()
         do {
             Start-Sleep -Milliseconds 50
-            $alive = @(Get-ToolProcesses)
+            $alive = @(Get-ToolProcesses -OfTheRun)
             $row = (Get-ServiceResult -Service $service -Method "downloads.get" -Params @{ id = $pairId }).download
             $both = @($alive | Where-Object { $_.name -eq "yt-dlp.exe" }).Count -gt 0 -and @($alive | Where-Object { $_.name -eq "node.exe" }).Count -gt 0
         } while (-not $both -and [long]$row.downloaded_size -eq 0 -and "$($row.state)" -notin @("completed", "failed") -and $untilTheKill.Elapsed.TotalSeconds -lt 60)
@@ -564,12 +580,12 @@ try {
         $engineProcessId = $service.Process.Id
         Stop-EngineServiceByForce -Service $service
         $watchTools = [Diagnostics.Stopwatch]::StartNew()
-        $left = @(Get-ToolProcesses)
+        $left = @(Get-ToolProcesses -OfTheRun)
         $readings = @()
         while ($left.Count -gt 0 -and $watchTools.Elapsed.TotalSeconds -lt 30) {
             $readings += "$([int]$watchTools.ElapsedMilliseconds) ms: $(@($left | ForEach-Object { $_.name }) -join ',')"
             Start-Sleep -Milliseconds 20
-            $left = @(Get-ToolProcesses)
+            $left = @(Get-ToolProcesses -OfTheRun)
         }
         $pair.n2.tool_processes_gone_after_ms = if ($left.Count -eq 0) { [int]$watchTools.ElapsedMilliseconds } else { -1 }
         $pair.n2.tool_processes_left = @($left | ForEach-Object { $_.name })
@@ -794,6 +810,12 @@ $summary.connections_not_named = @($reached | Where-Object { $_.judged -eq "not 
 $summary.connections_of_ffmpeg_or_ffprobe = @($reached | Where-Object { $_.process -in @("ffmpeg.exe", "ffprobe.exe") })
 $summary.ffmpeg_processes_watched = @($summary.watched_processes | Where-Object { $_.name -in @("ffmpeg.exe", "ffprobe.exe") }).Count
 Write-Host "connections: $(@($reached).Count), of which not named: $(@($summary.connections_not_named).Count); of FFmpeg or FFprobe: $(@($summary.connections_of_ffmpeg_or_ffprobe).Count) (processes of theirs watched: $($summary.ffmpeg_processes_watched))"
+# The tool processes seen beside the run's own, looked for once more now (the audit of 10A,
+# M-a): a copy of the PATH or of the user's own at work for another program is listed, never
+# hidden; none is expected.
+$null = Get-ToolProcesses
+$summary.tool_processes_outside_the_run = @($script:toolProcessesOutsideTheRun.Values | Sort-Object { [int]$_.pid } | ForEach-Object { $_ })
+Write-Host "tool processes outside the run: $(@($summary.tool_processes_outside_the_run).Count) (expected 0)"
 
 $profileAfter = Get-ProfileSnapshot
 $new = @($profileAfter.Keys | Where-Object { -not $profileBefore.ContainsKey($_) } | Sort-Object)

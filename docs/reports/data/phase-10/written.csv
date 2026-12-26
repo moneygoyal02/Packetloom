@@ -18,3 +18,6 @@ at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2026-12-26T15:35:38,10A,closing of 10A: fmt clippy workspace xtask tests platform-services tests check-types check-architecture notices,0,174,496.2,842.4,238
 2026-12-26T15:40:26,10A,closing of 10A: the audits of the engine the platform tests and the cli,0,226,308.4,510.4,41
 2026-12-26T15:45:29,10A,closing of 10A: every test of service-host,0,252,2068.7,3095.2,615
+2026-12-26T18:45:03,10A,the fix of run 102: fmt clippy of service-host and dlm-cli and the service tests of the library,0,69,279.4,227.6,42
+2026-12-26T18:46:27,10A,the fix of run 102: the host tests the cli tests and check-architecture,0,73,308.4,421.6,87
+2026-12-26T18:48:09,10A,the fix of run 102: the N3 test against a router that says nothing of a disconnection,101,19,178.3,93.1,8

@@ -484,13 +484,30 @@ async fn the_samples_of_the_monitor_are_made_once_a_second_while_a_session_follo
         elapsed >= Duration::from_millis(2_900) && elapsed < Duration::from_secs(10),
         "three samples in {elapsed:?}"
     );
+    // The rates are there where the system says what they are over, and absent where it does
+    // not: `platform-services` asks Windows for the processor time, the memory and the I/O of
+    // the process, and Linux and macOS not yet (`system.rs`), which the sample says as it is.
+    let processor_said = platform_services::system::processor_time()
+        .ok()
+        .flatten()
+        .is_some();
+    let memory_said = platform_services::system::process_memory()
+        .ok()
+        .flatten()
+        .is_some();
+    let io_said = platform_services::system::process_io().ok().flatten().is_some();
     for sample in &samples {
         assert!(sample.is_well_formed(), "{sample:?}");
         assert!(
             sample.interval_ms.is_some_and(|ms| (900..=3_000).contains(&ms)),
             "{sample:?}"
         );
-        assert!(sample.processor_tenths.is_some(), "{sample:?}");
+        assert_eq!(sample.processor_tenths.is_some(), processor_said, "{sample:?}");
+        assert_eq!(sample.private_bytes.is_some(), memory_said, "{sample:?}");
+        assert_eq!(sample.private_peak_bytes.is_some(), memory_said, "{sample:?}");
+        assert_eq!(sample.read_bytes.is_some(), io_said, "{sample:?}");
+        assert_eq!(sample.read_bytes_per_second.is_some(), io_said, "{sample:?}");
+        assert_eq!(sample.written_bytes_per_second.is_some(), io_said, "{sample:?}");
         assert!(sample.at >= one_shot.at);
     }
     // A one-shot read between the samples disturbs their second not at all.

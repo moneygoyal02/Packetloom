@@ -1912,3 +1912,64 @@ fn the_monitor_is_sampled_once_for_a_request_and_once_a_second_for_whoever_follo
         }
     });
 }
+
+/// A session that follows the monitor and goes without a word, as a client does that is
+/// closed, takes the sampler with it: the router hears the disconnection as it hears an
+/// unsubscription, and tells the service that nobody wants the samples (the audit of 10A, N3).
+/// Seen from the front door: the next session to follow the topic is served by a timer made
+/// anew, whose first sample comes a second after its subscription, with its rates over that
+/// second; a timer left running would have ticked for it within the half second that is left
+/// of the period it was in.
+#[test]
+fn a_session_that_goes_without_a_word_takes_the_sampler_with_it() {
+    let folder = test_support::scratch_dir();
+    let host = start_in(folder.path());
+
+    run(async {
+        let leaving = host.connect();
+        let mut leaving_events = leaving.take_events().unwrap();
+        assert!(hello_as(&leaving, "ui").await.ok);
+        let followed = call(
+            &leaving,
+            2,
+            method::EVENTS_SUBSCRIBE,
+            json!({ "topics": ["stats"] }),
+        )
+        .await;
+        assert!(followed.ok, "{followed:?}");
+        // Its first sample has come: the timer is a few milliseconds into its next second.
+        let first = event_named(&mut leaving_events, event::ENGINE_STATS)
+            .await
+            .expect("a sample comes within a second or two");
+        let first: StatsSample = serde_json::from_value(first.data).unwrap();
+        assert!(first.interval_ms.is_some(), "{first:?}");
+        drop(leaving);
+        drop(leaving_events);
+
+        // Half a second later, another session follows the topic.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let next = host.connect();
+        let mut next_events = next.take_events().unwrap();
+        assert!(hello_as(&next, "ui").await.ok);
+        let followed = call(&next, 2, method::EVENTS_SUBSCRIBE, json!({ "topics": ["stats"] })).await;
+        assert!(followed.ok, "{followed:?}");
+        let subscribed = Instant::now();
+        let sample = event_named(&mut next_events, event::ENGINE_STATS)
+            .await
+            .expect("a sample comes within a second or two");
+        let waited = subscribed.elapsed();
+        let sample: StatsSample = serde_json::from_value(sample.data).unwrap();
+        assert!(sample.is_well_formed(), "{sample:?}");
+        // A timer made anew for this session: its first sample a second after the
+        // subscription, not within the half second the first session's timer had left.
+        assert!(
+            waited >= Duration::from_millis(900),
+            "the first sample came after {waited:?}: the sampler of the session that went was still running"
+        );
+        assert!(
+            sample.interval_ms.is_some_and(|ms| (900..=3_000).contains(&ms)),
+            "{sample:?}"
+        );
+    });
+    host.shutdown();
+}
