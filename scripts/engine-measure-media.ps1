@@ -191,7 +191,7 @@ try {
     }
     $byHand = @()
     for ($index = 1; $index -le $Probes; $index++) {
-        $byHand += Measure-ToolByHand -Arguments ($fixedFlags + @("--dump-single-json", "--no-playlist", "--flat-playlist", "--", "https://media.example/watch?v=m1-$index"))
+        $byHand += Measure-ToolByHand -Arguments ($fixedFlags + @("--dump-single-json", "--no-playlist", "--flat-playlist", "-f", "bestvideo+bestaudio/best", "--", "https://media.example/watch?v=m1-$index"))
     }
     $results.m1 = [ordered]@{
         probes = $Probes

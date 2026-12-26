@@ -88,12 +88,12 @@ const LINE_ADDRESS: &str = "https://media.example/playlist?list=PL-kill-loop";
 
 /// The byte at `offset` of every file the stand-in writes, as `test_support::fake_tool` makes
 /// it: made up, and the same for every run.
-fn byte_at(offset: u64) -> u8 {
+pub(super) fn byte_at(offset: u64) -> u8 {
     u8::try_from((offset.wrapping_mul(7).wrapping_add(3)) % 251).unwrap_or(0)
 }
 
 /// Whether `file` holds the first `bytes` bytes as the stand-in writes them, and no more.
-fn is_the_stand_ins_file(file: &Path, bytes: u64) -> Result<bool, String> {
+pub(super) fn is_the_stand_ins_file(file: &Path, bytes: u64) -> Result<bool, String> {
     let content =
         std::fs::read(file).map_err(|error| format!("{} could not be read: {error}", file.display()))?;
     if u64::try_from(content.len()).unwrap_or(u64::MAX) != bytes {
@@ -162,7 +162,7 @@ fn listing_of(items: &[Item]) -> String {
 }
 
 /// The length of `path`, or 0 where there is no file.
-fn length_of(path: &Path) -> u64 {
+pub(super) fn length_of(path: &Path) -> u64 {
     std::fs::metadata(path)
         .map(|metadata| metadata.len())
         .unwrap_or(0)

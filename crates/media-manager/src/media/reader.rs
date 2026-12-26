@@ -789,4 +789,38 @@ mod tests {
             Err(ReadError::NotJson(_))
         ));
     }
+
+    /// A probe asks for `bestvideo+bestaudio/best` (`Argument::BestPair`, subphase 9D): where
+    /// the source has no streams apart, the tool falls back to `best` and prints no
+    /// `requested_formats`, and the reader names no pair; a `requested_formats` of one entry,
+    /// or of two streams of the same shape, names none either.
+    #[test]
+    fn a_source_of_one_file_or_of_sound_alone_names_no_pair() {
+        let formats_of = |document: &str| {
+            let Probed::Single(item) = read(document.as_bytes(), "https://x.example/").unwrap() else {
+                panic!("an item was expected");
+            };
+            item.item.formats
+        };
+        let one_file = r#"{"_type": "video", "id": "f1", "title": "One file", "format_id": "18", "formats": [{"format_id": "18", "url": "https://files.example/a.mp4", "ext": "mp4", "vcodec": "avc1", "acodec": "mp4a", "protocol": "https"}]}"#;
+        let formats = formats_of(one_file);
+        assert_eq!(formats.len(), 1);
+        assert_eq!(formats[0].shape, FormatShape::File);
+        let sound_alone = r#"{"_type": "video", "id": "s1", "title": "Sound", "format_id": "a2", "formats": [{"format_id": "a1", "url": "https://files.example/a.mp3", "ext": "mp3", "vcodec": "none", "acodec": "mp3", "protocol": "https"}, {"format_id": "a2", "url": "https://files.example/a.m4a", "ext": "m4a", "vcodec": "none", "acodec": "mp4a", "protocol": "https"}]}"#;
+        let formats = formats_of(sound_alone);
+        assert_eq!(formats.len(), 2);
+        assert!(
+            formats
+                .iter()
+                .all(|format| format.shape == FormatShape::AudioOnly)
+        );
+        let one_requested = r#"{"_type": "video", "id": "r1", "title": "One requested", "requested_formats": [{"format_id": "a1"}], "formats": [{"format_id": "a1", "url": "https://files.example/a.mp3", "ext": "mp3", "vcodec": "none", "acodec": "mp3", "protocol": "https"}]}"#;
+        let formats = formats_of(one_requested);
+        assert_eq!(formats.len(), 1);
+        assert_eq!(formats[0].shape, FormatShape::AudioOnly);
+        let two_of_a_kind = r#"{"_type": "video", "id": "r2", "title": "Two of a kind", "requested_formats": [{"format_id": "a1"}, {"format_id": "a2"}], "formats": [{"format_id": "a1", "url": "https://files.example/a.mp3", "ext": "mp3", "vcodec": "none", "acodec": "mp3", "protocol": "https"}, {"format_id": "a2", "url": "https://files.example/a.m4a", "ext": "m4a", "vcodec": "none", "acodec": "mp4a", "protocol": "https"}]}"#;
+        let formats = formats_of(two_of_a_kind);
+        assert_eq!(formats.len(), 2);
+        assert!(formats.iter().all(|format| format.shape != FormatShape::Pair));
+    }
 }

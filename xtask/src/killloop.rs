@@ -32,11 +32,17 @@
 //! 4.3): what is ended by force is `packetloom-engine run --folders`, the engine process the
 //! desktop program starts beside itself, reached at the endpoint named for the run's folder.
 //!
+//! Round J is the round of a delegated transfer (Phase 8; `delegated.rs`), and round K the
+//! round of a job of FFmpeg (Phase 9; `jobs.rs`): what is ended by force is the engine process
+//! with the stand-ins for the tools on its `PATH`, in a transfer, in the merge of a pair and in
+//! a remux.
+//!
 //! A program that is ended by force loses nothing the system has already taken from it, so this
 //! loop cannot show that a record waits for the sync of what it describes. The power-cut model
 //! in the tests of the engine shows that (section 7.4).
 
 mod delegated;
+mod jobs;
 mod service;
 
 use std::ffi::OsStr;
@@ -53,7 +59,7 @@ const USAGE: &str = "\
 usage: cargo xtask kill-loop [--rounds <letters>] [--kills <n>] [--seed <n>] [--skip-build]
                              [--second-volume <folder>] [--results <file>]
 
---rounds <letters>        the rounds to run, as in `--rounds ACE`. All ten without it: A to J
+--rounds <letters>        the rounds to run, as in `--rounds ACE`. All eleven without it: A to K
 --kills <n>               this many kills in each part of a round, in place of the number of the
                           plan: for a short run
 --seed <n>                the seed of the generator that picks the moments and the sizes. 4 without
@@ -175,6 +181,11 @@ struct Part {
     /// Phase 8; `delegated.rs`). The numbers of the part are the file's: its size, and the
     /// range of the moment of the kill.
     delegated: bool,
+    /// The service is ended by force in a job of FFmpeg, the merge of a pair and a remux, with
+    /// the stand-ins for the three tools on its `PATH` (round K, Phase 9; `jobs.rs`). The
+    /// numbers of the part are the file's size in kibibytes and the range of the moment of the
+    /// kill into the job.
+    jobs: bool,
 }
 
 impl Part {
@@ -247,6 +258,7 @@ const PARTS: &[Part] = &[
         service: false,
         endpoint: false,
         delegated: false,
+        jobs: false,
     },
     Part {
         name: "B",
@@ -269,6 +281,7 @@ const PARTS: &[Part] = &[
         service: false,
         endpoint: false,
         delegated: false,
+        jobs: false,
     },
     Part {
         name: "C",
@@ -291,6 +304,7 @@ const PARTS: &[Part] = &[
         service: false,
         endpoint: false,
         delegated: false,
+        jobs: false,
     },
     Part {
         name: "D",
@@ -313,6 +327,7 @@ const PARTS: &[Part] = &[
         service: false,
         endpoint: false,
         delegated: false,
+        jobs: false,
     },
     Part {
         name: "E1",
@@ -335,6 +350,7 @@ const PARTS: &[Part] = &[
         service: false,
         endpoint: false,
         delegated: false,
+        jobs: false,
     },
     Part {
         name: "E2",
@@ -357,6 +373,7 @@ const PARTS: &[Part] = &[
         service: false,
         endpoint: false,
         delegated: false,
+        jobs: false,
     },
     Part {
         name: "F1",
@@ -379,6 +396,7 @@ const PARTS: &[Part] = &[
         service: false,
         endpoint: false,
         delegated: false,
+        jobs: false,
     },
     Part {
         name: "F2",
@@ -401,6 +419,7 @@ const PARTS: &[Part] = &[
         service: false,
         endpoint: false,
         delegated: false,
+        jobs: false,
     },
     Part {
         name: "G1",
@@ -424,6 +443,7 @@ const PARTS: &[Part] = &[
         service: false,
         endpoint: false,
         delegated: false,
+        jobs: false,
     },
     Part {
         name: "G2",
@@ -446,6 +466,7 @@ const PARTS: &[Part] = &[
         service: false,
         endpoint: false,
         delegated: false,
+        jobs: false,
     },
     Part {
         name: "H",
@@ -475,6 +496,7 @@ const PARTS: &[Part] = &[
         service: true,
         endpoint: false,
         delegated: false,
+        jobs: false,
     },
     Part {
         name: "I",
@@ -504,6 +526,7 @@ const PARTS: &[Part] = &[
         service: true,
         endpoint: true,
         delegated: false,
+        jobs: false,
     },
     Part {
         name: "J",
@@ -529,6 +552,35 @@ const PARTS: &[Part] = &[
         service: true,
         endpoint: false,
         delegated: true,
+        jobs: false,
+    },
+    Part {
+        name: "K",
+        what: "a job of FFmpeg (Phase 9): the engine process with the stand-ins for yt-dlp, FFmpeg and FFprobe on its PATH, ended by force in the merge of a pair and in a remux",
+        measurement: false,
+        kills: 20,
+        // Into a job of some ten seconds: mostly well inside it, now and then within its first
+        // half second.
+        after: (0.2, 7.0),
+        when: When::AfterATime,
+        place: Place::Here,
+        server: &[],
+        download: &[],
+        both: &[],
+        tls: false,
+        digest: false,
+        // The numbers are kibibytes here: the streams and the source are small, and the job's
+        // length is the stand-in's forty steps, not the file's.
+        megabytes: (256, 1_024),
+        per_connection: 3 * MIB,
+        // The progress of a job (crates/service-host/src/downloads/jobs.rs, PROGRESS_EVERY).
+        interval: Duration::from_millis(500),
+        ceiling: 1,
+        proxy: None,
+        service: true,
+        endpoint: false,
+        delegated: false,
+        jobs: true,
     },
 ];
 
@@ -545,7 +597,7 @@ struct Request {
 
 fn parse(arguments: &[String]) -> Result<Request, String> {
     let mut request = Request {
-        rounds: vec!['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'],
+        rounds: vec!['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K'],
         kills: None,
         seed: 4,
         skip_build: false,
@@ -558,7 +610,7 @@ fn parse(arguments: &[String]) -> Result<Request, String> {
         match argument.as_str() {
             "--rounds" => {
                 let letters: Vec<char> = value()?.to_ascii_uppercase().chars().collect();
-                if letters.is_empty() || letters.iter().any(|letter| !('A'..='J').contains(letter)) {
+                if letters.is_empty() || letters.iter().any(|letter| !('A'..='K').contains(letter)) {
                     return Err(USAGE.to_owned());
                 }
                 request.rounds = letters;
@@ -1933,6 +1985,9 @@ impl Loop<'_> {
     }
 
     fn part(&mut self, part: &Part, kills: usize) -> Result<(), String> {
+        if part.jobs {
+            return jobs::round(self, part, kills);
+        }
         if part.delegated {
             return delegated::round(self, part, kills);
         }
@@ -2123,7 +2178,7 @@ pub fn run(repository: &Path, arguments: &[String]) -> Result<(), String> {
         .filter(|part| request.rounds.iter().any(|round| part.name.starts_with(*round)))
         .collect();
     let needs_measurement = chosen.iter().any(|part| part.measurement);
-    let needs_the_stand_in = chosen.iter().any(|part| part.delegated);
+    let needs_the_stand_in = chosen.iter().any(|part| part.delegated || part.jobs);
     let programs = programs(
         repository,
         needs_measurement,
@@ -2291,6 +2346,10 @@ mod tests {
         // with the stand-in for yt-dlp at work.
         assert_eq!(kills_of('J'..='J'), 20);
         assert_eq!(kills_of('A'..='J'), 356);
+        // The round of Phase 9, of a job of FFmpeg: twenty kills, ten in a merge and ten in a
+        // remux.
+        assert_eq!(kills_of('K'..='K'), 20);
+        assert_eq!(kills_of('A'..='K'), 376);
         // No part without a proxy is outside those: the six rounds of Phase 4C, rounds H, I
         // and J.
         let without_a_proxy: usize = PARTS
@@ -2298,21 +2357,24 @@ mod tests {
             .filter(|part| part.proxy.is_none())
             .map(|part| part.kills)
             .sum();
-        assert_eq!(without_a_proxy, 240 + 40 + 16 + 20);
-        // Ten rounds, three of them in two parts. Round G is the round of Phase 4D, round H
-        // the round of Phase 5A, round I the round of Phase 7, round J the round of Phase 8.
+        assert_eq!(without_a_proxy, 240 + 40 + 16 + 20 + 20);
+        // Eleven rounds, three of them in two parts. Round G is the round of Phase 4D, round H
+        // the round of Phase 5A, round I the round of Phase 7, round J the round of Phase 8,
+        // round K the round of Phase 9.
         let rounds: Vec<char> = PARTS
             .iter()
             .map(|part| part.name.chars().next().unwrap_or('?'))
             .collect();
         assert_eq!(
             rounds,
-            ['A', 'B', 'C', 'D', 'E', 'E', 'F', 'F', 'G', 'G', 'H', 'I', 'J']
+            [
+                'A', 'B', 'C', 'D', 'E', 'E', 'F', 'F', 'G', 'G', 'H', 'I', 'J', 'K'
+            ]
         );
-        // Three parts are the service's, and they are of the plain build: a service is told its
+        // Four parts are the service's, and they are of the plain build: a service is told its
         // connections by nobody. The second is the engine process at its endpoint; the third
-        // the service with a delegated transfer.
-        let of_the_service: Vec<(&str, bool, bool, bool, Duration, u64)> = PARTS
+        // the service with a delegated transfer; the fourth the service in a job of FFmpeg.
+        let of_the_service: Vec<(&str, bool, bool, bool, bool, Duration, u64)> = PARTS
             .iter()
             .filter(|part| part.service)
             .map(|part| {
@@ -2320,6 +2382,7 @@ mod tests {
                     part.name,
                     part.endpoint,
                     part.delegated,
+                    part.jobs,
                     part.measurement,
                     part.interval,
                     part.ceiling,
@@ -2329,15 +2392,21 @@ mod tests {
         assert_eq!(
             of_the_service,
             [
-                ("H", false, false, false, Duration::from_secs(10), 8),
-                ("I", true, false, false, Duration::from_secs(10), 8),
-                ("J", false, true, false, Duration::from_secs(2), 1),
+                ("H", false, false, false, false, Duration::from_secs(10), 8),
+                ("I", true, false, false, false, Duration::from_secs(10), 8),
+                ("J", false, true, false, false, Duration::from_secs(2), 1),
+                ("K", false, false, true, false, Duration::from_millis(500), 1),
             ]
         );
-        // The endpoint is the service's way in and no other part's; the delegated transfer is
-        // the service's too.
+        // The endpoint is the service's way in and no other part's; the delegated transfer and
+        // the job are the service's too, and a part is one of the two at most.
         assert!(PARTS.iter().all(|part| part.service || !part.endpoint));
-        assert!(PARTS.iter().all(|part| part.service || !part.delegated));
+        assert!(
+            PARTS
+                .iter()
+                .all(|part| part.service || !(part.delegated || part.jobs))
+        );
+        assert!(PARTS.iter().all(|part| !(part.delegated && part.jobs)));
         // The rounds whose file cannot be told by a strong tag compare when they take it up.
         let comparing: Vec<(&str, u64)> = PARTS
             .iter()
@@ -2379,7 +2448,7 @@ mod tests {
         assert_eq!(
             parse(&[]).unwrap(),
             Request {
-                rounds: vec!['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'],
+                rounds: vec!['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K'],
                 kills: None,
                 seed: 4,
                 skip_build: false,
@@ -2402,10 +2471,11 @@ mod tests {
         assert_eq!(parse(&words("--rounds gh")).unwrap().rounds, ['G', 'H']);
         assert_eq!(parse(&words("--rounds i")).unwrap().rounds, ['I']);
         assert_eq!(parse(&words("--rounds j")).unwrap().rounds, ['J']);
-        assert!(parse(&words("--rounds k")).is_err());
+        assert_eq!(parse(&words("--rounds k")).unwrap().rounds, ['K']);
+        assert!(parse(&words("--rounds l")).is_err());
         for mistake in [
             "--rounds",
-            "--rounds K",
+            "--rounds L",
             "--kills 0",
             "--kills few",
             "--seed x",

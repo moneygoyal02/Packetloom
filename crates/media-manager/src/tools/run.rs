@@ -34,6 +34,13 @@ pub enum Argument {
     /// The format to transfer, by the name the source reports: it never begins with a dash
     /// (`ipc_protocol::format_id`).
     Format(String),
+    /// The selection a probe asks the tool to make, so that it reports the pair it would merge
+    /// (`requested_formats`): the best video stream with the best audio stream, else the best
+    /// single file (`-f bestvideo+bestaudio/best`). The tool makes a selection of this kind by
+    /// itself where it finds FFmpeg, and falls back to a single file where it does not; the
+    /// engine keeps FFmpeg from the tool (Decision A: the merge is the engine's own job), so
+    /// the selection is told (Phase 9, subphase 9D: the live run found no pair offered).
+    BestPair,
     /// Where the file goes, as an absolute path under the download's folder. Every `%` is
     /// written as `%%`, since the tool reads the path as a template.
     Output(PathBuf),
@@ -160,6 +167,10 @@ pub const FFMPEG_FIXED_FLAGS: &[&str] = &["-hide_banner", "-nostdin", "-nostats"
 
 /// The flags fixed for every question to FFprobe.
 pub const FFPROBE_FIXED_FLAGS: &[&str] = &["-hide_banner", "-loglevel", "error"];
+
+/// The selection of a probe (`Argument::BestPair`): yt-dlp's own words for the best video
+/// stream with the best audio stream, else the best single file.
+pub const BEST_PAIR: &str = "bestvideo+bestaudio/best";
 
 /// The flags fixed for every run of yt-dlp, first on its command line: no configuration file
 /// of the user's, no plugin, no component fetched from the network, no cache, no colour, UTF-8,
@@ -367,6 +378,10 @@ impl Run {
                 Argument::PlaylistItems { last } => {
                     rendered.push("--playlist-items".into());
                     rendered.push(format!("1:{}", (*last).clamp(1, 5_000)).into());
+                }
+                Argument::BestPair => {
+                    rendered.push("-f".into());
+                    rendered.push(BEST_PAIR.into());
                 }
                 Argument::Format(id) => {
                     rendered.push("-f".into());
@@ -846,6 +861,7 @@ mod tests {
             .with(Argument::NoPlaylist)
             .with(Argument::FlatPlaylist)
             .with(Argument::PlaylistItems { last: 7_000 })
+            .with(Argument::BestPair)
             .with(Argument::Format("137+140".to_owned()))
             .with(Argument::Output(PathBuf::from(
                 r"C:\Downloads\100% done\file %(title)s.mp4",
@@ -871,6 +887,8 @@ mod tests {
                 "--flat-playlist",
                 "--playlist-items",
                 "1:5000",
+                "-f",
+                "bestvideo+bestaudio/best",
                 "-f",
                 "137+140",
                 "-o",
@@ -943,6 +961,7 @@ mod tests {
             .with(Argument::NoPlaylist)
             .with(Argument::FlatPlaylist)
             .with(Argument::PlaylistItems { last: 500 })
+            .with(Argument::BestPair)
             .with(Argument::Format("137".to_owned()))
             .with(Argument::Output(PathBuf::from(r"C:\Downloads\file.mp4")))
             .with(Argument::Continue)

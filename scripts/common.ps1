@@ -1755,6 +1755,46 @@ function Invoke-PageButton {
     $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
 
+# Presses a button inside a dialog of the page, named by the dialog's name and its own, the way
+# a screen reader's "activate" does: for a button whose name one of the page's own buttons has
+# as well, as the "Add" of the Media dialog and the "Add" of the toolbar (Phase 9, subphase
+# 9D). The dialog is the element of that name that is neither a button nor a text, and the
+# button is looked for among what is inside it.
+function Invoke-DialogButton {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][string]$Dialog,
+        [Parameter(Mandatory)][string]$Name
+    )
+    $automation = [System.Windows.Automation.AutomationElement]
+    $calledSo = New-Object System.Windows.Automation.PropertyCondition($automation::NameProperty, $Name)
+    $aButton = New-Object System.Windows.Automation.PropertyCondition(
+        $automation::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+    $both = New-Object System.Windows.Automation.AndCondition($aButton, $calledSo)
+    $button = Wait-Until -TimeoutMilliseconds 10000 -IntervalMilliseconds 100 -Condition {
+        $found = $null
+        foreach ($element in (Get-PageElements -Window $Window)) {
+            $identity = Get-PageIdentity -Element $element
+            if ($null -eq $identity -or $identity.Name -ne $Dialog -or $identity.Kind -eq "Button" -or $identity.Kind -eq "Text") {
+                continue
+            }
+            try {
+                $found = $element.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $both)
+            } catch {
+                $found = $null
+            }
+            if ($null -ne $found) {
+                break
+            }
+        }
+        $found
+    }
+    if ($null -eq $button) {
+        throw "The dialog '$Dialog' has no button named '$Name'."
+    }
+    $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+}
+
 function Test-PageOptionSelected {
     param(
         [Parameter(Mandatory)]$Window,

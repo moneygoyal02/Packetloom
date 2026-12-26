@@ -57,6 +57,27 @@ function Build-EnginePrograms {
     return $programs
 }
 
+# The stand-in of the tests for the tools of the media manager (tests\support\src\fake_tool.rs):
+# the test program of service-host's media front door, which acts as yt-dlp, FFmpeg or FFprobe
+# when copied under that name. Built with `cargo test --package service-host --test media
+# --no-run` unless -SkipBuild; found as the newest such program below target\debug, where the
+# workspace's tests leave it.
+function Get-MediaStandIn {
+    param([switch]$SkipBuild)
+    if (-not $SkipBuild) {
+        Invoke-Cargo @("test", "--locked", "--package", "service-host", "--test", "media", "--no-run")
+    }
+    # Where cargo puts a test program depends on its version: below `build\service-host` with
+    # the newer layout, in `deps` with the older one.
+    $places = @("target\debug\build\service-host", "target\debug\deps") | ForEach-Object { Join-Path (Get-RepositoryRoot) $_ } | Where-Object { Test-Path -LiteralPath $_ }
+    $built = $places | ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -Filter "media-*.exe" -ErrorAction SilentlyContinue } |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($null -eq $built) {
+        throw "The test program of service-host's media front door, the stand-in for the tools, was not found below target\debug. Run this script without -SkipBuild."
+    }
+    return $built.FullName
+}
+
 # A fresh, empty folder below target\tmp. Nothing a script writes goes anywhere else.
 function New-ScratchFolder {
     param([Parameter(Mandatory)][string]$Name)

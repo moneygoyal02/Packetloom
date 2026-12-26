@@ -1,8 +1,10 @@
 //! The run of the tool that asks what an address is (docs/phase-8-plan.md, section 4.7): one
 //! item as one JSON document, a playlist as its flat list rather than every item of it, the
-//! runtime the tool solves a source's challenges with where one is found, the proxy of the
-//! settings where it has no sign-in, and the address last after `--`. The outputs are read
-//! under the limits of a probe ([`Limits::PROBE`]).
+//! selection of the best pair of streams else the best file (so that the tool reports the
+//! pair it would merge, which it does by itself only where it finds FFmpeg; Phase 9, subphase
+//! 9D), the runtime the tool solves a source's challenges with where one is found, the proxy
+//! of the settings where it has no sign-in, and the address last after `--`. The outputs are
+//! read under the limits of a probe ([`Limits::PROBE`]).
 
 use std::path::{Path, PathBuf};
 
@@ -30,7 +32,8 @@ pub fn probe_run(
     )
     .with(Argument::DumpSingleJson)
     .with(Argument::NoPlaylist)
-    .with(Argument::FlatPlaylist);
+    .with(Argument::FlatPlaylist)
+    .with(Argument::BestPair);
     if let Some((runtime, path)) = runtime {
         run = run.with(Argument::JsRuntime { runtime, path });
     }
@@ -123,7 +126,7 @@ mod tests {
     }
 
     #[test]
-    fn a_probe_asks_for_one_item_as_json_with_the_runtime_and_the_proxy_and_the_address_last() {
+    fn a_probe_asks_for_one_item_as_json_with_the_best_pair_the_runtime_and_the_proxy_and_the_address_last() {
         let program = std::env::current_dir().unwrap().join("tools").join("yt-dlp.exe");
         let tools = std::env::current_dir().unwrap().join("tools");
         let deno = tools.join("deno.exe");
@@ -142,6 +145,8 @@ mod tests {
                 "--dump-single-json",
                 "--no-playlist",
                 "--flat-playlist",
+                "-f",
+                "bestvideo+bestaudio/best",
                 "--no-js-runtimes",
                 "--js-runtimes",
                 &format!("deno:{}", deno.display()),

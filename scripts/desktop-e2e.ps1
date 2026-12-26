@@ -112,6 +112,13 @@
         and no server is asked for it: each is listed with whether it would be taken and why
         not. One tick is taken away; what is left ticked is added and fetched, and nothing
         else.
+      - A pair of streams is added through the Media dialog (Phase 9, subphase 9D), which asks
+        for the words of the Media page to be acknowledged first and then looks the address up.
+        The three tools of the media manager are the stand-in of the tests, copied under their
+        names into a folder that is first on the PATH of that run, so that no real tool is
+        fetched or started. The pair is fetched as two streams and merged, the row says so
+        while it is, and the folder holds the merged file alone. Then the file is put into mkv
+        from its details, by a job queued through Convert..., and its source is left as it was.
       - The two dialogs of the system come to the front for about a second each. Their fields
         and buttons are the system's classic controls, which answer no pattern of UI
         Automation to this script: it tells the field its text and the button that it was
@@ -195,6 +202,9 @@ Assert-ProgramNotRunning
 # The program is looked for before anything is built or started.
 $null = Get-ProgramPath
 $programs = Build-EnginePrograms -Profile release -SkipBuild:$SkipBuild
+# The stand-in of the tests for the tools of the media manager, which the third run is given as
+# yt-dlp, FFmpeg and FFprobe (Phase 9, subphase 9D): no real tool is fetched or started.
+$standIn = Get-MediaStandIn -SkipBuild:$SkipBuild
 
 $checks = New-CheckList
 Add-PatienceCheck $checks $PSBoundParameters
@@ -1705,10 +1715,39 @@ try {
     $null = Stop-EngineService -Service $service
     $service = $null
 
+    # The three tools of the media manager, as the stand-in of the tests (Phase 9, subphase 9D):
+    # copied under their names into a folder that goes first on the PATH of this run, so that the
+    # engine finds them before any copy this machine has, with what the probe prints beside them
+    # (the fixture of a video whose picture and sound come apart, without the pictures of its
+    # source, so that no host is asked for one) and what a job of FFmpeg is to do (twelve steps,
+    # a quarter of a second each). The PATH of the script is as it was once the program has
+    # started: the engine takes the one it was started with.
+    $toolsOnPath = Join-Path $addFolders "tools-on-path"
+    $null = New-Item -ItemType Directory -Force -Path $toolsOnPath
+    foreach ($tool in @("yt-dlp.exe", "ffmpeg.exe", "ffprobe.exe")) {
+        Copy-Item -LiteralPath $standIn -Destination (Join-Path $toolsOnPath $tool)
+    }
+    $probeFixture = Join-Path (Get-RepositoryRoot) "crates\media-manager\tests\fixtures\probe\video.json"
+    $probeDocument = [IO.File]::ReadAllText($probeFixture)
+    $probeDocument = $probeDocument -replace '(?s)"thumbnails": \[.*?\],\s*', '' -replace '"thumbnail": "[^"]*",\s*', ''
+    if ($probeDocument -match '"thumbnail') {
+        throw "The fixture of the probe still names a picture of the source."
+    }
+    [IO.File]::WriteAllText((Join-Path $toolsOnPath "probe.json"), $probeDocument)
+    [IO.File]::WriteAllText((Join-Path $toolsOnPath "job.txt"), "steps=12`nms=250`n")
+    $pairTitle = "A walk through the old town (4K)"
+    $pairAddress = "https://media.example/watch?v=e2e-pair&bytes_137=3000000&bytes_140=1000000&step=100000&ms=5"
+
     Assert-ProgramNotRunning
     $watch.Restart()
     $addStarted = $true
-    $program = Start-Program -Below $addBelow
+    $pathBefore = $env:PATH
+    $env:PATH = "$toolsOnPath;$pathBefore"
+    try {
+        $program = Start-Program -Below $addBelow
+    } finally {
+        $env:PATH = $pathBefore
+    }
     $window = Wait-MainWindow -ProcessId $program.Id
     if ($null -eq $window) {
         throw "The program showed no window on its third run."
@@ -1991,6 +2030,95 @@ try {
         $null = Wait-PageElement -Window $window -Name 'Add' -Kind 'Button'
     }
 
+    # A pair of streams through the stand-ins, and a remux of what they were merged into (Phase 9,
+    # subphase 9D; docs/phase-9-plan.md, section 7). The Media dialog asks for the words of the
+    # Media page to be acknowledged first, looks the address up through the stand-in for yt-dlp,
+    # and lists the pair the tool would merge first; added, it is fetched as two streams, which
+    # the stand-in for FFmpeg merges, and the row says so while it does. Then the file is put
+    # into mkv from its details, by a job queued through Convert...,  and its source is left as it
+    # was.
+    Invoke-PageButton -Window $window -Name "Add media"
+    $mediaOpened = Wait-PageElement -Window $window -Name "I understand" -Kind "Button"
+    if ($null -eq $mediaOpened) {
+        throw "The Media dialog did not open with the words to acknowledge."
+    }
+    $addressHeld = Find-PageElement -Window $window -Name "Address of the page" -Kind "Edit"
+    $heldBack = $null -eq $addressHeld -or -not $addressHeld.Current.IsEnabled
+    Invoke-PageButton -Window $window -Name "I understand"
+    $acknowledged = Wait-Until -TimeoutMilliseconds 10000 -IntervalMilliseconds 100 -Condition {
+        $field = Find-PageElement -Window $window -Name "Address of the page" -Kind "Edit"
+        $null -ne $field -and $field.Current.IsEnabled -and $null -eq (Find-PageElement -Window $window -Name "I understand" -Kind "Button")
+    }
+    Add-Check $checks "the Media dialog holds its address back until the words of the Media page are acknowledged, and takes it once they are" (
+        $heldBack -and [bool]$acknowledged)
+    Set-PageFieldText -Window $window -Name "Address of the page" -Text $pairAddress
+    Invoke-PageButton -Window $window -Name "Look it up"
+    $titleSaid = Wait-PageText -Window $window -Pattern ('^' + [regex]::Escape($pairTitle) + '$') -TimeoutMilliseconds 30000
+    $pairOption = "137+140 (picture and sound apart, merged by FFmpeg after the transfer)"
+    $pairOffered = Wait-PageElement -Window $window -Name $pairOption -Kind "RadioButton"
+    Add-Check $checks "looked up through the stand-in for yt-dlp, the page is shown with its title, and the pair of streams the tool would merge is offered with the words that FFmpeg merges it after the transfer" (
+        [bool]$titleSaid -and $null -ne $pairOffered) "$titleSaid"
+    if ($null -eq $pairOffered) {
+        throw "The Media dialog offered no pair."
+    }
+    Select-PageOption -Window $window -Name $pairOption
+    $pairFolder = Get-PageFieldText -Window $window -Name "Folder"
+    if (-not $pairFolder) {
+        throw "The Media dialog shows no folder."
+    }
+    Invoke-DialogButton -Window $window -Dialog "Add media" -Name "Add"
+    $pairRow = '^' + [regex]::Escape("$pairTitle.mp4") + ' '
+    $merging = Wait-ListRow -Window $window -Position 0 -Pattern ($pairRow + '.*Merg') -TimeoutMilliseconds 30000
+    $merged = Wait-ListRow -Window $window -Position 0 -Pattern ($pairRow + '.*Completed$') -TimeoutMilliseconds 30000
+    $mergedFile = Join-Path $pairFolder "$pairTitle.mp4"
+    $mergedBytes = if (Test-Path -LiteralPath $mergedFile) { (Get-Item -LiteralPath $mergedFile).Length } else { -1 }
+    # The stand-in notes how it was started in a `.runs` file beside each output; those are not
+    # the engine's.
+    $leftOfThePair = @(Get-ChildItem -LiteralPath $pairFolder -File | Where-Object { $_.Name -like "$pairTitle*" -and $_.Name -ne "$pairTitle.mp4" -and $_.Extension -ne ".runs" })
+    Add-Check $checks "the pair is fetched as two streams through the stand-in for yt-dlp and merged by the stand-in for FFmpeg: the row says that it is being merged, then that it is complete, and the folder holds the merged file alone, as long as the longer stream, with no stream and no part beside it" (
+        [bool]$merging -and [bool]$merged -and $mergedBytes -eq 3000000 -and $leftOfThePair.Count -eq 0) "while merging: $merging; then: $merged; beside the file: $(@($leftOfThePair | ForEach-Object { $_.Name }) -join ', ')"
+    if (-not $merged) {
+        throw "The pair was not merged."
+    }
+    $mergedHash = Get-Sha256 -Path $mergedFile
+
+    # The remux, from the details of the merged download.
+    Select-ListRow -Window $window -Position 0
+    Invoke-PageButton -Window $window -Name "Details"
+    $convertButton = "Convert" + [char]0x2026
+    Invoke-PageButton -Window $window -Name $convertButton
+    $intoMkv = "Put into mkv (stream copy of the picture and the sound; subtitles, attachments and data streams are left out)"
+    $remuxOffered = Wait-PageElement -Window $window -Name $intoMkv -Kind "RadioButton" -TimeoutMilliseconds 15000
+    Add-Check $checks "Convert... in the details asks the engine what the file allows, and the copy of FFmpeg in use offers to put it into mkv, with the words that subtitles, attachments and data streams are left out" (
+        $null -ne $remuxOffered)
+    if ($null -eq $remuxOffered) {
+        throw "The remux into mkv was not offered."
+    }
+    Select-PageOption -Window $window -Name $intoMkv
+    $outputNamed = Wait-Until -TimeoutMilliseconds 5000 -IntervalMilliseconds 100 -Condition {
+        (Get-PageFieldText -Window $window -Name "Name of the output") -eq "$pairTitle.mkv"
+    }
+    Invoke-PageButton -Window $window -Name "Queue the job"
+    $queuedSaid = Wait-PageText -Window $window -Pattern '^Queued as job \d+\. The row says how it goes\.$'
+    # The list is behind the details while they are open, and is read once they are closed; the
+    # job takes three seconds through the stand-in.
+    Invoke-PageButton -Window $window -Name "Close"
+    $null = Wait-PageElement -Window $window -Name "Add" -Kind "Button"
+    $remuxing = Wait-ListRow -Window $window -Position 0 -Pattern ($pairRow + '.*Remux') -TimeoutMilliseconds 30000
+    $remuxed = Wait-ListRow -Window $window -Position 0 -Pattern ($pairRow + '.*Completed$') -TimeoutMilliseconds 30000
+    Select-ListRow -Window $window -Position 0
+    Invoke-PageButton -Window $window -Name "Details"
+    $jobSaid = Wait-PageText -Window $window -Pattern '^Remux, completed \(job \d+\)$'
+    $remuxedFile = Join-Path $pairFolder "$pairTitle.mkv"
+    $remuxedBytes = if (Test-Path -LiteralPath $remuxedFile) { (Get-Item -LiteralPath $remuxedFile).Length } else { -1 }
+    $sourceAsItWas = (Test-Path -LiteralPath $mergedFile) -and (Get-Sha256 -Path $mergedFile) -eq $mergedHash
+    $partsLeft = @(Get-ChildItem -LiteralPath $pairFolder -File | Where-Object { $_.Name -like "*.part" })
+    Add-Check $checks "the remux is queued with the name of its output proposed, the row says that the file is being put into mkv and then that the download is complete, the details name the job as a remux that completed, and the folder holds the mkv beside the source, which is as it was, with no part left" (
+        [bool]$outputNamed -and [bool]$queuedSaid -and [bool]$remuxing -and [bool]$remuxed -and [bool]$jobSaid -and
+        $remuxedBytes -eq 3000000 -and $sourceAsItWas -and $partsLeft.Count -eq 0) "queued: $queuedSaid; while remuxing: $remuxing; then: $remuxed; the details: $jobSaid"
+    Invoke-PageButton -Window $window -Name "Close"
+    $null = Wait-PageElement -Window $window -Name "Add" -Kind "Button"
+
     # What the page still shows of what was typed into its dialogs.
     $secrets = @($markUser, $markPassword, $markUserOfMany, $markPasswordOfMany)
     $texts = Get-PageTexts -Window $window
@@ -2064,8 +2192,8 @@ try {
     $endedAdded = Stop-EngineService -Service $service
     $service = $null
     $folderOnRecord = Get-JsonField (Get-JsonField $settingsAdded "engine") "download_folder"
-    Add-Check $checks "the engine's own service counts eight downloads on the record of the third run, seven complete and one paused, and names the folder that was chosen as the folder for downloads" (
-        [long]$onRecordAdded.all -eq 8 -and [long]$onRecordAdded.completed -eq 7 -and [long]$onRecordAdded.paused -eq 1 -and
+    Add-Check $checks "the engine's own service counts nine downloads on the record of the third run, eight complete (the merged pair among them) and one paused, and names the folder that was chosen as the folder for downloads" (
+        [long]$onRecordAdded.all -eq 9 -and [long]$onRecordAdded.completed -eq 8 -and [long]$onRecordAdded.paused -eq 1 -and
         $folderOnRecord -eq $chosenFolder -and $endedAdded.ExitCode -eq 0) "on record: $($onRecordAdded.all); completed: $($onRecordAdded.completed); paused: $($onRecordAdded.paused)"
     Add-Check $checks "the user and the password of the paused download are stored with it, sealed: the record says that they are there, and the data folder does not hold them as they were typed" (
         $keptStored -eq $true -and $inData.Found.Count -eq 0) "credentials_stored: $keptStored"

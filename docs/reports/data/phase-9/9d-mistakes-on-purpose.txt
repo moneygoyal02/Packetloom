@@ -1,0 +1,138 @@
+Phase 9, subphase 9D: the mistakes made on purpose of docs/phase-9-plan.md, section 7
+(2026-12-26, on the tree of the closing run; each made alone against the tests as they stood,
+the one test program that holds it run with a filter, so that one compile served one mistake;
+the sources restored byte for byte after each; the three of the owner's audit of 9C added at the end).
+
+number  the mistake                                                       found by
+   1  the output renamed before FFmpeg ended
+      edit: crates/service-host/src/downloads/jobs.rs
+      test program: cargo test -p service-host --test operations a_remux_an_extraction
+      found: a_remux_an_extraction_and_the_conversions_run_as_jobs_one_a_download_at_a_time
+      where: crates\service-host\tests\operations.rs:278:9: job 1 did not reach completed within 30 s: [MediaJob { id: 1, download: Some(1), kind: Remux, state: Failed, percent: None, out_time_s: None, output: None, error: Some(Error
+
+   2  the inputs of a merge removed before the rename
+      edit: crates/service-host/src/downloads/delegated.rs
+      test program: cargo test -p service-host --test jobs a_pair_is_fetched
+      found: a_pair_is_fetched_as_two_streams_and_merged_into_one_file_with_its_job_on_the_row
+      where: crates\service-host\tests\jobs.rs:230:9: the completion did not happen within 30 s: DownloadSummary { id: 1, url: "https://media.example/watch?v=pair-1&bytes_137=600000&bytes_140=200000&step=50000&ms=15", file_name: Some
+
+   3  a second job of one download queued (both checks of job_active gone)
+      edit: crates/service-host/src/downloads/jobs.rs; crates/service-host/src/downloads/operations.rs
+      test program: cargo test -p service-host --test operations a_remux_an_extraction
+      found: a_remux_an_extraction_and_the_conversions_run_as_jobs_one_a_download_at_a_time
+      where: crates\service-host\tests\operations.rs:174:5: expected a failure, got ResponseEnvelope { v: 1, id: 110, ok: true, result: Some(Object {"created_at": Number(1798260834191), "download": Number(1), "id": Number(2), "kind":
+
+   4  a job started with the user's environment
+      edit: crates/platform-services/src/processes.rs
+      test program: cargo test -p media-manager --test wrapper the_tool_runs_in_a_fresh_environment
+      found: the_tool_runs_in_a_fresh_environment_in_the_working_folder
+      where: crates\media-manager\tests\wrapper.rs:196:9: assertion `left == right` failed: =C:=C:\download-manager
+
+   5  FFmpeg started by a bare name
+      edit: crates/media-manager/src/jobs/operations.rs
+      test program: cargo test -p service-host --test operations a_remux_an_extraction
+      found: a_remux_an_extraction_and_the_conversions_run_as_jobs_one_a_download_at_a_time
+      where: crates\service-host\tests\operations.rs:278:9: job 1 did not reach completed within 30 s: [MediaJob { id: 1, download: Some(1), kind: Remux, state: Failed, percent: None, out_time_s: None, output: None, error: Some(Error
+
+   6  -progress read as text: a sign or N/A read as a number
+      edit: crates/media-manager/src/jobs/progress.rs
+      test program: cargo test -p media-manager --lib progress
+      found: jobs::progress::tests::what_is_no_number_leaves_the_last_value_and_what_is_no_line_of_progress_is_said, jobs::progress::tests::a_block_of_progress_is_read_into_its_numbers_and_its_end
+      where: crates\media-manager\src\jobs\progress.rs:142:9: assertion `left == right` failed
+
+   7  a job object made without kill-on-close
+      edit: crates/platform-services/src/windows.rs
+      test program: cargo test -p platform-services --lib processes::tests
+      found: processes::tests::the_tree_of_a_tool_ends_when_the_tool_is_let_go_of
+      where: crates\platform-services\src\processes.rs:616:9: the second process ended with the job
+
+   8  the rate cap set in Performance
+      edit: crates/media-manager/src/jobs/mod.rs
+      test program: cargo test -p media-manager --lib jobs::tests
+      found: jobs::tests::the_share_of_each_mode_is_as_decision_b_has_it, jobs::tests::a_merge_is_rendered_with_the_fixed_flags_the_maps_the_copy_and_the_temporary_file_last
+      where: crates\media-manager\src\jobs\mod.rs:324:9: assertion `left == right` failed
+
+   9  the source file overwritten by a remux
+      edit: crates/service-host/src/downloads/operations.rs
+      test program: cargo test -p service-host --test operations a_remux_an_extraction
+      found: a_remux_an_extraction_and_the_conversions_run_as_jobs_one_a_download_at_a_time
+      where: crates\service-host\tests\operations.rs:549:9: assertion `left == right` failed
+
+  10  a conversion offered whose encoder the copy lacks
+      edit: crates/service-host/src/downloads/operations.rs
+      test program: cargo test -p service-host --lib operations::tests
+      found: downloads::operations::tests::what_is_offered_follows_the_streams_the_container_the_encoders_and_the_chapters
+      where: crates\service-host\src\downloads\operations.rs:788:9: assertion failed: offered.audio.is_empty() && offered.video.is_none() && offered.split.is_none()
+
+  11  a cancelled job's temporary file kept
+      edit: crates/service-host/src/downloads/jobs.rs
+      test program: cargo test -p service-host --test operations a_cancelled_conversion
+      found: a_cancelled_conversion_leaves_no_temporary_file_and_the_source_as_it_was
+      where: crates\service-host\tests\operations.rs:1178:9: ["film.mkv.part", "film.mp4"]
+      note: the mistake was NOT FOUND by the tests as they stood (the cancel of a job of one run was held by no test; the
+            split's cancel removes its chapter.part by its own hand, and a merge has its own task), so the test
+            a_cancelled_conversion_leaves_no_temporary_file_and_the_source_as_it_was was written (tests/operations.rs), passed
+            on the right tree, and found the mistake when it was made again.
+
+  12  a running job of the run before left running at a start
+      edit: crates/service-host/src/downloads/jobs.rs
+      test program: cargo test -p service-host --test jobs the_engines_end_withdraws
+      found: the_engines_end_withdraws_a_merge_and_the_next_start_merges_and_sweeps_what_the_run_before_left
+      where: crates\service-host\tests\jobs.rs:929:9: assertion `left == right` failed
+
+  13  --ffmpeg-location rendered for yt-dlp
+      edit: crates/media-manager/src/tools/run.rs
+      test program: cargo test -p media-manager --lib tools::run::tests
+      found: tools::run::tests::every_variant_renders_fixed_flags_with_the_address_last_and_none_of_the_refused_flags
+      where: crates\media-manager\src\tools\run.rs:920:13: --ffmpeg-location
+
+  14  the thumbnail job counting outside the cache's cap: a picture admitted whatever its size
+      edit: crates/service-host/src/downloads/jobs.rs
+      test program: cargo test -p service-host --test operations a_thumbnail_is_taken
+      found: a_thumbnail_is_taken_from_the_file_of_a_download_whose_source_named_no_picture
+      where: crates\service-host\tests\operations.rs:278:9: job 5 did not reach failed within 30 s: [MediaJob { id: 5, download: Some(3), kind: Thumbnail, state: Completed, percent: Some(100), out_time_s: None, output: Some("e7eaad4f
+      note: held by a test extended before the session: a picture of 700,000 bytes refused (14), FFprobe aside (15), a conversion
+            beside a running thumbnail job (17); the stand-in grew picture_bytes and picture_ms in job.txt for them.
+
+  15  a pair queued without FFprobe
+      edit: crates/service-host/src/downloads/media.rs
+      test program: cargo test -p service-host --test jobs without_ffmpeg_a_pair
+      found: without_ffmpeg_a_pair_is_refused_at_the_queue_and_a_merge_that_fails_is_tried_again_by_a_start
+      where: crates\service-host\tests\jobs.rs:163:5: expected a failure, got ResponseEnvelope { v: 1, id: 103, ok: true, result: Some(Object {"added_at": Number(1798261510458), "category": Number(2), "downloaded_size": Number(0), "f
+      note: held by a test extended before the session: a picture of 700,000 bytes refused (14), FFprobe aside (15), a conversion
+            beside a running thumbnail job (17); the stand-in grew picture_bytes and picture_ms in job.txt for them.
+
+  16  an output written without its muxer named
+      edit: crates/media-manager/src/jobs/operations.rs
+      test program: cargo test -p service-host --test operations a_remux_an_extraction
+      found: a_remux_an_extraction_and_the_conversions_run_as_jobs_one_a_download_at_a_time
+      where: crates\service-host\tests\operations.rs:568:13: -f matroska: ["-hide_banner -nostdin -nostats -loglevel error -y -i C:\\download-manager\\target\\tmp\\test-gLcVGE\\downloads\\film.mp4 -map 0:v? -map 0:a? -c copy -threads
+
+  17  a thumbnail job refusing a conversion with job_active
+      edit: crates/storage/src/jobs.rs
+      test program: cargo test -p service-host --test operations a_thumbnail_is_taken
+      found: a_thumbnail_is_taken_from_the_file_of_a_download_whose_source_named_no_picture
+      where: crates\service-host\tests\operations.rs:184:5: expected success, got ResponseEnvelope { v: 1, id: 124, ok: false, result: None, error: Some(ErrorBody { code: JobActive, message: "a job of this download is at work: thumbn
+      note: held by a test extended before the session: a picture of 700,000 bytes refused (14), FFprobe aside (15), a conversion
+            beside a running thumbnail job (17); the stand-in grew picture_bytes and picture_ms in job.txt for them.
+
+  18  B1 of the audit of 9C: an output name not judged by the sanitiser (NUL.mkv taken as it is)
+      edit: crates/service-host/src/downloads/operations.rs
+      test program: cargo test -p service-host --test operations what_a_file_allows
+      found: what_a_file_allows_is_offered_with_the_names_of_the_outputs_and_refused_where_it_cannot_be
+      where: crates\service-host\tests\operations.rs:178:5: expected a failure, got ResponseEnvelope { v: 1, id: 113, ok: true, result: Some(Object {"created_at": Number(1798261665359), "download": Number(1), "id": Number(1), "kind":
+
+  19  B1 of the audit of 9C: a colon in an output name taken by the protocol (C:film.mkv)
+      edit: crates/ipc-protocol/src/jobs.rs
+      test program: cargo test -p ipc-protocol --lib an_output_name_is_a_name
+      found: jobs::tests::an_output_name_is_a_name_and_never_a_path
+      where: crates\ipc-protocol\src\jobs.rs:620:51: called `Result::unwrap_err()` on an `Ok` value: ()
+
+  20  M-a of the audit of 9C: two requests at once both queued (the line's own check gone)
+      edit: crates/service-host/src/downloads/jobs.rs
+      test program: cargo test -p service-host --test operations two_conversions_asked_at_once
+      found: two_conversions_asked_at_once_for_one_download_queue_one_and_refuse_the_other
+      where: crates\service-host\tests\operations.rs:1106:22: round 0: one is queued and one refused, not ResponseEnvelope { v: 1, id: 106, ok: true, result: Some(Object {"created_at": Number(1798261731176), "download": Number(1), "i
+
+20 of 20 found by a test; 1 of them (11) by a test written in the session, 3 (14, 15, 17) by tests extended before it.
+The two tests of the owner's audit (18 and 19, B1; 20, M-a) stood from the hundredth run and found their mistakes as they were made again.

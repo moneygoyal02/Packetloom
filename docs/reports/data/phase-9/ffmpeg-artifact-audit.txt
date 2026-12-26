@@ -1,0 +1,147 @@
+The audit of the fetched artifact of Decision L for FFmpeg (Phase 9, subphase 9D; docs/phase-9-plan.md, section 6)
+
+artifact: ffmpeg-n9.1-7-gb19b76de55-win64-lgpl-shared-9.1.zip
+bytes: 82792900
+sha256: 6a8af335105d39a89a4314b03d913e5e2d37a54301ba3c88e9d4a02b04fdced7
+read on: 2026-12-26, every entry of the zip listed by its folder; the one text of a licence it carries compared with the LGPL version 3
+
+entries: 239
+
+[(the root)] 1 files, 1 folders, 7,651 bytes unpacked
+  LICENSE.txt                                             7,651 bytes
+
+[bin] 10 files, 1 folders, 186,838,016 bytes unpacked
+  bin/avcodec-63.dll                                 94,888,960 bytes
+  bin/avdevice-63.dll                                 4,950,528 bytes
+  bin/avfilter-12.dll                                32,261,120 bytes
+  bin/avformat-63.dll                                22,988,288 bytes
+  bin/avutil-61.dll                                   3,055,104 bytes
+  bin/ffmpeg.exe                                        575,488 bytes
+  bin/ffplay.exe                                     24,662,016 bytes
+  bin/ffprobe.exe                                       279,040 bytes
+  bin/swresample-7.dll                                  754,688 bytes
+  bin/swscale-10.dll                                  2,422,784 bytes
+
+[doc] 35 files, 1 folders, 12,049,847 bytes unpacked
+  {'.html': 32, '.css': 3}: FFmpeg's own documentation (texinfo rendered as HTML, with the stylesheets of its site); not kept
+  doc/bootstrap.min.css                                 109,483 bytes
+  doc/community.html                                     13,505 bytes
+  doc/default.css                                         2,494 bytes
+  doc/developer.html                                     65,770 bytes
+  doc/drawvg-reference.html                             147,341 bytes
+  doc/faq.html                                           63,714 bytes
+  doc/fate.html                                          18,768 bytes
+  doc/ffmpeg-all.html                                 3,224,525 bytes
+  doc/ffmpeg-bitstream-filters.html                      76,435 bytes
+  doc/ffmpeg-codecs.html                                403,895 bytes
+  doc/ffmpeg-devices.html                               114,015 bytes
+  doc/ffmpeg-filters.html                             1,730,368 bytes
+  doc/ffmpeg-formats.html                               348,374 bytes
+  doc/ffmpeg-protocols.html                             135,480 bytes
+  doc/ffmpeg-resampler.html                              13,818 bytes
+  doc/ffmpeg-scaler.html                                 12,981 bytes
+  doc/ffmpeg-utils.html                                  55,775 bytes
+  doc/ffmpeg.html                                       222,726 bytes
+  doc/ffplay-all.html                                 2,459,520 bytes
+  doc/ffplay.html                                        43,483 bytes
+  doc/ffprobe-all.html                                2,475,191 bytes
+  doc/ffprobe.html                                       59,074 bytes
+  doc/general.html                                      133,869 bytes
+  doc/git-howto.html                                     27,737 bytes
+  doc/libavcodec.html                                     3,147 bytes
+  doc/libavdevice.html                                    3,026 bytes
+  doc/libavfilter.html                                    3,092 bytes
+  doc/libavformat.html                                    3,122 bytes
+  doc/libavutil.html                                      3,621 bytes
+  doc/libswresample.html                                  4,005 bytes
+  doc/libswscale.html                                     3,621 bytes
+  doc/mailing-list-faq.html                              31,209 bytes
+  doc/nut.html                                           11,279 bytes
+  doc/platform.html                                      18,861 bytes
+  doc/style.min.css                                       6,523 bytes
+
+[presets] 5 files, 1 folders, 1,127 bytes unpacked
+  presets/libvpx-1080p.ffpreset                             227 bytes
+  presets/libvpx-1080p50_60.ffpreset                        227 bytes
+  presets/libvpx-360p.ffpreset                              219 bytes
+  presets/libvpx-720p.ffpreset                              227 bytes
+  presets/libvpx-720p50_60.ffpreset                         227 bytes
+
+[lib] 28 files, 2 folders, 1,768,704 bytes unpacked
+  lib/avcodec-63.def                                      5,306 bytes
+  lib/avcodec.lib                                       160,438 bytes
+  lib/avdevice-63.def                                       453 bytes
+  lib/avdevice.lib                                       14,120 bytes
+  lib/avfilter-12.def                                     2,011 bytes
+  lib/avfilter.lib                                       58,058 bytes
+  lib/avformat-63.def                                     3,646 bytes
+  lib/avformat.lib                                      127,640 bytes
+  lib/avutil-61.def                                      15,939 bytes
+  lib/avutil.lib                                        518,820 bytes
+  lib/libavcodec.dll.a                                  138,150 bytes
+  lib/libavdevice.dll.a                                  11,416 bytes
+  lib/libavfilter.dll.a                                  48,252 bytes
+  lib/libavformat.dll.a                                 130,422 bytes
+  lib/libavutil.dll.a                                   433,808 bytes
+  lib/libswresample.dll.a                                15,964 bytes
+  lib/libswscale.dll.a                                   27,362 bytes
+  lib/pkgconfig/libavcodec.pc                               312 bytes
+  lib/pkgconfig/libavdevice.pc                              423 bytes
+  lib/pkgconfig/libavfilter.pc                              404 bytes
+  lib/pkgconfig/libavformat.pc                              350 bytes
+  lib/pkgconfig/libavutil.pc                                264 bytes
+  lib/pkgconfig/libswresample.pc                            301 bytes
+  lib/pkgconfig/libswscale.pc                               295 bytes
+  lib/swresample-7.def                                      475 bytes
+  lib/swresample.lib                                     19,876 bytes
+  lib/swscale-10.def                                        911 bytes
+  lib/swscale.lib                                        33,288 bytes
+
+[include] 146 files, 8 folders, 1,360,629 bytes unpacked
+  the headers of the seven libraries, by library: {}; not kept
+
+LICENSE.txt: GNU LESSER GENERAL PUBLIC LICENSE / Version 3, 29 June 2007
+  7,651 characters; the text of the GNU Lesser General Public License version 3 (29 June 2007), and nothing else: no list of third-party licences, no README, no build script
+
+What else in the zip speaks of a licence (searched for LGPL, GPL, BSD, MIT, licen, openh264, Cisco, nonfree, version3):
+  doc/drawvg-reference.html: MIT
+  doc/bootstrap.min.css: MIT, licen
+  doc/general.html: LGPL, GPL, BSD, MIT, licen, openh264, Cisco, nonfree, version3
+  doc/style.min.css: MIT, licen
+  doc/faq.html: LGPL, GPL, MIT
+  doc/ffmpeg-scaler.html: MIT
+  doc/ffprobe.html: MIT, licen
+  doc/ffmpeg-formats.html: GPL, MIT
+  doc/ffplay-all.html: LGPL, GPL, BSD, MIT, licen, openh264, Cisco, nonfree, version3
+  doc/developer.html: LGPL, GPL, BSD, MIT, licen
+  doc/ffmpeg-devices.html: LGPL, GPL, BSD, MIT
+  doc/community.html: MIT
+  doc/nut.html: MIT
+  doc/ffprobe-all.html: LGPL, GPL, BSD, MIT, licen, openh264, Cisco, nonfree, version3
+  doc/mailing-list-faq.html: MIT
+  doc/ffmpeg-filters.html: MIT, nonfree
+  doc/ffmpeg-bitstream-filters.html: MIT
+  doc/ffmpeg-all.html: LGPL, GPL, BSD, MIT, licen, openh264, Cisco, nonfree, version3
+  doc/ffmpeg-codecs.html: GPL, MIT, openh264, Cisco, nonfree, version3
+  doc/git-howto.html: MIT
+  doc/ffmpeg.html: MIT, licen
+  doc/ffmpeg-protocols.html: MIT
+  doc/platform.html: BSD
+  doc/ffplay.html: MIT, licen
+  doc/fate.html: MIT
+  (every hit is in the documentation: FFmpeg's General Documentation on its external libraries and licensing, the FAQ, the developer notes, the codecs' pages, and the licence comments of the site's stylesheets; the headers carry FFmpeg's own LGPL notices; the presets and the pkg-config files carry no licence text)
+  headers with FFmpeg's LGPL notice in their comment: 144 of 146
+
+The build's configuration, as `ffmpeg -version` states it (the libraries the DLLs carry, linked statically into them):
+  ffmpeg version n9.1-7-gb19b76de55-20261130 Copyright (c) 2000-2026 the FFmpeg developers
+  enabled: version3, shared, pthreads, iconv, zlib, libxml2, libvmaf, fontconfig, libharfbuzz, libfreetype, libfribidi, lcms2, vulkan, libdav1d, libvorbis, librav1e, librsvg, gmp, lzma, liblcevc-dec, opencl, amf, libaom, chromaprint, ffnvcodec, cuda-llvm, libgme, libkvazaar, libaribb24, libaribcaption, libass, libbluray, libcurl, libjxl, libmp3lame, libopus, libplacebo, librist, libssh, libtheora, libvpx, libwebp, libzmq, lv2, libvpl, openal, liboapv, libopencore-amrnb, libopencore-amrwb, libopenh264, libopenjpeg, libopenmpt, schannel, sdl2, libsnappy, libsoxr, libsrt, libsvtav1, libtwolame, libuavs3d, vaapi, vapoursynth, libvvenc, libzimg
+  disabled: debug, static, w32threads, libxcb, xlib, libpulse, avisynth, libdavs2, libdvdread, libdvdnav, libfdk-aac, frei0r, librubberband, libdrm, libvidstab, whisper, libx264, libx265, libxavs2, libxvid, libzvbi
+  nothing under the GPL: libx264, libx265, libxvid, libxavs2, libvidstab, librubberband, frei0r, libdavs2, libzvbi are disabled; `--enable-version3` makes the whole LGPL-3.0-or-later (the libraries under the LGPL 3 and the Apache licence 2.0 among them)
+
+What the engine keeps of the artifact (crates/media-manager/src/tools/pins.rs, `keep`): bin/ffmpeg.exe, bin/ffprobe.exe, the seven shared libraries beside them and LICENSE.txt; ffplay.exe, lib/, include/, doc/ and presets/ are not unpacked
+
+How the libraries linked into the DLLs were identified (the provenance of the lists above and of THIRD-PARTY-NOTICES.md):
+  The zip holds no README, no build configuration and no notice of a third party: of its 239 entries, LICENSE.txt is the one text of a licence (the text of the GNU Lesser General Public License version 3 of 29 June 2007, 7,651 bytes, as the reading above has it), and the 144 headers carry FFmpeg's own LGPL notice in their comments; the DLLs carry no manifest of what they hold.
+  The libraries were therefore taken from the `configuration:` line the fetched bin/ffmpeg.exe prints for `-version` (quoted above): 64 features enabled, 43 of them an `--enable-lib<name>`, and 21 disabled, among them every library under the GPL (libx264, libx265, libxvid, libxavs2, libvidstab, librubberband, frei0r, libdavs2, libzvbi).
+  The licence of each library is the one its own project publishes (its licence file as read in subphase 9D), not read from the build; the lists in THIRD-PARTY-NOTICES.md group them by licence family, and `--enable-version3` makes the build as a whole LGPL-3.0-or-later.
+  The GPL build on this machine's PATH (the winget package of yt-dlp.FFmpeg, N-124716-g054dffd133-20260531) was not read for this audit and is not what the engine runs.

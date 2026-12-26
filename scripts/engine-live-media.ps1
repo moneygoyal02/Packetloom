@@ -464,7 +464,7 @@ if ($null -ne $program) {
     Write-Host "yt-dlp --version by hand: $($summary.m1_real.version) in $($summary.m1_real.wall_ms) ms, at most $([Math]::Round($most / 1MB, 1)) MB unpacked"
     # The raw JSON of each address, as the wrapper asks for it.
     for ($index = 0; $index -lt $Addresses.Count; $index++) {
-        $arguments = @($fixed) + @("--dump-single-json", "--no-playlist", "--flat-playlist", "--no-js-runtimes", "--js-runtimes", "node:$Node", "--", $Addresses[$index])
+        $arguments = @($fixed) + @("--dump-single-json", "--no-playlist", "--flat-playlist", "-f", "bestvideo+bestaudio/best", "--no-js-runtimes", "--js-runtimes", "node:$Node", "--", $Addresses[$index])
         $process = Start-Tool -Arguments $arguments
         $output = $process.StandardOutput.ReadToEndAsync()
         $errors = $process.StandardError.ReadToEndAsync()

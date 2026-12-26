@@ -1,0 +1,56 @@
+kill loop: rounds K, seed 4
+part K: a job of FFmpeg (Phase 9): the engine process with the stand-ins for yt-dlp, FFmpeg and FFprobe on its PATH, ended by force in the merge of a pair and in a remux (20 kills; the job takes forty steps a quarter second apart; the kill 0.2-7 s into the job)
+  merge 1: 773 KiB whole after 2 runs
+  merge 2: 405 KiB whole after 2 runs
+  merge 3: 747 KiB whole after 2 runs
+  merge 4: 803 KiB whole after 2 runs
+  merge 5: 628 KiB whole after 2 runs
+  merge 6: 558 KiB whole after 2 runs
+  merge 7: 881 KiB whole after 2 runs
+  merge 8: 450 KiB whole after 2 runs
+  merge 9: 579 KiB whole after 2 runs
+  merge 10: 441 KiB whole after 2 runs
+  remux 1: 273 KiB whole after 2 runs
+  remux 2: 377 KiB whole after 2 runs
+  remux 3: 593 KiB whole after 2 runs
+  remux 4: 941 KiB whole after 2 runs
+  remux 5: 514 KiB whole after 2 runs
+  remux 6: 730 KiB whole after 2 runs
+  remux 7: 718 KiB whole after 2 runs
+  remux 8: 819 KiB whole after 2 runs
+  remux 9: 887 KiB whole after 2 runs
+  remux 10: 333 KiB whole after 2 runs
+
+every kill: part, file, run, seconds after the start of the run, connections, cost in bytes, the seconds in which that much had arrived, what had arrived in the last checkpoint interval, what the engine promises, how far the download was
+  K     1   1   9.625  0          0   0.00     217789     217789  fetching
+  K     2   1   8.176  0          0   0.00      10376      10376  fetching
+  K     3   1  11.029  0          0   0.00     248675     248675  fetching
+  K     4   1   9.830  0          0   0.00     226403     226403  fetching
+  K     5   1  13.250  0          0   0.00     353983     353983  fetching
+  K     6   1   7.987  0          0   0.00      28577      28577  fetching
+  K     7   1  13.580  0          0   0.00     541773     541773  fetching
+  K     8   1  12.184  0          0   0.00     265397     265397  fetching
+  K     9   1   9.413  0          0   0.00     133562     133562  fetching
+  K    10   1  12.476  0          0   0.00     248808     248808  fetching
+  K     1   1   8.782  0          0   0.00       7013       7013  fetching
+  K     2   1  13.031  0          0   0.00     164290     164290  fetching
+  K     3   1  12.222  0          0   0.00     227884     227884  fetching
+  K     4   1   9.517  0          0   0.00     217023     217023  fetching
+  K     5   1   9.550  0          0   0.00     144979     144979  fetching
+  K     6   1   7.082  0          0   0.00         11         11  fetching
+  K     7   1  11.624  0          0   0.00      36803      36803  fetching
+  K     8   1   7.210  0          0   0.00      20980      20980  fetching
+  K     9   1  11.388  0          0   0.00     386158     386158  fetching
+  K    10   1  15.099  0          0   0.00     221800     221800  fetching
+
+what the kills cost, in bytes (measured: the kills of runs that had fetched something; one interval: the most that arrived in the last checkpoint interval before a kill; highest, s: the longest time whose data a kill cost)
+part kills measured  median cost      highest one interval above it above the promise highest, s interval s
+K       20       20            0            0       541773        0                 0       0.00       0.50
+
+how far the downloads were when they were ended
+part before it began        fetching whole on record     in the copy        in place       completed
+K                  0              20               0               0               0               0
+
+20 of the 20 runs that followed a kill found that the database had not been closed, checked it, and found it in order
+20 kills in 231 s
+kill loop: passed

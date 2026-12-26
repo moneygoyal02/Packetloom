@@ -54,6 +54,10 @@ fn main() {
             "two_conversions_asked_at_once_for_one_download_queue_one_and_refuse_the_other",
             two_conversions_asked_at_once_for_one_download_queue_one_and_refuse_the_other,
         ),
+        (
+            "a_cancelled_conversion_leaves_no_temporary_file_and_the_source_as_it_was",
+            a_cancelled_conversion_leaves_no_temporary_file_and_the_source_as_it_was,
+        ),
     ]);
 }
 
@@ -971,7 +975,9 @@ fn a_thumbnail_is_taken_from_the_file_of_a_download_whose_source_named_no_pictur
                 && runs[0].contains("-f image2"),
             "{runs:?}"
         );
-        // A conversion is not refused by the thumbnail job, which is not the download's.
+        // A conversion is not refused by the thumbnail job, which is not the download's: not
+        // after it ended, and not while it runs (a second download, whose thumbnail the
+        // stand-in takes two seconds over).
         let remux: MediaJob = result_of(
             convert(
                 &client,
@@ -981,6 +987,90 @@ fn a_thumbnail_is_taken_from_the_file_of_a_download_whose_source_named_no_pictur
             .await,
         );
         job_until(&client, &mut numbers, remux.id, JobState::Completed).await;
+        std::fs::write(bin.join("job.txt"), "steps=2\nms=20\npicture_ms=2000\n").unwrap();
+        let second = a_completed_download(
+            &client,
+            &mut numbers,
+            "https://media.example/watch?v=op-5b&bytes=100000&step=50000&ms=5",
+            &downloads,
+            "second.mp4",
+        )
+        .await;
+        let asked = call(
+            &client,
+            numbers.next(),
+            method::MEDIA_THUMBNAIL,
+            json!({ "download": second.id }),
+        )
+        .await;
+        assert_eq!(error_of(&asked).0, ErrorCode::NotFound);
+        let beside: MediaJob = result_of(
+            convert(
+                &client,
+                &mut numbers,
+                json!({ "download": second.id, "operation": "remux", "container": "mkv" }),
+            )
+            .await,
+        );
+        assert_eq!(beside.state, JobState::Queued);
+        job_until(&client, &mut numbers, beside.id, JobState::Completed).await;
+        let thumbnail_of_second = jobs_listed(&client, &mut numbers)
+            .await
+            .into_iter()
+            .find(|job| job.kind == JobKind::Thumbnail && job.download == Some(second.id))
+            .unwrap();
+        job_until(&client, &mut numbers, thumbnail_of_second.id, JobState::Completed).await;
+        // A picture larger than the cache admits (512 KiB) is refused by the job, counted as
+        // every fetched picture is counted: the job fails, nothing is in the cache for it.
+        std::fs::write(bin.join("job.txt"), "steps=2\nms=20\npicture_bytes=700000\n").unwrap();
+        let large = a_completed_download(
+            &client,
+            &mut numbers,
+            "https://media.example/watch?v=op-5c&bytes=100000&step=50000&ms=5",
+            &downloads,
+            "large.mp4",
+        )
+        .await;
+        let asked = call(
+            &client,
+            numbers.next(),
+            method::MEDIA_THUMBNAIL,
+            json!({ "download": large.id }),
+        )
+        .await;
+        assert_eq!(error_of(&asked).0, ErrorCode::NotFound);
+        let thumbnail_of_large = jobs_listed(&client, &mut numbers)
+            .await
+            .into_iter()
+            .find(|job| job.kind == JobKind::Thumbnail && job.download == Some(large.id))
+            .unwrap();
+        let failed = job_until(&client, &mut numbers, thumbnail_of_large.id, JobState::Failed).await;
+        let error = failed.error.unwrap();
+        assert_eq!(error.code, ErrorCode::ToolFailed);
+        assert!(error.message.contains("more than the"), "{}", error.message);
+        assert_eq!(
+            error_of(
+                &call(
+                    &client,
+                    numbers.next(),
+                    method::MEDIA_THUMBNAIL,
+                    json!({ "download": large.id })
+                )
+                .await
+            )
+            .0,
+            ErrorCode::NotFound
+        );
+        let pictures: Vec<String> = std::fs::read_dir(&cache)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| !name.ends_with(".runs"))
+            .collect();
+        assert_eq!(pictures.len(), 2, "{pictures:?}");
+        assert!(
+            pictures.iter().all(|name| !name.ends_with(".part")),
+            "{pictures:?}"
+        );
     });
     host.shutdown();
 }
@@ -1037,6 +1127,85 @@ fn two_conversions_asked_at_once_for_one_download_queue_one_and_refuse_the_other
         let mut names = files_in(&downloads);
         names.retain(|name| !name.ends_with(".part"));
         assert_eq!(names.len(), 11, "{names:?}");
+    });
+    host.shutdown();
+}
+
+/// A conversion cancelled while it runs (section 4.9; the mistakes of 9D found no test of a
+/// job of one run cancelled, only of a split and of a merge): the job is `cancelled`, the
+/// temporary file is gone, no output is there, and the source is as it was; a conversion
+/// asked for after it runs to its end under the same name.
+fn a_cancelled_conversion_leaves_no_temporary_file_and_the_source_as_it_was() {
+    let folder = test_support::scratch_dir();
+    let bin = folder.path().join("bin");
+    // A job of ten seconds, a step a quarter second.
+    tools_in(&bin, "steps=40\nms=250\n", false);
+    let downloads = folder.path().join("downloads");
+    std::fs::create_dir_all(&downloads).unwrap();
+    let host = start_in(folder.path(), &[&bin]);
+    let client = host.connect();
+    let mut numbers = Numbers(100);
+    let page = "https://media.example/watch?v=op-7&bytes=200000&step=50000&ms=5";
+    run(async {
+        hello(&client).await;
+        acknowledge(&client).await;
+        let film = a_completed_download(&client, &mut numbers, page, &downloads, "film.mp4").await;
+        let remux: MediaJob = result_of(
+            convert(
+                &client,
+                &mut numbers,
+                json!({ "download": film.id, "operation": "remux", "container": "mkv" }),
+            )
+            .await,
+        );
+        job_until(&client, &mut numbers, remux.id, JobState::Running).await;
+        let temp = downloads.join("film.mkv.part");
+        let began = Instant::now();
+        while !temp.is_file() {
+            assert!(
+                began.elapsed() < Duration::from_secs(10),
+                "the job did not begin to write"
+            );
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        let answered: MediaJob = result_of(
+            call(
+                &client,
+                numbers.next(),
+                method::MEDIA_JOB_CANCEL,
+                json!({ "id": remux.id }),
+            )
+            .await,
+        );
+        assert_eq!(answered.id, remux.id);
+        job_until(&client, &mut numbers, remux.id, JobState::Cancelled).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!temp.exists(), "{:?}", files_in(&downloads));
+        assert!(!downloads.join("film.mkv").exists(), "{:?}", files_in(&downloads));
+        assert_eq!(
+            std::fs::metadata(downloads.join("film.mp4")).unwrap().len(),
+            200_000
+        );
+        let on_the_row = row_of(&client, &mut numbers, film.id).await;
+        assert_eq!(on_the_row.state, DownloadState::Completed);
+        assert_eq!(
+            on_the_row.media.unwrap().job.map(|job| job.state),
+            Some(JobState::Cancelled)
+        );
+        // Asked again: the same name, and the job runs to its end.
+        std::fs::write(bin.join("job.txt"), "steps=2\nms=20\n").unwrap();
+        let again: MediaJob = result_of(
+            convert(
+                &client,
+                &mut numbers,
+                json!({ "download": film.id, "operation": "remux", "container": "mkv" }),
+            )
+            .await,
+        );
+        let done = job_until(&client, &mut numbers, again.id, JobState::Completed).await;
+        assert_eq!(done.output.as_deref(), Some("film.mkv"));
+        assert!(!temp.exists());
     });
     host.shutdown();
 }

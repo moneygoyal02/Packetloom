@@ -440,7 +440,9 @@ fn probe_file(file: &std::path::Path, scripted: Option<String>, exit_code: i32) 
 /// `silent_ms=<n>` writes the rest of the file in silence, a step every half second, for that
 /// long, before the progress goes on (the trailer of a real job), `no_output=1` ends with 0
 /// without writing the output, `short=1` writes half the length (a merge that is not whole),
-/// `busy=1` keeps a processor busy between the steps in place of sleeping (a job under a cap).
+/// `busy=1` keeps a processor busy between the steps in place of sleeping (a job under a cap),
+/// `picture_bytes=<n>` makes the picture of a thumbnail that long (4,011 bytes without), and
+/// `picture_ms=<n>` waits that long before it is written (a thumbnail job that takes a while).
 fn job(arguments: &[String], script: String, exit_code: i32) -> i32 {
     let settings: std::collections::HashMap<String, String> = script
         .lines()
@@ -523,8 +525,9 @@ fn job(arguments: &[String], script: String, exit_code: i32) -> i32 {
         .windows(2)
         .any(|pair| pair[0] == "-f" && pair[1] == "image2")
     {
+        std::thread::sleep(std::time::Duration::from_millis(number("picture_ms", 0)));
         let mut picture = JPEG_HEAD.to_vec();
-        picture.extend((0..4_000_u64).map(byte_at));
+        picture.extend((0..number("picture_bytes", 4_000)).map(byte_at));
         if file.write_all(&picture).is_err() || file.flush().is_err() {
             return if exit_code == 0 { 1 } else { exit_code };
         }
@@ -620,7 +623,10 @@ pub fn file_of(bytes: u64) -> Vec<u8> {
 /// query of the address: `bytes=<n>` (1,000,000 without),
 /// `step=<n>` bytes a step (65,536), `ms=<n>` a wait between steps (20), `fail=<code>` ends
 /// with that code half way, `stall=1` goes silent after the first step and never ends by
-/// itself, and `rename=0` leaves the part file as it is at the end (a tool that was ended);
+/// itself, `rename=0` leaves the part file as it is at the end (a tool that was ended), and
+/// `copy_of=<name>` writes the bytes of the file of that name beside the program in place of
+/// the made-up ones, as many as it holds (a real file of media, for the measurements of
+/// Phase 9 through the stand-in);
 /// each of them as `<name>_<format>` holds for the run whose `-f` names that format alone (the
 /// two streams of a pair, Phase 9). A file `<output>.fail` beside the output, holding a code,
 /// ends the run with that code half way and is removed, so that the next run goes through.
@@ -651,7 +657,14 @@ fn transfer(output: &std::path::Path, address: &str, arguments: &[String], exit_
             .and_then(|value| value.parse().ok())
             .unwrap_or(otherwise)
     };
-    let bytes = number("bytes", 1_000_000);
+    let copied: Option<std::fs::File> = value_of("copy_of").and_then(|name| {
+        let own = std::env::current_exe().ok()?;
+        std::fs::File::open(own.parent()?.join(name)).ok()
+    });
+    let bytes = match &copied {
+        Some(file) => file.metadata().map(|metadata| metadata.len()).unwrap_or(0),
+        None => number("bytes", 1_000_000),
+    };
     let step = number("step", 65_536).max(1);
     let wait = std::time::Duration::from_millis(number("ms", 20));
     let fail_marker = {
@@ -727,9 +740,24 @@ fn transfer(output: &std::path::Path, address: &str, arguments: &[String], exit_
         let _ = writeln!(stdout, "[download] Resuming download at byte {done}");
     }
     let mut first_step = true;
+    let mut copied = copied.map(std::io::BufReader::new);
+    if let Some(reader) = &mut copied
+        && std::io::Seek::seek(reader, std::io::SeekFrom::Start(done)).is_err()
+    {
+        return if exit_code == 0 { 1 } else { exit_code };
+    }
     while done < bytes {
         let now = step.min(bytes - done);
-        let piece: Vec<u8> = (done..done + now).map(byte_at).collect();
+        let piece: Vec<u8> = match &mut copied {
+            Some(reader) => {
+                let mut piece = vec![0_u8; usize::try_from(now).unwrap_or(usize::MAX)];
+                if std::io::Read::read_exact(reader, &mut piece).is_err() {
+                    return if exit_code == 0 { 1 } else { exit_code };
+                }
+                piece
+            }
+            None => (done..done + now).map(byte_at).collect(),
+        };
         if file.write_all(&piece).is_err() || file.flush().is_err() {
             return if exit_code == 0 { 1 } else { exit_code };
         }

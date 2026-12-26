@@ -702,6 +702,22 @@ fn without_ffmpeg_a_pair_is_refused_at_the_queue_and_a_merge_that_fails_is_tried
         let (code, message) = error_of(&refused);
         assert_eq!(code, ErrorCode::ToolMissing);
         assert!(message.contains("FFmpeg"), "{message}");
+        // With FFmpeg there and FFprobe gone, the same: a merge is verified by FFprobe, and a
+        // pair is not queued without it.
+        std::fs::rename(&aside, &ffmpeg).unwrap();
+        let ffprobe = bin.join(format!("ffprobe{}", std::env::consts::EXE_SUFFIX));
+        let probe_aside = bin.join("ffprobe.aside");
+        std::fs::rename(&ffprobe, &probe_aside).unwrap();
+        let refused = call(
+            &client,
+            numbers.next(),
+            method::MEDIA_ENQUEUE,
+            json!({ "url": page, "folder": downloads.display().to_string(), "format": PAIR }),
+        )
+        .await;
+        assert_eq!(error_of(&refused).0, ErrorCode::ToolMissing);
+        std::fs::rename(&probe_aside, &ffprobe).unwrap();
+        std::fs::rename(&ffmpeg, &aside).unwrap();
         let single = call(
             &client,
             numbers.next(),

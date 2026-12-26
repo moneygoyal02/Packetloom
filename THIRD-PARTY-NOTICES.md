@@ -394,7 +394,31 @@ what each release artifact bundles (docs/roadmap.md, Decision L of Phase 8).
   - websockets 17.4: `BSD-3-Clause`
   - yt-dlp-ejs 0.9.0: `Unlicense AND MIT AND ISC`
 - **Deno 2.9.10 (`deno-x86_64-pc-windows-msvc.zip`, of which `deno.exe` is kept)**: licence `MIT (Copyright 2018-2026 the Deno authors)`; source <https://github.com/denoland/deno/releases/tag/v2.9.10>; fetched on the user's click as the JavaScript runtime yt-dlp solves a source's challenges with, verified against the SHA-256 the project published, run by yt-dlp alone and never linked.
-- **FFmpeg and FFprobe 9.1, build `autobuild-2026-11-30-12-45` of the FFmpeg-Builds project (BtbN's), the `win64-lgpl-shared` variant**: licence `LGPL-2.1-or-later (the LGPL variant: no libx264, no libx265, nothing under the GPL)`; source <https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-11-30-12-45>; pinned for Phase 9 and not fetched by this build; found on the machine and reported in Phase 8. When Phase 9 fetches it, it is run as a separate program, never linked, and the shared libraries of the build stay the build's own.
+- **FFmpeg and FFprobe 9.1, build `autobuild-2026-11-30-12-45` of the FFmpeg-Builds project (BtbN's), the `win64-lgpl-shared` variant: `ffmpeg-n9.1-7-gb19b76de55-win64-lgpl-shared-9.1.zip`, 82,792,900 bytes, of whose 239 entries `ffmpeg.exe`, `ffprobe.exe`, the seven shared libraries beside them (`avcodec-63.dll`, `avdevice-63.dll`, `avfilter-12.dll`, `avformat-63.dll`, `avutil-61.dll`, `swresample-7.dll`, `swscale-10.dll`) and `LICENSE.txt` are kept, while `ffplay.exe`, the import libraries, the headers, the documentation and the presets stay in the zip**: licence `LGPL-3.0-or-later (the build is configured `--enable-version3`, and the zip's `LICENSE.txt` is the text of the LGPL version 3; the LGPL variant: no libx264, no libx265, nothing under the GPL)`; source <https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-11-30-12-45>; fetched on the user's click from the project's release page, verified against the SHA-256 the project published in its `checksums.sha256`, kept in the application's own folder and run as separate programs, never linked: the shared libraries stay the build's own beside its programs, and Packetloom links nothing of them. The artifact carries no list of what its libraries hold beyond `LICENSE.txt`: no README, no build configuration and no notice of a third party is among its 239 entries (every one was read in subphase 9D: `docs/reports/data/phase-9/ffmpeg-artifact-audit.txt`). The libraries below were therefore identified from the `configuration:` line that the fetched `ffmpeg.exe` prints for `-version` (64 features enabled, 43 of them an `--enable-lib<name>`, and the GPL libraries among the 21 disabled), not from the DLLs themselves, which carry no manifest of their contents; the licence of each is the one its own project publishes, read from that project's licence file and not from the build.
+  - the FFmpeg libraries themselves, linked statically with everything below (libavcodec 63, libavformat 63, libavfilter 12, libavdevice 63, libavutil 61, libswresample 7, libswscale 10): `LGPL-3.0-or-later as built`
+  - libopenh264 (Cisco's H.264 encoder and decoder: the software H.264 encoder the engine offers): `BSD-2-Clause`
+  - libmp3lame (LAME: the `mp3` conversion): `LGPL-2.0-or-later`
+  - libopus (the `opus` conversion), libvorbis, libtheora, libvpx, libwebp, libopenmpt, libsnappy, libuavs3d, libkvazaar, libjxl and liboapv: `BSD-3-Clause`
+  - libdav1d, libaom (with the Alliance for Open Media patent licence 1.0), librav1e, libopenjpeg and librist: `BSD-2-Clause`
+  - libsvtav1, libvvenc and liblcevc-dec: `BSD-3-Clause-Clear`
+  - libvmaf: `BSD-2-Clause-Patent`
+  - libopencore-amrnb and libopencore-amrwb: `Apache-2.0`
+  - libxml2, lcms2, libharfbuzz, libaribcaption, pixman, libvpl (Intel's VPL dispatcher, behind `h264_qsv`), the AMF headers (behind `h264_amf`) and the NVIDIA codec headers (`ffnvcodec`, behind `h264_nvenc`): `MIT`
+  - libass, lv2 and lilv: `ISC`
+  - fontconfig: `MIT-style (fontconfig's own terms)`
+  - libfreetype: `FTL (the FreeType licence) or GPL-2.0-or-later, at the user's choice`
+  - libfribidi, chromaprint, libgme, libbluray, libplacebo, libssh, libsoxr, libtwolame, libiconv, and librsvg with the GLib, pango and GDK-PixBuf it stands on: `LGPL-2.1-or-later`
+  - cairo: `LGPL-2.1-only or MPL-1.1, at the user's choice`
+  - openal-soft: `LGPL-2.0-or-later`
+  - libaribb24: `LGPL-3.0-or-later`
+  - GMP: `LGPL-3.0-or-later or GPL-2.0-or-later, at the user's choice`
+  - libsrt and libzmq 4.3.5: `MPL-2.0 (used without modification; their source forms are at the projects' own addresses)`
+  - libcurl: `curl`
+  - zlib and SDL2: `Zlib`
+  - liblzma (xz): `0BSD`
+  - libzimg: `WTFPL`
+  - the OpenCL ICD loader and the Vulkan headers: `Apache-2.0`
+  - the GCC runtime libraries the build carries (libgomp, libstdc++, libgcc) and the mingw-w64 runtime with winpthreads: `GPL-3.0-or-later WITH GCC-exception-3.1, and the mingw-w64 runtime's own permissive terms`
 
 ## Licence texts
 

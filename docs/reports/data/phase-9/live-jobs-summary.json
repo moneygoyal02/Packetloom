@@ -1,0 +1,1359 @@
+{
+ "started_at": "2026-12-26T04:09:37Z",
+ "engine": "C:\\download-manager\\target\\release\\packetloom-engine.exe",
+ "node": "<this machine's Node>",
+ "node_version": "v24.22.3",
+ "only": "split",
+ "run_before": {
+  "started_at": "2026-12-26T04:06:17Z",
+  "engine": "C:\\download-manager\\target\\release\\packetloom-engine.exe",
+  "node": "<this machine's Node>",
+  "node_version": "v24.22.3",
+  "only": "all",
+  "engine_version": "0.1.0",
+  "tools_at_first": {
+   "folder": "<run>\\data\\tools",
+   "folder_bytes": 0,
+   "tools": [
+    {
+     "found": true,
+     "path": "<a path under the user's profile>",
+     "pin": {
+      "fetchable": true,
+      "size": 23676803,
+      "version": "2026.12.12"
+     },
+     "source": "path",
+     "too_old": false,
+     "tool": "yt_dlp",
+     "version": "2026.07.04"
+    },
+    {
+     "found": true,
+     "path": "<this machine's Node>",
+     "pin": {
+      "fetchable": true,
+      "size": 44231544,
+      "version": "2.9.10"
+     },
+     "runtime": "node",
+     "source": "own",
+     "too_old": false,
+     "tool": "js_runtime",
+     "version": "24.22.3"
+    },
+    {
+     "found": true,
+     "path": "<the winget package of yt-dlp.FFmpeg on the PATH>",
+     "pin": {
+      "fetchable": true,
+      "size": 82792900,
+      "version": "9.1"
+     },
+     "source": "path",
+     "too_old": false,
+     "tool": "ffmpeg",
+     "version": "N-124716-g054dffd133-20260531"
+    },
+    {
+     "found": true,
+     "path": "<the winget package of yt-dlp.FFmpeg on the PATH>",
+     "pin": {
+      "fetchable": true,
+      "size": 82792900,
+      "version": "9.1"
+     },
+     "source": "path",
+     "too_old": false,
+     "tool": "ffprobe",
+     "version": "N-124716-g054dffd133-20260531"
+    }
+   ]
+  },
+  "yt_dlp_install_ms": 12167,
+  "yt_dlp": {
+   "found": true,
+   "path": "<run>\\data\\tools\\yt_dlp\\2026.12.12\\yt-dlp.exe",
+   "pin": {
+    "fetchable": true,
+    "size": 23676803,
+    "version": "2026.12.12"
+   },
+   "source": "fetched",
+   "too_old": false,
+   "tool": "yt_dlp",
+   "version": "2026.12.12"
+  },
+  "ffmpeg_install_ms": 16694,
+  "tools_after_ffmpeg": {
+   "folder": "<run>\\data\\tools",
+   "folder_bytes": 185860454,
+   "tools": [
+    {
+     "found": true,
+     "path": "<run>\\data\\tools\\yt_dlp\\2026.12.12\\yt-dlp.exe",
+     "pin": {
+      "fetchable": true,
+      "size": 23676803,
+      "version": "2026.12.12"
+     },
+     "source": "fetched",
+     "too_old": false,
+     "tool": "yt_dlp",
+     "version": "2026.12.12"
+    },
+    {
+     "found": true,
+     "path": "<this machine's Node>",
+     "pin": {
+      "fetchable": true,
+      "size": 44231544,
+      "version": "2.9.10"
+     },
+     "runtime": "node",
+     "source": "own",
+     "too_old": false,
+     "tool": "js_runtime",
+     "version": "24.22.3"
+    },
+    {
+     "found": true,
+     "path": "<run>\\data\\tools\\ffmpeg\\9.1\\ffmpeg.exe",
+     "pin": {
+      "fetchable": true,
+      "size": 82792900,
+      "version": "9.1"
+     },
+     "source": "fetched",
+     "too_old": false,
+     "tool": "ffmpeg",
+     "version": "n9.1-7-gb19b76de55-20261130"
+    },
+    {
+     "found": true,
+     "path": "<run>\\data\\tools\\ffmpeg\\9.1\\ffprobe.exe",
+     "pin": {
+      "fetchable": true,
+      "size": 82792900,
+      "version": "9.1"
+     },
+     "source": "fetched",
+     "too_old": false,
+     "tool": "ffprobe",
+     "version": "n9.1-7-gb19b76de55-20261130"
+    }
+   ]
+  },
+  "tools_in_use": {
+   "folder": "<run>\\data\\tools",
+   "folder_bytes": 185860454,
+   "tools": [
+    {
+     "found": true,
+     "path": "<run>\\data\\tools\\yt_dlp\\2026.12.12\\yt-dlp.exe",
+     "pin": {
+      "fetchable": true,
+      "size": 23676803,
+      "version": "2026.12.12"
+     },
+     "source": "fetched",
+     "too_old": false,
+     "tool": "yt_dlp",
+     "version": "2026.12.12"
+    },
+    {
+     "found": true,
+     "path": "<this machine's Node>",
+     "pin": {
+      "fetchable": true,
+      "size": 44231544,
+      "version": "2.9.10"
+     },
+     "runtime": "node",
+     "source": "own",
+     "too_old": false,
+     "tool": "js_runtime",
+     "version": "24.22.3"
+    },
+    {
+     "found": true,
+     "path": "<run>\\data\\tools\\ffmpeg\\9.1\\ffmpeg.exe",
+     "pin": {
+      "fetchable": true,
+      "size": 82792900,
+      "version": "9.1"
+     },
+     "source": "fetched",
+     "too_old": false,
+     "tool": "ffmpeg",
+     "version": "n9.1-7-gb19b76de55-20261130"
+    },
+    {
+     "found": true,
+     "path": "<run>\\data\\tools\\ffmpeg\\9.1\\ffprobe.exe",
+     "pin": {
+      "fetchable": true,
+      "size": 82792900,
+      "version": "9.1"
+     },
+     "source": "fetched",
+     "too_old": false,
+     "tool": "ffprobe",
+     "version": "n9.1-7-gb19b76de55-20261130"
+    }
+   ]
+  },
+  "ffmpeg_in_use": {
+   "path": "<run>\\data\\tools\\ffmpeg\\9.1\\ffmpeg.exe",
+   "version": "n9.1-7-gb19b76de55-20261130",
+   "source": "fetched",
+   "ffprobe": "<run>\\data\\tools\\ffmpeg\\9.1\\ffprobe.exe",
+   "folder_files": [
+    "avcodec-63.dll (94888960 bytes)",
+    "avdevice-63.dll (4950528 bytes)",
+    "avfilter-12.dll (32261120 bytes)",
+    "avformat-63.dll (22988288 bytes)",
+    "avutil-61.dll (3055104 bytes)",
+    "ffmpeg.exe (575488 bytes)",
+    "ffprobe.exe (279040 bytes)",
+    "LICENSE.txt (7651 bytes)",
+    "swresample-7.dll (754688 bytes)",
+    "swscale-10.dll (2422784 bytes)"
+   ]
+  },
+  "ffmpeg_on_path_reported_not_used": {
+   "source": "path",
+   "version": "N-124716-g054dffd133-20260531"
+  },
+  "ffmpeg_banner": "ffmpeg version n9.1-7-gb19b76de55-20261130 Copyright (c) 2000-2026 the FFmpeg developers",
+  "ffmpeg_h264_encoders_listed": [
+   "libopenh264",
+   "h264_amf",
+   "h264_d3d12va",
+   "h264_mf",
+   "h264_nvenc",
+   "h264_qsv",
+   "h264_vaapi",
+   "h264_vulkan"
+  ],
+  "pair": {
+   "address": "<the owner's YouTube clip, anonymised>",
+   "probe_ms": 15691,
+   "title_length": 82,
+   "duration": 59,
+   "chapters": 0,
+   "pairs_offered": [
+    "313+251-20 3840x2160 55783053"
+   ],
+   "format": {
+    "id": "313+251-20",
+    "container": "webm",
+    "resolution": "3840x2160",
+    "size": 55783053,
+    "video_codec": "vp9",
+    "audio_codec": "opus"
+   },
+   "file_name": "<the clip's title>.webm",
+   "id": 4,
+   "delegated": true,
+   "n2": {
+    "state_at_the_kill": "connecting",
+    "held_at_the_kill": 0,
+    "ms_from_the_queue_to_the_kill": 5788,
+    "tool_processes_at_the_kill": [
+     "node.exe",
+     "yt-dlp.exe",
+     "yt-dlp.exe"
+    ],
+    "tool_processes_gone_after_ms": 172,
+    "tool_processes_left": [],
+    "readings_while_they_lived": [],
+    "engine_process": 22064
+   },
+   "state_at_the_next_start": "queued",
+   "transfer_and_merge_ms": 51595,
+   "ended": "completed",
+   "downloaded_size": 55783259,
+   "job_on_the_row": {
+    "id": 8,
+    "kind": "merge",
+    "percent": 100,
+    "state": "completed"
+   },
+   "merge_jobs": [
+    {
+     "id": 8,
+     "state": "completed",
+     "output": "<the clip's title>.webm",
+     "error": null
+    },
+    {
+     "id": 1,
+     "state": "completed",
+     "output": "<the clip's title>.webm",
+     "error": null
+    }
+   ],
+   "merged": {
+    "file": "<the clip's title>.webm",
+    "bytes": 55783259,
+    "ffprobe_code": 0,
+    "format": "matroska,webm",
+    "duration_s": 58.766,
+    "streams": [
+     "video:vp9 3840x2160",
+     "audio:opus"
+    ],
+    "chapters": 0
+   },
+   "streams_left": []
+  },
+  "file": {
+   "address": "https://archive.org/details/Countdow1960",
+   "probe_ms": 10011,
+   "title": "[Countdown Leader: Technicolor Corporation]",
+   "duration": 14,
+   "chapters": 0,
+   "has_thumbnail": true,
+   "format": {
+    "id": "3",
+    "transfer": "native",
+    "container": "mp4",
+    "resolution": "643x480",
+    "size": 1471490
+   },
+   "id": 5,
+   "transfer_ms": 7273,
+   "ended": "completed",
+   "file_name": "film.mp4",
+   "read": {
+    "file": "film.mp4",
+    "bytes": 1471490,
+    "ffprobe_code": 0,
+    "format": "mov,mp4,m4a,3gp,3g2,mj2",
+    "duration_s": 14.158,
+    "streams": [
+     "video:h264 640x480",
+     "audio:aac"
+    ],
+    "chapters": 0
+   },
+   "operations_ms": 2818,
+   "offered": {
+    "audio": [
+     {
+      "codec": "aac",
+      "name": "film.m4a"
+     },
+     {
+      "codec": "opus",
+      "name": "film.opus"
+     },
+     {
+      "codec": "mp3",
+      "name": "film.mp3"
+     },
+     {
+      "codec": "flac",
+      "name": "film.flac"
+     }
+    ],
+    "extract_audio": {
+     "extension": "m4a",
+     "name": "film.m4a"
+    },
+    "remux": [
+     {
+      "container": "mkv",
+      "name": "film.mkv"
+     }
+    ],
+    "video": {
+     "encoder": "h264_qsv",
+     "name": "film (h264).mp4"
+    }
+   },
+   "jobs": [
+    {
+     "label": "remux to mkv",
+     "params": {
+      "operation": "remux",
+      "container": "mkv",
+      "download": 5
+     },
+     "job": 9,
+     "kind": "remux",
+     "state": "completed",
+     "states_seen": [
+      "completed",
+      "running"
+     ],
+     "seconds": 0.31,
+     "output": "film.mkv",
+     "read": {
+      "file": "film.mkv",
+      "bytes": 1474841,
+      "ffprobe_code": 0,
+      "format": "matroska,webm",
+      "duration_s": 14.181,
+      "streams": [
+       "video:h264 640x480",
+       "audio:aac"
+      ],
+      "chapters": 0
+     },
+     "part_files_left": 0
+    },
+    {
+     "label": "extract the sound",
+     "params": {
+      "operation": "extract_audio",
+      "download": 5
+     },
+     "job": 10,
+     "kind": "remux",
+     "state": "completed",
+     "states_seen": [
+      "completed",
+      "running"
+     ],
+     "seconds": 0.26,
+     "output": "film.m4a",
+     "read": {
+      "file": "film.m4a",
+      "bytes": 220750,
+      "ffprobe_code": 0,
+      "format": "mov,mp4,m4a,3gp,3g2,mj2",
+      "duration_s": 14.158,
+      "streams": [
+       "audio:aac"
+      ],
+      "chapters": 0
+     },
+     "part_files_left": 0
+    },
+    {
+     "label": "convert the sound to mp3",
+     "params": {
+      "audio_codec": "mp3",
+      "operation": "convert",
+      "quality": 128,
+      "download": 5
+     },
+     "job": 11,
+     "kind": "convert",
+     "state": "completed",
+     "states_seen": [
+      "completed",
+      "running"
+     ],
+     "seconds": 0.54,
+     "output": "film.mp3",
+     "read": {
+      "file": "film.mp3",
+      "bytes": 227584,
+      "ffprobe_code": 0,
+      "format": "mp3",
+      "duration_s": 14.158,
+      "streams": [
+       "audio:mp3"
+      ],
+      "chapters": 0
+     },
+     "part_files_left": 0
+    },
+    {
+     "label": "convert the sound to opus",
+     "params": {
+      "audio_codec": "opus",
+      "operation": "convert",
+      "quality": 128,
+      "download": 5
+     },
+     "job": 12,
+     "kind": "convert",
+     "state": "completed",
+     "states_seen": [
+      "completed",
+      "running"
+     ],
+     "seconds": 0.52,
+     "output": "film.opus",
+     "read": {
+      "file": "film.opus",
+      "bytes": 364278,
+      "ffprobe_code": 0,
+      "format": "ogg",
+      "duration_s": 14.165,
+      "streams": [
+       "audio:opus"
+      ],
+      "chapters": 0
+     },
+     "part_files_left": 0
+    },
+    {
+     "label": "convert the picture to H.264 (h264_qsv)",
+     "params": {
+      "operation": "convert",
+      "video_codec": "h264",
+      "quality": 23,
+      "download": 5
+     },
+     "job": 13,
+     "kind": "convert",
+     "state": "completed",
+     "states_seen": [
+      "completed",
+      "running"
+     ],
+     "seconds": 2.97,
+     "output": "film (h264).mp4",
+     "read": {
+      "file": "film (h264).mp4",
+      "bytes": 953534,
+      "ffprobe_code": 0,
+      "format": "mov,mp4,m4a,3gp,3g2,mj2",
+      "duration_s": 14.158,
+      "streams": [
+       "video:h264 640x480",
+       "audio:aac"
+      ],
+      "chapters": 0
+     },
+     "part_files_left": 0
+    }
+   ],
+   "split": "not offered: no chapters on record for this file"
+  },
+  "thumbnail": {
+   "direct_address_host": "archive.org",
+   "plain_download": {
+    "id": 6,
+    "state": "completed",
+    "bytes": 1471490,
+    "ms": 16415
+   },
+   "first_ask": "not_found: the picture is being taken from the file: ask again at the end of its job",
+   "job": {
+    "id": 14,
+    "state": "completed",
+    "seconds": 0.27,
+    "error": null
+   },
+   "picture": {
+    "kind": "jpeg",
+    "base64_length": 11384,
+    "begins_as_a_jpeg": true
+   },
+   "job_on_the_row": null
+  },
+  "tools_at_the_end": {
+   "folder": "<run>\\data\\tools",
+   "folder_bytes": 185860454,
+   "tools": [
+    {
+     "found": true,
+     "path": "<run>\\data\\tools\\yt_dlp\\2026.12.12\\yt-dlp.exe",
+     "pin": {
+      "fetchable": true,
+      "size": 23676803,
+      "version": "2026.12.12"
+     },
+     "source": "fetched",
+     "too_old": false,
+     "tool": "yt_dlp",
+     "version": "2026.12.12"
+    },
+    {
+     "found": true,
+     "path": "<this machine's Node>",
+     "pin": {
+      "fetchable": true,
+      "size": 44231544,
+      "version": "2.9.10"
+     },
+     "runtime": "node",
+     "source": "own",
+     "too_old": false,
+     "tool": "js_runtime",
+     "version": "24.22.3"
+    },
+    {
+     "found": true,
+     "path": "<run>\\data\\tools\\ffmpeg\\9.1\\ffmpeg.exe",
+     "pin": {
+      "fetchable": true,
+      "size": 82792900,
+      "version": "9.1"
+     },
+     "source": "fetched",
+     "too_old": false,
+     "tool": "ffmpeg",
+     "version": "n9.1-7-gb19b76de55-20261130"
+    },
+    {
+     "found": true,
+     "path": "<run>\\data\\tools\\ffmpeg\\9.1\\ffprobe.exe",
+     "pin": {
+      "fetchable": true,
+      "size": 82792900,
+      "version": "9.1"
+     },
+     "source": "fetched",
+     "too_old": false,
+     "tool": "ffprobe",
+     "version": "n9.1-7-gb19b76de55-20261130"
+    }
+   ]
+  },
+  "tools_tmp_bytes": 0,
+  "jobs_at_the_end": [
+   {
+    "id": 14,
+    "kind": "thumbnail",
+    "state": "completed",
+    "output": "520a662178845a59f7763250f24e77c64fd0b62947489b2bb2b72596440353fd"
+   },
+   {
+    "id": 13,
+    "kind": "convert",
+    "state": "completed",
+    "output": "film (h264).mp4"
+   },
+   {
+    "id": 12,
+    "kind": "convert",
+    "state": "completed",
+    "output": "film.opus"
+   },
+   {
+    "id": 11,
+    "kind": "convert",
+    "state": "completed",
+    "output": "film.mp3"
+   },
+   {
+    "id": 10,
+    "kind": "remux",
+    "state": "completed",
+    "output": "film.m4a"
+   },
+   {
+    "id": 9,
+    "kind": "remux",
+    "state": "completed",
+    "output": "film.mkv"
+   },
+   {
+    "id": 8,
+    "kind": "merge",
+    "state": "completed",
+    "output": "<the clip's title>.webm"
+   },
+   {
+    "id": 7,
+    "kind": "thumbnail",
+    "state": "completed",
+    "output": "520a662178845a59f7763250f24e77c64fd0b62947489b2bb2b72596440353fd"
+   },
+   {
+    "id": 6,
+    "kind": "convert",
+    "state": "completed",
+    "output": "film (h264).mp4"
+   },
+   {
+    "id": 5,
+    "kind": "convert",
+    "state": "completed",
+    "output": "film.opus"
+   },
+   {
+    "id": 4,
+    "kind": "convert",
+    "state": "completed",
+    "output": "film.mp3"
+   },
+   {
+    "id": 3,
+    "kind": "remux",
+    "state": "completed",
+    "output": "film.m4a"
+   },
+   {
+    "id": 2,
+    "kind": "remux",
+    "state": "completed",
+    "output": "film.mkv"
+   },
+   {
+    "id": 1,
+    "kind": "merge",
+    "state": "completed",
+    "output": "<the clip's title>.webm"
+   }
+  ],
+  "engine_exit": 0,
+  "watch_readings": 136,
+  "watched_processes": [
+   {
+    "pid": 6032,
+    "name": "yt-dlp.exe",
+    "parent": 20680
+   },
+   {
+    "pid": 7480,
+    "name": "yt-dlp.exe",
+    "parent": 29312
+   },
+   {
+    "pid": 9528,
+    "name": "ffmpeg.exe",
+    "parent": 18844
+   },
+   {
+    "pid": 10976,
+    "name": "node.exe",
+    "parent": 17824
+   },
+   {
+    "pid": 17300,
+    "name": "yt-dlp.exe",
+    "parent": 19960
+   },
+   {
+    "pid": 17824,
+    "name": "yt-dlp.exe",
+    "parent": 22840
+   },
+   {
+    "pid": 18844,
+    "name": "packetloom-engine.exe",
+    "parent": 20208
+   },
+   {
+    "pid": 19388,
+    "name": "node.exe",
+    "parent": 17300
+   },
+   {
+    "pid": 19960,
+    "name": "yt-dlp.exe",
+    "parent": 22064
+   },
+   {
+    "pid": 20680,
+    "name": "yt-dlp.exe",
+    "parent": 22064
+   },
+   {
+    "pid": 20892,
+    "name": "yt-dlp.exe",
+    "parent": 24536
+   },
+   {
+    "pid": 22064,
+    "name": "packetloom-engine.exe",
+    "parent": 20208
+   },
+   {
+    "pid": 22748,
+    "name": "ffmpeg.exe",
+    "parent": 18844
+   },
+   {
+    "pid": 22840,
+    "name": "yt-dlp.exe",
+    "parent": 18844
+   },
+   {
+    "pid": 24148,
+    "name": "yt-dlp.exe",
+    "parent": 18844
+   },
+   {
+    "pid": 24536,
+    "name": "yt-dlp.exe",
+    "parent": 22064
+   },
+   {
+    "pid": 24756,
+    "name": "yt-dlp.exe",
+    "parent": 22064
+   },
+   {
+    "pid": 25184,
+    "name": "yt-dlp.exe",
+    "parent": 24148
+   },
+   {
+    "pid": 25956,
+    "name": "ffmpeg.exe",
+    "parent": 22064
+   },
+   {
+    "pid": 26472,
+    "name": "yt-dlp.exe",
+    "parent": 18844
+   },
+   {
+    "pid": 27560,
+    "name": "ffmpeg.exe",
+    "parent": 18844
+   },
+   {
+    "pid": 28296,
+    "name": "yt-dlp.exe",
+    "parent": 24756
+   },
+   {
+    "pid": 28724,
+    "name": "node.exe",
+    "parent": 25184
+   },
+   {
+    "pid": 28948,
+    "name": "ffmpeg.exe",
+    "parent": 18844
+   },
+   {
+    "pid": 28996,
+    "name": "ffmpeg.exe",
+    "parent": 18844
+   },
+   {
+    "pid": 29312,
+    "name": "yt-dlp.exe",
+    "parent": 18844
+   },
+   {
+    "pid": 30896,
+    "name": "ffmpeg.exe",
+    "parent": 22064
+   },
+   {
+    "pid": 32132,
+    "name": "yt-dlp.exe",
+    "parent": 26472
+   }
+  ],
+  "connections": [
+   {
+    "process": "packetloom-engine.exe",
+    "remote": "185.199.109.133",
+    "port": 443,
+    "first_seen": "04:06:24.181",
+    "readings": 17,
+    "backwards": [
+     "cdn-185-199-109-133.github.com"
+    ],
+    "judged": "named: release-assets.githubusercontent.com (the release host of the pins (the asset))"
+   },
+   {
+    "process": "yt-dlp.exe",
+    "remote": "142.251.156.4",
+    "port": 443,
+    "first_seen": "04:06:56.883",
+    "readings": 15,
+    "backwards": [],
+    "judged": "named: www.youtube.com (named by the owner)"
+   },
+   {
+    "process": "yt-dlp.exe",
+    "remote": "192.178.134.91",
+    "port": 443,
+    "first_seen": "04:07:01.967",
+    "readings": 20,
+    "backwards": [
+     "<a 1e100.net name>"
+    ],
+    "judged": "named: manifest.googlevideo.com (named by the source in pair.raw.json)"
+   },
+   {
+    "process": "yt-dlp.exe",
+    "remote": "142.251.153.4",
+    "port": 443,
+    "first_seen": "04:07:23.600",
+    "readings": 20,
+    "backwards": [],
+    "judged": "named: www.youtube.com (named by the owner)"
+   },
+   {
+    "process": "yt-dlp.exe",
+    "remote": "<the node's address>",
+    "port": 443,
+    "first_seen": "04:07:36.242",
+    "readings": 5,
+    "backwards": [],
+    "judged": "named: <a googlevideo.com node> (named by the source in pair.raw.json)"
+   },
+   {
+    "process": "yt-dlp.exe",
+    "remote": "207.241.224.2",
+    "port": 443,
+    "first_seen": "04:08:16.116",
+    "readings": 1,
+    "backwards": [
+     "www.archive.org"
+    ],
+    "judged": "named: archive.org (named by the source (the file of the format))"
+   },
+   {
+    "process": "packetloom-engine.exe",
+    "remote": "207.241.224.2",
+    "port": 443,
+    "first_seen": "04:08:17.614",
+    "readings": 2,
+    "backwards": [
+     "2.224.241.207.in-addr.arpa"
+    ],
+    "judged": "named: archive.org (named by the source (the file of the format))"
+   },
+   {
+    "process": "packetloom-engine.exe",
+    "remote": "184.105.203.167",
+    "port": 443,
+    "first_seen": "04:08:19.407",
+    "readings": 18,
+    "backwards": [],
+    "judged": "named: dn790000.ca.archive.org (the address the source redirected download 6 to (final_url on record))"
+   }
+  ],
+  "connections_not_named": [],
+  "connections_of_ffmpeg_or_ffprobe": [],
+  "ffmpeg_processes_watched": 7,
+  "profile_new_entries": [],
+  "temp_new_entries": [
+   "3d41b77e-1425-492b-b8a6-6ce573edb69e.tmp",
+   "6d49e195-e66a-496c-85db-95befec7ae4e.tmp",
+   "d5d26a7e-3bac-434d-9d88-9d6d2d8a302a.tmp",
+   "e5c3545f-eebd-478a-a7a0-33cc3192ad8d.tmp",
+   "playwright_chromiumdev_profile-dOpQKp",
+   "playwright-artifacts-B0aYFD"
+  ],
+  "temp_new_entries_of_a_tool": [],
+  "downloads_folder_at_the_end": [
+   "film (h264).mp4 (953534 bytes)",
+   "film.m4a (220750 bytes)",
+   "film.mkv (1474841 bytes)",
+   "film.mp3 (227584 bytes)",
+   "film.mp4 (1471490 bytes)",
+   "film.opus (364278 bytes)",
+   "<the clip's title>.webm (55783259 bytes)",
+   "plain.mp4 (1471490 bytes)"
+  ],
+  "ended_at": "2026-12-26T04:09:10Z"
+ },
+ "engine_version": "0.1.0",
+ "tools_at_first": {
+  "folder": "<run>\\data\\tools",
+  "folder_bytes": 185860454,
+  "tools": [
+   {
+    "found": true,
+    "path": "<run>\\data\\tools\\yt_dlp\\2026.12.12\\yt-dlp.exe",
+    "pin": {
+     "fetchable": true,
+     "size": 23676803,
+     "version": "2026.12.12"
+    },
+    "source": "fetched",
+    "too_old": false,
+    "tool": "yt_dlp",
+    "version": "2026.12.12"
+   },
+   {
+    "found": true,
+    "path": "<this machine's Node>",
+    "pin": {
+     "fetchable": true,
+     "size": 44231544,
+     "version": "2.9.10"
+    },
+    "runtime": "node",
+    "source": "own",
+    "too_old": false,
+    "tool": "js_runtime",
+    "version": "24.22.3"
+   },
+   {
+    "found": true,
+    "path": "<run>\\data\\tools\\ffmpeg\\9.1\\ffmpeg.exe",
+    "pin": {
+     "fetchable": true,
+     "size": 82792900,
+     "version": "9.1"
+    },
+    "source": "fetched",
+    "too_old": false,
+    "tool": "ffmpeg",
+    "version": "n9.1-7-gb19b76de55-20261130"
+   },
+   {
+    "found": true,
+    "path": "<run>\\data\\tools\\ffmpeg\\9.1\\ffprobe.exe",
+    "pin": {
+     "fetchable": true,
+     "size": 82792900,
+     "version": "9.1"
+    },
+    "source": "fetched",
+    "too_old": false,
+    "tool": "ffprobe",
+    "version": "n9.1-7-gb19b76de55-20261130"
+   }
+  ]
+ },
+ "tools_in_use": {
+  "folder": "<run>\\data\\tools",
+  "folder_bytes": 185860454,
+  "tools": [
+   {
+    "found": true,
+    "path": "<run>\\data\\tools\\yt_dlp\\2026.12.12\\yt-dlp.exe",
+    "pin": {
+     "fetchable": true,
+     "size": 23676803,
+     "version": "2026.12.12"
+    },
+    "source": "fetched",
+    "too_old": false,
+    "tool": "yt_dlp",
+    "version": "2026.12.12"
+   },
+   {
+    "found": true,
+    "path": "<this machine's Node>",
+    "pin": {
+     "fetchable": true,
+     "size": 44231544,
+     "version": "2.9.10"
+    },
+    "runtime": "node",
+    "source": "own",
+    "too_old": false,
+    "tool": "js_runtime",
+    "version": "24.22.3"
+   },
+   {
+    "found": true,
+    "path": "<run>\\data\\tools\\ffmpeg\\9.1\\ffmpeg.exe",
+    "pin": {
+     "fetchable": true,
+     "size": 82792900,
+     "version": "9.1"
+    },
+    "source": "fetched",
+    "too_old": false,
+    "tool": "ffmpeg",
+    "version": "n9.1-7-gb19b76de55-20261130"
+   },
+   {
+    "found": true,
+    "path": "<run>\\data\\tools\\ffmpeg\\9.1\\ffprobe.exe",
+    "pin": {
+     "fetchable": true,
+     "size": 82792900,
+     "version": "9.1"
+    },
+    "source": "fetched",
+    "too_old": false,
+    "tool": "ffprobe",
+    "version": "n9.1-7-gb19b76de55-20261130"
+   }
+  ]
+ },
+ "ffmpeg_in_use": {
+  "path": "<run>\\data\\tools\\ffmpeg\\9.1\\ffmpeg.exe",
+  "version": "n9.1-7-gb19b76de55-20261130",
+  "source": "fetched",
+  "ffprobe": "<run>\\data\\tools\\ffmpeg\\9.1\\ffprobe.exe",
+  "folder_files": [
+   "avcodec-63.dll (94888960 bytes)",
+   "avdevice-63.dll (4950528 bytes)",
+   "avfilter-12.dll (32261120 bytes)",
+   "avformat-63.dll (22988288 bytes)",
+   "avutil-61.dll (3055104 bytes)",
+   "ffmpeg.exe (575488 bytes)",
+   "ffprobe.exe (279040 bytes)",
+   "LICENSE.txt (7651 bytes)",
+   "swresample-7.dll (754688 bytes)",
+   "swscale-10.dll (2422784 bytes)"
+  ]
+ },
+ "ffmpeg_on_path_reported_not_used": {
+  "source": "fetched",
+  "version": "n9.1-7-gb19b76de55-20261130"
+ },
+ "split": {
+  "download": 2,
+  "chapters_on_record": 3,
+  "offered": {
+   "chapters": 3,
+   "folder": "film"
+  },
+  "job": {
+   "label": "split by chapter",
+   "params": {
+    "operation": "split_chapters",
+    "download": 2
+   },
+   "job": 15,
+   "kind": "split",
+   "state": "completed",
+   "states_seen": [
+    "completed",
+    "running"
+   ],
+   "seconds": 0.63,
+   "output": "film",
+   "files": [
+    {
+     "file": "01 - Countdown.mp4",
+     "bytes": 659351,
+     "ffprobe_code": 0,
+     "format": "mov,mp4,m4a,3gp,3g2,mj2",
+     "duration_s": 5.016,
+     "streams": [
+      "video:h264 640x480",
+      "audio:aac"
+     ],
+     "chapters": 0
+    },
+    {
+     "file": "02 - Leader_ the _middle_.mp4",
+     "bytes": 560591,
+     "ffprobe_code": 0,
+     "format": "mov,mp4,m4a,3gp,3g2,mj2",
+     "duration_s": 5.552,
+     "streams": [
+      "video:h264 640x480",
+      "audio:aac"
+     ],
+     "chapters": 0
+    },
+    {
+     "file": "03 - Tail.mp4",
+     "bytes": 376454,
+     "ffprobe_code": 0,
+     "format": "mov,mp4,m4a,3gp,3g2,mj2",
+     "duration_s": 4.684,
+     "streams": [
+      "video:h264 640x480",
+      "audio:aac"
+     ],
+     "chapters": 0
+    }
+   ],
+   "part_files_left": 0
+  }
+ },
+ "tools_at_the_end": {
+  "folder": "<run>\\data\\tools",
+  "folder_bytes": 185860454,
+  "tools": [
+   {
+    "found": true,
+    "path": "<run>\\data\\tools\\yt_dlp\\2026.12.12\\yt-dlp.exe",
+    "pin": {
+     "fetchable": true,
+     "size": 23676803,
+     "version": "2026.12.12"
+    },
+    "source": "fetched",
+    "too_old": false,
+    "tool": "yt_dlp",
+    "version": "2026.12.12"
+   },
+   {
+    "found": true,
+    "path": "<this machine's Node>",
+    "pin": {
+     "fetchable": true,
+     "size": 44231544,
+     "version": "2.9.10"
+    },
+    "runtime": "node",
+    "source": "own",
+    "too_old": false,
+    "tool": "js_runtime",
+    "version": "24.22.3"
+   },
+   {
+    "found": true,
+    "path": "<run>\\data\\tools\\ffmpeg\\9.1\\ffmpeg.exe",
+    "pin": {
+     "fetchable": true,
+     "size": 82792900,
+     "version": "9.1"
+    },
+    "source": "fetched",
+    "too_old": false,
+    "tool": "ffmpeg",
+    "version": "n9.1-7-gb19b76de55-20261130"
+   },
+   {
+    "found": true,
+    "path": "<run>\\data\\tools\\ffmpeg\\9.1\\ffprobe.exe",
+    "pin": {
+     "fetchable": true,
+     "size": 82792900,
+     "version": "9.1"
+    },
+    "source": "fetched",
+    "too_old": false,
+    "tool": "ffprobe",
+    "version": "n9.1-7-gb19b76de55-20261130"
+   }
+  ]
+ },
+ "tools_tmp_bytes": 0,
+ "jobs_at_the_end": [
+  {
+   "id": 15,
+   "kind": "split",
+   "state": "completed",
+   "output": "film"
+  },
+  {
+   "id": 14,
+   "kind": "thumbnail",
+   "state": "completed",
+   "output": "520a662178845a59f7763250f24e77c64fd0b62947489b2bb2b72596440353fd"
+  },
+  {
+   "id": 13,
+   "kind": "convert",
+   "state": "completed",
+   "output": "film (h264).mp4"
+  },
+  {
+   "id": 12,
+   "kind": "convert",
+   "state": "completed",
+   "output": "film.opus"
+  },
+  {
+   "id": 11,
+   "kind": "convert",
+   "state": "completed",
+   "output": "film.mp3"
+  },
+  {
+   "id": 10,
+   "kind": "remux",
+   "state": "completed",
+   "output": "film.m4a"
+  },
+  {
+   "id": 9,
+   "kind": "remux",
+   "state": "completed",
+   "output": "film.mkv"
+  },
+  {
+   "id": 8,
+   "kind": "merge",
+   "state": "completed",
+   "output": "<the clip's title>.webm"
+  },
+  {
+   "id": 7,
+   "kind": "thumbnail",
+   "state": "completed",
+   "output": "520a662178845a59f7763250f24e77c64fd0b62947489b2bb2b72596440353fd"
+  },
+  {
+   "id": 6,
+   "kind": "convert",
+   "state": "completed",
+   "output": "film (h264).mp4"
+  },
+  {
+   "id": 5,
+   "kind": "convert",
+   "state": "completed",
+   "output": "film.opus"
+  },
+  {
+   "id": 4,
+   "kind": "convert",
+   "state": "completed",
+   "output": "film.mp3"
+  },
+  {
+   "id": 3,
+   "kind": "remux",
+   "state": "completed",
+   "output": "film.m4a"
+  },
+  {
+   "id": 2,
+   "kind": "remux",
+   "state": "completed",
+   "output": "film.mkv"
+  },
+  {
+   "id": 1,
+   "kind": "merge",
+   "state": "completed",
+   "output": "<the clip's title>.webm"
+  }
+ ],
+ "engine_exit": 0,
+ "watch_readings": 8,
+ "watched_processes": [
+  {
+   "pid": 10884,
+   "name": "ffmpeg.exe",
+   "parent": 30088
+  },
+  {
+   "pid": 24248,
+   "name": "yt-dlp.exe",
+   "parent": 30088
+  },
+  {
+   "pid": 25816,
+   "name": "ffmpeg.exe",
+   "parent": 30088
+  },
+  {
+   "pid": 30088,
+   "name": "packetloom-engine.exe",
+   "parent": 17420
+  },
+  {
+   "pid": 30368,
+   "name": "yt-dlp.exe",
+   "parent": 24248
+  },
+  {
+   "pid": 31636,
+   "name": "ffmpeg.exe",
+   "parent": 30088
+  }
+ ],
+ "connections": [],
+ "connections_not_named": [],
+ "connections_of_ffmpeg_or_ffprobe": [],
+ "ffmpeg_processes_watched": 3,
+ "profile_new_entries": [],
+ "temp_new_entries": [],
+ "temp_new_entries_of_a_tool": [],
+ "downloads_folder_at_the_end": [
+  "film (h264).mp4 (953534 bytes)",
+  "film.m4a (220750 bytes)",
+  "film.mkv (1474841 bytes)",
+  "film.mp3 (227584 bytes)",
+  "film.mp4 (1471490 bytes)",
+  "film.opus (364278 bytes)",
+  "<the clip's title>.webm (55783259 bytes)",
+  "plain.mp4 (1471490 bytes)",
+  "film\\01 - Countdown.mp4 (659351 bytes)",
+  "film\\02 - Leader_ the _middle_.mp4 (560591 bytes)",
+  "film\\03 - Tail.mp4 (376454 bytes)"
+ ],
+ "ended_at": "2026-12-26T04:09:52Z"
+}
