@@ -801,6 +801,12 @@ fn a_tool_is_asked_once_a_copy_and_again_after_each_of_the_three_words() {
     let count = || std::fs::read_to_string(&log).unwrap_or_default().lines().count();
     run(async {
         hello(&client).await;
+        // The service sweeps the tools' temporary folder as it starts, on a task of its own
+        // beside the router that answered the handshake: a word the service answers is
+        // waited for first, so that the log is made after the sweep and not swept with the
+        // folder (the hundred-and-fourth run of the workflow, on both systems).
+        let _: ipc_protocol::DownloadCounts =
+            result_of(call(&client, 100, method::DOWNLOADS_COUNTS, Value::Null).await);
         std::fs::create_dir_all(log.parent().unwrap()).unwrap();
         std::fs::write(&log, "").unwrap();
 

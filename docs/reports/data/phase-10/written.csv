@@ -50,3 +50,5 @@ at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2026-12-26T22:21:33,10B,closing of 10B: fmt clippy workspace the service tests of the monitor check-types check-architecture notices the desktop checks prettier and the engine audit,101,141,942,1431.4,117
 2026-12-26T22:24:51,10B,closing of 10B 2: platform-services and cli tests check-types check-architecture notices the desktop checks prettier and the engine audit,1,126,494.4,570.8,173
 2026-12-26T22:27:28,10B,closing of 10B 3: notices the desktop checks prettier and the engine audit,0,241,136.8,674.7,90
+2026-12-26T23:29:09,10B,the fix of run 104: fmt clippy workspace and the tests of media-manager network-manager platform-services and dlm-cli with check-types and check-architecture,0,213,427.6,665.5,193
+2026-12-26T23:32:53,10B,the fix of run 104: the tests of service-host the library the downloads the host and the tools and prettier,0,167,1307.8,1498.3,70

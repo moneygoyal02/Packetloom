@@ -823,14 +823,15 @@ mod tests {
         super::super::zip::tests::archive(&entries, b"")
     }
 
-    /// A starter whose FFmpeg and FFprobe answer every ask with their banners.
+    /// A starter whose FFmpeg and FFprobe answer every ask with their banners: the fetched
+    /// copies by the names the pin keeps them under, and a copy of the user's by the name
+    /// the program has on this system (`ffmpeg` on Linux and macOS, `ffmpeg.exe` on Windows).
     fn ffmpeg_and_ffprobe_answering() -> ScriptedStarter {
+        let ffmpeg_banner =
+            "ffmpeg version n9.1-7-gb19b76de55-20261130 Copyright (c) 2000-2026 the FFmpeg developers\n";
         ScriptedStarter::default()
-            .answering(
-                "ffmpeg.exe",
-                "ffmpeg version n9.1-7-gb19b76de55-20261130 Copyright (c) 2000-2026 the FFmpeg developers\n",
-                0,
-            )
+            .answering("ffmpeg.exe", ffmpeg_banner, 0)
+            .answering(&exe("ffmpeg"), ffmpeg_banner, 0)
             .answering(
                 "ffprobe.exe",
                 "ffprobe version n9.1-7-gb19b76de55-20261130 Copyright (c) 2007-2026 the FFmpeg developers\n",
@@ -955,9 +956,11 @@ mod tests {
         // place with the same size and the same time, it is answered from memory still (the
         // marks are the key), and asked anew when named again (`tools.use_own` forgets the
         // tool first).
+        // (Named as the program is on this system: `ffmpeg.exe` is not the program on Linux,
+        // where the hundred-and-fourth run of the workflow refused it.)
         let mine = scratch.path().join("mine");
         std::fs::create_dir_all(&mine).unwrap();
-        let own = mine.join("ffmpeg.exe");
+        let own = mine.join(exe("ffmpeg"));
         std::fs::write(&own, b"the first build").unwrap();
         let kept_time = std::fs::metadata(&own).unwrap().modified().unwrap();
         let before = starts();
