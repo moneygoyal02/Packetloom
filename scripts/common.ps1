@@ -485,6 +485,67 @@ function Get-PageTexts {
     return $texts.ToArray()
 }
 
+# The text the page shows right after a label, in the order of the document: the value cell
+# of a row of a table whose first cell is the label (the monitor's table of the Resources page,
+# Phase 10, subphase 10A). $null where the label is not on the page or nothing follows it.
+function Get-PageTextAfter {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][string]$Label
+    )
+    try {
+        $texts = @(Get-PageTexts -Window $Window)
+    } catch {
+        return $null
+    }
+    for ($i = 0; $i -lt $texts.Count - 1; $i++) {
+        if ($texts[$i] -eq $Label) {
+            return $texts[$i + 1]
+        }
+    }
+    return $null
+}
+
+# Opens or closes a fold of the page (a `details` element, whose `summary` is the name), the
+# way a screen reader does: by the pattern that expands and collapses where the WebView offers
+# it, by "activate" otherwise, and with the keys as a last resort.
+function Invoke-PageDisclosure {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][string]$Name
+    )
+    $fold = Wait-Until -TimeoutMilliseconds 10000 -IntervalMilliseconds 100 -Condition {
+        Find-PageElement -Window $Window -Name $Name
+    }
+    if ($null -eq $fold) {
+        throw "The window has no fold named '$Name'."
+    }
+    $expandCollapse = $null
+    try {
+        $expandCollapse = $fold.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+    } catch {
+        $expandCollapse = $null
+    }
+    if ($null -ne $expandCollapse) {
+        if ($expandCollapse.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Expanded) {
+            $expandCollapse.Collapse()
+        } else {
+            $expandCollapse.Expand()
+        }
+        return
+    }
+    try {
+        $fold.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        return
+    } catch {
+        # No "activate" either: the keys.
+    }
+    Add-Type -AssemblyName System.Windows.Forms
+    Invoke-HoldingTheKeys -Element $fold -Action {
+        [System.Windows.Forms.SendKeys]::SendWait(" ")
+    }
+}
+
 # UI Automation returns a live tree. An element can disappear after FindAll, or
 # its provider can return a missing control type. Read the name and type once.
 # Never treat a missing type as a match for a requested kind.

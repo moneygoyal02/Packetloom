@@ -2462,29 +2462,73 @@ try {
     Add-Check $checks "with two queues at a ceiling of one each, two downloads are at work, one from each queue, and the groups beside the list show the queue with its count" (
         [bool]$oneEach -and $nightGroupName -eq "Night 3") "$oneEach; $nightGroupName"
 
-    # --- The limit, measured by the server's count ---------------------------------------------
+    # --- The limit, measured by the engine's intake --------------------------------------------
     # Once the limit has had a moment to hold: what the two downloads at work took together,
-    # against the limit.
+    # against the limit, by the bytes the row of each download gained over the measuring time
+    # as the engine counts them (`downloads.list` at the engine's own door, as the page is
+    # told them), since Phase 10, subphase 10B (docs/phase-10-plan.md, section 4.8; row 38).
     # The server counts what it wrote into its sockets, which runs ahead of what the engine's
     # limiter let through by whatever the kernel's buffers hold: a connection opened during the
     # measuring time brings a fresh buffer's worth (docs/roadmap.md, section 2.1, the sixty-third
-    # run). The server's counts of connections are said with the rate, so that a reading above
-    # the limit can be told apart from a limiter that let too much through.
+    # run, 128.7 per cent on a runner while the engine's intake was at the limit). The server's
+    # count and its counts of connections are said beside the reading, as information.
     Start-Sleep -Seconds 3
+    $door = Connect-RunEngine -Folder $sixFolders
+    $null = Send-ServiceHello -Service $door -Role cli
+    $rowsAtStart = @((Get-ServiceResult -Service $door -Method "downloads.list" -Params @{ length = 50 }).rows)
     $servedAtStart = Get-ServedBytes -Server $sixServer
     $connectionsAtStart = Send-ServerLine -Server $sixServer -Line "served"
     $measuring = [Diagnostics.Stopwatch]::StartNew()
     Start-Sleep -Seconds $sixMeasureSeconds
+    $rowsAtEnd = @((Get-ServiceResult -Service $door -Method "downloads.list" -Params @{ length = 50 }).rows)
+    $measuredSeconds = $measuring.Elapsed.TotalSeconds
     $servedAtEnd = Get-ServedBytes -Server $sixServer
     $connectionsAtEnd = Send-ServerLine -Server $sixServer -Line "served"
-    $measuredSeconds = $measuring.Elapsed.TotalSeconds
-    $measuredRate = ($servedAtEnd - $servedAtStart) / $measuredSeconds
+    Disconnect-RunEngine -Service $door
+    $heldAtStart = @{}
+    foreach ($row in $rowsAtStart) { $heldAtStart[[long]$row.id] = [long]$row.downloaded_size }
+    $gained = 0L
+    $gainedByRow = foreach ($row in $rowsAtEnd) {
+        $before = if ($heldAtStart.ContainsKey([long]$row.id)) { $heldAtStart[[long]$row.id] } else { 0L }
+        $more = [long]$row.downloaded_size - $before
+        $gained += $more
+        "$(Get-JsonField $row 'file_name'): {0:n0}" -f $more
+    }
+    $intakeRate = $gained / $measuredSeconds
+    $servedRate = ($servedAtEnd - $servedAtStart) / $measuredSeconds
     $limitBytes = $sixLimitKib * 1024
     $connectionsSaid = foreach ($line in @($connectionsAtStart, $connectionsAtEnd)) {
         if ($line -match '"connections":(\d+),"peak_connections":(\d+),"open_connections":(\d+)') { "$($Matches[1]) made, $($Matches[3]) open" } else { "unknown" }
     }
-    Add-Check $checks "the server's count over the measuring time shows the limit in force: between 70 and 115 per cent of it for the downloads together" (
-        $measuredRate -ge 0.70 * $limitBytes -and $measuredRate -le 1.15 * $limitBytes) ("{0:n0} bytes a second over {1:n1} s, against a limit of {2:n0}; connections at the start: {3}; at the end: {4}" -f $measuredRate, $measuredSeconds, $limitBytes, $connectionsSaid[0], $connectionsSaid[1])
+    Add-Check $checks "the engine's intake over the measuring time shows the limit in force: the rows of the downloads together gained between 70 and 115 per cent of it" (
+        $rowsAtEnd.Count -eq 5 -and $intakeRate -ge 0.70 * $limitBytes -and $intakeRate -le 1.15 * $limitBytes) ("{0:n0} bytes a second over {1:n1} s, against a limit of {2:n0} ({3}); the server wrote {4:n0} bytes a second meanwhile; connections at the start: {5}; at the end: {6}" -f $intakeRate, $measuredSeconds, $limitBytes, ($gainedByRow -join ", "), $servedRate, $connectionsSaid[0], $connectionsSaid[1])
+
+    # --- The monitor's panel, open while the two are at work -----------------------------------
+    # The fold "Monitor" of the Resources page (Phase 10, subphase 10A; docs/phase-10-plan.md,
+    # section 7, "End to end"): opened, it follows the engine's samples, and its row of the
+    # downloads says what the status bar says; closed again before the settings are left.
+    # The status bar is read before the settings open: a dialog of the page hides it from a
+    # screen reader while it is up.
+    $barNow = Wait-StatusBarText -Window $window -Pattern '^\d+ at work, \d+ waiting$' -TimeoutMilliseconds 5000
+    $barCounts = if ($barNow -match '^(\d+) at work, (\d+) waiting$') { "$($Matches[1]), $($Matches[2])" } else { "unknown" }
+    Open-Settings -Window $window
+    Open-SettingsPage -Window $window -Name "Resources"
+    $monitorFold = Wait-PageElement -Window $window -Name "Monitor" -TimeoutMilliseconds 10000
+    $foldKind = if ($null -ne $monitorFold) { (Get-PageIdentity -Element $monitorFold).Kind } else { "none" }
+    Invoke-PageDisclosure -Window $window -Name "Monitor"
+    $monitorTable = Wait-PageElement -Window $window -Name "The engine at this moment" -TimeoutMilliseconds 15000
+    $monitorRow = Wait-Until -TimeoutMilliseconds 15000 -IntervalMilliseconds 250 -Condition {
+        $said = Get-PageTextAfter -Window $window -Label "Downloads at work, waiting"
+        if ($said -eq $barCounts) { $said }
+    }
+    if ($null -eq $monitorRow) {
+        $monitorRow = Get-PageTextAfter -Window $window -Label "Downloads at work, waiting"
+    }
+    $processorRow = Get-PageTextAfter -Window $window -Label "Processor, of one"
+    Add-Check $checks "the fold Monitor of the Resources page, opened while two downloads are at work, shows the engine's sample within a few seconds, and its row of the downloads says what the status bar says" (
+        $null -ne $monitorTable -and $null -ne $monitorRow -and $monitorRow -eq $barCounts -and "$processorRow" -match '^\d+\.\d %$') "fold: $foldKind; downloads: '$monitorRow' against the bar's '$barNow'; processor: '$processorRow'"
+    Invoke-PageDisclosure -Window $window -Name "Monitor"
+    Close-Settings -Window $window
 
     # --- Night is stopped in the middle of a download, and its list is put in another order ----
     Invoke-PageButtonLike -Window $window -Pattern '^Night \d+$'

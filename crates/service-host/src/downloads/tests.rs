@@ -503,6 +503,7 @@ async fn the_samples_of_the_monitor_are_made_once_a_second_while_a_session_follo
             "{sample:?}"
         );
         assert_eq!(sample.processor_tenths.is_some(), processor_said, "{sample:?}");
+        assert_eq!(sample.processor_ms.is_some(), processor_said, "{sample:?}");
         assert_eq!(sample.private_bytes.is_some(), memory_said, "{sample:?}");
         assert_eq!(sample.private_peak_bytes.is_some(), memory_said, "{sample:?}");
         assert_eq!(sample.read_bytes.is_some(), io_said, "{sample:?}");

@@ -137,8 +137,7 @@ fn build(readings: &Readings, at: u64, previous: Option<&Snapshot>, now: &Snapsh
         interval_ms,
         processor_ms: now
             .processor
-            .map(|time| u64::try_from(time.total().as_millis()).unwrap_or(u64::MAX))
-            .unwrap_or(0),
+            .map(|time| u64::try_from(time.total().as_millis()).unwrap_or(u64::MAX)),
         processor_tenths,
         logical_processors,
         private_bytes: memory.map(|memory| memory.private),
@@ -287,7 +286,7 @@ mod tests {
         assert_eq!(sample.processor_tenths, Some(300));
         assert_eq!(sample.read_bytes_per_second, Some(2_000));
         assert_eq!(sample.written_bytes_per_second, Some(1_000));
-        assert_eq!(sample.processor_ms, 700);
+        assert_eq!(sample.processor_ms, Some(700));
         assert!(sample.is_well_formed());
     }
 

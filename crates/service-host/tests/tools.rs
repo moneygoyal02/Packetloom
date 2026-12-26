@@ -55,6 +55,10 @@ fn main() {
             "ffmpeg_and_ffprobe_are_fetched_as_one_zip_into_one_folder_and_removed_together",
             ffmpeg_and_ffprobe_are_fetched_as_one_zip_into_one_folder_and_removed_together,
         ),
+        (
+            "a_tool_is_asked_once_a_copy_and_again_after_each_of_the_three_words",
+            a_tool_is_asked_once_a_copy_and_again_after_each_of_the_three_words,
+        ),
     ]);
 }
 
@@ -630,13 +634,12 @@ fn the_runtime_of_the_settings_decides_which_copy_is_in_use() {
 /// section 4.1): one zip, the entries the pin names kept and no other, both programs found in
 /// FFmpeg's folder, the install of the other the same install, the check refused as pinned,
 /// and the removal of either removing both.
-fn ffmpeg_and_ffprobe_are_fetched_as_one_zip_into_one_folder_and_removed_together() {
-    let folder = test_support::scratch_dir();
+/// The zip of the tests for FFmpeg's pin: the kept entries under `bin/` as the real zip has
+/// them (the licence at the root), the programs copies of this program, which acts as the
+/// tool, the libraries a few bytes each; and `ffplay.exe`, which is not kept.
+fn ffmpeg_archive_of_this_program() -> Vec<u8> {
     let pin = pin_of(Tool::Ffmpeg);
     let program = std::fs::read(std::env::current_exe().unwrap()).unwrap();
-    // The zip of the test: the kept entries under `bin/` as the real zip has them (the licence
-    // at the root), the programs copies of this program, which acts as the tool, the libraries
-    // a few bytes each; and `ffplay.exe`, which is not kept.
     let library = b"a library".to_vec();
     let mut owned: Vec<(String, Vec<u8>)> = pin
         .keep
@@ -658,7 +661,13 @@ fn ffmpeg_and_ffprobe_are_fetched_as_one_zip_into_one_folder_and_removed_togethe
         .iter()
         .map(|(name, data)| test_support::zip::Entry { name, data })
         .collect();
-    let archive = test_support::zip::stored_archive(&entries);
+    test_support::zip::stored_archive(&entries)
+}
+
+fn ffmpeg_and_ffprobe_are_fetched_as_one_zip_into_one_folder_and_removed_together() {
+    let folder = test_support::scratch_dir();
+    let pin = pin_of(Tool::Ffmpeg);
+    let archive = ffmpeg_archive_of_this_program();
     let release_host =
         Arc::new(FakeReleaseHost::default().serving_bytes_as(pin.address, archive, pin.sha256, pin.size));
     let host = start_in(folder.path(), Arc::clone(&release_host), &[]);
@@ -757,6 +766,170 @@ fn ffmpeg_and_ffprobe_are_fetched_as_one_zip_into_one_folder_and_removed_togethe
         )
         .await;
         assert_eq!(error_code(&gone), ErrorCode::NotFound);
+    });
+    host.shutdown();
+}
+
+/// The version a copy says is asked once in a run of the engine, and asked again after each
+/// of the three words that change a tool's copies (Phase 10, subphase 10B; docs/phase-10-plan.md,
+/// section 4.2): two `tools.list` start a tool once; an install starts the fetched program
+/// once, for its verification, and the listing after it no second time; `tools.use_own` has
+/// the named file asked anew though it was replaced in place with the same size and the same
+/// time, and forgetting the user's copy forgets the tool's other copies too; `tools.remove`
+/// leaves nothing of FFmpeg and FFprobe in memory, so that programs put back under the
+/// removed paths with the old times are asked, not answered from memory. The starts are
+/// counted by the stand-in, which notes each in `starts.log` of the tools' temporary folder.
+fn a_tool_is_asked_once_a_copy_and_again_after_each_of_the_three_words() {
+    let folder = test_support::scratch_dir();
+    let bin = folder.path().join("bin");
+    let mine = folder.path().join("mine");
+    fake_tool::copy_as(&bin, "yt-dlp");
+    let own = fake_tool::copy_as(&mine, "yt-dlp");
+    std::fs::write(mine.join("says.txt"), "2026.11.11\n").unwrap();
+    let pin = pin_of(Tool::Ffmpeg);
+    let archive = ffmpeg_archive_of_this_program();
+    let release_host =
+        Arc::new(FakeReleaseHost::default().serving_bytes_as(pin.address, archive, pin.sha256, pin.size));
+    let host = start_in(folder.path(), Arc::clone(&release_host), &[&bin]);
+    let client = host.connect();
+    let tools_folder = paths_in(folder.path()).tools_dir();
+    let log = tools_folder.join("tmp").join("starts.log");
+    let starts = |from: usize| -> Vec<String> {
+        let text = std::fs::read_to_string(&log).unwrap_or_default();
+        text.lines().skip(from).map(str::to_owned).collect()
+    };
+    let count = || std::fs::read_to_string(&log).unwrap_or_default().lines().count();
+    run(async {
+        hello(&client).await;
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        std::fs::write(&log, "").unwrap();
+
+        // Two listings: the copy on the path asked once.
+        let listed: ToolsResult = result_of(call(&client, 2, method::TOOLS_LIST, Value::Null).await);
+        assert_eq!(state_of(&listed, Tool::YtDlp).source, Some(ToolSource::Path));
+        let listed: ToolsResult = result_of(call(&client, 3, method::TOOLS_LIST, Value::Null).await);
+        assert_eq!(state_of(&listed, Tool::YtDlp).source, Some(ToolSource::Path));
+        assert_eq!(starts(0), ["yt-dlp --version"]);
+
+        // The user's own copy named: asked once as it is judged, answered from memory by the
+        // listings after.
+        let from = count();
+        let named: ToolsResult = result_of(
+            call(
+                &client,
+                4,
+                method::TOOLS_USE_OWN,
+                json!({ "tool": "yt_dlp", "path": own.display().to_string() }),
+            )
+            .await,
+        );
+        assert_eq!(
+            state_of(&named, Tool::YtDlp).version.as_deref(),
+            Some("2026.11.11")
+        );
+        let listed: ToolsResult = result_of(call(&client, 5, method::TOOLS_LIST, Value::Null).await);
+        assert_eq!(
+            state_of(&listed, Tool::YtDlp).version.as_deref(),
+            Some("2026.11.11")
+        );
+        assert_eq!(starts(from), ["yt-dlp --version"]);
+
+        // The file replaced in place with the same size and the same time, saying another
+        // version: the listing answers from memory, since the file's marks are the key;
+        // named again, the copy is asked anew and says the new version.
+        let kept_time = std::fs::metadata(&own).unwrap().modified().unwrap();
+        let bytes = std::fs::read(&own).unwrap();
+        std::fs::write(&own, &bytes).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&own)
+            .unwrap()
+            .set_modified(kept_time)
+            .unwrap();
+        std::fs::write(mine.join("says.txt"), "2026.12.24\n").unwrap();
+        let from = count();
+        let listed: ToolsResult = result_of(call(&client, 6, method::TOOLS_LIST, Value::Null).await);
+        assert_eq!(
+            state_of(&listed, Tool::YtDlp).version.as_deref(),
+            Some("2026.11.11")
+        );
+        assert_eq!(starts(from), Vec::<String>::new());
+        let named: ToolsResult = result_of(
+            call(
+                &client,
+                7,
+                method::TOOLS_USE_OWN,
+                json!({ "tool": "yt_dlp", "path": own.display().to_string() }),
+            )
+            .await,
+        );
+        assert_eq!(
+            state_of(&named, Tool::YtDlp).version.as_deref(),
+            Some("2026.12.24")
+        );
+        assert_eq!(starts(from), ["yt-dlp --version"]);
+
+        // The user's copy forgotten: the tool's other copies are forgotten with it, and the
+        // copy on the path is asked once more by the listing after.
+        let from = count();
+        let forgotten: ToolsResult = result_of(
+            call(
+                &client,
+                8,
+                method::TOOLS_USE_OWN,
+                json!({ "tool": "yt_dlp", "path": null }),
+            )
+            .await,
+        );
+        assert_eq!(state_of(&forgotten, Tool::YtDlp).source, Some(ToolSource::Path));
+        let _: ToolsResult = result_of(call(&client, 9, method::TOOLS_LIST, Value::Null).await);
+        assert_eq!(starts(from), ["yt-dlp --version"]);
+
+        // An install: the fetched program asked once to be verified, the program fetched
+        // beside it once by the listing, and nothing by the listings after.
+        let from = count();
+        let installed: ToolsResult =
+            result_of(call(&client, 10, method::TOOLS_INSTALL, json!({ "tool": "ffprobe" })).await);
+        assert!(state_of(&installed, Tool::Ffmpeg).found && state_of(&installed, Tool::Ffprobe).found);
+        let _: ToolsResult = result_of(call(&client, 11, method::TOOLS_LIST, Value::Null).await);
+        let _: ToolsResult = result_of(call(&client, 12, method::TOOLS_LIST, Value::Null).await);
+        assert_eq!(starts(from), ["ffprobe -version", "ffmpeg -version"]);
+
+        // The removal: nothing of the two stays in memory. Programs put back under the
+        // removed paths, with the times of the removed ones (the files as they were), are
+        // asked, not answered from memory.
+        let version_folder = tools_folder.join("ffmpeg").join(pin.version);
+        let ffmpeg = version_folder.join("ffmpeg.exe");
+        let ffprobe = version_folder.join("ffprobe.exe");
+        let times = (
+            std::fs::metadata(&ffmpeg).unwrap().modified().unwrap(),
+            std::fs::metadata(&ffprobe).unwrap().modified().unwrap(),
+        );
+        let removed: ToolsResult = result_of(
+            call(
+                &client,
+                13,
+                method::TOOLS_REMOVE,
+                json!({ "tool": "ffmpeg", "version": pin.version }),
+            )
+            .await,
+        );
+        assert!(!state_of(&removed, Tool::Ffmpeg).found && !state_of(&removed, Tool::Ffprobe).found);
+        assert!(!version_folder.exists());
+        std::fs::create_dir_all(&version_folder).unwrap();
+        for (path, time) in [(&ffmpeg, times.0), (&ffprobe, times.1)] {
+            std::fs::copy(std::env::current_exe().unwrap(), path).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(time)
+                .unwrap();
+        }
+        let from = count();
+        let listed: ToolsResult = result_of(call(&client, 14, method::TOOLS_LIST, Value::Null).await);
+        assert!(state_of(&listed, Tool::Ffmpeg).found && state_of(&listed, Tool::Ffprobe).found);
+        assert_eq!(starts(from), ["ffmpeg -version", "ffprobe -version"]);
     });
     host.shutdown();
 }

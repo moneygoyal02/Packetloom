@@ -105,6 +105,7 @@ fn tool_stem() -> Option<String> {
 /// for a probe too, since the address is looked at first.
 pub fn act(arguments: &[String]) -> Option<i32> {
     let stem = tool_stem()?;
+    note_start(&stem, arguments);
     let beside = |name: &str| -> Option<String> {
         let own = std::env::current_exe().ok()?;
         std::fs::read_to_string(own.parent()?.join(name)).ok()
@@ -297,6 +298,21 @@ fn query_value<'a>(address: &'a str, name: &str) -> Option<&'a str> {
     query
         .split('&')
         .find_map(|pair| pair.strip_prefix(name).and_then(|rest| rest.strip_prefix('=')))
+}
+
+/// One line for this start in `starts.log` of the temporary folder the engine gives a tool
+/// (`TEMP` on Windows, `TMPDIR` elsewhere: the `tmp` folder of the tools folder), where a test
+/// made that file beforehand: the tool's stem and its arguments. The count of the starts of a
+/// tool, for the tests of the inventory's memory (Phase 10, subphase 10B, M1). Nothing is
+/// written where no test asked.
+fn note_start(stem: &str, arguments: &[String]) {
+    let log = std::env::temp_dir().join("starts.log");
+    if !log.is_file() {
+        return;
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new().append(true).open(&log) {
+        let _ = writeln!(file, "{stem} {}", arguments.join(" "));
+    }
 }
 
 /// A flat playlist as the tool prints one for `--flat-playlist` (subphase 8F): `count` entries

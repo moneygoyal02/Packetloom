@@ -1,0 +1,236 @@
+{
+    "label":  "after-unwatched",
+    "started_at":  "2026-12-26T15:36:29Z",
+    "engine":  "\u003crepo\u003e\\target\\release\\packetloom-engine.exe",
+    "node_version":  "v24.22.3",
+    "calls":  10,
+    "tool_fetched_by_a_run_before":  true,
+    "unpacked_folders_at_the_start":  [
+
+                                      ],
+    "engine_version":  "0.1.0",
+    "unpacked_folders_after_the_engine_started":  [
+
+                                                  ],
+    "watched":  false,
+    "first_list_ms":  2523,
+    "first_list":  [
+                       {
+                           "tool":  "yt_dlp",
+                           "found":  true,
+                           "source":  "fetched",
+                           "version":  "2026.12.12"
+                       },
+                       {
+                           "tool":  "js_runtime",
+                           "found":  true,
+                           "source":  "own",
+                           "version":  "24.22.3"
+                       },
+                       {
+                           "tool":  "ffmpeg",
+                           "found":  true,
+                           "source":  "path",
+                           "version":  "N-124716-g054dffd133-20260531"
+                       },
+                       {
+                           "tool":  "ffprobe",
+                           "found":  true,
+                           "source":  "path",
+                           "version":  "N-124716-g054dffd133-20260531"
+                       }
+                   ],
+    "events_before_the_calls":  [
+
+                                ],
+    "engine_info_ms":  [
+                           4.6,
+                           2.2,
+                           2.9,
+                           4.5,
+                           4.1,
+                           4,
+                           4.1,
+                           4.2,
+                           4.4,
+                           4.5
+                       ],
+    "engine_info_ms_median":  4.2,
+    "calls_made":  [
+                       {
+                           "call":  1,
+                           "ms":  13.3,
+                           "yt_dlp":  "fetched 2026.12.12",
+                           "js_runtime":  "own node 24.22.3",
+                           "folder_bytes":  23676803,
+                           "unpacked_before":  [
+
+                                               ],
+                           "unpacked_after":  [
+
+                                              ]
+                       },
+                       {
+                           "call":  2,
+                           "ms":  14.8,
+                           "yt_dlp":  "fetched 2026.12.12",
+                           "js_runtime":  "own node 24.22.3",
+                           "folder_bytes":  23676803,
+                           "unpacked_before":  [
+
+                                               ],
+                           "unpacked_after":  [
+
+                                              ]
+                       },
+                       {
+                           "call":  3,
+                           "ms":  13.7,
+                           "yt_dlp":  "fetched 2026.12.12",
+                           "js_runtime":  "own node 24.22.3",
+                           "folder_bytes":  23676803,
+                           "unpacked_before":  [
+
+                                               ],
+                           "unpacked_after":  [
+
+                                              ]
+                       },
+                       {
+                           "call":  4,
+                           "ms":  11.5,
+                           "yt_dlp":  "fetched 2026.12.12",
+                           "js_runtime":  "own node 24.22.3",
+                           "folder_bytes":  23676803,
+                           "unpacked_before":  [
+
+                                               ],
+                           "unpacked_after":  [
+
+                                              ]
+                       },
+                       {
+                           "call":  5,
+                           "ms":  40,
+                           "yt_dlp":  "fetched 2026.12.12",
+                           "js_runtime":  "own node 24.22.3",
+                           "folder_bytes":  23676803,
+                           "unpacked_before":  [
+
+                                               ],
+                           "unpacked_after":  [
+
+                                              ]
+                       },
+                       {
+                           "call":  6,
+                           "ms":  12.8,
+                           "yt_dlp":  "fetched 2026.12.12",
+                           "js_runtime":  "own node 24.22.3",
+                           "folder_bytes":  23676803,
+                           "unpacked_before":  [
+
+                                               ],
+                           "unpacked_after":  [
+
+                                              ]
+                       },
+                       {
+                           "call":  7,
+                           "ms":  14.7,
+                           "yt_dlp":  "fetched 2026.12.12",
+                           "js_runtime":  "own node 24.22.3",
+                           "folder_bytes":  23676803,
+                           "unpacked_before":  [
+
+                                               ],
+                           "unpacked_after":  [
+
+                                              ]
+                       },
+                       {
+                           "call":  8,
+                           "ms":  11.3,
+                           "yt_dlp":  "fetched 2026.12.12",
+                           "js_runtime":  "own node 24.22.3",
+                           "folder_bytes":  23676803,
+                           "unpacked_before":  [
+
+                                               ],
+                           "unpacked_after":  [
+
+                                              ]
+                       },
+                       {
+                           "call":  9,
+                           "ms":  9.1,
+                           "yt_dlp":  "fetched 2026.12.12",
+                           "js_runtime":  "own node 24.22.3",
+                           "folder_bytes":  23676803,
+                           "unpacked_before":  [
+
+                                               ],
+                           "unpacked_after":  [
+
+                                              ]
+                       },
+                       {
+                           "call":  10,
+                           "ms":  9.8,
+                           "yt_dlp":  "fetched 2026.12.12",
+                           "js_runtime":  "own node 24.22.3",
+                           "folder_bytes":  23676803,
+                           "unpacked_before":  [
+
+                                               ],
+                           "unpacked_after":  [
+
+                                              ]
+                       }
+                   ],
+    "list_ms":  [
+                    13.3,
+                    14.8,
+                    13.7,
+                    11.5,
+                    40,
+                    12.8,
+                    14.7,
+                    11.3,
+                    9.1,
+                    9.8
+                ],
+    "list_ms_first":  13.3,
+    "list_ms_after_the_first_median":  12.8,
+    "list_ms_after_the_first_most":  40,
+    "yt_dlp_in_use":  {
+                          "version":  "2026.12.12",
+                          "source":  "fetched",
+                          "path":  "\u003crun\u003e\\data\\tools\\yt_dlp\\2026.12.12\\yt-dlp.exe"
+                      },
+    "events_during_the_calls":  [
+
+                                ],
+    "unpacked_folders_before_the_repeat_install":  [
+
+                                                   ],
+    "repeat_install_ms":  2165,
+    "repeat_install_started_at":  "15:36:38.417",
+    "list_after_the_repeat_install_ms":  7.5,
+    "engine_exit_code":  0,
+    "engine_log_lines_of_the_tools":  [
+
+                                      ],
+    "watch_readings":  0,
+    "tool_processes":  [
+
+                       ],
+    "tool_starts_under_the_engine":  -1,
+    "unpacked_folders_seen":  [
+
+                              ],
+    "unpacked_folders_left_at_the_end":  [
+
+                                         ],
+    "ended_at":  "2026-12-26T15:36:41Z"
+}

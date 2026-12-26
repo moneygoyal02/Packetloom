@@ -91,6 +91,10 @@ param(
     [double]$Scale = 1.0,
     # Free space that must remain on the drive after the largest scenario has been written.
     [long]$ReserveGibibytes = 30,
+    # The size of each file of `s5` and `s5-pipe`, in bytes: a mebibyte without this, the size of
+    # the plan. A smaller size for a reading of what the service costs a download apart from
+    # its bytes (Phase 10, subphase 10B, M2 and row 39), into a folder of its own.
+    [long]$FileBytes = 0,
     [string]$OutputFolder,
     [switch]$SkipBuild
 )
@@ -102,6 +106,7 @@ param(
 
 $mebibyte = 1024 * 1024
 $gibibyte = 1024 * $mebibyte
+$s5FileBytes = if ($FileBytes -gt 0) { [long]$FileBytes } else { [long]$mebibyte }
 
 # How often each scenario runs, where nothing else is said.
 $catalogue = [ordered]@{
@@ -592,7 +597,7 @@ function Invoke-S5Run {
     )
     $ceiling = [int]$ceilings[$Mode]
     $count = Get-ScaledCount 1000 20
-    $server = Start-FaultServer -Path $programs.Server -Arguments @("--size", "$mebibyte", "--seed", "$(7000 + $Run)", "--threads", "8")
+    $server = Start-FaultServer -Path $programs.Server -Arguments @("--size", "$s5FileBytes", "--seed", "$(7000 + $Run)", "--threads", "8")
     $folder = Join-Path $scratch "s5-$Way-$Mode-$Run"
     $data = Join-Path $folder "data"
     $files = Join-Path $folder "files"
@@ -620,7 +625,7 @@ function Invoke-S5Run {
         $hashOk = Test-Files -Folder $files -Server $server -Count $count
 
         $seconds = ($seen.LastCompleted - $seen.FirstAdded) / 1000.0
-        $fileBytes = [long]$count * $mebibyte
+        $fileBytes = [long]$count * $s5FileBytes
         $databaseAfter = Get-FileBytes $databaseFile
         $logBytes = if ($Way -eq "pipe") { Get-FileBytes (Join-Path $folder "logs\engine.log") } else { Get-FileBytes (Join-Path $data "logs\dlm.log") }
         $snapshotBytes = Get-FolderBytes (Join-Path $data "snapshots")
@@ -633,7 +638,7 @@ function Invoke-S5Run {
             mode                         = $Mode
             run                          = $Run
             downloads                    = $count
-            bytes_each                   = $mebibyte
+            bytes_each                   = $s5FileBytes
             ceiling                      = $ceiling
             most_at_work                 = $seen.MostAtWork
             server_most_connections      = $summary.peak_connections

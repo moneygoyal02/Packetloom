@@ -254,15 +254,19 @@ mod tests {
                 before.private > 0 && before.private_peak >= before.private,
                 "{before:?}"
             );
-            // Sixty-four mebibytes, touched so that they are committed and not merely reserved.
-            let mut held = vec![0u8; 64 * 1024 * 1024];
+            // A hundred and twenty-eight mebibytes, touched so that they are committed and not
+            // merely reserved; half of them are asked for in the reading, since the other
+            // tests of this program free memory of their own between the two readings (the
+            // reading once came 82 KB short of a floor of 48 MiB on 64 held; Phase 10,
+            // subphase 10B).
+            let mut held = vec![0u8; 128 * 1024 * 1024];
             for (index, byte) in held.iter_mut().enumerate().step_by(4096) {
                 *byte = (index % 251) as u8;
             }
             std::hint::black_box(&held);
             let holding = process_memory().unwrap().unwrap();
             assert!(
-                holding.private >= before.private + 48 * 1024 * 1024,
+                holding.private >= before.private + 64 * 1024 * 1024,
                 "{before:?} then {holding:?}"
             );
             assert!(holding.private_peak >= holding.private, "{holding:?}");

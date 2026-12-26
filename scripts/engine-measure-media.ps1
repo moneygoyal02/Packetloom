@@ -297,6 +297,14 @@ try {
     $before = Get-ProcessCounters -Process $service.Process
     $privateBeforeLine = Get-PrivateBytes -Process $service.Process
     $privateMostLine = $privateBeforeLine
+    # The monitor's reading of the engine before and after the line (Phase 10, subphase 10B,
+    # M4): its processor time and the bytes it read and wrote, and what the service said
+    # meanwhile, by the name of each event.
+    # The topics the window follows while a line runs, so that what the service says to such a
+    # client is counted with the line's cost.
+    $null = Get-ServiceResult -Service $service -Method "events.subscribe" -Params @{ topics = @("downloads", "progress", "media") }
+    $sampleBefore = Get-ServiceResult -Service $service -Method "stats.get"
+    $service.Events.Clear()
     $watch.Restart()
     $null = Get-ServiceResult -Service $service -Method "media.playlist.enqueue" -Params @{ id = [long]$imported.id }
     $state = $null
@@ -310,6 +318,13 @@ try {
     $lineSeconds = $watch.Elapsed.TotalSeconds
     $after = Get-ProcessCounters -Process $service.Process
     $privateAfterLine = Get-PrivateBytes -Process $service.Process
+    $sampleAfter = Get-ServiceResult -Service $service -Method "stats.get"
+    $null = Get-ServiceResult -Service $service -Method "events.unsubscribe" -Params @{ topics = @("downloads", "progress", "media") }
+    $eventsByName = [ordered]@{}
+    foreach ($said in $service.Events.ToArray()) {
+        $name = "$(Get-JsonField $said 'event')"
+        if ($eventsByName.Contains($name)) { $eventsByName[$name] = [int]$eventsByName[$name] + 1 } else { $eventsByName[$name] = 1 }
+    }
     $results.m3 = [ordered]@{
         items = [long]$imported.count
         selected_at_import = [long]$imported.selected
@@ -327,6 +342,11 @@ try {
         line_engine_cpu_s = [Math]::Round(($after.UserSeconds + $after.KernelSeconds) - ($before.UserSeconds + $before.KernelSeconds), 3)
         line_private_growth_mb = [Math]::Round(($privateMostLine - $privateBeforeLine) / 1MB, 2)
         line_private_after_mb = [Math]::Round($privateAfterLine / 1MB, 2)
+        line_monitor_processor_ms = [long](Get-JsonField $sampleAfter 'processor_ms') - [long](Get-JsonField $sampleBefore 'processor_ms')
+        line_monitor_written_bytes = [long](Get-JsonField $sampleAfter 'written_bytes') - [long](Get-JsonField $sampleBefore 'written_bytes')
+        line_monitor_read_bytes = [long](Get-JsonField $sampleAfter 'read_bytes') - [long](Get-JsonField $sampleBefore 'read_bytes')
+        line_events_by_name = $eventsByName
+        line_events = $service.Events.Count
         targets = "the import under 2 s beyond the tool, a page under 200 ms, the line's memory under 10 MB"
     }
     Write-Host "  import $($results.m3.import_ms) ms (the stand-in by hand $($results.m3.tool_by_hand_median_ms) ms), first page $($results.m3.first_page_ms) ms, last page $($results.m3.last_page_ms) ms; the line: $($state.completed) completed, $($state.failed) failed in $($results.m3.line_elapsed_s) s, memory grew $($results.m3.line_private_growth_mb) MB"
@@ -402,6 +422,7 @@ try {
 } catch {
     $results.failure = "$_"
     Write-Host "FAILED: $_"
+    Write-Host $_.ScriptStackTrace
     if (-not $service.Process.HasExited) {
         Stop-EngineServiceByForce -Service $service
     }

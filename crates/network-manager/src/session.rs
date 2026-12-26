@@ -52,7 +52,7 @@ use crate::proxy::{Proxy, ProxyRules};
 use crate::request::Request;
 use crate::resolver::{Resolver, SystemResolver};
 use crate::response::Response;
-use crate::trust::{self, TrustSummary};
+use crate::trust::{TrustList, TrustSummary};
 use crate::tunnel::sign_in_wanted;
 use crate::wire::{Connector, NoBody};
 
@@ -78,6 +78,10 @@ pub struct SessionConfig {
     /// of the session needs a permit from it. A session that is made without one has a manager to
     /// itself, with the ceilings of the Balanced mode.
     pub connections: DownloadSlot,
+    /// The list of trusted authorities the session is set up from: the engine's, shared by
+    /// its downloads and kept for ten minutes (D78; Phase 10, subphase 10B). A session that
+    /// is made without one has a list of its own, read as it is made.
+    pub trust: Arc<TrustList>,
     /// Certificate authorities trusted in addition to the system's list and the built-in one. The
     /// field exists in test builds only: a product build has no way to add one.
     #[cfg(feature = "testing")]
@@ -95,6 +99,7 @@ impl SessionConfig {
             resolver: Arc::new(SystemResolver),
             proxy: ProxyRules::direct(),
             connections: ConnectionManager::new(Ceilings::BALANCED).register(1),
+            trust: Arc::new(TrustList::new()),
             #[cfg(feature = "testing")]
             test_roots: Vec::new(),
         }
@@ -492,7 +497,7 @@ impl Session {
     ///
     /// If the TLS set-up cannot be built, or the user agent cannot be sent as a header.
     pub fn new(config: SessionConfig) -> Result<Self, NetworkError> {
-        let (tls, trust) = trust::client_configuration(config.roots_added_by_tests())?;
+        let (tls, trust) = config.trust.configuration(config.roots_added_by_tests())?;
         let expected: Arc<ExpectedHosts> = Arc::default();
         let log: Arc<ConnectionLog> = Arc::default();
         let gate = Gate {

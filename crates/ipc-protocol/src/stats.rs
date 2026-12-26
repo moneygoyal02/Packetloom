@@ -36,8 +36,10 @@ pub struct StatsSample {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interval_ms: Option<u64>,
     /// The processor time of the engine's process since it started, in milliseconds: in its
-    /// own code and in the system's on its behalf together.
-    pub processor_ms: u64,
+    /// own code and in the system's on its behalf together; `None` where the system does not
+    /// say (Linux and macOS, which the engine does not ask for it yet; Phase 10, subphase 10B).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub processor_ms: Option<u64>,
     /// The engine's share of one logical processor over the interval, in tenths of a per cent
     /// (123 is 12.3 %; a whole number, as every number of the protocol is); `None` for a
     /// one-shot read, or where the system does not say.
@@ -119,7 +121,7 @@ mod tests {
         StatsSample {
             at: 1_798_000_000_000,
             interval_ms: Some(1_000),
-            processor_ms: 1_234,
+            processor_ms: Some(1_234),
             processor_tenths: Some(13),
             logical_processors: 16,
             private_bytes: Some(9_000_000),
@@ -152,9 +154,17 @@ mod tests {
         assert_eq!(json["gpu"], "unavailable");
         assert_eq!(json["interval_ms"], 1_000);
         assert_eq!(json["processor_tenths"], 13);
+        assert_eq!(json["processor_ms"], 1_234);
         let back: StatsSample = serde_json::from_value(json).unwrap();
         assert_eq!(back, sample());
         assert!(back.is_well_formed());
+        // A system that says no processor time of the process (Linux and macOS, as yet) has
+        // the total left out, not written as nothing.
+        let mut unsaid = sample();
+        unsaid.processor_ms = None;
+        let json = serde_json::to_value(&unsaid).unwrap();
+        assert!(json.get("processor_ms").is_none());
+        assert_eq!(serde_json::from_value::<StatsSample>(json).unwrap(), unsaid);
     }
 
     #[test]

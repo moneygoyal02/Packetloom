@@ -196,6 +196,10 @@ pub struct Environment {
     pub cloud_roots: Vec<PathBuf>,
     /// The application's folder for partial files that may not sit next to their destination.
     pub partials_folder: Option<PathBuf>,
+    /// The list of trusted certificate authorities, set up by the first download and shared
+    /// by every download that starts within ten minutes of its reading (D78; Phase 10,
+    /// subphase 10B).
+    pub trust: Arc<network_manager::TrustList>,
     /// Hooks for tests. The field exists in test builds only.
     #[cfg(feature = "testing")]
     pub hooks: testing::Hooks,
@@ -211,6 +215,7 @@ impl Environment {
             system_proxy: Arc::new(proxy_setting_of_this_system),
             cloud_roots: platform_services::cloud::cloud_sync_roots(),
             partials_folder,
+            trust: Arc::new(network_manager::TrustList::new()),
             #[cfg(feature = "testing")]
             hooks: testing::Hooks::default(),
         }

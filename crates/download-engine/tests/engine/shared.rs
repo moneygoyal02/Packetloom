@@ -282,6 +282,7 @@ impl Lab {
             system_proxy: Arc::new(SystemProxy::direct),
             cloud_roots: Vec::new(),
             partials_folder: None,
+            trust: Arc::new(network_manager::TrustList::new()),
             hooks: Hooks::default(),
         };
         let records = std::env::var_os(WITHOUT_RECORDS)

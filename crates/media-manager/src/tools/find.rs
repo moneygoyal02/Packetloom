@@ -191,11 +191,15 @@ pub fn is_version_text(text: &str) -> bool {
 pub fn on_path(path_variable: &std::ffi::OsStr, working_folder: &Path, name: &str) -> Option<PathBuf> {
     for folder in std::env::split_paths(path_variable) {
         let folder = unquoted(&folder);
-        if folder.as_os_str().is_empty() || !folder.is_absolute() || same_folder(&folder, working_folder) {
+        if folder.as_os_str().is_empty() || !folder.is_absolute() {
             continue;
         }
+        // Whether the file is there is asked first, and whether the folder is the working
+        // folder only of a folder that holds it: the comparison opens both folders to read
+        // their true names, which over a `PATH` of eighty entries cost a listing of the
+        // tools most of its time (Phase 10, subphase 10B, M1).
         let candidate = folder.join(name);
-        if candidate.is_file() {
+        if candidate.is_file() && !same_folder(&folder, working_folder) {
             return Some(candidate);
         }
     }

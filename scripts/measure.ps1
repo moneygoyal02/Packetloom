@@ -65,7 +65,15 @@ param(
     # from the moment, for the default queue and holding nothing, so that what the program spends
     # at rest with the timer of a schedule is measured against what it spends with none (Phase 6,
     # M3; docs/phase-6-plan.md, section 9). The engine's harness writes it on the folder of the run.
-    [switch]$WithSchedule
+    [switch]$WithSchedule,
+    # With -IdleOnly open: a page of the settings is opened before the state is measured, and
+    # stays open through it (Phase 10, subphase 10B: D18 read again with the Resources page open
+    # and the monitor's fold closed, docs/phase-10-plan.md, section 4.7).
+    [string]$Page,
+    # With -Page Resources: the fold "Monitor" is opened as well, so that the engine samples
+    # itself once a second for the page through the state (M6 of the same plan: what the sampler
+    # costs with one subscriber, against none).
+    [switch]$MonitorOpen
 )
 
 . (Join-Path $PSScriptRoot "common.ps1")
@@ -583,8 +591,27 @@ if ($IdleOnly) {
             Close-Window -Window $window
             if (-not (Wait-WebViewEnded)) { throw 'WebView still running.' }
         }
+        if ($Page) {
+            if ($IdleOnly -ne 'open') { throw 'A page of the settings is opened for the state open alone.' }
+            Open-Settings -Window $window
+            Open-SettingsPage -Window $window -Name $Page
+            $environment.settings_page_open = $Page
+            if ($MonitorOpen) {
+                Invoke-PageDisclosure -Window $window -Name "Monitor"
+                $table = Wait-PageElement -Window $window -Name "The engine at this moment" -TimeoutMilliseconds 15000
+                if ($null -eq $table) { throw 'The fold Monitor did not open.' }
+                $environment.monitor_fold = "open: the engine samples itself once a second for the page"
+            } else {
+                $environment.monitor_fold = "closed"
+            }
+        }
         Start-Sleep -Seconds $SettleSeconds
         $row = Measure-Idle -State $IdleOnly -RootId $program.Id -Minutes $IdleMinutes -Samples $samples
+        if ($Page -and $MonitorOpen) {
+            # What the page's row of the processor says at the end: the sampler's own reading.
+            $environment.monitor_processor_at_the_end = Get-PageTextAfter -Window $window -Label "Processor, of one"
+            $environment.monitor_memory_at_the_end = Get-PageTextAfter -Window $window -Label "Memory, private"
+        }
         if ($program.HasExited) { throw 'Process ended during measurement.' }
         if ($IdleOnly -eq 'tray') {
             if (Get-MainWindow -ProcessId $program.Id) { throw 'Unexpected restored window.' }

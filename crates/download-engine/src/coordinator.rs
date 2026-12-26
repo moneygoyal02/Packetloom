@@ -225,11 +225,13 @@ pub(crate) async fn new_session(
     session.resolver = Arc::clone(&environment.resolver);
     session.proxy = proxy;
     session.connections = slot;
+    session.trust = Arc::clone(&environment.trust);
     #[cfg(feature = "testing")]
     {
         session.test_roots = environment.hooks.roots.clone();
     }
-    // Building the session reads the system's list of certificate authorities, which blocks.
+    // Building the session takes the engine's list of certificate authorities, which reads
+    // the system's store where the list is older than ten minutes, and blocks then.
     let session = blocking(move || Session::new(session))
         .await?
         .map_err(Failure::from)?;

@@ -62,13 +62,13 @@ impl Connector {
     pub(crate) fn new(
         gate: Gate,
         proxy_gate: ProxyGate,
-        tls: rustls::ClientConfig,
+        tls: Arc<rustls::ClientConfig>,
         connect_timeout: Duration,
     ) -> Self {
         Self {
             tcp: sockets_behind(gate, connect_timeout),
             proxy_tcp: sockets_behind(proxy_gate, connect_timeout),
-            tls: TlsConnector::from(Arc::new(tls)),
+            tls: TlsConnector::from(tls),
         }
     }
 

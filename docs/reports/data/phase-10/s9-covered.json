@@ -1,0 +1,330 @@
+[
+ {
+  "scenario": "S9",
+  "sha256": "5674f0391169900e729010680a0e7cc0128d109e5d65c4447e6b83712edc2c76",
+  "started": "2026-12-26T21:56:24.4208665+05:30",
+  "kind": "build"
+ },
+ {
+  "tray_sessions": 5,
+  "round": 1,
+  "kind": "tray-looks",
+  "engine_log_lines_of_the_tray": 5,
+  "engine_log_lines": 23,
+  "window_sessions": 2
+ },
+ {
+  "events": [
+   {
+    "event": "download.progress",
+    "delivered": 389,
+    "not_delivered": 0
+   },
+   {
+    "event": "download.updated",
+    "delivered": 9,
+    "not_delivered": 0
+   }
+  ],
+  "round": 1,
+  "lost_or_failed": 0,
+  "kind": "delivery"
+ },
+ {
+  "kind": "active",
+  "round": 1,
+  "view": "open",
+  "start": 1798302390198,
+  "end": 1798302435859,
+  "seconds": 45.661,
+  "bytes": [
+   24272947,
+   24272026,
+   24271760
+  ],
+  "host_cpu_pct_core": 0.513,
+  "web_cpu_pct_core": 4.893,
+  "system_pct": 17,
+  "host_peak_private_bytes": 15892480,
+  "host_private_mean_bytes": 11472896,
+  "web_private_mean_bytes": 201503129.6,
+  "gpu_busiest_engine_pct": [
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0
+  ],
+  "engine_cpu_pct_core": 4.893,
+  "engine_private_mean_bytes": 15770828.8,
+  "sockets": null,
+  "full_seconds": 44,
+  "progress": 173,
+  "peak_per_second": 4
+ },
+ {
+  "kind": "active",
+  "round": 1,
+  "view": "covered",
+  "start": 1798302438519,
+  "end": 1798302483912,
+  "seconds": 45.393,
+  "bytes": [
+   24004782,
+   24006304,
+   24007225
+  ],
+  "host_cpu_pct_core": 0.413,
+  "web_cpu_pct_core": 7.16,
+  "system_pct": 20,
+  "host_peak_private_bytes": 15892480,
+  "host_private_mean_bytes": 11365990.4,
+  "web_private_mean_bytes": 198555238.4,
+  "gpu_busiest_engine_pct": [
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0
+  ],
+  "engine_cpu_pct_core": 3.304,
+  "engine_private_mean_bytes": 15849062.4,
+  "sockets": null,
+  "full_seconds": 44,
+  "progress": 173,
+  "peak_per_second": 4
+ },
+ {
+  "kind": "active",
+  "round": 1,
+  "view": "min",
+  "start": 1798302486447,
+  "end": 1798302532064,
+  "seconds": 45.617,
+  "bytes": [
+   24156863,
+   24157178,
+   24153115
+  ],
+  "host_cpu_pct_core": 0,
+  "web_cpu_pct_core": 0.24,
+  "system_pct": 20,
+  "host_peak_private_bytes": 15892480,
+  "host_private_mean_bytes": 11303731.2,
+  "web_private_mean_bytes": 189279436.8,
+  "gpu_busiest_engine_pct": [
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0
+  ],
+  "engine_cpu_pct_core": 2.946,
+  "engine_private_mean_bytes": 15824896,
+  "sockets": null,
+  "full_seconds": 45,
+  "progress": 0,
+  "peak_per_second": 0
+ },
+ {
+  "kind": "active",
+  "round": 1,
+  "view": "tray",
+  "start": 1798302535430,
+  "end": 1798302580943,
+  "seconds": 45.513,
+  "bytes": [
+   24157011,
+   24156316,
+   24156900
+  ],
+  "host_cpu_pct_core": 0,
+  "web_cpu_pct_core": 0,
+  "system_pct": 19,
+  "host_peak_private_bytes": 15892480,
+  "host_private_mean_bytes": 11190272,
+  "web_private_mean_bytes": 0,
+  "gpu_busiest_engine_pct": [],
+  "engine_cpu_pct_core": 3.948,
+  "engine_private_mean_bytes": 15727820.8,
+  "sockets": null,
+  "full_seconds": 44,
+  "progress": 0,
+  "peak_per_second": 0
+ },
+ {
+  "ms": 830,
+  "round": 2,
+  "kind": "reopen"
+ },
+ {
+  "tray_sessions": 5,
+  "round": 2,
+  "kind": "tray-looks",
+  "engine_log_lines_of_the_tray": 5,
+  "engine_log_lines": 23,
+  "window_sessions": 2
+ },
+ {
+  "events": [
+   {
+    "event": "download.progress",
+    "delivered": 381,
+    "not_delivered": 0
+   },
+   {
+    "event": "download.updated",
+    "delivered": 9,
+    "not_delivered": 0
+   }
+  ],
+  "round": 2,
+  "lost_or_failed": 0,
+  "kind": "delivery"
+ },
+ {
+  "kind": "active",
+  "round": 2,
+  "view": "covered",
+  "start": 1798302589141,
+  "end": 1798302634706,
+  "seconds": 45.565,
+  "bytes": [
+   24116523,
+   24120228,
+   24118367
+  ],
+  "host_cpu_pct_core": 0.514,
+  "web_cpu_pct_core": 7.098,
+  "system_pct": 15,
+  "host_peak_private_bytes": 16285696,
+  "host_private_mean_bytes": 10608640,
+  "web_private_mean_bytes": 201437593.6,
+  "gpu_busiest_engine_pct": [
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0
+  ],
+  "engine_cpu_pct_core": 2.743,
+  "engine_private_mean_bytes": 15813427.2,
+  "sockets": null,
+  "full_seconds": 44,
+  "progress": 173,
+  "peak_per_second": 4
+ },
+ {
+  "kind": "active",
+  "round": 2,
+  "view": "open",
+  "start": 1798302637322,
+  "end": 1798302682830,
+  "seconds": 45.508,
+  "bytes": [
+   24144359,
+   24142359,
+   24129119
+  ],
+  "host_cpu_pct_core": 0.618,
+  "web_cpu_pct_core": 6.421,
+  "system_pct": 15,
+  "host_peak_private_bytes": 16285696,
+  "host_private_mean_bytes": 10505011.2,
+  "web_private_mean_bytes": 199308083.2,
+  "gpu_busiest_engine_pct": [
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0
+  ],
+  "engine_cpu_pct_core": 2.85,
+  "engine_private_mean_bytes": 15791718.4,
+  "sockets": null,
+  "full_seconds": 44,
+  "progress": 172,
+  "peak_per_second": 4
+ },
+ {
+  "kind": "active",
+  "round": 2,
+  "view": "tray",
+  "start": 1798302686007,
+  "end": 1798302731502,
+  "seconds": 45.495,
+  "bytes": [
+   24066909,
+   24064432,
+   24058868
+  ],
+  "host_cpu_pct_core": 0,
+  "web_cpu_pct_core": 0,
+  "system_pct": 20,
+  "host_peak_private_bytes": 16285696,
+  "host_private_mean_bytes": 10358374.4,
+  "web_private_mean_bytes": 0,
+  "gpu_busiest_engine_pct": [],
+  "engine_cpu_pct_core": 3.263,
+  "engine_private_mean_bytes": 15766323.2,
+  "sockets": null,
+  "full_seconds": 44,
+  "progress": 0,
+  "peak_per_second": 0
+ },
+ {
+  "kind": "active",
+  "round": 2,
+  "view": "min",
+  "start": 1798302734688,
+  "end": 1798302780217,
+  "seconds": 45.529,
+  "bytes": [
+   23994458,
+   24008084,
+   24006179
+  ],
+  "host_cpu_pct_core": 0,
+  "web_cpu_pct_core": 1.716,
+  "system_pct": 16,
+  "host_peak_private_bytes": 16285696,
+  "host_private_mean_bytes": 10772480,
+  "web_private_mean_bytes": 180428390.4,
+  "gpu_busiest_engine_pct": [
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0
+  ],
+  "engine_cpu_pct_core": 2.883,
+  "engine_private_mean_bytes": 15720448,
+  "sockets": null,
+  "full_seconds": 45,
+  "progress": 0,
+  "peak_per_second": 0
+ },
+ {
+  "ms": 666,
+  "round": 3,
+  "kind": "reopen"
+ }
+]

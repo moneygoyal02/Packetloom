@@ -469,6 +469,44 @@ function Start-EngineProcess {
     }
 }
 
+# A client of the engine of a run that is already at work (the desktop program's, started on a
+# folder of a script's own), at the main door of its endpoint, in the form Start-EngineService
+# returns: the functions below speak to it as to any other. Nothing is started. The handshake is
+# the caller's (Send-ServiceHello -Role cli); Disconnect-RunEngine lets the door go.
+function Connect-RunEngine {
+    param(
+        [Parameter(Mandatory)][string]$Folder,
+        [int]$TimeoutMilliseconds = 10000
+    )
+    $name = Get-EndpointPipeName -Folder $Folder
+    $pipe = New-Object System.IO.Pipes.NamedPipeClientStream(".", $name, [System.IO.Pipes.PipeDirection]::InOut, [System.IO.Pipes.PipeOptions]::Asynchronous)
+    try {
+        $pipe.Connect($TimeoutMilliseconds)
+    } catch {
+        $pipe.Dispose()
+        throw "the engine of the run at $Folder did not answer at its door within $TimeoutMilliseconds ms: $_"
+    }
+    return [pscustomobject]@{
+        Process = $null
+        DataDir = Join-Path $Folder "data"
+        Pipe    = $pipe
+        Head    = $null
+        Asked   = 0
+        Events  = (New-Object System.Collections.Generic.List[object])
+        Lines   = (New-Object System.Collections.Generic.List[string])
+        Pending = $null
+        Ended   = $false
+        Errors  = [System.Threading.Tasks.Task]::FromResult("")
+    }
+}
+
+function Disconnect-RunEngine {
+    param([Parameter(Mandatory)]$Service)
+    if ($null -ne $Service.Pipe) {
+        $Service.Pipe.Dispose()
+    }
+}
+
 # The next text the service says, as it came: a line of the output of `serve`, or the JSON of
 # one frame from the door of an engine of its own (four bytes of length, little-endian, then the
 # JSON; docs/api.md, section 1.2). Nothing if none comes within the time; at the end of what it

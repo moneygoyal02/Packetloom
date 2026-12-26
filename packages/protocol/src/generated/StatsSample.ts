@@ -23,9 +23,10 @@ at: number,
 interval_ms?: number,
 /**
  * The processor time of the engine's process since it started, in milliseconds: in its
- * own code and in the system's on its behalf together.
+ * own code and in the system's on its behalf together; `None` where the system does not
+ * say (Linux and macOS, which the engine does not ask for it yet; Phase 10, subphase 10B).
  */
-processor_ms: number,
+processor_ms?: number,
 /**
  * The engine's share of one logical processor over the interval, in tenths of a per cent
  * (123 is 12.3 %; a whole number, as every number of the protocol is); `None` for a

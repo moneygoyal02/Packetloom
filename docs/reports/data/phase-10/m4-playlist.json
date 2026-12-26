@@ -1,0 +1,51 @@
+{
+    "started_at":  "2026-12-26T16:09:10Z",
+    "engine":  "<repo>\\target\\release\\packetloom-engine.exe",
+    "stand_in":  "<repo>\\target\\debug\\build\\service-host\\7c3b600d7966d409\\out\\media-7c3b600d7966d409.exe",
+    "scale":  1,
+    "machine":  {
+                    "processors":  16,
+                    "load_percent_since_the_start":  44
+                },
+    "engine_version":  "0.1.0",
+    "m1":  {
+               "probes":  50,
+               "through_engine_median_ms":  37.3,
+               "through_engine_min_ms":  26.1,
+               "through_engine_max_ms":  160.4,
+               "tool_by_hand_median_ms":  30,
+               "engine_own_cost_ms":  7.3,
+               "target_ms":  50
+           },
+    "m3":  {
+               "items":  1000,
+               "selected_at_import":  1000,
+               "import_ms":  40,
+               "tool_by_hand_median_ms":  23.4,
+               "import_beyond_the_tool_ms":  16.6,
+               "first_page_ms":  3.8,
+               "first_page_items":  100,
+               "last_page_ms":  3.5,
+               "private_growth_at_import_mb":  0.63,
+               "line_queued":  50,
+               "line_completed":  50,
+               "line_failed":  0,
+               "line_elapsed_s":  2.3,
+               "line_engine_cpu_s":  1.203,
+               "line_private_growth_mb":  1.47,
+               "line_private_after_mb":  10.16,
+               "line_monitor_processor_ms":  1204,
+               "line_monitor_written_bytes":  9338425,
+               "line_monitor_read_bytes":  6990681,
+               "line_events_by_name":  {
+                                           "media.playlist.updated":  6,
+                                           "download.added":  50,
+                                           "download.updated":  100,
+                                           "download.progress":  8
+                                       },
+               "line_events":  164,
+               "targets":  "the import under 2 s beyond the tool, a page under 200 ms, the line\u0027s memory under 10 MB"
+           },
+    "engine_exit":  0,
+    "ended_at":  "2026-12-26T16:09:17Z"
+}

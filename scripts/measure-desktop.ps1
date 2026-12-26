@@ -13,7 +13,12 @@ param(
     # With S9 (Phase 7, M4 and D18; docs/phase-7-plan.md, sections 4.10 and 9): the engine is a
     # process of its own, counted apart from the shell, and the system's list of sockets is read
     # again and again during each state, by process: the shell's, the engine's, the WebView's.
-    [switch]$Sockets
+    [switch]$Sockets,
+    # With S9 (Phase 10, subphase 10B, M5; docs/phase-10-plan.md, section 4.6): a fourth state,
+    # `covered`, in which the window is open and another window lies over the whole of it, and
+    # the orders of the rounds put it beside `open` in turns. The tray's looks are counted from
+    # the engine's log of each round as well (M3).
+    [switch]$Covered
 )
 . (Join-Path $PSScriptRoot 'engine-common.ps1')
 Set-Patience 1
@@ -213,6 +218,24 @@ function Measure-Work {
             }) 'Window not closed.'
             Require (Wait-WebViewEnded) 'WebView still present.'
         }
+        $cover = $null
+        if ($view -eq 'covered') {
+            # A window of this script's own over the whole of the program's window, in front of
+            # everything: the program's window is open and seen by its own account, and no
+            # part of it is on the screen (Phase 10, subphase 10B, M5).
+            Add-Type -AssemblyName System.Windows.Forms
+            $bounds = $main.Current.BoundingRectangle
+            $cover = New-Object System.Windows.Forms.Form
+            $cover.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
+            $cover.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
+            $cover.ShowInTaskbar = $false
+            $cover.TopMost = $true
+            $cover.Text = 'A window over the program, for the measurement'
+            $cover.BackColor = [System.Drawing.Color]::DimGray
+            $cover.Bounds = New-Object System.Drawing.Rectangle([int]$bounds.X, [int]$bounds.Y, [int]$bounds.Width, [int]$bounds.Height)
+            $cover.Show()
+            [System.Windows.Forms.Application]::DoEvents()
+        }
         $previous = $view
         Start-Sleep -Seconds 2
         $startBytes = @($servers | ForEach-Object { Get-ServedBytes -Server $_ })
@@ -231,6 +254,7 @@ function Measure-Work {
             }
             $left = $at * 1000 - $watch.ElapsedMilliseconds
             if ($left -gt 0) { Start-Sleep -Milliseconds $left }
+            if ($null -ne $cover) { [System.Windows.Forms.Application]::DoEvents() }
             $samples += Read-Cost
             if ($at -lt $Seconds) { $gpu += @(Get-GpuSample -Ids $samples[-1].ids | Where-Object { $null -ne $_ }) }
         }
@@ -272,10 +296,25 @@ function Measure-Work {
             } else { $null }
         }
         if ($Sockets) { Require ($socketsSeen.most_shell -eq 0) "The shell's process held a socket: $(@($socketsSeen.places.Keys | Where-Object { $_ -like 'shell:*' }) -join '; ')" }
+        if ($null -ne $cover) {
+            $cover.Close()
+            $cover.Dispose()
+            $cover = $null
+        }
         $states += $summary
         Write-Host "Measured $view round $RoundIndex"
     }
     Quit-Bench -Active
+    # The tray's looks over the round, from the engine's log (Phase 10, subphase 10B, M3): each
+    # look is a session of the client `dlm-desktop` (the window's is `dlm-desktop-ui`), and the
+    # log gains its lines for it.
+    $engineLog = Join-Path (Join-Path $base $below) 'logs\engine.log'
+    $logLines = @()
+    if (Test-Path -LiteralPath $engineLog) { $logLines = @(Get-Content -LiteralPath $engineLog) }
+    $traySessions = @($logLines | Where-Object { $_ -match 'client connected .*client=dlm-desktop$' }).Count
+    $windowSessions = @($logLines | Where-Object { $_ -match 'client connected .*client=dlm-desktop-ui$' }).Count
+    $trayLines = @($logLines | Where-Object { $_ -match 'dlm-desktop$' }).Count
+    Record-Result @{ kind = 'tray-looks'; round = $RoundIndex; tray_sessions = $traySessions; window_sessions = $windowSessions; engine_log_lines = $logLines.Count; engine_log_lines_of_the_tray = $trayLines }
     $delivery = Read-Delivery $reportFile
     # Phase 7, M5: the page is sent its events through the shell, which has them from the engine
     # through its endpoint; none is lost on the way and none left undelivered.
@@ -296,7 +335,9 @@ function Measure-Work {
             $state['peak_per_second'] = [long]($messages | Measure-Object -Maximum).Maximum
         }
         Record-Result $state
-        if ($state.view -eq 'open') { Require ($state.progress -gt 0) 'Progress missing.' }
+        # A covered window is seen by its own account (roadmap.md, section 2.1): the numbers
+        # are handed to it as to an open one.
+        if ($state.view -eq 'open' -or $state.view -eq 'covered') { Require ($state.progress -gt 0) 'Progress missing.' }
         else { Require ($state.progress -eq 0) 'Hidden window received progress.' }
     }
 }
@@ -498,6 +539,7 @@ try {
                 $servers += Start-FaultServer -Path $programs.Server -Arguments @('--size','134217728','--rate-total','524288')
             }
             $orders = @('open min tray','min tray open','tray open min')
+            if ($Covered) { $orders = @('open covered min tray','covered open tray min','min tray open covered') }
             foreach ($round in 1..$Rounds) {
                 Measure-Work -RoundIndex $round -Order ($orders[$round - 1] -split ' ')
             }

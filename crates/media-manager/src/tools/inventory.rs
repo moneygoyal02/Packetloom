@@ -4,7 +4,15 @@
 //! which copy a run would use. A tool is found in this order: the copy the user named, the
 //! newest the program fetched, the first on the user's `PATH`; the first that answers
 //! `--version` is the one reported. Versions are cached by the file's size and time of
-//! modification, so that a tool is asked once and not at every listing.
+//! modification, so that a tool is asked once and not at every listing; what the encoders
+//! and the H.264 probe of a copy of FFmpeg say is kept beside its version under the same key
+//! (Phase 9), and the three words that change a tool's copies, `tools.install`,
+//! `tools.remove` and `tools.use_own`, forget every entry of the tool, with those of the
+//! tool that shares its folder (FFmpeg's and FFprobe's are one install), so that a copy
+//! replaced in place within one tick of the clock cannot answer with the version of the file
+//! before it (Phase 10, subphase 10B; docs/phase-10-plan.md, section 4.2). An install
+//! remembers the version it verified the fetched program by, and the listing after it starts
+//! the program no second time.
 
 use std::collections::HashMap;
 use std::io;
@@ -41,6 +49,8 @@ pub enum OwnError {
 
 #[derive(Debug, Clone)]
 struct Known {
+    /// The tool the program was asked as, by which the entry is forgotten.
+    tool: Tool,
     size: u64,
     modified: Option<SystemTime>,
     version: Option<String>,
@@ -113,14 +123,22 @@ impl Inventory {
     /// Names, or forgets, the user's own copy of `tool`, as the settings hold it. The path is
     /// not judged here: `judge_own` judges one before it is kept.
     pub fn set_own(&self, tool: Tool, path: Option<PathBuf>) {
-        let mut own = self.own.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        match path {
-            Some(path) => {
-                own.insert(tool, path);
+        {
+            let mut own = self.own.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            match &path {
+                Some(path) => {
+                    own.insert(tool, path.clone());
+                }
+                None => {
+                    own.remove(&tool);
+                }
             }
-            None => {
-                own.remove(&tool);
-            }
+        }
+        // The copy named is the one `judge_own` just asked, and is remembered; a copy
+        // forgotten takes what was known of the tool with it (`tools.use_own` without a
+        // path is one of the three words that forget, section 4.2 of the Phase 10 plan).
+        if path.is_none() {
+            self.forget_tool(tool);
         }
     }
 
@@ -167,7 +185,9 @@ impl Inventory {
                 None
             }
         };
-        self.forget(path);
+        // Every entry of the tool is forgotten, this path's among them: a file replaced in
+        // place within one tick of the clock, with the same size, is asked anew all the same.
+        self.forget_tool(tool);
         let (size, modified) = marks_of(path).ok_or(OwnError::NotAFile)?;
         let version = self
             .ask(tool, runtime, path, size, modified)
@@ -187,19 +207,79 @@ impl Inventory {
     /// and time of modification; `None` for one that does not answer as the tool does.
     pub async fn version_of(&self, tool: Tool, runtime: Option<JsRuntime>, path: &Path) -> Option<String> {
         let (size, modified) = marks_of(path)?;
-        {
-            let known = self
-                .known
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(entry) = known.get(path)
-                && entry.size == size
-                && entry.modified == modified
-            {
-                return entry.version.clone();
-            }
+        if let Some(version) = self.known_of(path, size, modified, |entry| Some(entry.version.clone())) {
+            return version;
         }
         self.ask(tool, runtime, path, size, modified).await.ok()
+    }
+
+    /// What is known of the program at `path` as the file is now (`size` and `modified`, its
+    /// marks): `read` of the entry, where the entry is of this very file. The one way the
+    /// version, the encoders and the H.264 probe read the cache (the Phase 10 plan, section
+    /// 4.2): a file that changed in size or in time has no entry, whatever was known of the
+    /// path before.
+    fn known_of<T>(
+        &self,
+        path: &Path,
+        size: u64,
+        modified: Option<SystemTime>,
+        read: impl FnOnce(&Known) -> Option<T>,
+    ) -> Option<T> {
+        let known = self
+            .known
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        known
+            .get(path)
+            .filter(|entry| entry.size == size && entry.modified == modified)
+            .and_then(read)
+    }
+
+    /// `write` to the entry of the program at `path` as the file is now, where there is one;
+    /// nothing where the file changed since it was asked.
+    fn with_known(
+        &self,
+        path: &Path,
+        size: u64,
+        modified: Option<SystemTime>,
+        write: impl FnOnce(&mut Known),
+    ) {
+        let mut known = self
+            .known
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = known.get_mut(path)
+            && entry.size == size
+            && entry.modified == modified
+        {
+            write(entry);
+        }
+    }
+
+    /// Remembers `version` as what the program at `path` said, as the file is now, in place
+    /// of whatever was known of the path.
+    fn remember(
+        &self,
+        tool: Tool,
+        path: &Path,
+        size: u64,
+        modified: Option<SystemTime>,
+        version: Option<String>,
+    ) {
+        self.known
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(
+                path.to_path_buf(),
+                Known {
+                    tool,
+                    size,
+                    modified,
+                    version,
+                    encoders: None,
+                    h264: None,
+                },
+            );
     }
 
     /// Asks the program at `path` for its version through the wrapper and remembers the answer
@@ -214,19 +294,7 @@ impl Inventory {
     ) -> Result<String, Unanswered> {
         let _ = make_folders(&self.folder);
         let asked = ask_version(self.starter.as_ref(), &self.folder, tool, runtime, path).await;
-        self.known
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(
-                path.to_path_buf(),
-                Known {
-                    size,
-                    modified,
-                    version: asked.as_ref().ok().cloned(),
-                    encoders: None,
-                    h264: None,
-                },
-            );
+        self.remember(tool, path, size, modified, asked.as_ref().ok().cloned());
         asked
     }
 
@@ -237,34 +305,17 @@ impl Inventory {
     /// FFmpeg does, or has no version.
     pub async fn encoders_of(&self, path: &Path) -> Option<Encoders> {
         let (size, modified) = marks_of(path)?;
-        {
-            let known = self
-                .known
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(entry) = known.get(path)
-                && entry.size == size
-                && entry.modified == modified
-                && let Some(encoders) = &entry.encoders
-            {
-                return Some(encoders.clone());
-            }
+        if let Some(encoders) = self.known_of(path, size, modified, |entry| entry.encoders.clone()) {
+            return Some(encoders);
         }
         // A copy that says no version is not FFmpeg, whatever it lists.
         self.version_of(Tool::Ffmpeg, None, path).await?;
         let encoders = ask_encoders(self.starter.as_ref(), &self.folder, path)
             .await
             .ok()?;
-        let mut known = self
-            .known
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(entry) = known.get_mut(path)
-            && entry.size == size
-            && entry.modified == modified
-        {
-            entry.encoders = Some(encoders.clone());
-        }
+        self.with_known(path, size, modified, |entry| {
+            entry.encoders = Some(encoders.clone())
+        });
         Some(encoders)
     }
 
@@ -277,18 +328,8 @@ impl Inventory {
     pub async fn h264_encoder_of(&self, path: &Path) -> Option<H264Probe> {
         let encoders = self.encoders_of(path).await?;
         let (size, modified) = marks_of(path)?;
-        {
-            let known = self
-                .known
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(entry) = known.get(path)
-                && entry.size == size
-                && entry.modified == modified
-                && let Some(probed) = &entry.h264
-            {
-                return Some(probed.clone());
-            }
+        if let Some(probed) = self.known_of(path, size, modified, |entry| entry.h264.clone()) {
+            return Some(probed);
         }
         let probed = if encoders.h264_encoders().is_empty() {
             H264Probe::default()
@@ -301,25 +342,30 @@ impl Inventory {
             )
             .await
         };
-        let mut known = self
-            .known
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(entry) = known.get_mut(path)
-            && entry.size == size
-            && entry.modified == modified
-        {
-            entry.h264 = Some(probed.clone());
-        }
+        self.with_known(path, size, modified, |entry| entry.h264 = Some(probed.clone()));
         Some(probed)
     }
 
-    /// Forgets what was known of the program at `path`, so that it is asked again.
-    pub fn forget(&self, path: &Path) {
+    /// Forgets what was known of every copy of `tool`, and of the tool that shares its
+    /// folder (FFmpeg and FFprobe, one install): the version, the encoders and the H.264
+    /// probe together, so that each is asked again. The three words that change a tool's
+    /// copies call it (the Phase 10 plan, section 4.2); `tools.check`, which asks the
+    /// release page and not the file, does not.
+    pub fn forget_tool(&self, tool: Tool) {
+        let home = super::pins::home_of(tool);
         self.known
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(path);
+            .retain(|_, entry| super::pins::home_of(entry.tool) != home);
+    }
+
+    /// How many copies are known, for the tests.
+    #[cfg(test)]
+    fn known_count(&self) -> usize {
+        self.known
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
     }
 
     /// The copy of `tool` a run would use, under the runtime `choice` for the runtime: the
@@ -350,44 +396,56 @@ impl Inventory {
         }
     }
 
+    /// The first copy of `tool` that answers, in the order own, fetched, `PATH`; each place
+    /// is looked at only when the places before it gave no answer, so that a listing with
+    /// an own or a fetched copy walks the `PATH` not at all (Phase 10, subphase 10B, M1).
     async fn first_answering(&self, tool: Tool, runtime: Option<JsRuntime>) -> Option<Found> {
-        for (source, path) in self.candidates(tool, runtime) {
-            if let Some(version) = self.version_of(tool, runtime, &path).await {
-                return Some(Found {
-                    tool,
-                    path,
-                    too_old: is_too_old(tool, runtime, &version),
-                    version,
-                    source,
-                    runtime,
-                });
-            }
-        }
-        None
-    }
-
-    /// The paths at which `tool` may be, in the order they are tried.
-    fn candidates(&self, tool: Tool, runtime: Option<JsRuntime>) -> Vec<(ToolSource, PathBuf)> {
         let name = program_name(tool, runtime);
-        let mut candidates = Vec::new();
         if let Some(own) = self.own(tool)
             && own
                 .file_name()
                 .is_some_and(|file_name| file_name.to_string_lossy().eq_ignore_ascii_case(&name))
+            && let Some(found) = self.answering(tool, runtime, ToolSource::Own, own).await
         {
-            candidates.push((ToolSource::Own, own));
+            return Some(found);
         }
         let fetched_is_this_kind = match tool {
             Tool::JsRuntime => runtime.unwrap_or(JsRuntime::Deno) == JsRuntime::Deno,
             Tool::YtDlp | Tool::Ffmpeg | Tool::Ffprobe => true,
         };
-        if fetched_is_this_kind && let Some(fetched) = find::newest_fetched(&self.folder, tool) {
-            candidates.push((ToolSource::Fetched, fetched.program));
+        if fetched_is_this_kind
+            && let Some(fetched) = find::newest_fetched(&self.folder, tool)
+            && let Some(found) = self
+                .answering(tool, runtime, ToolSource::Fetched, fetched.program)
+                .await
+        {
+            return Some(found);
         }
-        if let Some(on_path) = find::on_path(&self.path_variable, &self.working_folder, &name) {
-            candidates.push((ToolSource::Path, on_path));
+        if let Some(on_path) = find::on_path(&self.path_variable, &self.working_folder, &name)
+            && let Some(found) = self.answering(tool, runtime, ToolSource::Path, on_path).await
+        {
+            return Some(found);
         }
-        candidates
+        None
+    }
+
+    /// The copy at `path` as found, where it answers as `tool` does.
+    async fn answering(
+        &self,
+        tool: Tool,
+        runtime: Option<JsRuntime>,
+        source: ToolSource,
+        path: PathBuf,
+    ) -> Option<Found> {
+        let version = self.version_of(tool, runtime, &path).await?;
+        Some(Found {
+            tool,
+            too_old: is_too_old(tool, runtime, &version),
+            version,
+            source,
+            runtime,
+            path,
+        })
     }
 
     /// One tool as `tools.list` reports it.
@@ -443,7 +501,21 @@ impl Inventory {
         };
         let installed =
             fetch::install(fetcher, self.starter.as_ref(), &self.folder, &release, progress).await?;
-        self.forget(&installed.program);
+        // Every copy of the tool is forgotten, and of the tool that shares its folder (an
+        // install of FFmpeg puts a new FFprobe beside it); the program the install verified
+        // is remembered by what it said, as the file is now, so that the listing after the
+        // install starts it no second time (M1 of the Phase 10 plan: the official yt-dlp
+        // unpacks 30.8 MB at each start).
+        self.forget_tool(tool);
+        if let Some((size, modified)) = marks_of(&installed.program) {
+            self.remember(
+                tool,
+                &installed.program,
+                size,
+                modified,
+                Some(installed.said.clone()),
+            );
+        }
         Ok(installed)
     }
 
@@ -454,10 +526,7 @@ impl Inventory {
     /// As [`fetch::remove_fetched`].
     pub fn remove(&self, tool: Tool, version: &str) -> io::Result<()> {
         fetch::remove_fetched(&self.folder, tool, version)?;
-        self.known
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retain(|path, _| !path.starts_with(find::tool_folder(&self.folder, tool).join(version)));
+        self.forget_tool(tool);
         Ok(())
     }
 
@@ -619,40 +688,9 @@ mod tests {
         assert_eq!(pin_of(Tool::Ffprobe).shares_the_folder_of, Some(Tool::Ffmpeg));
         assert_eq!(super::super::pins::home_of(Tool::Ffprobe), Tool::Ffmpeg);
         assert_eq!(super::super::pins::home_of(Tool::Ffmpeg), Tool::Ffmpeg);
-        // A zip of the test's own, with every kept entry under `bin/` as the real one has them,
-        // the licence at the root, and what is not kept beside them.
-        let mut entries: Vec<super::super::zip::tests::TestEntry> = pin
-            .keep
-            .iter()
-            .map(|name| {
-                let folder = if name.ends_with(".txt") { "" } else { "bin/" };
-                super::super::zip::tests::TestEntry::new(
-                    &format!("ffmpeg-n9.1-shared/{folder}{name}"),
-                    name.as_bytes(),
-                    true,
-                )
-            })
-            .collect();
-        entries.push(super::super::zip::tests::TestEntry::new(
-            "ffmpeg-n9.1-shared/bin/ffplay.exe",
-            b"not kept",
-            true,
-        ));
-        let archive = super::super::zip::tests::archive(&entries, b"");
+        let archive = ffmpeg_zip_of_the_pin();
         let fetcher = TableFetcher::default().with_file(pin.address, &archive);
-        let starter = Arc::new(
-            ScriptedStarter::default()
-                .answering(
-                    "ffmpeg.exe",
-                    "ffmpeg version n9.1-7-gb19b76de55-20261130 Copyright (c) 2000-2026 the FFmpeg developers\n",
-                    0,
-                )
-                .answering(
-                    "ffprobe.exe",
-                    "ffprobe version n9.1-7-gb19b76de55-20261130 Copyright (c) 2007-2026 the FFmpeg developers\n",
-                    0,
-                ),
-        );
+        let starter = Arc::new(ffmpeg_and_ffprobe_answering());
         let inventory = Inventory::with_path(
             tools.clone(),
             starter.clone(),
@@ -723,17 +761,20 @@ mod tests {
 
         // The encoders of the copy: asked once through the wrapper, remembered beside the
         // version. The scripted copy answers `-encoders` with its banner, which is a list of
-        // none; a second ask starts nothing.
+        // none; a second ask starts nothing. (The install of FFprobe forgot FFmpeg's entry,
+        // whose folder it shares, so the version is asked once more first; Phase 10,
+        // subphase 10B.)
         let starts_before = starter.starts.lock().unwrap().len();
         let encoders = inventory.encoders_of(&ffmpeg.path).await.unwrap();
         assert!(encoders.is_empty());
-        assert_eq!(starter.starts.lock().unwrap().len(), starts_before + 1);
+        assert_eq!(starter.starts.lock().unwrap().len(), starts_before + 2);
+        assert_eq!(starter.starts.lock().unwrap()[starts_before].1, ["-version"]);
         assert_eq!(
-            starter.starts.lock().unwrap()[starts_before].1,
+            starter.starts.lock().unwrap()[starts_before + 1].1,
             ["-hide_banner", "-encoders"]
         );
         assert_eq!(inventory.encoders_of(&ffmpeg.path).await.unwrap(), encoders);
-        assert_eq!(starter.starts.lock().unwrap().len(), starts_before + 1);
+        assert_eq!(starter.starts.lock().unwrap().len(), starts_before + 2);
         // A copy that says no version is not FFmpeg, whatever it would list: a starter that
         // answers the list to every ask answers it to `-version` too, which is no banner.
         let listing =
@@ -756,6 +797,202 @@ mod tests {
             inventory.remove(Tool::Ffmpeg, "9.1").unwrap_err().kind(),
             io::ErrorKind::NotFound
         );
+    }
+
+    /// A zip of the tests' own in the form of the pin's: every kept entry under `bin/` as the
+    /// real one has them, the licence at the root, and what is not kept beside them.
+    fn ffmpeg_zip_of_the_pin() -> Vec<u8> {
+        let pin = pin_of(Tool::Ffmpeg);
+        let mut entries: Vec<super::super::zip::tests::TestEntry> = pin
+            .keep
+            .iter()
+            .map(|name| {
+                let folder = if name.ends_with(".txt") { "" } else { "bin/" };
+                super::super::zip::tests::TestEntry::new(
+                    &format!("ffmpeg-n9.1-shared/{folder}{name}"),
+                    name.as_bytes(),
+                    true,
+                )
+            })
+            .collect();
+        entries.push(super::super::zip::tests::TestEntry::new(
+            "ffmpeg-n9.1-shared/bin/ffplay.exe",
+            b"not kept",
+            true,
+        ));
+        super::super::zip::tests::archive(&entries, b"")
+    }
+
+    /// A starter whose FFmpeg and FFprobe answer every ask with their banners.
+    fn ffmpeg_and_ffprobe_answering() -> ScriptedStarter {
+        ScriptedStarter::default()
+            .answering(
+                "ffmpeg.exe",
+                "ffmpeg version n9.1-7-gb19b76de55-20261130 Copyright (c) 2000-2026 the FFmpeg developers\n",
+                0,
+            )
+            .answering(
+                "ffprobe.exe",
+                "ffprobe version n9.1-7-gb19b76de55-20261130 Copyright (c) 2007-2026 the FFmpeg developers\n",
+                0,
+            )
+    }
+
+    /// The version a program said is asked once a copy, and the three words that change a
+    /// tool's copies forget every entry of the tool, with those of the tool that shares its
+    /// folder (Phase 10, subphase 10B; docs/phase-10-plan.md, section 4.2): an install
+    /// remembers the version it verified, and the listing after it starts the program no
+    /// second time; a removal, a copy of the user's named or forgotten, forget FFmpeg's and
+    /// FFprobe's entries together, the encoders with the version; a file of the user's
+    /// replaced in place with the same size and time is asked anew when named again.
+    #[tokio::test]
+    async fn the_three_words_forget_a_tool_with_the_one_that_shares_its_folder_and_an_install_asks_once() {
+        let scratch = test_support::scratch_dir();
+        let tools = scratch.path().join("tools");
+        let pin = pin_of(Tool::Ffmpeg);
+        let archive = ffmpeg_zip_of_the_pin();
+        let fetcher = TableFetcher::default().with_file(pin.address, &archive);
+        let starter = Arc::new(ffmpeg_and_ffprobe_answering());
+        let inventory = Inventory::with_path(
+            tools.clone(),
+            starter.clone(),
+            path_of(&[]),
+            scratch.path().to_path_buf(),
+        );
+        let starts = || starter.starts.lock().unwrap().len();
+        let asked = |from: usize| -> Vec<String> {
+            starter.starts.lock().unwrap()[from..]
+                .iter()
+                .map(|(program, arguments, _, _)| {
+                    let name = program
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    format!("{name} {}", arguments.join(" "))
+                })
+                .collect()
+        };
+
+        // The install through the inventory: the zip is fetched by a release that carries
+        // the test zip's digest (`Release::named` is the release page's; the pin's digest is
+        // the real asset's), so the install is driven as `fetch::install` is, and the
+        // inventory is told of it as `Inventory::install` tells itself.
+        let mut release = Release::pinned(Tool::Ffmpeg).unwrap();
+        release.sha256 = sha256_hex(&archive);
+        release.size = Some(u64::try_from(archive.len()).unwrap());
+        let before = starts();
+        let installed = fetch::install(&fetcher, starter.as_ref(), &tools, &release, &|_| {})
+            .await
+            .unwrap();
+        assert_eq!(asked(before), ["ffmpeg.exe -version"]);
+        // What `Inventory::install` does once the fetch is done, without the fetch of the
+        // real asset: forgets the tool and remembers the verified program.
+        inventory.forget_tool(Tool::Ffmpeg);
+        let (size, modified) = marks_of(&installed.program).unwrap();
+        inventory.remember(
+            Tool::Ffmpeg,
+            &installed.program,
+            size,
+            modified,
+            Some(installed.said.clone()),
+        );
+        assert_eq!(inventory.known_count(), 1);
+
+        // The listing after the install starts FFmpeg no second time; FFprobe, found beside
+        // it, is asked once; the listing after that starts nothing.
+        let before = starts();
+        let listed = inventory.list(JsRuntimeChoice::Auto).await;
+        assert!(listed.tools[2].found && listed.tools[3].found);
+        assert_eq!(asked(before), ["ffprobe.exe -version"]);
+        let before = starts();
+        let _ = inventory.list(JsRuntimeChoice::Auto).await;
+        let _ = inventory.list(JsRuntimeChoice::Auto).await;
+        assert_eq!(asked(before), Vec::<String>::new());
+        assert_eq!(inventory.known_count(), 2);
+
+        // The encoders ride the same entry: asked once, and kept with the version.
+        let ffmpeg = installed.program.clone();
+        let before = starts();
+        assert!(inventory.encoders_of(&ffmpeg).await.is_some());
+        assert!(inventory.encoders_of(&ffmpeg).await.is_some());
+        assert_eq!(asked(before), ["ffmpeg.exe -hide_banner -encoders"]);
+
+        // Forgetting FFprobe forgets FFmpeg, whose folder it shares: both are asked again,
+        // the encoders with the version.
+        inventory.forget_tool(Tool::Ffprobe);
+        assert_eq!(inventory.known_count(), 0);
+        let before = starts();
+        let _ = inventory.list(JsRuntimeChoice::Auto).await;
+        assert!(inventory.encoders_of(&ffmpeg).await.is_some());
+        let mut again = asked(before);
+        again.sort();
+        assert_eq!(
+            again,
+            [
+                "ffmpeg.exe -hide_banner -encoders",
+                "ffmpeg.exe -version",
+                "ffprobe.exe -version"
+            ]
+        );
+        // The runtime is no part of that family.
+        inventory.forget_tool(Tool::JsRuntime);
+        assert_eq!(inventory.known_count(), 2);
+
+        // An install of FFprobe with the program in place: the program is asked once by the
+        // install, remembered, and FFmpeg, whose entry the install forgot, is asked by the
+        // listing once; then nothing.
+        let before = starts();
+        let again = inventory
+            .install(&fetcher, Tool::Ffprobe, None, &|_| {})
+            .await
+            .unwrap();
+        assert_eq!(again.said, "n9.1-7-gb19b76de55-20261130");
+        let _ = inventory.list(JsRuntimeChoice::Auto).await;
+        let _ = inventory.list(JsRuntimeChoice::Auto).await;
+        assert_eq!(asked(before), ["ffprobe.exe -version", "ffmpeg.exe -version"]);
+
+        // A copy of the user's: judged by one ask, answered from memory after; replaced in
+        // place with the same size and the same time, it is answered from memory still (the
+        // marks are the key), and asked anew when named again (`tools.use_own` forgets the
+        // tool first).
+        let mine = scratch.path().join("mine");
+        std::fs::create_dir_all(&mine).unwrap();
+        let own = mine.join("ffmpeg.exe");
+        std::fs::write(&own, b"the first build").unwrap();
+        let kept_time = std::fs::metadata(&own).unwrap().modified().unwrap();
+        let before = starts();
+        inventory.judge_own(Tool::Ffmpeg, &own).await.unwrap();
+        assert!(inventory.version_of(Tool::Ffmpeg, None, &own).await.is_some());
+        assert_eq!(asked(before), ["ffmpeg.exe -version"]);
+        std::fs::write(&own, b"the other build").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&own)
+            .unwrap()
+            .set_modified(kept_time)
+            .unwrap();
+        assert_eq!(marks_of(&own).unwrap(), (15, Some(kept_time)));
+        let before = starts();
+        assert!(inventory.version_of(Tool::Ffmpeg, None, &own).await.is_some());
+        assert_eq!(asked(before), Vec::<String>::new());
+        inventory.judge_own(Tool::Ffmpeg, &own).await.unwrap();
+        assert_eq!(asked(before), ["ffmpeg.exe -version"]);
+        // Named, the copy is remembered (FFprobe's fetched copy, forgotten with the family
+        // when the copy was judged, is asked once more); forgotten, the copy takes the
+        // tool's entries with it.
+        inventory.set_own(Tool::Ffmpeg, Some(own.clone()));
+        let before = starts();
+        let _ = inventory.list(JsRuntimeChoice::Auto).await;
+        let _ = inventory.list(JsRuntimeChoice::Auto).await;
+        assert_eq!(asked(before), ["ffprobe.exe -version"]);
+        inventory.set_own(Tool::Ffmpeg, None);
+        assert_eq!(inventory.known_count(), 0);
+
+        // A removal forgets the tool too.
+        let _ = inventory.list(JsRuntimeChoice::Auto).await;
+        assert_eq!(inventory.known_count(), 2);
+        inventory.remove(Tool::Ffmpeg, "9.1").unwrap();
+        assert_eq!(inventory.known_count(), 0);
     }
 
     /// A copy whose banner names a version that is no numbers (the GPL nightly on this

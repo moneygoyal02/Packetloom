@@ -1,0 +1,52 @@
+{
+    "environment":  {
+                        "measured_at_local":  "2026-12-26 21:34:14 +05:30",
+                        "program":  "C:\\download-manager\\target\\release\\packetloom.exe",
+                        "program_bytes":  10929152,
+                        "program_sha256":  "5674f0391169900e729010680a0e7cc0128d109e5d65c4447e6b83712edc2c76",
+                        "program_built_local":  "2026-12-26 21:31:25",
+                        "source_commit":  "4c50e45",
+                        "source_files_not_committed":  28,
+                        "operating_system":  "Microsoft Windows 11 Pro build 26300",
+                        "processor":  "12th Gen Intel(R) Core(TM) i5-12500H",
+                        "logical_processors":  16,
+                        "memory_gb":  31.7,
+                        "power":  "mains",
+                        "webview_runtime":  null,
+                        "starts":  0,
+                        "settle_seconds_before_idle":  45,
+                        "idle_minutes_per_state":  10,
+                        "network_log_minutes":  0,
+                        "run_folders":  "a folder of this run\u0027s own below target/tmp/desktop-runs; the settings are the defaults of a new data folder",
+                        "note":  "Other programs were running on this machine while it was measured.",
+                        "schedule_on_record":  "none",
+                        "settings_page_open":  "Resources",
+                        "monitor_fold":  "closed"
+                    },
+    "idle":  {
+                 "state":  "open",
+                 "seconds":  600.6,
+                 "readings":  21,
+                 "shell_cpu_seconds":  0.016,
+                 "webview_cpu_seconds":  0.328,
+                 "engine_cpu_seconds":  0,
+                 "engine_cpu_percent_of_one_core":  0,
+                 "engine_private_working_set_mb":  6.9,
+                 "engine_private_bytes_mb":  7.6,
+                 "shell_cpu_percent_of_one_core":  0.003,
+                 "webview_cpu_percent_of_one_core":  0.055,
+                 "shell_private_working_set_mb":  9.1,
+                 "webview_private_working_set_mb":  111.1,
+                 "shell_private_bytes_mb":  11.1,
+                 "webview_private_bytes_mb":  173.4,
+                 "processes":  9,
+                 "processes_most":  9,
+                 "threads":  175,
+                 "handles":  3448,
+                 "netstat_readings":  1212,
+                 "sockets_seen":  [
+
+                                  ],
+                 "system_processor_load_percent":  19.2
+             }
+}
