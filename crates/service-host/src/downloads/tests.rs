@@ -442,3 +442,75 @@ async fn rapid_completions_share_the_timer_and_the_last_batch_survives_an_empty_
     }
     bench.end().await;
 }
+
+/// The resource monitor (Phase 10, subphase 10A; docs/phase-10-plan.md, section 4.1): no
+/// timer of the samples while nobody follows the topic, one a second while a session does, and
+/// none again after it leaves; a `stats.get` meanwhile is answered of the moment, with no
+/// rate, and shortens no subscriber's second.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_samples_of_the_monitor_are_made_once_a_second_while_a_session_follows_them_and_never_otherwise()
+{
+    let mut bench = Bench::start();
+    // At rest with nobody listening: no timer of the samples.
+    assert!(!bench.timers().await.stats);
+    let one_shot: ipc_protocol::StatsSample =
+        serde_json::from_value(bench.ask(Command::StatsGet).await.result.unwrap()).unwrap();
+    assert_eq!(one_shot.interval_ms, None);
+    assert_eq!(one_shot.processor_tenths, None);
+    assert_eq!(one_shot.gpu, ipc_protocol::GpuUse::Unavailable);
+    assert_eq!(one_shot.downloads_active, 0);
+    assert!(one_shot.worker_threads >= 1, "{one_shot:?}");
+    assert!(one_shot.pool_blocks_capacity > 0 && one_shot.pool_bytes_capacity > 0);
+    assert!(one_shot.is_well_formed());
+    assert!(!bench.timers().await.stats);
+
+    // A session follows the topic: a sample a second, each with its rates over the second
+    // since the sample before.
+    assert!(bench.to_service.send(ToService::StatsWanted(true)).is_ok());
+    assert!(bench.timers().await.stats);
+    let started = Instant::now();
+    let mut samples = Vec::new();
+    let told = bench
+        .told_until(|event| {
+            if let Event::Stats(sample) = event {
+                samples.push(sample.clone());
+            }
+            samples.len() == 3
+        })
+        .await;
+    let elapsed = started.elapsed();
+    assert_eq!(told.len(), 3, "nothing but samples is said: {told:?}");
+    assert!(
+        elapsed >= Duration::from_millis(2_900) && elapsed < Duration::from_secs(10),
+        "three samples in {elapsed:?}"
+    );
+    for sample in &samples {
+        assert!(sample.is_well_formed(), "{sample:?}");
+        assert!(
+            sample.interval_ms.is_some_and(|ms| (900..=3_000).contains(&ms)),
+            "{sample:?}"
+        );
+        assert!(sample.processor_tenths.is_some(), "{sample:?}");
+        assert!(sample.at >= one_shot.at);
+    }
+    // A one-shot read between the samples disturbs their second not at all.
+    let between: ipc_protocol::StatsSample =
+        serde_json::from_value(bench.ask(Command::StatsGet).await.result.unwrap()).unwrap();
+    assert_eq!(between.interval_ms, None);
+    let next = bench.told_until(|event| matches!(event, Event::Stats(_))).await;
+    let Some(Event::Stats(next)) = next.last() else {
+        panic!("a sample was expected");
+    };
+    assert!(
+        next.interval_ms.is_some_and(|ms| (900..=3_000).contains(&ms)),
+        "{next:?}"
+    );
+
+    // The last session leaves: the timer is gone, and nothing more is said.
+    assert!(bench.to_service.send(ToService::StatsWanted(false)).is_ok());
+    assert!(!bench.timers().await.stats);
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    let quiet = tokio::time::timeout(Duration::from_millis(100), bench.from_service.recv()).await;
+    assert!(quiet.is_err(), "nothing is said with nobody listening");
+    bench.end().await;
+}

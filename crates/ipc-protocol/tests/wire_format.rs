@@ -337,6 +337,7 @@ fn the_topics_are_stable_strings() {
         (Topic::Tools, "tools"),
         (Topic::Media, "media"),
         (Topic::Jobs, "jobs"),
+        (Topic::Stats, "stats"),
     ];
     assert_eq!(
         expected.iter().map(|(topic, _)| *topic).collect::<Vec<_>>(),
@@ -350,7 +351,9 @@ fn the_topics_are_stable_strings() {
             topic
         );
     }
-    assert!(serde_json::from_str::<Topic>("\"stats\"").is_err());
+    // A topic the protocol does not have is refused where it is read: `stats` was the one
+    // reserved topic until Phase 10 served it.
+    assert!(serde_json::from_str::<Topic>("\"monitor\"").is_err());
 }
 
 #[test]
@@ -884,7 +887,9 @@ fn the_tables_name_every_method_and_every_event_once() {
             "media.operations",
             "media.convert",
             "media.jobs.list",
-            "media.job.cancel"
+            "media.job.cancel",
+            // Phase 10, subphase 10A (docs/phase-10-plan.md, section 4.1).
+            "stats.get"
         ]
     );
     // Section 1.7, with the topic each event is sent under.
@@ -928,7 +933,9 @@ fn the_tables_name_every_method_and_every_event_once() {
             ("tools.changed", "ToolsResult", Some(Topic::Tools)),
             ("media.playlist.updated", "Playlist", Some(Topic::Media)),
             // Phase 9, subphase 9A (docs/phase-9-plan.md, section 4.2).
-            ("media.job.updated", "MediaJob", Some(Topic::Jobs))
+            ("media.job.updated", "MediaJob", Some(Topic::Jobs)),
+            // Phase 10, subphase 10A (docs/phase-10-plan.md, section 4.1).
+            ("engine.stats", "StatsSample", Some(Topic::Stats))
         ]
     );
 }

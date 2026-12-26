@@ -5,6 +5,7 @@ import type { EngineConnection } from "../bridge/engine";
 import { DiagnosticsPanel } from "../components/DiagnosticsPanel";
 import type { EngineStatus } from "../state/appStore";
 import type { DownloadsData } from "../state/downloadsData";
+import { ManualVisibility, type Visibility } from "../state/visibility";
 import { strings } from "../strings";
 import { BrowsersPage } from "./BrowsersPage";
 import { CategoriesPage } from "./CategoriesPage";
@@ -31,6 +32,9 @@ export const PAGES = [
 ] as const;
 export type Page = (typeof PAGES)[number];
 
+/** The visibility a dialog is given where its caller names none: a window that can be seen. */
+const ALWAYS_SEEN: Visibility = new ManualVisibility(true);
+
 /** Has the user choose a folder in the system's dialog: the folder, or `null` where none was chosen. */
 export type PickFolder = (title: string, startIn?: string) => Promise<string | null>;
 
@@ -55,6 +59,11 @@ export interface SettingsDialogProps {
   connection: EngineConnection;
   /** The queues, the schedules and the categories, as the page holds them. */
   records: Pick<DownloadsData, "queues" | "schedules" | "categories">;
+  /**
+   * Whether the window can be seen, for the monitor of the Resources page, which follows the
+   * engine's samples only while it can (Phase 10, subphase 10A). Left out: taken as seen.
+   */
+  visibility?: Visibility | undefined;
   onClose(): void;
 }
 
@@ -293,7 +302,13 @@ function PageBody({ page, ...props }: SettingsDialogProps & { page: Page }) {
     <>
       {page === "downloads" && <DownloadsPage {...shared} pickFolder={pickFolder} />}
       {page === "connections" && <ConnectionsPage {...shared} servesLimits={serves("limits")} />}
-      {page === "resources" && <ResourcesPage {...shared} />}
+      {page === "resources" && (
+        <ResourcesPage
+          {...shared}
+          connection={props.connection}
+          visibility={props.visibility ?? ALWAYS_SEEN}
+        />
+      )}
       {page === "storage" && <StoragePage {...shared} />}
       {failure}
     </>

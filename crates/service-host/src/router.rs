@@ -205,6 +205,8 @@ const CAPABILITIES: &[Capability] = &[
     // Phase 9, subphase 9B: the jobs of the media manager, their list and their cancel, the
     // merge of a pair and the job on a download's row; the operations follow in 9C.
     Capability::Jobs,
+    // Phase 10, subphase 10A: the resource monitor, `stats.get` and the topic `stats`.
+    Capability::Stats,
 ];
 
 struct Session {
@@ -305,6 +307,9 @@ struct Downloads {
     mode: tokio::sync::watch::Receiver<Option<Told>>,
     /// Whether the service was last told that a session wants the numbers of the downloads.
     numbers_wanted: bool,
+    /// Whether the service was last told that a session wants the samples of the resource
+    /// monitor (Phase 10, subphase 10A).
+    stats_wanted: bool,
     /// Whether the user and the password of a download are kept for the next run.
     credentials_kept: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -376,6 +381,7 @@ impl Router {
                 ended: context.service.ended,
                 mode: context.service.mode,
                 numbers_wanted: false,
+                stats_wanted: false,
                 credentials_kept: context.service.credentials_kept,
             },
             #[cfg(test)]
@@ -527,7 +533,9 @@ impl Router {
             | Command::MediaOperations(_)
             | Command::MediaConvert(_)
             | Command::MediaJobsList
-            | Command::MediaJobCancel(_)) => self.hand_over(of_the_service, role, respond),
+            | Command::MediaJobCancel(_)
+            // Phase 10, subphase 10A: one sample of the resource monitor, the service's.
+            | Command::StatsGet) => self.hand_over(of_the_service, role, respond),
         }
     }
 
@@ -791,13 +799,24 @@ impl Router {
             .sessions
             .values()
             .any(|session| session.topics.contains(&Topic::Progress));
-        if wanted == self.downloads.numbers_wanted {
-            return;
+        if wanted != self.downloads.numbers_wanted {
+            self.downloads.numbers_wanted = wanted;
+            if let Some(service) = &self.downloads.requests {
+                // A service that has ended makes no numbers.
+                let _ = service.send(ToService::NumbersWanted(wanted));
+            }
         }
-        self.downloads.numbers_wanted = wanted;
-        if let Some(service) = &self.downloads.requests {
-            // A service that has ended makes no numbers.
-            let _ = service.send(ToService::NumbersWanted(wanted));
+        // The same for the samples of the resource monitor (Phase 10, subphase 10A): while
+        // no session follows `stats`, the service makes none.
+        let samples_wanted = self
+            .sessions
+            .values()
+            .any(|session| session.topics.contains(&Topic::Stats));
+        if samples_wanted != self.downloads.stats_wanted {
+            self.downloads.stats_wanted = samples_wanted;
+            if let Some(service) = &self.downloads.requests {
+                let _ = service.send(ToService::StatsWanted(samples_wanted));
+            }
         }
     }
 
@@ -1346,6 +1365,7 @@ mod tests {
                 .map(|message| match message {
                     ToService::Command { command, role, .. } => format!("{} as {role:?}", command.method()),
                     ToService::NumbersWanted(wanted) => format!("numbers wanted: {wanted}"),
+                    ToService::StatsWanted(wanted) => format!("stats wanted: {wanted}"),
                     ToService::End => "end".to_owned(),
                     // A test of the service asks it; the router never does.
                     ToService::Timers(_) => "timers".to_owned(),
@@ -1626,7 +1646,8 @@ mod tests {
                     Capability::Session,
                     Capability::Tools,
                     Capability::Media,
-                    Capability::Jobs
+                    Capability::Jobs,
+                    Capability::Stats
                 ]
             );
 

@@ -143,7 +143,7 @@ const EXCEPTIONS: &[Exception] = &[
     Exception {
         path: UNSAFE_FILE,
         lint: "unsafe_code",
-        reason: "the one file with `unsafe` code: twenty-two calls to Windows that have no safe form, each behind a safe function, the one read of what two of them hand out, and the one entry into Tokio that takes raw security attributes (docs/roadmap.md, D26, D41, D50, D65, D81, D116 and D154)",
+        reason: "the one file with `unsafe` code: twenty-four calls to Windows that have no safe form, each behind a safe function, the one read of what two of them hand out, and the one entry into Tokio that takes raw security attributes (docs/roadmap.md, D26, D41, D50, D65, D81, D116, D154 and D157)",
     },
     Exception {
         path: "crates/platform-services/src/processes.rs",
@@ -420,6 +420,10 @@ pub const UNSAFE_CALLS: &[&str] = &[
     "CreateJobObjectW",
     "SetInformationJobObject",
     "AssignProcessToJobObject",
+    // Phase 10, subphase 10A (docs/phase-10-plan.md, section 4.1; D157): the two readings of
+    // the resource monitor, the private memory of this process and the bytes it read and wrote.
+    "K32GetProcessMemoryInfo",
+    "GetProcessIoCounters",
 ];
 
 /// The one block of that file that is not a call to Windows (docs/roadmap.md, D65): the read of
@@ -446,7 +450,7 @@ enum Approved {
 
 pub fn unsafe_code(workspace: &Workspace) -> Check {
     let mut check = Check::new(
-        "`unsafe` code is in one file, which makes the twenty-two approved calls, the one approved read and the one approved entry into Tokio, and nothing else",
+        "`unsafe` code is in one file, which makes the twenty-four approved calls, the one approved read and the one approved entry into Tokio, and nothing else",
     );
     let mut sources: Vec<(&str, String)> = Vec::new();
     for path in workspace.files_ending_with(&[".rs"]) {
@@ -2039,10 +2043,10 @@ mod tests {
                 "fn f() {{\n    let _ = unsafe {{\n        {call}(\n            handle,\n            &raw mut output,\n        )\n    }};\n}}\n"
             )
         };
-        // The list is the twenty-two calls the owner approved, by name (D26, D41, D50, D81,
-        // D116, D128 and D154): a call that is added here without a decision changes this
+        // The list is the twenty-four calls the owner approved, by name (D26, D41, D50, D81,
+        // D116, D128, D154 and D157): a call that is added here without a decision changes this
         // number.
-        assert_eq!(UNSAFE_CALLS.len(), 22);
+        assert_eq!(UNSAFE_CALLS.len(), 24);
         let calls: String = UNSAFE_CALLS.iter().map(|call| block(call)).collect();
         let approved = format!("{calls}{THE_READ}{THE_CREATE}");
         assert!(unsafe_code_problems([(UNSAFE_FILE, approved.as_str())]).is_empty());

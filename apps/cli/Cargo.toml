@@ -21,8 +21,9 @@ ipc-protocol = { workspace = true }
 platform-services = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-# A runtime for the one connection: `rt` alone. The endpoint's `net` is platform-services's.
-tokio = { workspace = true, features = ["rt"] }
+# A runtime for the one connection: `rt`, and `time` for the span of `stats --follow` (Phase 10,
+# subphase 10A). The endpoint's `net` is platform-services's.
+tokio = { workspace = true, features = ["rt", "time"] }
 
 [dev-dependencies]
 # The tests serve an engine of their own at doors of their own, as the shell's tests do, and run

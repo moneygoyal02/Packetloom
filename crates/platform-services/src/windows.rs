@@ -1,6 +1,6 @@
-//! The twenty-two calls to Windows that have no safe form in Rust's standard library, the one
+//! The twenty-four calls to Windows that have no safe form in Rust's standard library, the one
 //! read of what two of them hand out, and the one entry into Tokio that takes raw security
-//! attributes (docs/roadmap.md, decisions D26, D41, D50, D65, D81, D116, D128 and D154).
+//! attributes (docs/roadmap.md, decisions D26, D41, D50, D65, D81, D116, D128, D154 and D157).
 //!
 //! This is the only file of the project that contains `unsafe` code. The compiler refuses it in
 //! every other crate, and in every other file of this one; `cargo xtask check-architecture` checks
@@ -30,9 +30,12 @@
 //! | `CreateJobObjectW` | A job object for a tool of the media manager (Phase 9, Decision B; D154): the handle the tool's process is put under, closed with the tool, so that the system ends the tool's whole tree when the engine lets go of it, by a quit or by force |
 //! | `SetInformationJobObject` | The job's limits, set twice through one function: the end of the tree with the handle (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), and the hard cap on the processor time of the tree as a share of the machine, in Economy and Balanced |
 //! | `AssignProcessToJobObject` | The tool's process put under the job, the moment it is started |
+//! | `K32GetProcessMemoryInfo` | The private memory of this process, as its commit, and the most it was: the resource monitor (Phase 10, subphase 10A; D157) |
+//! | `GetProcessIoCounters` | The bytes this process has read and written: the resource monitor (Phase 10, subphase 10A; D157) |
 //!
 //! Each is behind a function that is safe to call, with the reason written at the call. None of
-//! them opens a connection or reads the content of a file. The three of the job object start
+//! them opens a connection or reads the content of a file. The two of the monitor read two
+//! records the system keeps of this process and nothing else. The three of the job object start
 //! nothing: the tool is started by the standard library as before, and put under the job after. None writes a setting of the system:
 //! the two that write the registry write below `HKEY_CURRENT_USER`, the hive of the user who
 //! runs the program, which is the one root this file names; they take a key by its path from
@@ -93,14 +96,14 @@ use windows_sys::Win32::System::JobObjects::{
     JobObjectCpuRateControlInformation, JobObjectExtendedLimitInformation, SetInformationJobObject,
 };
 use windows_sys::Win32::System::Pipes::{GetNamedPipeClientProcessId, GetNamedPipeServerProcessId};
+use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
 use windows_sys::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_SZ, RRF_RT_ANY, RegDeleteKeyExW, RegGetValueW, RegSetKeyValueW,
 };
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-#[cfg(feature = "tools")]
-use windows_sys::Win32::System::Threading::IO_COUNTERS;
 use windows_sys::Win32::System::Threading::{
-    GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    GetProcessIoCounters, GetProcessTimes, IO_COUNTERS, OpenProcess, OpenProcessToken,
+    PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use zeroize::{Zeroize, Zeroizing};
@@ -260,6 +263,63 @@ pub(crate) fn process_times_of(process: HANDLE) -> io::Result<(Duration, Duratio
 fn span_of(time: FILETIME) -> Duration {
     let units = u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime);
     Duration::from_nanos(units.saturating_mul(100))
+}
+
+/// The size of the structure `K32GetProcessMemoryInfo` fills, which it wants to be told.
+const MEMORY_COUNTERS_SIZE: u32 = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+
+/// The private memory of this process in bytes, as its commit (`PrivateUsage`: what this
+/// process alone has committed), and the most it was (`PeakPagefileUsage`, the peak of the
+/// same count): the resource monitor (Phase 10, subphase 10A; docs/phase-10-plan.md, section
+/// 4.1). Read once a second while a session follows the monitor and never otherwise.
+pub(crate) fn process_memory() -> io::Result<(u64, u64)> {
+    let mut counters = PROCESS_MEMORY_COUNTERS_EX {
+        cb: MEMORY_COUNTERS_SIZE,
+        PageFaultCount: 0,
+        PeakWorkingSetSize: 0,
+        WorkingSetSize: 0,
+        QuotaPeakPagedPoolUsage: 0,
+        QuotaPagedPoolUsage: 0,
+        QuotaPeakNonPagedPoolUsage: 0,
+        QuotaNonPagedPoolUsage: 0,
+        PagefileUsage: 0,
+        PeakPagefileUsage: 0,
+        PrivateUsage: 0,
+    };
+    // The function takes the plain form of the structure, and fills the extended one when it
+    // is told the extended size: the pointer is prepared here, outside the block.
+    let counters_pointer: *mut windows_sys::Win32::System::ProcessStatus::PROCESS_MEMORY_COUNTERS =
+        (&raw mut counters).cast();
+    // SAFETY: the handle is the pseudo handle of the calling process, valid for as long as the
+    // process runs; the output points to a local of the extended type the function fills when
+    // told its size, which the third argument gives, and which lives across the call.
+    let succeeded = unsafe { K32GetProcessMemoryInfo(THIS_PROCESS, counters_pointer, MEMORY_COUNTERS_SIZE) };
+    if succeeded == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((counters.PrivateUsage as u64, counters.PeakPagefileUsage as u64))
+}
+
+/// The bytes this process has read and written since it started, every I/O of it as the
+/// system counts them (`ReadTransferCount`, `WriteTransferCount`): the resource monitor
+/// (Phase 10, subphase 10A). Read once a second while a session follows the monitor.
+pub(crate) fn process_io() -> io::Result<(u64, u64)> {
+    let mut counters = IO_COUNTERS {
+        ReadOperationCount: 0,
+        WriteOperationCount: 0,
+        OtherOperationCount: 0,
+        ReadTransferCount: 0,
+        WriteTransferCount: 0,
+        OtherTransferCount: 0,
+    };
+    // SAFETY: the handle is the pseudo handle of the calling process, valid for as long as the
+    // process runs; the output points to a local of exactly the type the function fills, which
+    // lives across the call.
+    let succeeded = unsafe { GetProcessIoCounters(THIS_PROCESS, &raw mut counters) };
+    if succeeded == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((counters.ReadTransferCount, counters.WriteTransferCount))
 }
 
 /// One value of the settings of the user who runs this process, in the registry: its kind, as

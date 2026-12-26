@@ -75,7 +75,8 @@ export class DownloadsData {
   readonly jobs: Jobs;
 
   private readonly connection: EngineConnection;
-  private readonly visibility: Visibility;
+  /** Whether the page can be seen, as the document says; the settings' monitor follows it too. */
+  readonly visibility: Visibility;
   private started = false;
   /** Counts the starts and the stops, so that a start that was overtaken by a stop ends. */
   private run = 0;

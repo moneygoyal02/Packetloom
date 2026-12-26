@@ -335,6 +335,12 @@ impl Queues {
             .is_none_or(|line| line.active == 0 && line.line.is_empty())
     }
 
+    /// How many downloads wait in the lines of the queues together, held back or not (the
+    /// resource monitor, Phase 10).
+    pub(crate) fn waiting_count(&self) -> usize {
+        self.in_line.len()
+    }
+
     /// Whether nobody asks for a place in any line: the lines of the running queues are
     /// empty, and in those of the idle queues nobody stands whom the user started by hand.
     pub(crate) fn nobody_asks(&self) -> bool {

@@ -171,6 +171,8 @@ Phase 5B delivers six settings pages in the Windows desktop, with Diagnostics on
 
 Optional panel with engine CPU and memory, disk and network throughput, active connections, workers and downloads. Sampled once per second while open, not at all while closed. GPU use is shown where the platform exposes it and marked unavailable elsewhere.
 
+**As built in Phase 10, subphase 10A** (`api.md` §1.30): the fold "Monitor" of the Resources page, which follows the engine's samples once a second while it is open and the window can be seen, with the engine's processor share, its private memory and the most it was, the machine's memory, what arrives over the downloads, the bytes the process reads and writes, the buffer pool, the connections, the downloads at work and waiting, the jobs of FFmpeg, the runtime's threads and tasks, and the graphics processor as `unavailable` (Phase 10 reads no counter of it); and `packetloom-cli stats [--follow <seconds>]`.
+
 ### 4.12 Privacy and local operation
 
 1. The application needs no account, login or sign-up.

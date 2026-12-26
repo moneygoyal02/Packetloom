@@ -12,9 +12,12 @@ import {
 } from "@dlm/protocol";
 import { useId, useState, type ReactNode } from "react";
 
+import type { EngineConnection } from "../bridge/engine";
 import { formatBytes, formatCount, formatRate } from "../state/format";
+import type { Visibility } from "../state/visibility";
 import { strings } from "../strings";
 import { LimitInput, useLimitInput } from "./limitInput";
+import { Monitor } from "./Monitor";
 import type { PickFolder } from "./SettingsDialog";
 
 const words = strings.settings;
@@ -631,7 +634,12 @@ function ProxySettings({ engine, onChange, change }: EnginePageProps) {
   );
 }
 
-export function ResourcesPage({ engine, onChange }: EnginePageProps) {
+export function ResourcesPage({
+  engine,
+  onChange,
+  connection,
+  visibility,
+}: EnginePageProps & { connection: EngineConnection; visibility: Visibility }) {
   const columns = words.modeColumns;
   const notes = useId();
   return (
@@ -706,6 +714,7 @@ export function ResourcesPage({ engine, onChange }: EnginePageProps) {
           ))}
         </tbody>
       </table>
+      <Monitor connection={connection} visibility={visibility} />
     </section>
   );
 }

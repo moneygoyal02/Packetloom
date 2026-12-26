@@ -4,8 +4,8 @@ use serde_json::Value;
 use crate::downloads::vocabulary;
 use crate::{
     AnswerKind, AttentionKind, Category, DownloadSummary, EventEnvelope, InForce, MediaJob, MediaOffered,
-    ModeChanged, OnComplete, PROTOCOL_VERSION, Playlist, Queue, Schedule, Settings, ToolProgress,
-    ToolsResult, UrlsOffered,
+    ModeChanged, OnComplete, PROTOCOL_VERSION, Playlist, Queue, Schedule, Settings, StatsSample,
+    ToolProgress, ToolsResult, UrlsOffered,
 };
 
 /// Event names as they appear on the wire.
@@ -40,6 +40,9 @@ pub mod event {
     // Phase 9, subphase 9A (docs/phase-9-plan.md, section 4.2): a job of the media manager as
     // it changes.
     pub const MEDIA_JOB_UPDATED: &str = "media.job.updated";
+    // Phase 10, subphase 10A (docs/phase-10-plan.md, section 4.1): one sample of the resource
+    // monitor a second, under the topic `stats`, while a session follows it.
+    pub const ENGINE_STATS: &str = "engine.stats";
 }
 
 /// A group of events a client can subscribe to.
@@ -69,6 +72,10 @@ pub enum Topic {
     /// its progress at most twice a second. Apart from `media`, so that a page that follows
     /// the playlists is not sent the progress of a transcode.
     Jobs,
+    /// The resource monitor (Phase 10, subphase 10A): one sample a second of what the engine's
+    /// process costs and what the engine is busy with, made only while a session follows it
+    /// (docs/phase-10-plan.md, section 4.1).
+    Stats,
 }
 
 impl Topic {
@@ -82,6 +89,7 @@ impl Topic {
         Self::Tools,
         Self::Media,
         Self::Jobs,
+        Self::Stats,
     ];
 
     /// The topic as it appears on the wire.
@@ -95,6 +103,7 @@ impl Topic {
             Self::Tools => "tools",
             Self::Media => "media",
             Self::Jobs => "jobs",
+            Self::Stats => "stats",
         }
     }
 }
@@ -270,6 +279,8 @@ pub enum Event {
     PlaylistUpdated(Playlist),
     /// A job of the media manager changed its state, or came further (Phase 9).
     JobUpdated(MediaJob),
+    /// One sample of the resource monitor (Phase 10, subphase 10A).
+    Stats(StatsSample),
 }
 
 impl Event {
@@ -300,6 +311,7 @@ impl Event {
             Self::ToolsChanged(_) => event::TOOLS_CHANGED,
             Self::PlaylistUpdated(_) => event::MEDIA_PLAYLIST_UPDATED,
             Self::JobUpdated(_) => event::MEDIA_JOB_UPDATED,
+            Self::Stats(_) => event::ENGINE_STATS,
         }
     }
 
@@ -330,6 +342,7 @@ impl Event {
             Self::ToolsProgress(_) | Self::ToolsChanged(_) => Some(Topic::Tools),
             Self::PlaylistUpdated(_) => Some(Topic::Media),
             Self::JobUpdated(_) => Some(Topic::Jobs),
+            Self::Stats(_) => Some(Topic::Stats),
         }
     }
 
@@ -360,6 +373,7 @@ impl Event {
             Self::ToolsChanged(tools) => serde_json::to_value(tools),
             Self::PlaylistUpdated(playlist) => serde_json::to_value(playlist),
             Self::JobUpdated(job) => serde_json::to_value(job),
+            Self::Stats(sample) => serde_json::to_value(sample),
         };
         EventEnvelope {
             v: PROTOCOL_VERSION,
@@ -508,5 +522,11 @@ pub const EVENTS: &[EventSpec] = &[
         name: event::MEDIA_JOB_UPDATED,
         payload: "MediaJob",
         topic: Some(Topic::Jobs),
+    },
+    // Phase 10, subphase 10A (docs/phase-10-plan.md, section 4.1).
+    EventSpec {
+        name: event::ENGINE_STATS,
+        payload: "StatsSample",
+        topic: Some(Topic::Stats),
     },
 ];

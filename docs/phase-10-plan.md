@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Approved by the owner 2026-12-26** ("good draft"), with the owner's eight answers of the kickoff as decisions A to H and decision I answered (section 2), the five guardrails the owner asked to be spelled out (sections 3.2, 4.1, 4.2, 4.5 and 4.6), and the three clarifications of the approval folded in as revision 2. 10A is under way |
+| Status | **Approved by the owner 2026-12-26** ("good draft"), with the owner's eight answers of the kickoff as decisions A to H and decision I answered (section 2), the five guardrails the owner asked to be spelled out (sections 3.2, 4.1, 4.2, 4.5 and 4.6), and the three clarifications of the approval folded in as revision 2. 10A was built the same day (section 15; D157) |
 | Revision | 2 (2026-12-26): the owner's answers of the approval: decision I taken (the two calls, `PrivateUsage` read for the private memory); the budget's choice (a) and (b) with the lines raised to 55 GiB soft and 60 hard (sections 1.2, 2, 3.2, 5 and 11); the sampler's snapshot kept apart from a one-shot `stats.get` and what a one-shot read says of a rate (section 4.1); the shared folder of FFmpeg and FFprobe forgotten for both on either's install or removal (section 4.2); the ten-minute reload of the trust list guarded against reads at once and a failed read not kept (section 4.3). Revision 1 (2026-12-26): the draft |
 | Builds on | `roadmap.md` §3 and §4 (row 10: "Profiling of CPU, memory and disk; tuning of every default in `download-engine.md`; Economy and background behaviour. Benchmark report for all scenarios; each target met or its miss explained"), §2.1 (the rows settled "in Phase 10, with the other numbers"), §8 ("Resource consumption is benchmarked", brief §19); `performance.md` §1 to §7; `download-engine.md` §13, §16 and §17; `architecture.md` §4 rule 10, §8.3 and §12; `feature-spec.md` §4.11; `api.md` §1.6 and §1.7 (the reserved `stats.get` and `engine.stats`); `reports/phase-4b.md` §6 (the scenarios' form), `reports/phase-7.md` §6, `reports/phase-8.md` §6 and §7, `reports/phase-9.md` §6 and §7; D30, D78, D93, D95, D113, D151 (point 6), D154 (point 2), D156 |
 
@@ -227,3 +227,15 @@ The buckets, as sized after section 3.2 (a) and (b), sum to 1.5 GiB under the so
 ## 14. What is parked, and why nothing here depends on it
 
 The Unix process group and `nice` (Phase 11, Decision F); migration 11 for a playlist item's reason (Decision G); the one-file tool's unpacking at each start (nothing of this phase can make PyInstaller unpack less; the version cache spares a start, and the item stays as the tool's nature); a typed address that takes the field's folder and not its category's (row 37; a later phase); the covered window's detection where the spike finds it needs a new import (section 4.6); the IDM comparison (Decision D; `performance.md` §6 stands); the Phase 7 owner items (the check in branded Chrome, the private key of the Chromium extension off OneDrive, `dev.dlm.placeholder`); the GPU counters (Decision A).
+
+## 15. As built in 10A (2026-12-26)
+
+What 10A built against sections 1.1 (1) and (2), 4.1 and 7, and where it settled something otherwise (`roadmap.md`, D157):
+
+- **The opening commit** (`dbe1a15`) folded in the five findings of the owner's audit of 9D and the two script items as section 1.1 (1) lists them; D156 is confirmed and Phase 9 closed.
+- **The words** are as section 4.1 has them, with two things settled otherwise: the processor share is a whole number of tenths of a per cent (`processor_tenths`), since the protocol writes no fraction and an event has to be comparable whole; and a reading the system does not say is left out of the sample rather than sent as null, as every optional field of the protocol is.
+- **The two calls of decision I** are made, under `Win32_System_ProcessStatus`, behind `system::process_memory` (`PrivateUsage`, and `PeakPagefileUsage` for the most) and `system::process_io`; the one file with `unsafe` makes twenty-four calls; the engine's baseline stays at 35 names and 19 libraries, which 10A's audit holds.
+- **The sampler** is the service's and lives only while a session follows the topic, as section 4.1 asks: the router tells the service of the first subscriber and the last to leave, the timer ticks only meanwhile, and `stats.get` reads against no snapshot. One deviation: the runtime's blocking threads are not in the sample, since Tokio counts them only under `tokio_unstable`; the worker threads and the tasks alive are.
+- **The panel and the command line** are as section 4.1 has them; `stats --follow` collects its samples and prints them when the span ends.
+- **Not built in 10A**: the end-to-end script's look at the panel and D18 with the panel closed (section 7, "End to end"), which 10B makes with its other change to the script (row 38) and its reading of D18.
+- **The ledger** of 10A is in `reports/data/phase-10/written.csv`.

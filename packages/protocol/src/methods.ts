@@ -73,6 +73,7 @@ import type { Settings } from "./generated/Settings";
 import type { SettingsPatch } from "./generated/SettingsPatch";
 import type { ShutdownParams } from "./generated/ShutdownParams";
 import type { ShutdownResult } from "./generated/ShutdownResult";
+import type { StatsSample } from "./generated/StatsSample";
 import type { Thumbnail } from "./generated/Thumbnail";
 import type { ToolCheck } from "./generated/ToolCheck";
 import type { ToolProgress } from "./generated/ToolProgress";
@@ -247,6 +248,7 @@ export interface MethodMap {
   "media.convert": { params: MediaConvertParams; result: MediaJob };
   "media.jobs.list": { params: null; result: MediaJobsResult };
   "media.job.cancel": { params: IdParams; result: MediaJob };
+  "stats.get": { params: null; result: StatsSample };
 }
 
 /** Payload of every event the engine can send. */
@@ -276,6 +278,7 @@ export interface EventMap {
   "tools.changed": ToolsResult;
   "media.playlist.updated": Playlist;
   "media.job.updated": MediaJob;
+  "engine.stats": StatsSample;
 }
 
 /**
@@ -308,4 +311,5 @@ export const EVENT_TOPICS: { readonly [E in keyof EventMap]: Topic | null } = {
   "tools.changed": "tools",
   "media.playlist.updated": "media",
   "media.job.updated": "jobs",
+  "engine.stats": "stats",
 };

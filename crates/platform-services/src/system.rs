@@ -8,6 +8,10 @@
 //!
 //! On Windows the readings come from the system (`windows.rs`). On Linux and macOS they are not
 //! taken yet, and the controller then has no veto of this kind.
+//!
+//! Since Phase 10 (subphase 10A; docs/phase-10-plan.md, section 4.1) two readings more are
+//! here for the resource monitor, taken once a second while a session follows it and never
+//! otherwise: the private memory of this process, and the bytes it has read and written.
 
 use std::io;
 use std::time::Duration;
@@ -95,6 +99,67 @@ fn system_memory_now() -> io::Result<Option<SystemMemory>> {
     Ok(None)
 }
 
+/// The memory of this process, in bytes (Phase 10, subphase 10A): what it holds privately,
+/// as its commit (`PrivateUsage` on Windows: what the process alone has committed, which no
+/// other process shares and the working set does not say), and the most it held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcessMemory {
+    pub private: u64,
+    pub private_peak: u64,
+}
+
+/// The private memory of this process at this moment. `None` where the system is not asked yet.
+///
+/// # Errors
+///
+/// If the system refuses to answer.
+pub fn process_memory() -> io::Result<Option<ProcessMemory>> {
+    process_memory_now()
+}
+
+#[cfg(windows)]
+fn process_memory_now() -> io::Result<Option<ProcessMemory>> {
+    let (private, private_peak) = crate::windows::process_memory()?;
+    Ok(Some(ProcessMemory {
+        private,
+        private_peak,
+    }))
+}
+
+#[cfg(not(windows))]
+fn process_memory_now() -> io::Result<Option<ProcessMemory>> {
+    Ok(None)
+}
+
+/// The bytes this process has read and written since it started (Phase 10, subphase 10A):
+/// every I/O of it, the sockets, the files and the database alike, as the system counts them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ProcessIo {
+    pub read: u64,
+    pub written: u64,
+}
+
+/// The bytes this process has read and written so far. `None` where the system is not asked
+/// yet.
+///
+/// # Errors
+///
+/// If the system refuses to answer.
+pub fn process_io() -> io::Result<Option<ProcessIo>> {
+    process_io_now()
+}
+
+#[cfg(windows)]
+fn process_io_now() -> io::Result<Option<ProcessIo>> {
+    let (read, written) = crate::windows::process_io()?;
+    Ok(Some(ProcessIo { read, written }))
+}
+
+#[cfg(not(windows))]
+fn process_io_now() -> io::Result<Option<ProcessIo>> {
+    Ok(None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -178,6 +243,63 @@ mod tests {
             );
             let share = memory.available_share();
             assert!(share > 0.0 && share <= 1.0, "{share}");
+        }
+
+        /// The private memory of this process grows with what it allocates and holds, and the
+        /// peak keeps the most (Phase 10, subphase 10A).
+        #[test]
+        fn the_private_memory_of_this_process_grows_with_what_it_holds() {
+            let before = process_memory().unwrap().unwrap();
+            assert!(
+                before.private > 0 && before.private_peak >= before.private,
+                "{before:?}"
+            );
+            // Sixty-four mebibytes, touched so that they are committed and not merely reserved.
+            let mut held = vec![0u8; 64 * 1024 * 1024];
+            for (index, byte) in held.iter_mut().enumerate().step_by(4096) {
+                *byte = (index % 251) as u8;
+            }
+            std::hint::black_box(&held);
+            let holding = process_memory().unwrap().unwrap();
+            assert!(
+                holding.private >= before.private + 48 * 1024 * 1024,
+                "{before:?} then {holding:?}"
+            );
+            assert!(holding.private_peak >= holding.private, "{holding:?}");
+            drop(held);
+            let after = process_memory().unwrap().unwrap();
+            assert!(
+                after.private_peak >= holding.private,
+                "{holding:?} then {after:?}"
+            );
+        }
+
+        /// The bytes read and written grow with a write and a read, and not with a wait, in the
+        /// form of `processor_time_grows_with_work_and_not_with_waiting`.
+        #[test]
+        fn the_bytes_read_and_written_grow_with_a_write_and_a_read_and_not_with_a_wait() {
+            let before = process_io().unwrap().unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+            let waited = process_io().unwrap().unwrap();
+            // Other tests of this program write and read on other threads at the same time: a
+            // wait adds nothing of this thread's, and what the others add is below what the
+            // next step adds.
+            let folder = test_support::scratch_dir();
+            let file = folder.path().join("counted.bin");
+            let bytes = vec![7u8; 8 * 1024 * 1024];
+            std::fs::write(&file, &bytes).unwrap();
+            let read_back = std::fs::read(&file).unwrap();
+            assert_eq!(read_back.len(), bytes.len());
+            let after = process_io().unwrap().unwrap();
+            assert!(
+                after.written >= waited.written + bytes.len() as u64,
+                "{waited:?} then {after:?}"
+            );
+            assert!(
+                after.read >= waited.read + bytes.len() as u64,
+                "{waited:?} then {after:?}"
+            );
+            assert!(waited.read >= before.read && waited.written >= before.written);
         }
     }
 }

@@ -51,6 +51,7 @@ import {
   type ScheduleFired,
   type Settings,
   type SettingsPatch,
+  type StatsSample,
   type Thumbnail,
   type Tool,
   type ToolCheck,
@@ -399,6 +400,35 @@ function restsIn(state: DownloadState): string {
  * download what the table of the protocol says. Used by the tests of the interface in place of
  * the desktop shell; it is the one place where those tests say what an engine does.
  */
+/** One sample of the resource monitor as the fake engine says it, with what a test sets over it. */
+export function statsSample(over: Partial<StatsSample> = {}): StatsSample {
+  return {
+    at: 1_798_000_000_000,
+    processor_ms: 1_234,
+    logical_processors: 16,
+    private_bytes: 9_000_000,
+    private_peak_bytes: 11_000_000,
+    system_memory_bytes: 34_000_000_000,
+    system_memory_free_bytes: 20_000_000_000,
+    read_bytes: 5_000,
+    written_bytes: 4_000,
+    network_bytes_per_second: 2_048,
+    pool_blocks_in_use: 2,
+    pool_blocks_most: 5,
+    pool_blocks_capacity: 16,
+    pool_bytes_in_use: 2_097_152,
+    pool_bytes_capacity: 16_777_216,
+    connections: 3,
+    downloads_active: 1,
+    downloads_waiting: 2,
+    jobs_active: 0,
+    worker_threads: 4,
+    tasks_alive: 7,
+    gpu: "unavailable",
+    ...over,
+  };
+}
+
 export class FakeEngine implements Transport {
   /** The settings of an engine that was told nothing: those of the window, and those of its downloads. */
   settings: Settings = {
@@ -1052,7 +1082,28 @@ export class FakeEngine implements Transport {
       }
       return job;
     },
+    // The resource monitor (Phase 10, subphase 10A): one sample of the moment, with no rate.
+    "stats.get": () => {
+      this.statsAsked += 1;
+      return statsSample({ at: Date.now() });
+    },
   };
+
+  /** How many one-shot samples were asked for. */
+  statsAsked = 0;
+
+  /**
+   * A test sends a sample of the monitor, as the engine sends one a second to whoever follows
+   * the topic `stats`: one over a second unless the test hands in another.
+   */
+  statsSaid(sample: StatsSample = statsSample({ interval_ms: 1_000, processor_tenths: 12 })): void {
+    this.send("engine.stats", sample);
+  }
+
+  /** Whether a session follows the topic `stats` at this moment. */
+  followsStats(): boolean {
+    return this.topics.has("stats");
+  }
 
   /** A test runs a job on: running, so far. */
   jobRuns(id: number, percent?: number): void {

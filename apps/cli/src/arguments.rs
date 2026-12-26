@@ -61,6 +61,9 @@ Commands:
   jobs                        The jobs queued or running, and the last that ended.
   job cancel <id>             Cancels a job: ended by force where it runs, taken out of the
                               line where it waits.
+  stats [--follow <seconds>]  One sample of the resource monitor: what the engine's process
+                              costs and what it is busy with. With --follow, a sample a
+                              second for that many seconds (1 to 60), through the topic.
   request <method> [<json>]   Any request of the protocol, with its parameters as JSON.
 
 Options:
@@ -121,6 +124,11 @@ pub enum Command {
     Jobs,
     /// `job cancel <id>`.
     JobCancel(u64),
+    /// `stats`: one sample of the resource monitor (Phase 10, subphase 10A), or, with
+    /// `--follow <seconds>`, a sample a second for that long.
+    Stats {
+        follow_seconds: Option<u64>,
+    },
     Request {
         method: String,
         params: Value,
@@ -213,6 +221,7 @@ pub fn parse(words: impl Iterator<Item = String>) -> Result<Invocation, String> 
             Command::Jobs
         }
         "job" => parse_job(rest)?,
+        "stats" => parse_stats(rest)?,
         "request" => parse_request(rest)?,
         other if other.starts_with('-') => return Err(format!("unknown option: {other}")),
         other => return Err(format!("unknown command: {other}")),
@@ -511,6 +520,31 @@ fn parse_job(mut rest: impl Iterator<Item = String>) -> Result<Command, String> 
     }
 }
 
+/// The most seconds `stats --follow` runs for: a minute of samples.
+pub const FOLLOW_SECONDS_MOST: u64 = 60;
+
+fn parse_stats(mut rest: impl Iterator<Item = String>) -> Result<Command, String> {
+    let mut follow_seconds = None;
+    while let Some(word) = rest.next() {
+        match word.as_str() {
+            "--follow" => {
+                let text = value_of("--follow", &mut rest)?;
+                let seconds: u64 = text
+                    .parse()
+                    .map_err(|_| format!("--follow takes a number of seconds, not `{text}`"))?;
+                if seconds == 0 || seconds > FOLLOW_SECONDS_MOST {
+                    return Err(format!(
+                        "--follow takes between 1 and {FOLLOW_SECONDS_MOST} seconds"
+                    ));
+                }
+                follow_seconds = Some(seconds);
+            }
+            other => return Err(format!("stats takes no `{other}`")),
+        }
+    }
+    Ok(Command::Stats { follow_seconds })
+}
+
 fn parse_request(mut rest: impl Iterator<Item = String>) -> Result<Command, String> {
     let method =
         value_of("request", &mut rest).map_err(|_| "request needs the name of a method".to_owned())?;
@@ -781,6 +815,26 @@ mod tests {
         );
         assert_eq!(read("jobs").unwrap().command, Command::Jobs);
         assert!(read("jobs 1").is_err());
+        // The resource monitor (Phase 10, subphase 10A).
+        assert_eq!(
+            read("stats").unwrap().command,
+            Command::Stats { follow_seconds: None }
+        );
+        assert_eq!(
+            read("stats --follow 5").unwrap().command,
+            Command::Stats {
+                follow_seconds: Some(5)
+            }
+        );
+        assert!(read("stats --follow 0").unwrap_err().contains("between 1 and 60"));
+        assert!(
+            read("stats --follow 61")
+                .unwrap_err()
+                .contains("between 1 and 60")
+        );
+        assert!(read("stats --follow soon").unwrap_err().contains("seconds"));
+        assert!(read("stats --follow").is_err());
+        assert!(read("stats now").unwrap_err().contains("now"));
         assert_eq!(read("job cancel 12").unwrap().command, Command::JobCancel(12));
         assert!(read("job cancel 1 2").unwrap_err().contains("one job"));
         assert!(read("job").is_err());

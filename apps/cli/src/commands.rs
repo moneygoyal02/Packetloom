@@ -5,7 +5,7 @@ use std::io::BufRead;
 use ipc_protocol::{
     AddBatchParams, AddBatchResult, AddParams, BatchItem, BrowserName, DownloadOrigin, DownloadSummary,
     EngineInfo, IdParams, IdsParams, IdsResult, ListResult, MediaJob, MediaJobsResult, QueuesResult,
-    RemoveParams, ShutdownParams, ShutdownResult, limits, method,
+    RemoveParams, ShutdownParams, ShutdownResult, StatsSample, Topic, TopicsParams, event, limits, method,
 };
 use serde_json::{Value, json};
 
@@ -134,11 +134,74 @@ pub(crate) async fn carry_out(session: &mut Session, command: Command) -> Result
                 result,
             ))
         }
+        // The resource monitor (Phase 10, subphase 10A; docs/phase-10-plan.md, section 4.1):
+        // one sample of the moment, or, followed, one a second through the topic `stats`,
+        // which the session leaves again at the end.
+        Command::Stats { follow_seconds } => match follow_seconds {
+            None => {
+                let result = session.ask(method::STATS_GET, Value::Null).await?;
+                let sample: StatsSample = decode(&result)?;
+                Ok(Answer::plain(stats_text(&sample), result))
+            }
+            Some(seconds) => {
+                let topics = encode(&TopicsParams {
+                    topics: vec![Topic::Stats],
+                })?;
+                let _ = session.ask(method::EVENTS_SUBSCRIBE, topics.clone()).await?;
+                let samples = session
+                    .follow(event::ENGINE_STATS, std::time::Duration::from_secs(seconds))
+                    .await;
+                let _ = session.ask(method::EVENTS_UNSUBSCRIBE, topics).await;
+                let samples = samples?;
+                let mut text = String::new();
+                let mut rows = Vec::with_capacity(samples.len());
+                for value in samples {
+                    let sample: StatsSample = decode(&value)?;
+                    text.push_str(&stats_text(&sample));
+                    rows.push(value);
+                }
+                if rows.is_empty() {
+                    text.push_str(
+                        "no sample came: the engine sends one a second to whoever follows the monitor\n",
+                    );
+                }
+                Ok(Answer::plain(text, Value::Array(rows)))
+            }
+        },
         Command::Request { method, params } => {
             let result = session.ask(&method, params).await?;
             Ok(Answer::plain(pretty(&result), result))
         }
     }
+}
+
+/// One sample on a line: the processor share where the sample has one, the private memory,
+/// what arrives over the downloads, the pool, the connections, the downloads at work and
+/// waiting, the jobs, and the threads and tasks of the runtime.
+fn stats_text(sample: &StatsSample) -> String {
+    let processor = match sample.processor_tenths {
+        Some(tenths) => format!("{}.{} %", tenths / 10, tenths % 10),
+        None => "- %".to_owned(),
+    };
+    let memory = match sample.private_bytes {
+        Some(bytes) => size(bytes),
+        None => "-".to_owned(),
+    };
+    format!(
+        "processor {processor}  memory {memory}  network {}/s  pool {}/{} blocks  connections {}  downloads {} at work, {} waiting  jobs {}  threads {}  tasks {}  gpu {}\n",
+        size(sample.network_bytes_per_second),
+        sample.pool_blocks_in_use,
+        sample.pool_blocks_capacity,
+        sample.connections,
+        sample.downloads_active,
+        sample.downloads_waiting,
+        sample.jobs_active,
+        sample.worker_threads,
+        sample.tasks_alive,
+        match sample.gpu {
+            ipc_protocol::GpuUse::Unavailable => "unavailable",
+        },
+    )
 }
 
 /// One job on a line: its kind and its state, its download, its percentage where it has one,

@@ -3,4 +3,4 @@
 /**
  * A group of events a client can subscribe to.
  */
-export type Topic = "settings" | "downloads" | "progress" | "queues" | "browser" | "tools" | "media" | "jobs";
+export type Topic = "settings" | "downloads" | "progress" | "queues" | "browser" | "tools" | "media" | "jobs" | "stats";

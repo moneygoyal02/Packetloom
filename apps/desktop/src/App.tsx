@@ -631,6 +631,7 @@ export function App({
         onReload={() => shell.reload()}
         connection={connection}
         records={downloads}
+        visibility={downloads.visibility}
         onClose={() => {
           setSettingsPage(null);
         }}

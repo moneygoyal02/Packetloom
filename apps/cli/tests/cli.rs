@@ -355,6 +355,31 @@ fn the_settings_are_read_and_changed_and_the_queues_are_listed_stopped_and_start
     let mistaken = served.cli("convert 999 --remux avi");
     assert_eq!(mistaken.code, dlm_cli::EXIT_REFUSED, "{}", mistaken.out);
     assert!(mistaken.err.contains("mp4, mkv or webm"), "{}", mistaken.err);
+    // The resource monitor (Phase 10, subphase 10A): one sample of the moment, with no rate,
+    // and two samples followed through the topic over two seconds.
+    let sample = served.cli("stats");
+    assert_eq!(sample.code, dlm_cli::EXIT_OK, "{}", sample.err);
+    assert!(sample.out.starts_with("processor - %"), "{}", sample.out);
+    assert!(sample.out.contains("gpu unavailable"), "{}", sample.out);
+    let as_json = served.cli("stats --json").json();
+    assert_eq!(as_json["gpu"], "unavailable");
+    assert!(as_json.get("interval_ms").is_none(), "{as_json}");
+    assert!(as_json["pool_blocks_capacity"].as_u64().unwrap() > 0);
+    let followed = served.cli("stats --follow 2 --json");
+    assert_eq!(followed.code, dlm_cli::EXIT_OK, "{}", followed.err);
+    let samples = followed.json();
+    let samples = samples.as_array().unwrap();
+    assert!(
+        (1..=3).contains(&samples.len()),
+        "{} samples in two seconds",
+        samples.len()
+    );
+    assert!(
+        samples
+            .iter()
+            .all(|sample| sample["interval_ms"].as_u64().is_some_and(|ms| ms >= 900)),
+        "{samples:?}"
+    );
 }
 
 #[test]

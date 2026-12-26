@@ -419,7 +419,8 @@ impl Session {
                 Capability::Session,
                 Capability::Tools,
                 Capability::Media,
-                Capability::Jobs
+                Capability::Jobs,
+                Capability::Stats
             ]
         );
         if !topics.is_empty() {
@@ -1220,7 +1221,8 @@ fn a_change_of_mode_takes_no_place_away_and_gives_the_new_places_at_once() {
                 Capability::Session,
                 Capability::Tools,
                 Capability::Media,
-                Capability::Jobs
+                Capability::Jobs,
+                Capability::Stats
             ]
         );
         assert_eq!(info.speed_limit, None);

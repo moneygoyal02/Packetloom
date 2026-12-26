@@ -90,6 +90,9 @@ pub mod method {
     pub const MEDIA_CONVERT: &str = "media.convert";
     pub const MEDIA_JOBS_LIST: &str = "media.jobs.list";
     pub const MEDIA_JOB_CANCEL: &str = "media.job.cancel";
+    // Phase 10, subphase 10A (docs/phase-10-plan.md, section 4.1): one sample of the resource
+    // monitor, which api.md reserved in Phase 5A (section 1.6).
+    pub const STATS_GET: &str = "stats.get";
 }
 
 /// One row of the method table: who may call a method, and the names of its parameter and result
@@ -268,6 +271,8 @@ pub const METHODS: &[MethodSpec] = &[
     full_control(method::MEDIA_CONVERT, Some("MediaConvertParams"), "MediaJob"),
     full_control(method::MEDIA_JOBS_LIST, None, "MediaJobsResult"),
     full_control(method::MEDIA_JOB_CANCEL, Some("IdParams"), "MediaJob"),
+    // Phase 10, subphase 10A: the resource monitor (docs/phase-10-plan.md, section 4.1).
+    full_control(method::STATS_GET, None, "StatsSample"),
 ];
 
 /// True when `role` may call `method_name`. Unknown methods are never allowed.
@@ -348,6 +353,7 @@ pub enum Command {
     MediaConvert(MediaConvertParams),
     MediaJobsList,
     MediaJobCancel(IdParams),
+    StatsGet,
 }
 
 impl Command {
@@ -454,6 +460,7 @@ impl Command {
             method::MEDIA_CONVERT => checked(params, MediaConvertParams::validate).map(Self::MediaConvert),
             method::MEDIA_JOBS_LIST => no_parameters(params).map(|()| Self::MediaJobsList),
             method::MEDIA_JOB_CANCEL => checked(params, IdParams::validate).map(Self::MediaJobCancel),
+            method::STATS_GET => no_parameters(params).map(|()| Self::StatsGet),
             other => Err(ErrorBody::unknown_method(other)),
         }
     }
@@ -525,6 +532,7 @@ impl Command {
             Self::MediaConvert(_) => method::MEDIA_CONVERT,
             Self::MediaJobsList => method::MEDIA_JOBS_LIST,
             Self::MediaJobCancel(_) => method::MEDIA_JOB_CANCEL,
+            Self::StatsGet => method::STATS_GET,
         }
     }
 }

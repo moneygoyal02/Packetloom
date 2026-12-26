@@ -5,14 +5,15 @@
 #![allow(clippy::unwrap_used)]
 
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ipc_protocol::{
     AddUrlsResult, BridgeStatus, BrowserName, BrowserRegistration, BrowserRules, BrowserSettings,
     BrowsersResult, Capability, CaptureRefusal, CaptureResult, ChangedSource, DownloadSummary, EngineInfo,
-    EngineSettings, ErrorCode, EventEnvelope, GeneralSettings, HelloResult, HistoryRetention, ListResult,
-    MAX_SAFE_INTEGER, METHODS, MediaOffered, MediaSettings, ProxyChoice, RequestEnvelope, ResourceMode,
-    ResponseEnvelope, Settings, Theme, Topic, TopicsResult, UrlsOffered, method,
+    EngineSettings, ErrorCode, EventEnvelope, GeneralSettings, GpuUse, HelloResult, HistoryRetention,
+    ListResult, MAX_SAFE_INTEGER, METHODS, MediaOffered, MediaSettings, ProxyChoice, RequestEnvelope,
+    ResourceMode, ResponseEnvelope, Settings, StatsSample, Theme, Topic, TopicsResult, UrlsOffered, event,
+    method,
 };
 use platform_services::browsers::testing::TestPlaces;
 use platform_services::browsers::{Browser, Host, Registrar};
@@ -186,6 +187,8 @@ fn capabilities() -> Vec<Capability> {
         // And since Phase 9 (subphase 9B) the jobs of the media manager: the line, the merge
         // of a pair, the list and the cancel.
         Capability::Jobs,
+        // Phase 10, subphase 10A: the resource monitor.
+        Capability::Stats,
     ]
 }
 
@@ -310,6 +313,9 @@ const BEFORE_THE_DOWNLOADS: &[&str] = &[
     method::MEDIA_CONVERT,
     method::MEDIA_JOBS_LIST,
     method::MEDIA_JOB_CANCEL,
+    // The resource monitor of Phase 10 (subphase 10A) has a test of its own below,
+    // `the_monitor_is_sampled_once_for_a_request_and_once_a_second_for_whoever_follows_it`.
+    method::STATS_GET,
 ];
 
 /// Parameters that each of the other methods of the protocol takes.
@@ -1173,9 +1179,9 @@ fn the_words_of_phase_6_are_all_served_and_judged_for_their_parameters_first() {
         let hello: HelloResult = result_of(hello_as(&client, "ui").await);
         assert_eq!(hello.capabilities, capabilities());
         // Every capability of Phase 6 and Phase 7 is listed, the session (subphase 8B), the
-        // tools (8C) and the media manager (8D) of Phase 8, and the jobs (9B) of Phase 9;
-        // eleven in all.
-        assert_eq!(hello.capabilities.len(), 11);
+        // tools (8C) and the media manager (8D) of Phase 8, the jobs (9B) of Phase 9, and the
+        // resource monitor (10A) of Phase 10; twelve in all.
+        assert_eq!(hello.capabilities.len(), 12);
         // The checksum file is served (subphase 6G): a request that is wrong learns of its own
         // mistake, and an address the rules refuse is refused before anything is connected to.
         // No address of a server is given here: the one that is served is the test's own
@@ -1356,8 +1362,9 @@ fn every_topic_of_the_protocol_can_be_followed_and_a_word_that_is_none_cannot() 
         .await;
         assert_eq!(left.result.unwrap(), json!({ "topics": [] }));
 
-        // A word that is no topic is a malformed request, alone and beside a topic there is.
-        for topics in [json!(["stats"]), json!(["settings", "stats"])] {
+        // A word that is no topic is a malformed request, alone and beside a topic there is
+        // (`stats` was that word until Phase 10 served it).
+        for topics in [json!(["monitor"]), json!(["settings", "monitor"])] {
             let response = call(
                 &client,
                 3,
@@ -1818,4 +1825,90 @@ fn dropping_a_client_ends_its_session_without_disturbing_others() {
         assert!(next_event(&mut staying_events).await.is_some());
     });
     host.shutdown();
+}
+
+/// The resource monitor (Phase 10, subphase 10A; docs/phase-10-plan.md, section 4.1):
+/// `stats.get` is held to the handshake and to the roles of the window and the command line,
+/// answers a sample of the moment with no rate, and takes no parameters; a session that
+/// follows `stats` is sent one sample a second, with its rates, and nothing once it leaves.
+#[test]
+fn the_monitor_is_sampled_once_for_a_request_and_once_a_second_for_whoever_follows_it() {
+    let folder = test_support::scratch_dir();
+    let host = start_in(folder.path());
+    let client = host.connect();
+    let browser = host.connect();
+    let mut events = client.take_events().unwrap();
+
+    run(async {
+        let before = call(&client, 1, method::STATS_GET, Value::Null).await;
+        assert_eq!(error_code(&before), ErrorCode::HandshakeRequired);
+        assert!(hello_as(&client, "ui").await.ok);
+        assert!(hello_as(&browser, "browser").await.ok);
+        let not_the_browsers = call(&browser, 2, method::STATS_GET, Value::Null).await;
+        assert_eq!(error_code(&not_the_browsers), ErrorCode::ForbiddenForRole);
+        let with_parameters = call(&client, 3, method::STATS_GET, json!({ "all": true })).await;
+        assert_eq!(error_code(&with_parameters), ErrorCode::BadRequest);
+
+        let sample: StatsSample = result_of(call(&client, 4, method::STATS_GET, Value::Null).await);
+        assert_eq!(sample.interval_ms, None);
+        assert_eq!(sample.processor_tenths, None);
+        assert_eq!(sample.gpu, GpuUse::Unavailable);
+        assert_eq!(sample.downloads_active, 0);
+        assert!(sample.pool_blocks_capacity > 0);
+        assert!(sample.is_well_formed(), "{sample:?}");
+
+        // Nothing is sent to a session that does not follow the topic: a second and a half of
+        // quarter-second looks find nothing.
+        for _ in 0..6 {
+            let unasked = next_event(&mut events).await;
+            assert!(unasked.is_none(), "no sample without a subscription: {unasked:?}");
+        }
+        let followed = call(
+            &client,
+            5,
+            method::EVENTS_SUBSCRIBE,
+            json!({ "topics": ["stats"] }),
+        )
+        .await;
+        assert_eq!(followed.result.unwrap(), json!({ "topics": ["stats"] }));
+        let started = Instant::now();
+        let mut samples = Vec::new();
+        while samples.len() < 2 {
+            let event = event_named(&mut events, event::ENGINE_STATS)
+                .await
+                .expect("a sample comes within a second or two");
+            assert_eq!(event.event, event::ENGINE_STATS);
+            let sample: StatsSample = serde_json::from_value(event.data).unwrap();
+            assert!(sample.is_well_formed(), "{sample:?}");
+            assert!(
+                sample.interval_ms.is_some_and(|ms| (900..=3_000).contains(&ms)),
+                "{sample:?}"
+            );
+            samples.push(sample);
+        }
+        assert!(
+            started.elapsed() >= Duration::from_millis(1_900),
+            "{:?}",
+            started.elapsed()
+        );
+        let left = call(
+            &client,
+            6,
+            method::EVENTS_UNSUBSCRIBE,
+            json!({ "topics": ["stats"] }),
+        )
+        .await;
+        assert_eq!(left.result.unwrap(), json!({ "topics": [] }));
+        // What was on its way is let through; after that, nothing: a second and a half of
+        // quarter-second looks find nothing.
+        tokio::time::sleep(Duration::from_millis(1_200)).await;
+        while next_event(&mut events).await.is_some() {}
+        for _ in 0..6 {
+            let after = next_event(&mut events).await;
+            assert!(
+                after.is_none(),
+                "no sample after the last session left: {after:?}"
+            );
+        }
+    });
 }

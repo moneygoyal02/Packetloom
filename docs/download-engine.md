@@ -695,6 +695,7 @@ Decided with the same plan: a partial file that is gone (`part_missing`) waits f
 | Progress coalescer | 250–500 ms | a download is active and a visible UI is subscribed. As built in step 5 of Phase 5A: the download service reads the numbers on this timer while a session is subscribed to `progress` and a download is at work, and the timer is not polled otherwise |
 | Retry deadline | one-shot | a download is in `waiting_retry` |
 | Scheduler | one-shot, in slices of at most 60 s | at least one schedule is enabled. As built in subphase 6D of Phase 6: the timer lives in the download service (`service-host`, the engine to every client; `phase-6-plan.md` §2.8), as one sleep towards the earliest moment of interest of any enabled schedule, made anew on every turn of the service's loop; with no schedule enabled the service has no sleep at all, which its timer inventory shows (`crates/service-host/src/downloads/schedule_tests.rs`) |
+| The samples of the resource monitor (Phase 10, subphase 10A; `api.md` §1.30) | 1 s | a session follows the topic `stats`: the download service ticks it only then, and takes no reading of the system otherwise |
 | Limiter | none | — |
 | Idle engine | **none** | — |
 

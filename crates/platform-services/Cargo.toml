@@ -43,8 +43,8 @@ tools = ["tokio/process"]
 # it (xtask/src/graph.rs, TEST_ONLY_FEATURES).
 testing = []
 
-# Twenty-two calls to Windows that have no safe form in Rust's standard library (docs/roadmap.md,
-# D26, D41, D50, D81, D116, D128 and D154): what a volume can do, marking a file sparse, free space, the
+# Twenty-four calls to Windows that have no safe form in Rust's standard library (docs/roadmap.md,
+# D26, D41, D50, D81, D116, D128, D154 and D157): what a volume can do, marking a file sparse, free space, the
 # processor time of this process, the memory of the system, one value of the user's settings in
 # the registry, where the system's proxy setting is kept, the three with which Windows seals a
 # key for the user, opens it again, and takes back the memory it handed out, the one that hands a
@@ -55,7 +55,9 @@ testing = []
 # own hive of the registry, the one value that tells a browser where the host manifest is
 # (`Win32_System_Registry`, with the call that reads); and the three of the job object a tool of
 # the media manager is put under (Phase 9, subphase 9B; `Win32_System_JobObjects`): the job, its
-# limits, and the tool's process assigned to it. They are
+# limits, and the tool's process assigned to it; and the two of the resource monitor (Phase 10,
+# subphase 10A; `Win32_System_ProcessStatus` for the memory of this process, `Win32_System_Threading`
+# for the bytes it read and wrote). They are
 # made in src/windows.rs and nowhere else. A further call, or a feature beyond these, needs a new
 # decision of the owner. `Win32_UI_Shell` holds the tenth call; `Win32_UI_WindowsAndMessaging` is
 # there because that call is declared with a type of it, and nothing of it is called;
@@ -70,6 +72,7 @@ windows-sys = { workspace = true, features = [
     "Win32_System_IO",
     "Win32_System_JobObjects",
     "Win32_System_Pipes",
+    "Win32_System_ProcessStatus",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",

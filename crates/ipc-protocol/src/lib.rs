@@ -24,6 +24,7 @@ mod queues;
 mod records;
 mod schedules;
 mod settings;
+mod stats;
 
 pub use adding::{
     AddBatchParams, AddBatchResult, AddOptions, AddParams, BatchItem, ChecksumText, Credentials,
@@ -90,6 +91,7 @@ pub use settings::{
     InterfaceSettings, InterfaceSettingsPatch, MediaSettings, MediaSettingsPatch, NamedProxy, ProxyChange,
     ProxyChoice, Settings, SettingsClear, SettingsPatch, Theme,
 };
+pub use stats::{GpuUse, StatsSample};
 
 /// The protocol version this build speaks.
 pub const PROTOCOL_VERSION: u32 = 1;

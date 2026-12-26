@@ -61,6 +61,7 @@ mod rows;
 mod schedule_commands;
 mod secrets;
 mod settings;
+mod stats;
 mod tools;
 mod waiting;
 
@@ -144,6 +145,9 @@ pub(crate) enum ToService {
     },
     /// Whether any session wants the numbers of the downloads at work.
     NumbersWanted(bool),
+    /// Whether any session wants the samples of the resource monitor (Phase 10, subphase
+    /// 10A): one a second while one does, none otherwise.
+    StatsWanted(bool),
     /// The host ends. Every download at work is ended in order and queued again, the records
     /// are brought up to date, and the database is closed.
     End,
@@ -161,6 +165,8 @@ pub(crate) enum ToService {
 pub(crate) struct Timers {
     pub(crate) schedules: Option<Duration>,
     pub(crate) numbers: bool,
+    /// Whether the samples of the resource monitor are made on a timer (Phase 10).
+    pub(crate) stats: bool,
     /// The schedule and the start, in milliseconds since 1970, of each start found skipped.
     pub(crate) skipped_starts: Vec<(i64, i64)>,
 }
@@ -376,6 +382,9 @@ struct Service {
     jobs: jobs::Line,
     job_changes: mpsc::UnboundedReceiver<jobs::JobChanged>,
     jobs_at_work: usize,
+    /// The sampler of the resource monitor (Phase 10, subphase 10A): wanted while a session
+    /// follows the topic `stats`, and nothing otherwise.
+    stats: stats::Sampler,
 }
 
 /// Runs the service to its end: until the host ends, or a client has asked for the engine to
@@ -470,12 +479,17 @@ pub(crate) async fn run(
         jobs,
         job_changes,
         jobs_at_work: 0,
+        stats: stats::Sampler::default(),
     };
     service.start_up().await;
     service.snapshot_at_a_start();
     service.say_whether_idle();
     let mut numbers = numbers_timer(service.mode);
     let mut made_numbers = false;
+    // The timer of the samples of the resource monitor: one a second, ticked only while a
+    // session follows the topic (Phase 10, subphase 10A; docs/phase-10-plan.md, section 4.1).
+    let mut samples = samples_timer();
+    let mut made_samples = false;
 
     while !service.is_to_end() {
         // The numbers are read while a session asks for them and something is at work. When
@@ -486,6 +500,11 @@ pub(crate) async fn run(
             numbers.reset();
         }
         made_numbers = makes_numbers;
+        let makes_samples = service.stats.is_wanted();
+        if makes_samples && !made_samples {
+            samples.reset();
+        }
+        made_samples = makes_samples;
         let mode = service.mode;
         // The timer of the schedules: one sleep towards the next moment of interest, in
         // slices, while a schedule is enabled; none otherwise (docs/download-engine.md,
@@ -518,6 +537,7 @@ pub(crate) async fn run(
                     service.command(*command, role, respond).await;
                 }
                 Some(ToService::NumbersWanted(wanted)) => service.want_numbers(wanted),
+                Some(ToService::StatsWanted(wanted)) => service.stats.subscribe(wanted),
                 // The host ends; or the router has gone, and with it everybody who could ask
                 // for anything.
                 Some(ToService::End) | None => service.ending = Some(Ending::Now),
@@ -526,6 +546,7 @@ pub(crate) async fn run(
                     let _ = answer.send(Timers {
                         schedules: service.schedules.sleep_for(),
                         numbers: makes_numbers,
+                        stats: makes_samples,
                         skipped_starts: service.schedules.skipped_starts(),
                     });
                 }
@@ -539,6 +560,11 @@ pub(crate) async fn run(
             // A slice of the schedules' timer ended: the clock on the wall says what is due.
             () = tokio::time::sleep(slice.unwrap_or_default()), if slice.is_some() => {
                 service.schedules_due().await;
+            }
+            // One sample of the resource monitor, for the sessions that follow it.
+            _ = samples.tick(), if makes_samples => {
+                service.say_a_sample();
+                samples.reset();
             }
         }
         // A window without a stop ends when its queues have nothing left to do, which
@@ -554,6 +580,14 @@ pub(crate) async fn run(
         service.say_whether_idle();
     }
     service.end(inbox).await;
+}
+
+/// The timer of the samples of the resource monitor: once a second.
+fn samples_timer() -> tokio::time::Interval {
+    let every = Duration::from_secs(1);
+    let mut timer = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    timer
 }
 
 /// The timer of the numbers: four times a second, and twice in Economy.
@@ -1068,6 +1102,46 @@ impl Service {
         }
     }
 
+    /// What the engine itself says of the moment, for a sample of the resource monitor
+    /// (Phase 10, subphase 10A): its pool, its connections, its downloads at work and their
+    /// rate as it measures it, the queues' lines, the line of jobs, and the runtime.
+    fn readings(&self) -> stats::Readings {
+        let blocks = self.engine.buffers();
+        let bytes = self.engine.buffer_bytes();
+        let activity = self.engine.activity();
+        let network_bytes_per_second = self
+            .active
+            .values()
+            .map(|active| active.numbers.borrow().bytes_per_second)
+            .fold(0u64, u64::saturating_add);
+        let metrics = tokio::runtime::Handle::try_current().map(|handle| handle.metrics());
+        stats::Readings {
+            network_bytes_per_second,
+            pool_blocks_in_use: blocks.in_use,
+            pool_blocks_most: blocks.most_in_use,
+            pool_blocks_capacity: blocks.capacity,
+            pool_bytes_in_use: bytes.in_use,
+            pool_bytes_capacity: bytes.capacity,
+            connections: activity.connections,
+            downloads_active: self.active.len(),
+            downloads_waiting: self.queues.waiting_count(),
+            jobs_active: self.jobs_at_work,
+            worker_threads: metrics
+                .as_ref()
+                .map_or(0, tokio::runtime::RuntimeMetrics::num_workers),
+            tasks_alive: metrics
+                .as_ref()
+                .map_or(0, tokio::runtime::RuntimeMetrics::num_alive_tasks),
+        }
+    }
+
+    /// One sample of the resource monitor for the sessions that follow it.
+    fn say_a_sample(&mut self) {
+        let readings = self.readings();
+        let sample = self.stats.sample(&readings, now_in_milliseconds());
+        self.publish(Event::Stats(sample));
+    }
+
     /// Whether any session wants the numbers of the downloads at work. One that begins to
     /// want them is told the numbers of every download at work, whatever was told before.
     fn want_numbers(&mut self, wanted: bool) {
@@ -1361,6 +1435,12 @@ impl Service {
                     let answer = line.cancel(params.id).await.and_then(encode);
                     respond.answer(answer);
                 });
+            }
+            // One sample of the resource monitor (Phase 10, subphase 10A): of the moment,
+            // with no rate, and the sampler of the topic untouched.
+            Command::StatsGet => {
+                let readings = self.readings();
+                respond.answer(encode(stats::Sampler::one_shot(&readings, now_in_milliseconds())));
             }
         }
     }

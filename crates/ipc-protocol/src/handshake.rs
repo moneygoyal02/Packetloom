@@ -61,6 +61,10 @@ pub enum Capability {
     /// the topic `jobs` with the event `media.job.updated`, and `job` in the media of a
     /// download's row. An engine that does not list it answers them with `unsupported`.
     Jobs,
+    /// The resource monitor (Phase 10, subphase 10A; docs/phase-10-plan.md, section 4.1): the
+    /// method `stats.get` and the topic `stats` with the event `engine.stats`. An engine that
+    /// does not list it answers the method with `unsupported` and sends no sample.
+    Stats,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

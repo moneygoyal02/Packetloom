@@ -3,12 +3,13 @@
 //!
 //! The client asks one thing and waits for the answer: there is no second request in flight,
 //! and the events the engine sends to a session of the role `cli` (none, unless asked for) are
-//! passed over. Where the engine's answer does not come because the connection ends, the
-//! engine went, and the command is told so.
+//! passed over, but for `stats --follow`, which asks for one topic and reads its events for a
+//! span of time (Phase 10, subphase 10A). Where the engine's answer does not come because the
+//! connection ends, the engine went, and the command is told so.
 
 use ipc_protocol::{
-    ClientInfo, ErrorBody, ErrorCode, HelloParams, HelloResult, PROTOCOL_VERSION, RequestEnvelope,
-    ResponseEnvelope, Role, method,
+    ClientInfo, ErrorBody, ErrorCode, EventEnvelope, HelloParams, HelloResult, PROTOCOL_VERSION,
+    RequestEnvelope, ResponseEnvelope, Role, method,
 };
 use platform_services::endpoint::{Connection, EndpointNames, connect};
 use serde_json::Value;
@@ -107,6 +108,36 @@ impl Session {
                     )
                 })))
             };
+        }
+    }
+
+    /// Reads the events named `event` that the engine sends this session for `span`, after the
+    /// session subscribed to their topic: their payloads, in the order they came. Other
+    /// frames meanwhile are passed over. A connection that ends first means the engine went.
+    pub(crate) async fn follow(
+        &mut self,
+        event: &str,
+        span: std::time::Duration,
+    ) -> Result<Vec<Value>, Failure> {
+        let deadline = tokio::time::Instant::now() + span;
+        let mut payloads = Vec::new();
+        loop {
+            let read = tokio::time::timeout_at(deadline, self.connection.read_frame()).await;
+            let Ok(read) = read else {
+                return Ok(payloads);
+            };
+            let frame =
+                read.map_err(|error| Failure::NoEngine(format!("the engine answered nothing: {error}")))?;
+            let Some(frame) = frame else {
+                return Err(Failure::NoEngine(
+                    "the engine ended the session while it was followed".to_owned(),
+                ));
+            };
+            if let Ok(envelope) = serde_json::from_slice::<EventEnvelope>(&frame)
+                && envelope.event == event
+            {
+                payloads.push(envelope.data);
+            }
         }
     }
 }
