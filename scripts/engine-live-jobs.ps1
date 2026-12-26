@@ -104,6 +104,8 @@ $summary = [ordered]@{
     node_version = (& $Node --version 2>&1 | Out-String).Trim()
     only = $Only
 }
+# The title of the pair's item, once probed, for the scrub at the end.
+$pairTitle = ""
 if ($Only -eq "split" -and (Test-Path -LiteralPath $summaryFile)) {
     $before = Get-Content -LiteralPath $summaryFile -Raw | ConvertFrom-Json
     $summary.run_before = $before
@@ -112,6 +114,76 @@ if ($Only -eq "split" -and (Test-Path -LiteralPath $summaryFile)) {
 function Write-Json {
     param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)]$Value)
     [IO.File]::WriteAllText($Path, ($Value | ConvertTo-Json -Depth 14), (New-Object System.Text.UTF8Encoding($false)))
+}
+
+# A text as ConvertTo-Json writes it inside a string: its escapes, without the quotes.
+function ConvertTo-JsonText {
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$Text)
+    $encoded = ($Text | ConvertTo-Json)
+    return $encoded.Substring(1, $encoded.Length - 2)
+}
+
+# The summary's JSON with the texts that are this machine's, the owner's or a CDN node's
+# replaced by placeholders (the audit of 9D, N2). Each text is replaced in the form the JSON
+# carries it: a path's backslashes are doubled there.
+# The address of a CDN node among the connections, unnamed: the node's name is replaced in the
+# text below, and its address here, in the objects, since the text does not say which address
+# is the node's.
+function Hide-NodeAddresses {
+    param($Connections)
+    foreach ($connection in @($Connections)) {
+        if ($null -eq $connection) { continue }
+        $judged = if ($connection -is [System.Collections.IDictionary]) { "$($connection['judged'])" } else { "$(Get-Field $connection 'judged')" }
+        if ($judged -match 'rr\d+---sn-[a-z0-9-]+\.googlevideo\.com') {
+            if ($connection -is [System.Collections.IDictionary]) { $connection['remote'] = "<the node's address>" }
+            else { $connection.remote = "<the node's address>" }
+        }
+    }
+}
+
+# An entry of a hashtable or a property of an object, or $null where there is none.
+function Get-Entry {
+    param($Object, [string]$Name)
+    if ($null -eq $Object) { return $null }
+    if ($Object -is [System.Collections.IDictionary]) {
+        if ($Object.Contains($Name)) { return $Object[$Name] }
+        return $null
+    }
+    return Get-Field $Object $Name
+}
+
+function Get-ScrubbedSummary {
+    param([Parameter(Mandatory)]$Summary, [AllowEmptyString()][string]$PairTitle = "")
+    Hide-NodeAddresses -Connections (Get-Entry $Summary "connections")
+    $before = Get-Entry $Summary "run_before"
+    if ($null -ne $before) { Hide-NodeAddresses -Connections (Get-Entry $before "connections") }
+    $json = $Summary | ConvertTo-Json -Depth 14
+    $replacements = New-Object System.Collections.Generic.List[object]
+    foreach ($pair in @(
+            @($Folder, "<run>"),
+            @($root, "<repo>"),
+            @($Node, "<this machine's Node>"),
+            @($env:USERPROFILE, "<USERPROFILE>")
+        )) {
+        if ($pair[0]) { $replacements.Add($pair) }
+    }
+    if ($PairAddress) {
+        $replacements.Add(@($PairAddress, "<the owner's clip, anonymised>"))
+        $id = ([regex]::Match($PairAddress, '[?&]v=([^&]+)')).Groups[1].Value
+        if ($id) { $replacements.Add(@($id, "<the clip's id>")) }
+    }
+    if ($PairTitle) { $replacements.Add(@($PairTitle, "<the clip's title>")) }
+    # The longest texts first, so that a folder below the run's folder is not left half replaced.
+    foreach ($pair in ($replacements | Sort-Object { -$_[0].Length })) {
+        foreach ($form in @($pair[0], (ConvertTo-JsonText -Text $pair[0]))) {
+            if ($form) { $json = $json.Replace($form, $pair[1]) }
+        }
+    }
+    # A node of a video CDN, which says where this machine is served from, and the names the
+    # reverse lookup gave for it.
+    $json = [regex]::Replace($json, 'rr\d+---sn-[a-z0-9-]+\.googlevideo\.com', "<a googlevideo.com node>")
+    $json = [regex]::Replace($json, '[a-z0-9-]+\.1e100\.net', "<a 1e100.net name>")
+    return $json
 }
 
 function Get-BytesUnder {
@@ -171,15 +243,19 @@ function Get-ToolProcesses {
     $filter = "Name='yt-dlp.exe' OR Name='node.exe' OR Name='deno.exe' OR Name='qjs.exe' OR Name='ffmpeg.exe' OR Name='ffprobe.exe'"
     $all = @(Get-CimInstance -ClassName Win32_Process -Filter $filter -ErrorAction SilentlyContinue)
     $ids = @{}
+    # Each with the path of its program (the audit of 9D, N3): a copy the engine fetched lies
+    # below the tools folder of the run, and a copy of the PATH or of the user's own does not.
     foreach ($tool in @($all | Where-Object { $_.Name -in @("yt-dlp.exe", "ffmpeg.exe", "ffprobe.exe") })) {
         if ("$($tool.ExecutablePath)".StartsWith($tools, [StringComparison]::OrdinalIgnoreCase)) {
-            $ids[[int]$tool.ProcessId] = $tool.Name
+            $ids[[int]$tool.ProcessId] = [pscustomobject]@{ name = $tool.Name; path = "$($tool.ExecutablePath)" }
         }
     }
     foreach ($other in @($all | Where-Object { $_.Name -notin @("yt-dlp.exe", "ffmpeg.exe", "ffprobe.exe") })) {
-        if ($ids.ContainsKey([int]$other.ParentProcessId)) { $ids[[int]$other.ProcessId] = $other.Name }
+        if ($ids.ContainsKey([int]$other.ParentProcessId)) {
+            $ids[[int]$other.ProcessId] = [pscustomobject]@{ name = $other.Name; path = "$($other.ExecutablePath)" }
+        }
     }
-    return @($ids.GetEnumerator() | ForEach-Object { [pscustomobject]@{ pid = $_.Key; name = $_.Value } })
+    return @($ids.GetEnumerator() | ForEach-Object { [pscustomobject]@{ pid = $_.Key; name = $_.Value.name; path = $_.Value.path } })
 }
 
 # Every connection the engine and the tools under it make, read from the system's table of
@@ -202,7 +278,7 @@ function Start-ConnectionWatch {
                     $parent = [int]$process.ParentProcessId
                     $ofTheScript = $parent -eq $OwnerPid -and $process.Name -eq "packetloom-engine.exe"
                     if ($ofTheScript -or $watched.ContainsKey($parent)) {
-                        $watched[$id] = [pscustomobject]@{ pid = $id; name = $process.Name; parent = $parent }
+                        $watched[$id] = [pscustomobject]@{ pid = $id; name = $process.Name; parent = $parent; path = "$($process.ExecutablePath)" }
                     }
                 }
             }
@@ -452,6 +528,7 @@ try {
         Write-Json -Path (Join-Path $results "pair.probe.json") -Value $answer.result
         $item = $answer.result.item
         $pair.title_length = "$($item.title)".Length
+        $pairTitle = "$($item.title)"
         $pair.duration = Get-Field $item "duration"
         $pair.chapters = Get-Field $item "chapters"
         $pairs = @($item.formats | Where-Object { $_.shape -eq "pair" })
@@ -733,4 +810,12 @@ if (-not $KeepFiles -and $Only -eq "split") {
 $summary.ended_at = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
 Write-Json -Path $summaryFile -Value $summary
 Write-Host "summary: $summaryFile"
+# The summary as the repository takes it (the audit of 9D, N2): the run's folder, the
+# repository, the user's folder and this machine's Node as placeholders; the pair's address,
+# its id and its title as the owner's anonymised clip; the node of a CDN the tool reached, and
+# its address, unnamed. The raw JSON beside the results is not scrubbed: it is for the fixtures,
+# by hand.
+$scrubbedFile = Join-Path $results "summary.scrubbed.json"
+[IO.File]::WriteAllText($scrubbedFile, (Get-ScrubbedSummary -Summary $summary -PairTitle $pairTitle), (New-Object System.Text.UTF8Encoding($false)))
+Write-Host "scrubbed for the repository: $scrubbedFile"
 if ($summary.Contains("failure")) { exit 1 }

@@ -403,11 +403,11 @@ what each release artifact bundles (docs/roadmap.md, Decision L of Phase 8).
   - libsvtav1, libvvenc and liblcevc-dec: `BSD-3-Clause-Clear`
   - libvmaf: `BSD-2-Clause-Patent`
   - libopencore-amrnb and libopencore-amrwb: `Apache-2.0`
-  - libxml2, lcms2, libharfbuzz, libaribcaption, pixman, libvpl (Intel's VPL dispatcher, behind `h264_qsv`), the AMF headers (behind `h264_amf`) and the NVIDIA codec headers (`ffnvcodec`, behind `h264_nvenc`): `MIT`
+  - libxml2, lcms2, libharfbuzz, libaribcaption, pixman, libvpl (Intel's VPL dispatcher, behind `h264_qsv`), the AMF headers (behind `h264_amf`), the NVIDIA codec headers (`ffnvcodec`, behind `h264_nvenc`) and libva (`vaapi`, Intel's VA-API with its Windows back end `libva-win32`): `MIT`
   - libass, lv2 and lilv: `ISC`
   - fontconfig: `MIT-style (fontconfig's own terms)`
   - libfreetype: `FTL (the FreeType licence) or GPL-2.0-or-later, at the user's choice`
-  - libfribidi, chromaprint, libgme, libbluray, libplacebo, libssh, libsoxr, libtwolame, libiconv, and librsvg with the GLib, pango and GDK-PixBuf it stands on: `LGPL-2.1-or-later`
+  - libfribidi, chromaprint, libgme, libbluray, libplacebo, libssh, libsoxr, libtwolame, libiconv, VapourSynth (`vapoursynth`, its core library under `COPYING.LESSER`), and librsvg with the GLib, pango and GDK-PixBuf it stands on: `LGPL-2.1-or-later`
   - cairo: `LGPL-2.1-only or MPL-1.1, at the user's choice`
   - openal-soft: `LGPL-2.0-or-later`
   - libaribb24: `LGPL-3.0-or-later`
@@ -419,6 +419,7 @@ what each release artifact bundles (docs/roadmap.md, Decision L of Phase 8).
   - libzimg: `WTFPL`
   - the OpenCL ICD loader and the Vulkan headers: `Apache-2.0`
   - the GCC runtime libraries the build carries (libgomp, libstdc++, libgcc) and the mingw-w64 runtime with winpthreads: `GPL-3.0-or-later WITH GCC-exception-3.1, and the mingw-w64 runtime's own permissive terms`
+  - what the libraries above stand on themselves and the `configuration:` line does not name (libpng, brotli, bzip2 and the like, which libfreetype, libharfbuzz, libcurl and libjxl bring in): outside that line's scope, and listed by no reading of this project: `the licence of each such library is its own project's (libpng's, MIT for brotli, bzip2's own permissive terms, and so on), not read for this audit: the `configuration:` line names what FFmpeg was configured with and nothing of what those libraries stand on`
 
 ## Licence texts
 
