@@ -654,6 +654,18 @@ As built in Phase 4C (`phase-4c-plan.md` §4.1; `roadmap.md`, D36):
 - Until the `events` table existed, a change of state wrote the status alone. Since step 2 of Phase 5A it writes the status and a row of `events` in one transaction, as the table above says (section 3.4).
 - What a download announces before it changes its file is written with `FULL`, and the file is touched only when that write has returned: the path of a partial file that is about to be created, a fresh start in a new generation, and the fallback to one connection. Each of them makes the record say less than before, and a record may never say more than the disk holds.
 
+**Measured in Phase 10, subphase 10C** (`reports/data/phase-10/records-writes-profile.json`; `roadmap.md`, D159): what the four writes of a download that goes from its adding to its completion without a hitch put into the write-ahead log, by a replay of the service's own patches through this crate with the automatic checkpoint off, a thousand downloads of 64 KiB three at a time, every page of every frame named by SQLite's `dbstat` table.
+
+| Write | Frames of the log (4,120 bytes each) | Of which |
+|---|---|---|
+| `connecting` (the state, `clean_stop`, the error and the wait cleared) | 10.4 | the row 1.0; the six indexes that hold the state 6.1 (`idx_downloads_status` and the five of the lists, section 6.4, one page each); the row of `events` 1.0 and its two indexes 2.2 |
+| `downloading` (the state, the names, the partial path, the size, the validators, the media type, the final address) | 12.1 | the row 1.7; the indexes 6.9 (`idx_downloads_size` 1.9, since its entry moves); `events` 1.0 and its indexes 2.4 |
+| `verifying` (the state, the parts, the integrity, the note that the size was checked) | 13.4 | the row 1.1; the indexes 6.6 (`idx_downloads_status` 1.8); `segments` and its index 2.0; `events` 1.0 and its indexes 2.6 |
+| `completed` (the state, the end, the names without the partial path, the validators again) | 12.2 | the row 1.1; the indexes 7.5 (`idx_downloads_completed` 1.9, `idx_downloads_status` 1.8); `events` 1.2 and its indexes 2.4 |
+| The adding, a thousand in one transaction | 0.24 a download | |
+
+48.1 frames a download, 198 KB in the log; the checkpoints of the log into the file copy 7.7 KB more a download at the `wal_autocheckpoint` of 1,000 pages (simulated from the same log; 5.1 KB at 2,000, 2.3 KB at 10,000), the log file of the service 0.4 KB and its first snapshot 0.2: 207 KB, which is what 10B measured beside each file of 64 KiB (207.8). Of the 48 frames, the six indexes that carry the state take 27 (56 per cent), the rows of `events` with their two indexes 14 (29 per cent), the row of the download 5, the parts 2. The settings of section 2 do not move it: a page is written once a frame whatever the durability, and a larger `wal_autocheckpoint` saves 3.7 per cent at the most. What would, replayed the same way and not built: `verifying` and `completed` as one write, 36.3 frames (−25 per cent); the five indexes of the lists without their `status` column, 32.9 (−32 per cent); both, 26.0 (−46 per cent). One checkpoint of a download at work writes 3 frames (12.5 KB): the row, the row of `segments` and its index.
+
 ## 6. Queries for large lists
 
 - The UI asks for a window of rows with a sort key, filter and search term (`downloads.list`); the engine answers from indexed queries. Active downloads are always pushed through events.

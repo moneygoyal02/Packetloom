@@ -43,13 +43,14 @@
       held-8, held-large-8
                     the same two with a fixed eight connections: the memory target with the pool
                     in full use and every connection the Balanced mode allows a download
-      net, net-tls, net-8, net-tls-8
+      net, net-tls, net-8, net-tls-8, net-16
                     4 GiB at full speed with nothing written: on one connection and on a fixed
-                    eight, plain and over TLS. What arrives is checked, moved through the buffer
-                    pool and let go, so the numbers are those of the engine before the disk. On
-                    this machine a download at full speed is as fast as the disk is at that
-                    moment, and two versions of the engine cannot be told apart by it. These
-                    four are not part of a run of all scenarios: they are run when they are named
+                    eight, plain and over TLS, and on a fixed sixteen (Phase 10, subphase 10C,
+                    D30). What arrives is checked, moved through the buffer pool and let go, so
+                    the numbers are those of the engine before the disk. On this machine a
+                    download at full speed is as fast as the disk is at that moment, and two
+                    versions of the engine cannot be told apart by it. These five are not part
+                    of a run of all scenarios: they are run when they are named
 
     A fixed number of connections, a number of threads, a certificate authority to trust, held
     writes and a download that writes nothing are options of the build for measurements; a plain
@@ -148,6 +149,9 @@ $catalogue = [ordered]@{
     "net-tls"      = @{ Mebibytes = 4096; Runs = 3; Ceiling = 1; MaxConnections = 1; Tls = $true; NoDisk = $true }
     "net-8"        = @{ Mebibytes = 4096; Runs = 3; Ceiling = 8; Fixed = 8; ServerThreads = 8; NoDisk = $true }
     "net-tls-8"    = @{ Mebibytes = 4096; Runs = 3; Ceiling = 8; Fixed = 8; Tls = $true; Threads = 1; ServerThreads = 8; NoDisk = $true }
+    # Phase 10, subphase 10C (docs/phase-10-plan.md, section 4.5, D30): a fixed sixteen
+    # connections, the most of the Performance mode, with nothing written.
+    "net-16"       = @{ Mebibytes = 4096; Runs = 3; Ceiling = 16; Fixed = 16; Mode = "performance"; ServerThreads = 16; NoDisk = $true }
 }
 $known = @("ceiling") + @($catalogue.Keys)
 
