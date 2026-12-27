@@ -407,7 +407,7 @@ Other entry points: context-menu items for a link, a selection and "all links on
 | Background | Service worker | Service worker | Event page |
 | Hand-off event | `onDeterminingFilename`: name, type and size are known | Same | `onCreated` only: name and size can be incomplete, so the engine's own probe fills them in |
 | Host manifest caller list | `allowed_origins` | `allowed_origins` | `allowed_extensions`, with a fixed add-on id |
-| Media button on YouTube pages | Not accepted by the Chrome Web Store | To be checked at submission | To be checked at submission |
+| Media button on YouTube pages | Offered on every page since Phase 8, subphase 8H (D152): the exclusion list is gone, the button sends the page's address with what the script finds, and the dialog asks the user to acknowledge the responsibility for the content. No submission to the Chrome Web Store is planned | Same; no submission to the Edge Add-ons store | Same; no submission to AMO. An unsigned add-on installs temporarily on release Firefox alone; AMO's signing, even unlisted, would be needed for a permanent install (D150, D152; `store-review.md` is reference only) |
 
 Other Chromium browsers (Brave, Vivaldi, Chromium) can use the Chrome package with their own host-manifest locations; that is planned after v1. Brave is among the four the application registers with since subphase 7F (D119).
 
