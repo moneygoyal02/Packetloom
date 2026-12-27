@@ -182,11 +182,40 @@ if ($argumentsFromOutside) {
     Write-Host "        $argumentsFromOutside"
 }
 
-$tcp = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
-$tcp.Start()
-$port = $tcp.LocalEndpoint.Port
-$udp = New-Object System.Net.Sockets.UdpClient(
-    (New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Loopback, $port)))
+# One number for both listeners, since the page is told one port and tries it over TCP and over
+# UDP. The system hands out a number for TCP that it may refuse for UDP: Windows keeps ranges of
+# ports from one protocol or the other (the exclusions of Hyper-V and of the container services,
+# `netsh interface ipv4 show excludedportrange udp`), and binding a UDP socket inside one fails
+# with "access forbidden" (10013), as the hundred-and-ninth run of the workflow showed on a
+# runner. So the pair is tried on another number, a few times, before the test gives up; a number
+# that is refused is said, since it is no fault of the program under test.
+$tcp = $null
+$udp = $null
+$port = 0
+foreach ($attempt in 1..20) {
+    $candidate = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
+    $candidate.Start()
+    $port = $candidate.LocalEndpoint.Port
+    try {
+        $udp = New-Object System.Net.Sockets.UdpClient(
+            (New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Loopback, $port)))
+        $tcp = $candidate
+        break
+    } catch {
+        $candidate.Stop()
+        $inner = $_.Exception
+        while ($null -ne $inner.InnerException) {
+            $inner = $inner.InnerException
+        }
+        if ($inner -isnot [System.Net.Sockets.SocketException]) {
+            throw
+        }
+        Write-Host "NOTE  port $port was given for TCP and refused for UDP ($($inner.SocketErrorCode)); another is tried"
+    }
+}
+if ($null -eq $tcp -or $null -eq $udp) {
+    throw "No port of the loopback interface could be taken for both TCP and UDP in 20 attempts."
+}
 try {
     # Controls: each listener notices when something reaches it.
     $control = New-Object System.Net.Sockets.TcpClient

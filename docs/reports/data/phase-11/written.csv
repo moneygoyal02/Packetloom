@@ -1,2 +1,8 @@
 at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2026-12-27T19:26:56,11-plan,the plan of Phase 11 drafted and the inventory synced: prettier on the documents,0,1,0,0,4
+2026-12-27T19:39:33,11A,the standard library of aarch64-apple-darwin added with rustup for the cross-target check,0,16,177.2,62.7,2
+2026-12-27T19:39:58,11A,the cross-target check of the workspace for aarch64-apple-darwin on the development machine (first pass),101,247,1054.4,1358,556
+2026-12-27T19:45:45,11A,the cross-target check of the workspace for aarch64-apple-darwin with a stand-in C compiler for the build scripts (second pass),0,60,71.7,137.4,123
+2026-12-27T19:47:16,11A,clippy of the workspace for aarch64-apple-darwin with the stand-in C compiler (D warnings),0,53,49.5,89.9,78
+2026-12-27T20:10:23,11A,the isolation self-test after the fix of its pair of ports (the hundred-and-ninth run),0,47,8.7,52.1,35
+2026-12-27T20:11:38,11A,the audit of 10D folded in and D161 confirmed: prettier on the documents,0,0,0,0.5,4
