@@ -10,10 +10,12 @@ The two programs, both the build for measurements of commit a5c0bd7, set aside i
   A  as built: READ_BUFFER = 64 * 1024 in crates/network-manager/src/wire.rs   SHA-256 3A4719718DB3FAD19A32CDCA08FA5FF1C7FBFCC02187B2DBBD904985FDEA9D68
   B  the same source with READ_BUFFER = 128 * 1024, built minutes later       SHA-256 0A6E7106986711DB2A6B0DC045E1A71B77B74CA3FCA5ED3CD46940DFB89F5DEA
 That B is what its name says shows in its memory: 0.14 MiB more peak private memory on one connection, 1.5 MiB more on eight and 1.1 MiB
-more on sixteen, the 64 KiB a connection that the larger buffer takes.
+more on sixteen, the 64 KiB a connection that the larger buffer takes. Of the 1.5 MiB on eight connections (12.27 to 13.78), 0.5 MiB is the
+eight larger buffers and 1 MiB one more block of the pool out at once (pool_most_in_use 10 in four of B's five runs against 9 in every run of A;
+the memory target held in every run).
 
 Rounds in turns, the order changing from round to round: A B, B A, A B (net, net-8, net-16), then B A, A B (net-8 and net-16 only).
-The system's busy share during each run is in the last column; no run was above 43 per cent, and none is excluded.
+The system's busy share during each run is in the last column. Taking the harness's and the server's own processor time off it, other programs held about 16 to 32 per cent of the sixteen logical processors (2 to 5 of them) in rounds 1 to 3 and 5, and about 6 to 10 per cent in the three runs of round 4 that jumped (A on net-8 at 1,942 MiB/s with 9 per cent, B on net-8 at 1,868 with 6, B on net-16 at 1,873 with 10). The quiet machine that section 4.5 asks for was met by none of the 26 runs, and none is excluded: keeping 64 KiB is the default where nothing is shown, and the readings are reported with that said.
 
 net
   round 1  A  1166.3 MiB/s 0.562 s/GiB peak  5.25 MiB load 31.5 %   B  1156.7 MiB/s 0.531 s/GiB peak  4.44 MiB load 37.2 %   B over A: throughput x0.992, processor time x0.945
@@ -43,7 +45,10 @@ net-16
 What was decided, by the rule of section 4.5 (a change only where the gain is outside the spread of both series in every round):
   64 KiB stays. On sixteen connections B was faster in four rounds of five (by 7 to 28 per cent) and slower in the fifth (by 5 per cent),
   and its ranges overlap A's (1,179 to 1,873 against 1,244 to 1,462 MiB/s); on eight connections it was faster in two rounds and slower
-  in three; on one connection the two are within each other's spread. The fourth round, in which both programs ran at 1,870 to 1,940 MiB/s
-  on eight connections against 1,240 to 1,440 in the rounds before and after, is the loopback's own two speeds, as section 4.5 warns.
+  in three; on one connection the ranges overlap (A 1,136 to 1,166, B 1,157 to 1,177 MiB/s, overlapping between 1,157 and 1,166; B
+  faster in two rounds by 2.6 and 3.4 per cent and slower in one by 0.8), which fails the rule as well. The fourth round, in which both programs ran at 1,870 to 1,940 MiB/s
+  on eight connections against 1,240 to 1,440 in the rounds before and after, was the round in which other programs left the machine
+  nearly alone (6 to 10 per cent of it against 16 to 32 in the other rounds); no round met the quiet machine of section 4.5, so the
+  readings decide nothing by themselves and the default stands as the default.
   The memory cost of 128 KiB (1.1 to 1.5 MiB with eight and sixteen connections) would have been within the target of performance.md,
   section 1; the head of an answer would have been allowed 128 KiB instead of 64. Neither was reason enough without a repeatable gain.

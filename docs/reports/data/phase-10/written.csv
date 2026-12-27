@@ -61,3 +61,25 @@ at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2026-12-27T12:21:33,10C,D30: five rounds of net net-8 and net-16 with the builds A and B in turns (not counted; every run --writes none; an estimate of the results' files),0,300,0.1,0.1,0
 2026-12-27T12:38:58,10C,closing of 10C: fmt check-architecture and prettier,0,105,18.2,109.5,76
 2026-12-27T12:41:34,10C,closing of 10C 2: prettier on roadmap.md after D159 point 7,0,0,0,0.2,4
+2026-12-27T13:44:51,10C,the amendments of the audit of 10C folded for 10D: prettier on the touched documents,0,1,0,3.8,4
+2026-12-27T14:12:45,10D,the builds for the benchmarks and a trial of S7 at 64 MiB: the harness plain and for measurements and the test server with the cut path,0,553,328.6,1375.9,34
+2026-12-27T14:22:52,10D,S2 before the disk: net and net-8 at 4 GiB three runs each with nothing written,0,55,0,11.1,30
+2026-12-27T14:23:48,10D,S2 written: plain and plain-8 at 256 MiB three runs each,0,17,1536.1,1608,30
+2026-12-27T14:24:05,10D,S3: the server limiting each connection at 256 MiB three runs in Performance and s3-one once,0,141,816.1,979,30
+2026-12-27T14:26:28,10D,S4: the server limiting all connections together at 256 MiB three runs in Balanced,0,57,768.1,825.4,18
+2026-12-27T14:27:26,10D,S7: a link that keeps breaking at 256 MiB three runs,0,124,768.1,809.4,18
+2026-12-27T14:29:30,10D,S5: a thousand files of 1 MiB through the pipe twice and through serve once in Balanced,0,58,3602.4,3883.8,19
+2026-12-27T14:30:29,10D,S6: one file of 8 GiB once,0,70,8192,8601.4,10
+2026-12-27T14:31:40,10D,S6: one file of 1 GiB twice,0,21,2048,2077.1,14
+2026-12-27T14:33:26,10D,S5 again: a thousand files of 1 MiB through the pipe once more into a folder of its own (the rows of the first two runs were overwritten by the serve run),0,34,1200.8,1370.6,8
+2026-12-27T14:34:53,10D,S5 again 2: a thousand files of 1 MiB through the pipe on a quieter machine (the run before it met a busy share of 75 per cent),0,28,1200.9,1316.1,8
+2026-12-27T14:36:16,10D,S3 and S4 at the sizes of Phase 4B with nothing written: 2 GiB against a limit of each connection and 1 GiB against a limit of all together once each,0,165,0.1,2359.1,14
+2026-12-27T16:38:10,10D,S8: one inspect of each of the three addresses before the rounds (the Debian image the Wikimedia file and the Internet Archive file),0,8,0,11.3,4
+2026-12-27T16:38:53,10D,S8: the inspect of the Wikimedia file once more after a 429,1,0,0,0,2
+2026-12-27T17:33:49,10D,S8: the Debian image and the Internet Archive file three rounds in turns and the SHA256SUMS of the image's folder once (the Wikimedia file answered 429 to its inspect and was left out),0,555,2307.8,3394.5,3365
+2026-12-27T17:44:48,10D,closing of 10D 1: fmt clippy of the workspace check-types check-architecture the licences and the notices,0,158,32.2,300.7,143
+2026-12-27T17:47:28,10D,closing of 10D 2: every test of the workspace and the tests of xtask,0,720,5010.4,7235.8,836
+2026-12-27T17:59:33,10D,closing of 10D 3: the interface typecheck lint format and tests and the release build of the desktop program and the extension,0,557,170.9,1345.4,138
+2026-12-27T18:08:52,10D,closing of 10D 4: the six audits of the built programs,0,83,127.7,272.5,34
+2026-12-27T18:11:00,10D,closing of 10D 5: the smoke test and the isolation self-test on the fresh build,0,38,13.9,74,47
+2026-12-27T18:13:49,10D,closing of 10D 6: prettier on the tree after the report and the decision record,0,8,0,23.7,4

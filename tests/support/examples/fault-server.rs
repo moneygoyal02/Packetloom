@@ -60,6 +60,7 @@
 //! | `/expires.bin` | At most 128 KiB, then 403 for later ranges |
 //! | `/reset` | The file, aborted before its first byte |
 //! | `/slow` | The file at one mebibyte per second |
+//! | `/cut/<bytes>` | The file, every answer cut after that many bytes of its body and the connection reset: a link that keeps breaking (Phase 10, S7) |
 //! | `/browser/go/<case>/<name>` | A web page that signs the browser in, with a cookie, and sends it to `/browser/<case>/<name>` a second later; with `?pad=<bytes>` it sets a second cookie of that many bytes beside the first (Phase 8, M4: a `Cookie` header of 4 KiB) |
 //! | `/browser/media/<name>` | A web page that holds media elements (Phase 8, subphase 8G): a `video` and an `audio` with a `source`, each naming a file under `/browser/plain/`, one of them twice, and a `source` of a `data:` address; nothing is fetched (`preload="none"`), cookie or not |
 //! | `/browser/<case>/<name>` | With the cookie of that page: the file, as an attachment named `<name>`; for `dribble` and `login-dribble` at 256 KiB/s; for `fingerprint` only to a request that carries the headers of a browser's navigation (`Sec-Fetch-Mode: navigate`), and 403 to any other, cookie or not. Without it, by `<case>`: `plain` and `dribble` the same, at full speed; `login` and `login-dribble` 401; `page` a web page of a sign-in, with status 200; `slow` the file, its answer three seconds late |
@@ -162,6 +163,12 @@ fn answer(file: &FileResource, request: &Request) -> Reply {
     }
     if let Some(rest) = path.strip_prefix("/browser/") {
         return for_a_browser(file, request, rest);
+    }
+    if let Some(bytes) = path.strip_prefix("/cut/") {
+        return match bytes.parse::<u64>() {
+            Ok(bytes) => file.respond(request).cut_after(bytes, Then::Reset),
+            Err(_) => Reply::empty(404),
+        };
     }
     match path {
         "/signin.bin" if request.header("authorization").is_none() => Reply::empty(401),

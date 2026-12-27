@@ -152,11 +152,20 @@ $catalogue = [ordered]@{
     # Phase 10, subphase 10C (docs/phase-10-plan.md, section 4.5, D30): a fixed sixteen
     # connections, the most of the Performance mode, with nothing written.
     "net-16"       = @{ Mebibytes = 4096; Runs = 3; Ceiling = 16; Fixed = 16; Mode = "performance"; ServerThreads = 16; NoDisk = $true }
+    # Phase 10, subphase 10D, S7 (docs/phase-10-plan.md, section 9.1): a link that keeps
+    # breaking. Every answer of the server comes 50 ms late and is cut after 8 MiB with the
+    # connection reset, so that the engine asks again and again; the controller is free.
+    "s7"           = @{ Mebibytes = 256; Runs = 3; Ceiling = 8; ServerThreads = 8; Path = "/cut/8388608"; ServerArguments = @("--delay-ms", "50"); Told = $true }
+    # Phase 10, subphase 10D: S3 and S4 at the sizes of Phase 4B with nothing written, so that
+    # the controller's whole course can be read without the disk's writes in the ledger. A
+    # download of 256 MiB against these limits is judged nearly done at its first epoch.
+    "s3-net"       = @{ Mebibytes = 2048; Runs = 1; Ceiling = 16; Mode = "performance"; RatePerConnection = 2 * $mebibyte; Told = $true; NoDisk = $true }
+    "s4-net"       = @{ Mebibytes = 1024; Runs = 1; Ceiling = 8; RateTotal = 16 * $mebibyte; Told = $true; NoDisk = $true }
 }
 $known = @("ceiling") + @($catalogue.Keys)
 
 if (-not $Scenarios) {
-    $Scenarios = @($known | Where-Object { $_ -notlike "net*" })
+    $Scenarios = @($known | Where-Object { $_ -notlike "net*" -and $_ -notlike "*-net" -and $_ -ne "s7" })
 }
 # Started with -File, a list arrives as one word with commas in it.
 $Scenarios = @($Scenarios | ForEach-Object { $_ -split "," } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
@@ -369,6 +378,10 @@ function Invoke-MeasuredDownload {
     if ($null -ne $rateTotal) {
         $serverArguments += @("--rate-total", "$rateTotal")
     }
+    $moreServerArguments = Get-Setting $settings "ServerArguments"
+    if ($null -ne $moreServerArguments) {
+        $serverArguments += @($moreServerArguments)
+    }
     # The options that only the build for measurements has decide which program runs.
     $needsMeasurementBuild = $tls -or $hold -or $told -or $noDisk -or ($null -ne $fixed) -or ($null -ne $threads)
     $harnessPath = $programs.Harness
@@ -387,7 +400,14 @@ function Invoke-MeasuredDownload {
         if ($told) {
             $events = "json"
         }
-        $arguments = @("download", $server.Info.url, "--dir", $folder, "--events", $events)
+        # The file is asked for at the path of the scenario, where it names one: the server
+        # answers the same file at every path, some of them with a fault.
+        $url = $server.Info.url
+        $path = Get-Setting $settings "Path"
+        if ($null -ne $path) {
+            $url = $server.Info.url -replace "/file\.bin$", $path
+        }
+        $arguments = @("download", $url, "--dir", $folder, "--events", $events)
         if ($Phase4AHarness) {
             # That harness has one connection, whatever it is told, and is told nothing.
             if ($ceilingInForce -ne 1 -or $mode -ne "balanced" -or $told) {
