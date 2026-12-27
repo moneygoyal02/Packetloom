@@ -83,3 +83,4 @@ at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2026-12-27T18:08:52,10D,closing of 10D 4: the six audits of the built programs,0,83,127.7,272.5,34
 2026-12-27T18:11:00,10D,closing of 10D 5: the smoke test and the isolation self-test on the fresh build,0,38,13.9,74,47
 2026-12-27T18:13:49,10D,closing of 10D 6: prettier on the tree after the report and the decision record,0,8,0,23.7,4
+2026-12-27T18:19:53,10D,the owner's wording of the close-out: the deferred batch and the rating; prettier on the three documents,0,1,0,0.1,4
