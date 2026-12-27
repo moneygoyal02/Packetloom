@@ -963,10 +963,12 @@ mod tests {
         let own = mine.join(exe("ffmpeg"));
         std::fs::write(&own, b"the first build").unwrap();
         let kept_time = std::fs::metadata(&own).unwrap().modified().unwrap();
+        // The own copy's asks name the program as this system names it.
+        let own_asked = format!("{} -version", exe("ffmpeg"));
         let before = starts();
         inventory.judge_own(Tool::Ffmpeg, &own).await.unwrap();
         assert!(inventory.version_of(Tool::Ffmpeg, None, &own).await.is_some());
-        assert_eq!(asked(before), ["ffmpeg.exe -version"]);
+        assert_eq!(asked(before), std::slice::from_ref(&own_asked));
         std::fs::write(&own, b"the other build").unwrap();
         std::fs::File::options()
             .write(true)
@@ -979,7 +981,7 @@ mod tests {
         assert!(inventory.version_of(Tool::Ffmpeg, None, &own).await.is_some());
         assert_eq!(asked(before), Vec::<String>::new());
         inventory.judge_own(Tool::Ffmpeg, &own).await.unwrap();
-        assert_eq!(asked(before), ["ffmpeg.exe -version"]);
+        assert_eq!(asked(before), std::slice::from_ref(&own_asked));
         // Named, the copy is remembered (FFprobe's fetched copy, forgotten with the family
         // when the copy was judged, is asked once more); forgotten, the copy takes the
         // tool's entries with it.
