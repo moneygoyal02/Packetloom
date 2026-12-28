@@ -6,3 +6,11 @@ at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2026-12-27T19:47:16,11A,clippy of the workspace for aarch64-apple-darwin with the stand-in C compiler (D warnings),0,53,49.5,89.9,78
 2026-12-27T20:10:23,11A,the isolation self-test after the fix of its pair of ports (the hundred-and-ninth run),0,47,8.7,52.1,35
 2026-12-27T20:11:38,11A,the audit of 10D folded in and D161 confirmed: prettier on the documents,0,0,0,0.5,4
+2026-12-28T09:38:00,11A,clippy of the workspace with every target after the fixes of the macOS run (D warnings),0,35,11,40.1,51
+2026-12-28T09:38:50,11A,the tests of platform-services and of the download engine after the fixes of the macOS run,101,43,507.5,575,22
+2026-12-28T09:40:30,11A,the engine's privacy tests again with the user agent of D161 taken out of the search for the machine's values,0,19,128,62.4,12
+2026-12-28T09:41:07,11A,the tests of platform-services and of the download engine (second pass),0,60,690.5,947,30
+2026-12-28T09:42:23,11A,the tests of service-host and media-manager after the guard on a tool's end and the words of the playlist test,0,372,2831.5,3862.3,700
+2026-12-28T09:48:52,11A,check-architecture after the fixes of the macOS run,0,72,55.8,90.3,85
+2026-12-28T09:50:43,11A,the cross-target check of the workspace for aarch64-apple-darwin after the fixes of the macOS run with the stand-in C compiler,0,40,10.7,41,52
+2026-12-28T09:52:00,11A,the small runs outside the counter while the fixes were written: the endpoint's tests of platform-services twice and the playlist test of service-host twice as they were edited (the first a build of four crates) and the tests of xtask with the baselines (an estimate),0,420,900.0,900.0,0

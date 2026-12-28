@@ -149,7 +149,7 @@ Requests are GET or HEAD, never with a body. These are all the headers. A test c
 | Header | When |
 |---|---|
 | `Host`, `Accept: */*`, `Accept-Encoding: identity` | Always |
-| `User-Agent: dlm/<version>` | Always. A placeholder until branding is confirmed; it names no machine and no user |
+| `User-Agent: Packetloom/<version> (+https://github.com/moneygoyal02/Packetloom)` | Always: the product's name, the version of the engine crate, and where its source is, as a crawler names its own; it names no machine and no user (`roadmap.md`, D161, point H, built in Phase 11, subphase 11A; `dlm/<version>` stood here as a placeholder from Phase 4A until then) |
 | `Range` | The first request and every span |
 | `If-Range` | Follow-up requests, only when the server gave a strong ETag |
 | `Authorization: Basic` | Only when the user put credentials in the URL, and only to that origin |

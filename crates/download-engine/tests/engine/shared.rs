@@ -895,8 +895,7 @@ pub fn assert_headers_are_the_documented_ones(server: &TestServer) {
         }
         assert_eq!(request.header("accept"), Some("*/*"));
         assert_eq!(request.header("accept-encoding"), Some("identity"));
-        let agent = request.header("user-agent").unwrap_or_default();
-        assert!(agent.starts_with("dlm/"), "{agent}");
+        assert_eq!(request.header("user-agent"), Some(download_engine::USER_AGENT));
         assert!(
             matches!(request.method.as_str(), "GET" | "HEAD"),
             "{}",

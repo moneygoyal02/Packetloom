@@ -1,6 +1,5 @@
 # What `cli` imports from the operating system on macos-aarch64.
-# Written by hand, from baselines that were recorded and reviewed, for a system the file could
-# not be recorded on. Not confirmed yet: the first audit that passes on that system confirms it.
+# Recorded with `cargo xtask audit-binary cli --record` and reviewed by a person.
 # 
 # [libraries]     every library the program is linked against
 # [network]       operating-system networking functions
@@ -17,10 +16,11 @@
 
 [libraries]
 /usr/lib/libSystem.B.dylib
+/usr/lib/libiconv.2.dylib   # the C library binding (rust-lang/libc, src/unix/bsd/apple/mod.rs): the crate declares the three `iconv` functions of macOS with `#[link(name = "iconv")]`, and the linker records the library whether or not a program calls them (rust-lang/libc#2870); nothing of the project or of its libraries calls them. Every program built with Rust on macOS carries this line (the five others and storage-tests alike)
 
 [network]
 /usr/lib/libSystem.B.dylib!connect     # Rust standard library, for tokio's `UnixStream`: the client connects to the socket file of the engine's main door (platform-services, endpoint.rs; docs/security.md, section 6), a file in a folder of the user's own, which has no port and no address of a network, and to nothing else
-/usr/lib/libSystem.B.dylib!getsockopt  # Rust standard library, for tokio: reads whether the connection to the endpoint failed to be made (see connect)
+/usr/lib/libSystem.B.dylib!getsockopt  # Rust standard library, for tokio: reads whether the connection to the endpoint failed to be made, and whose process serves it (`LOCAL_PEEREPID` of `SOL_LOCAL`, then `getpeereid`: tokio's `peer_cred` on macOS), which the client reads before it says a word: an engine of another user is refused (see connect)
 /usr/lib/libSystem.B.dylib!recv        # Rust standard library: reads from the connection to the endpoint, through which the engine's answers arrive (see connect)
 /usr/lib/libSystem.B.dylib!send        # Rust standard library: writes the client's requests to the connection to the endpoint (see connect)
 /usr/lib/libSystem.B.dylib!setsockopt  # Rust standard library: on macOS a new socket is told to fail a write to a connection that is gone instead of ending the program with a signal (SO_NOSIGPIPE)

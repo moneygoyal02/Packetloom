@@ -14,12 +14,23 @@ use segment_manager::{SMALLEST_SEGMENT, SpanLimits};
 use crate::clock::{Clock, SystemClock};
 use crate::retry::Backoff;
 
+/// What every request of the engine says it is sent by (docs/download-engine.md, section 4;
+/// docs/security.md, section 3): the product's name, the version of this crate, and where the
+/// product's source is, as a crawler says it, in parentheses after a plus sign. Nothing of the
+/// machine or of the user is in it. Decided in Phase 11 (docs/roadmap.md, D161, point H); the
+/// placeholder `dlm/<version>` stood here from Phase 4A until then.
+pub const USER_AGENT: &str = concat!(
+    "Packetloom/",
+    env!("CARGO_PKG_VERSION"),
+    " (+https://github.com/moneygoyal02/Packetloom)"
+);
+
 /// How the engine behaves. [`EngineConfig::default`] holds the initial values of
 /// docs/download-engine.md for the Balanced mode, and [`EngineConfig::for_mode`] those of each
 /// mode. Phase 10 replaces every number here with a measured one.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EngineConfig {
-    /// Sent as `User-Agent`. A placeholder until the product has a name.
+    /// Sent as `User-Agent`: [`USER_AGENT`] unless a host of the engine names another.
     pub user_agent: String,
     /// How long establishing a connection may take.
     pub connect_timeout: Duration,
@@ -138,7 +149,7 @@ impl EngineConfig {
     pub fn for_mode(mode: Mode) -> Self {
         let settings = mode.settings();
         Self {
-            user_agent: concat!("dlm/", env!("CARGO_PKG_VERSION")).to_owned(),
+            user_agent: USER_AGENT.to_owned(),
             connect_timeout: Duration::from_secs(15),
             stall_timeout: Duration::from_secs(30),
             idle_timeout: Duration::from_secs(30),
@@ -572,7 +583,14 @@ mod tests {
     #[test]
     fn the_defaults_are_the_ones_of_the_design() {
         let config = EngineConfig::default();
-        assert!(config.user_agent.starts_with("dlm/"));
+        assert_eq!(config.user_agent, USER_AGENT);
+        assert_eq!(
+            USER_AGENT,
+            format!(
+                "Packetloom/{} (+https://github.com/moneygoyal02/Packetloom)",
+                env!("CARGO_PKG_VERSION")
+            )
+        );
         assert_eq!(config.connect_timeout, Duration::from_secs(15));
         assert_eq!(config.stall_timeout, Duration::from_secs(30));
         assert_eq!(config.idle_timeout, Duration::from_secs(30));

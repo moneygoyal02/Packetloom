@@ -47,7 +47,7 @@ pub use asking::{AddressParts, Checked, NewAddress, address_parts, name_from_add
 pub use clock::{Clock, Sleeping, SystemClock};
 #[cfg(feature = "testing")]
 pub use config::testing;
-pub use config::{EngineConfig, Environment, SystemProxyReader};
+pub use config::{EngineConfig, Environment, SystemProxyReader, USER_AGENT};
 pub use files::{
     NotRead, NotRemoved, Removal, digest_of_completed_file, remove_completed_file, remove_partial_file,
 };

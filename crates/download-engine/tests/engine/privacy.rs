@@ -14,7 +14,7 @@ use crate::common::{
     Lab, answered_from, assert_connections_are_accounted_for, assert_file_is, assert_private,
     assert_private_among_others, assert_reached_only, file_server,
 };
-use download_engine::{ConnectionRecord, ErrorCode, RequestOrigin};
+use download_engine::{ConnectionRecord, ErrorCode, RequestOrigin, USER_AGENT};
 use test_support::{
     CatchAll, Content, FileResource, Leaf, Limits, Options, Reply, Request, TestAuthority, TestServer,
     TlsVersions,
@@ -40,6 +40,15 @@ fn wire_text(request: &Request) -> String {
         text.push_str(&format!("{name}: {value}\n"));
     }
     text
+}
+
+/// The same, with the `User-Agent` the engine sends taken out, for the search for what belongs
+/// to this machine: that value is a constant of the program, the same for every user of a
+/// version, and holds the address of the repository, which on the machine of the owner holds
+/// the user's name as a part of it (D161, point H). The constant carries nothing of the
+/// machine, and the search is for what could.
+fn wire_text_without_the_agent(request: &Request) -> String {
+    wire_text(request).replace(USER_AGENT, "<the engine's user agent>")
 }
 
 #[tokio::test]
@@ -107,11 +116,8 @@ async fn every_request_carries_exactly_the_headers_of_the_table() {
         assert_eq!(request.version, "HTTP/1.1");
         assert_eq!(request.header("accept"), Some("*/*"));
         assert_eq!(request.header("accept-encoding"), Some("identity"));
-        // The placeholder name and the version, and nothing about the system it runs on.
-        assert_eq!(
-            request.header("user-agent"),
-            Some(concat!("dlm/", env!("CARGO_PKG_VERSION")))
-        );
+        // The product's name and the version, and nothing about the system it runs on.
+        assert_eq!(request.header("user-agent"), Some(USER_AGENT));
         assert_eq!(
             request.header("host"),
             Some(server.address().to_string().as_str())
@@ -202,7 +208,7 @@ async fn the_values_of_a_download_reach_its_source_and_nothing_else() {
     }
     local_values.push(lab.path().to_string_lossy().into_owned());
     for request in &requests {
-        let sent = wire_text(request).to_lowercase();
+        let sent = wire_text_without_the_agent(request).to_lowercase();
         for value in &local_values {
             assert!(
                 !sent.contains(&value.to_lowercase()),
@@ -284,7 +290,7 @@ async fn a_third_party_that_a_download_is_redirected_to_is_told_no_more_than_a_b
             // The retry that carries the referrer was redirected here, so the referrer came along:
             // cut down, as for any other origin, to the origin of the page the link was found on.
             "referer: http://pages.test/".to_owned(),
-            concat!("user-agent: dlm/", env!("CARGO_PKG_VERSION")).to_owned(),
+            format!("user-agent: {}", USER_AGENT.to_lowercase()),
         ]
     );
 
@@ -523,10 +529,7 @@ async fn on_every_connection_a_request_carries_exactly_the_headers_of_the_table(
             assert_eq!(request.version, "HTTP/1.1");
             assert_eq!(request.header("accept"), Some("*/*"));
             assert_eq!(request.header("accept-encoding"), Some("identity"));
-            assert_eq!(
-                request.header("user-agent"),
-                Some(concat!("dlm/", env!("CARGO_PKG_VERSION")))
-            );
+            assert_eq!(request.header("user-agent"), Some(USER_AGENT));
             assert_eq!(
                 request.header("host"),
                 Some(server.address().to_string().as_str())
@@ -613,7 +616,7 @@ async fn over_several_connections_the_values_of_a_download_reach_its_source_and_
                 Some(expected_authorization.as_str()),
                 "connection {connection}"
             );
-            let sent = wire_text(request).to_lowercase();
+            let sent = wire_text_without_the_agent(request).to_lowercase();
             for value in &local_values {
                 assert!(
                     !sent.contains(&value.to_lowercase()),

@@ -247,20 +247,24 @@ pub fn audit(repository: &Path, arguments: &[String]) -> Result<(), String> {
 /// crates that open no connection took the place of one: six files were written by hand then,
 /// for Linux and for macOS. The three for Linux were what that system records: the job of the
 /// workflow audited against them in the run of `5a0817f` and passed, on 2026-12-08, and they
-/// are off this list. The three for macOS wait for a run of that job, which is started by hand.
+/// are off this list. The three for macOS waited for a run of that job, which is started by
+/// hand, until Phase 11 (subphase 11A).
 ///
 /// The command-line client (Phase 7, subphase 7C) and the browser's bridge (7D) were recorded on
 /// Windows and written by hand for the two other systems. The two for Linux were confirmed by
 /// the seventieth run of the workflow (`d0f7f35`, 2026-12-21), once `dlsym` was taken out of
 /// both as the sixty-eighth and sixty-ninth had shown it, and are off this list; the two for
-/// macOS wait with the three above.
-const WRITTEN_BY_HAND: &[(&str, &str)] = &[
-    ("desktop", "macos-aarch64"),
-    ("storage-tests", "macos-aarch64"),
-    ("platform-tests", "macos-aarch64"),
-    ("cli", "macos-aarch64"),
-    ("bridge", "macos-aarch64"),
-];
+/// macOS waited with the three above.
+///
+/// The first run of that job (the hundred-and-eleventh of the workflow, `4772c40`, 2026-12-27;
+/// docs/roadmap.md, section 2.1, rows 11 and 31) confirmed `storage-tests` as written, and
+/// showed the four others as they are recorded there: every one had drifted since it was
+/// written (`libiconv.2.dylib` in all, the functions of the local endpoint and of a tool's end
+/// in `platform-tests`, the engine's functions gone from `desktop` and `socketpair` come to it).
+/// The four were written again from that run's output, with their reasons reviewed, and carry
+/// the line of a recorded file; the list is empty since, and stays, with the form of a file
+/// written by hand, for the next system the tool cannot be run on.
+const WRITTEN_BY_HAND: &[(&str, &str)] = &[];
 
 /// How a baseline came to be, which its second line says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

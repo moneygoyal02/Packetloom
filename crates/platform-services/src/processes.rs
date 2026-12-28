@@ -127,6 +127,11 @@ pub struct Tool {
     _job: crate::windows::JobObject,
 }
 
+/// How often a tool that is waited for is asked whether it has ended, beside the word of the
+/// runtime ([`Tool::wait`]).
+#[cfg(feature = "tools")]
+const LOOK_FOR_THE_END: std::time::Duration = std::time::Duration::from_millis(100);
+
 #[cfg(feature = "tools")]
 impl std::fmt::Debug for Tool {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -183,19 +188,36 @@ impl Tool {
 
     /// Waits for the tool to end by itself, and says its exit code, where the system says one.
     ///
+    /// The runtime tells the end of a child by what the system gives it: on Linux a descriptor
+    /// of the child, on Windows a wait on its handle, and on macOS the signal `SIGCHLD`, which
+    /// a process can miss (tokio-rs/tokio#8875: a thread that blocks the signal, which the
+    /// system's own dispatch threads do, and the mask is inherited; the reaper that would ask
+    /// the kernel instead is not released). So the process is asked every
+    /// [`LOOK_FOR_THE_END`] as well, which costs nothing while the wait is short, and turns a
+    /// signal that never comes into a wait of that much.
+    ///
     /// # Errors
     ///
     /// If the system cannot be asked about the process.
     pub async fn wait(&mut self) -> io::Result<Option<i32>> {
-        Ok(self.child.wait().await?.code())
+        loop {
+            match tokio::time::timeout(LOOK_FOR_THE_END, self.child.wait()).await {
+                Ok(status) => return Ok(status?.code()),
+                Err(_not_yet) => {
+                    if let Some(status) = self.child.try_wait()? {
+                        return Ok(status.code());
+                    }
+                }
+            }
+        }
     }
 
     /// Ends the tool by force and waits until the system has let go of it: on a cancel, on a
     /// pause, on a stall, and when the engine exits. A tool that has ended already is waited
-    /// for all the same.
+    /// for all the same, and the wait looks for the end as [`Tool::wait`] does.
     pub async fn end(&mut self) {
         let _ = self.child.start_kill();
-        let _ = self.child.wait().await;
+        let _ = self.wait().await;
     }
 
     /// Whether the tool has ended by itself, without waiting: its exit code where it has,

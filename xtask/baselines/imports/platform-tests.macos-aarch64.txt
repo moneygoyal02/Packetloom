@@ -1,6 +1,5 @@
 # What `platform-tests` imports from the operating system on macos-aarch64.
-# Written by hand, from baselines that were recorded and reviewed, for a system the file could
-# not be recorded on. Not confirmed yet: the first audit that passes on that system confirms it.
+# Recorded with `cargo xtask audit-binary platform-tests --record` and reviewed by a person.
 # 
 # [libraries]     every library the program is linked against
 # [network]       operating-system networking functions
@@ -17,9 +16,19 @@
 
 [libraries]
 /usr/lib/libSystem.B.dylib
-/usr/lib/libiconv.2.dylib
+/usr/lib/libiconv.2.dylib   # the C library binding (rust-lang/libc, src/unix/bsd/apple/mod.rs): the crate declares the three `iconv` functions of macOS with `#[link(name = "iconv")]`, and the linker records the library whether or not a program calls them (rust-lang/libc#2870); nothing of the project or of its libraries calls them. Every program built with Rust on macOS carries this line (the five others and storage-tests alike)
 
 [network]
+/usr/lib/libSystem.B.dylib!accept      # Rust standard library, for tokio's `UnixListener` (mio): the tests of the local endpoint take a connection at a door they bound (endpoint.rs; see socket); macOS has no `accept4`, so the descriptor is marked non-blocking and closed on exec after the call. The process at the other end is read before a byte is (see getsockopt)
+/usr/lib/libSystem.B.dylib!bind        # Rust standard library, for tokio's `UnixListener`: binds a socket of the local endpoint to its file (see socket), under the folder of a test run
+/usr/lib/libSystem.B.dylib!connect     # Rust standard library, for tokio's `UnixStream`: a client of the local endpoint connects to its file (see socket), and to nothing else
+/usr/lib/libSystem.B.dylib!getsockopt  # Rust standard library, for tokio: reads whether a connection of the local endpoint failed to be made, and whose process is at the other end of a connection of the local endpoint (`LOCAL_PEEREPID` of `SOL_LOCAL`, then `getpeereid`: tokio's `peer_cred` on macOS, which answers only while the other end is still connected, endpoint.rs), which each end reads before it reads a byte: a process of another user is refused, and a peer that closed before the look is let through no more (see socket)
+/usr/lib/libSystem.B.dylib!listen      # Rust standard library, for tokio's `UnixListener`: a socket of the local endpoint waits for clients (see socket)
+/usr/lib/libSystem.B.dylib!recv        # Rust standard library: reads from a connection of the local endpoint (see socket), or from an end of the pair below (see socketpair)
+/usr/lib/libSystem.B.dylib!send        # Rust standard library: writes to a connection of the local endpoint (see socket)
+/usr/lib/libSystem.B.dylib!setsockopt  # Rust standard library: on macOS a new socket is told to fail a write to a connection that is gone instead of ending the program with a signal (SO_NOSIGPIPE)
+/usr/lib/libSystem.B.dylib!socket      # Rust standard library, for tokio's `UnixListener` and `UnixStream`: the sockets of the local endpoint (platform-services, endpoint.rs; docs/security.md, section 6), which the tests of the crate serve and reach. Each is a file in a folder of the user's own, mode 0600 in a folder of mode 0700, which has no port and no address of a network. The crate makes no other kind of socket: tokio's `net` is switched on for these two types (xtask/baselines/library-dependencies.txt, [platform-services]), and the types of the network are refused it (clippy.toml). `getaddrinfo` is not imported: no name can be looked up, and nothing can be opened to another machine
+/usr/lib/libSystem.B.dylib!socketpair  # mio, for the driver of signals that tokio's runtime builds on Linux and macOS when tokio's `process` is compiled in, which the feature `tools` asks for (the tests of `start_tool`, processes.rs): two sockets that are connected to each other inside this program and to nothing else. The handler of the signal SIGCHLD, by which macOS tells the runtime that a tool has ended, writes a byte into one, and the runtime reads it from the other; the handlers of the signals of a session (the feature `signals`, signals.rs) use the same pair. On Linux the standard library's starting of a program imports it as well (platform-tests.linux-x86_64.txt); on macOS the library starts a program with `posix_spawnp` and needs no pair. Recorded by the first build of this program on macOS (the workflow's hundred-and-eleventh run, `4772c40`): the file written by hand before it had listed no function of the network at all, from a time before the endpoint and the tools
 
 [certificates]
 
@@ -28,9 +37,9 @@
 [process]
 /usr/lib/libSystem.B.dylib!execvp        # Rust standard library: with fork, the child becomes the program that was to be started (see posix_spawnp)
 /usr/lib/libSystem.B.dylib!fork          # Rust standard library's other way of starting a program, for what posix_spawnp cannot do (see posix_spawnp)
-/usr/lib/libSystem.B.dylib!posix_spawnp  # Rust's test harness, which can run a test in a child process, through the standard library's way of starting a program. An empty test program imports it; a program that starts nothing, such as the engine program, does not. No project crate starts programs
+/usr/lib/libSystem.B.dylib!posix_spawnp  # Rust's test harness, which can run a test in a child process, through the standard library's way of starting a program; and since Phase 7 the crate itself has the one file of the product that starts a program (processes.rs: the desktop program starts `packetloom-engine run` with it, from beside its own executable and from nowhere else, and since Phase 8, subphase 8C, the engine starts a tool of the media manager with it, `start_tool`; docs/architecture.md, section 4, rule 9), and no other crate of the project starts programs (clippy.toml)
 
 [dynamic]
-/usr/lib/libSystem.B.dylib!dlsym  # Rust standard library: looks up by name a function of the system that an older macOS lacks, and uses it only where it is there. It comes with starting a program (see [process]): the engine program, which starts none, does not import it
+/usr/lib/libSystem.B.dylib!dlsym  # Rust standard library, where it starts a program (see [process]): asks the system by name for `posix_spawn_file_actions_addchdir_np`, with which a program is given its working folder in the `posix_spawn` call, which an older macOS lacks (10.15 added it), and uses it only where it is there. `dlopen` is not imported: the program can load no library
 
 [registry]

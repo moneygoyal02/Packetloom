@@ -343,6 +343,13 @@ async fn accept_at(
                 );
                 tokio::spawn(session.serve(ended, handshake));
             }
+            Err(error) if error.kind() == io::ErrorKind::ConnectionAborted => {
+                // The client closed its connection before the door looked at it (on macOS the
+                // credentials of a peer are read while it is connected; platform-services,
+                // endpoint.rs): nothing was refused and nothing is served, and the door waits
+                // for the next at once, as it does for a client that connects and says nothing.
+                tracing::debug!(door = which.name(), %error, "a client went before the door looked at it");
+            }
             Err(error) => {
                 // A process that is not the user's was refused, or the system failed the wait:
                 // said in the log, and the door waits for the next.

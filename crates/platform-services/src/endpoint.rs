@@ -10,6 +10,13 @@
 //! and a client reads whose process serves before it speaks. A process of another user is
 //! refused by the system and, if the system let it through, by the check.
 //!
+//! On Unix the check reads the credentials of the peer through tokio's `peer_cred`: Linux keeps
+//! them with the socket (`SO_PEERCRED`) for as long as it lives; macOS answers `LOCAL_PEEREPID`,
+//! which tokio asks first, only while the peer is still connected (`ENOTCONN` once it has closed;
+//! the first run of the workflow on macOS, `4772c40`, found this). So a peer that closed before
+//! this end looked at it cannot be checked, and is let through at neither end: the error says
+//! `ConnectionAborted`, which tells it apart from a peer that was refused.
+//!
 //! Two doors (D116): one for the shell and the command-line client, whose sessions ask for their
 //! role in the handshake, and one for the browser's bridge, which is given the role `browser`
 //! and no other, by the way it came in. Each is a name of its own.
@@ -151,7 +158,9 @@ impl Listener {
     /// # Errors
     ///
     /// If the system fails the wait, or the client's process is not the user's: the connection
-    /// is dropped then, and the caller waits for the next.
+    /// is dropped then, and the caller waits for the next. `ConnectionAborted` where the client
+    /// closed its connection before the door looked at it, which is no refusal: nothing was
+    /// read of it, and the caller waits for the next as well.
     pub async fn accept(&mut self) -> io::Result<Connection> {
         self.inner.accept().await
     }
@@ -169,7 +178,8 @@ impl Listener {
 ///
 /// If nothing serves the name, the system refuses the connection, or the server's process is
 /// not the user's. Where nothing serves the name the error's kind is `NotFound`, on every
-/// system.
+/// system; where the server closed the connection before it could be checked, which an engine
+/// on its way out does, the kind is `ConnectionAborted`.
 pub async fn connect(name: &str) -> io::Result<Connection> {
     Ok(Connection {
         inner: system::ConnectionInner::connect(name).await?,
@@ -583,7 +593,16 @@ mod system {
 
         pub(super) async fn accept(&mut self) -> io::Result<super::Connection> {
             let (stream, _) = self.listener.accept().await?;
-            let peer = stream.peer_cred()?;
+            // The credentials of the client, as the system recorded them when it connected.
+            // On macOS they are read only while the client is still connected: one that closed
+            // before the door looked at it is told apart from one that was refused, and let
+            // through no more than it, since nothing of it was checked.
+            let peer = stream.peer_cred().map_err(|error| {
+                peer_gone(
+                    error,
+                    "the client closed its connection before the door looked at it",
+                )
+            })?;
             if peer.uid() != self.user {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
@@ -619,6 +638,18 @@ mod system {
         own_user()
     }
 
+    /// The error of a credential check whose peer has gone: `NotConnected` from the system,
+    /// which is what macOS says of a peer that closed before its credentials were read (the
+    /// module's doc says why), becomes `ConnectionAborted` with `said`; anything else is
+    /// passed on as it is.
+    fn peer_gone(error: io::Error, said: &'static str) -> io::Error {
+        if error.kind() == io::ErrorKind::NotConnected {
+            io::Error::new(io::ErrorKind::ConnectionAborted, said)
+        } else {
+            error
+        }
+    }
+
     impl Drop for ListenerInner {
         fn drop(&mut self) {
             // The file of a socket outlives the socket; the door takes its name with it. The
@@ -641,7 +672,16 @@ mod system {
         pub(super) async fn connect_as(name: &str, user: &u32) -> io::Result<Self> {
             let path = Path::new(name);
             let stream = UnixStream::connect(path).await?;
-            let server = stream.peer_cred()?;
+            // The credentials of the server, which the system recorded when it began to listen.
+            // A server that took the connection and closed it before this end looked (an engine
+            // on its way out, or one that holds as many silent clients as it takes) cannot be
+            // checked on macOS, and is not spoken to.
+            let server = stream.peer_cred().map_err(|error| {
+                peer_gone(
+                    error,
+                    "the endpoint closed the connection before its server was looked at",
+                )
+            })?;
             if server.uid() != *user {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
@@ -868,10 +908,7 @@ mod tests {
         let names = test_names(&folder);
         runtime().block_on(async {
             let mut door = Listener::bind(&names.main).unwrap();
-            let serving = tokio::spawn(async move {
-                let _ = door.accept().await;
-                door
-            });
+            let serving = tokio::spawn(async move { (door.accept().await.map(|_| ()), door) });
             // A client that expects the server to be of another user than the one who runs it:
             // to that client, this test's door is a server of another user.
             let own = system::own_user_for_a_test().unwrap();
@@ -881,14 +918,28 @@ mod tests {
                     Err(error) => error,
                 };
             assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied, "{refused}");
-            // The same door, to a client that expects this user, is let through.
-            let mut door = serving.await.unwrap();
-            let serving = tokio::spawn(async move { door.accept().await.map(|_| ()) });
+            // The door takes the connection the client refused and closed. Linux keeps the
+            // credentials of a peer that has gone, so the door lets the connection through, and
+            // reads nothing of it; macOS does not, and the door says the client went before it
+            // looked, which is no refusal (the module's doc says why).
+            let (taken, mut door) = serving.await.unwrap();
+            let went_before_the_look = taken
+                .as_ref()
+                .is_err_and(|error| error.kind() == io::ErrorKind::ConnectionAborted);
+            assert!(taken.is_ok() || went_before_the_look, "{taken:?}");
+            // The same door, to a client that expects this user, is let through. The door keeps
+            // the connection until the client has closed it, as the engine keeps every
+            // connection it accepts: a door that closed it at once would leave the client, on
+            // macOS, with a server it cannot read in place of an answer.
+            let serving = tokio::spawn(async move {
+                let connection = door.accept().await?;
+                connection.read_frame().await.map(|_| ())
+            });
             let client = system::ConnectionInner::connect_as(&names.main, &own)
                 .await
                 .unwrap();
-            serving.await.unwrap().unwrap();
             drop(client);
+            serving.await.unwrap().unwrap();
         });
     }
 

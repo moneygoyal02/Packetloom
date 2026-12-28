@@ -232,6 +232,75 @@ async fn row_of(client: &InProcessClient, numbers: &mut Numbers, id: u64) -> Dow
     serde_json::from_value(got["download"].clone()).unwrap()
 }
 
+/// What each item of playlist `id` and its download are doing, for the words of a wait that
+/// ran out: the item's state and position, and of its download the state, the bytes, the
+/// error and the kinds of its history, as `downloads.get` has them.
+async fn where_the_items_stand(client: &InProcessClient, numbers: &mut Numbers, id: u64) -> String {
+    let mut said = String::new();
+    for item in items(client, numbers, id).await {
+        said.push_str(&format!(
+            "\n  item {} ({:?}): state {:?}, download {:?}",
+            item.position,
+            item.title.as_deref().unwrap_or(""),
+            item.state,
+            item.download
+        ));
+        let Some(download) = item.download else {
+            continue;
+        };
+        let got: Value =
+            result_of(call(client, numbers, method::DOWNLOADS_GET, json!({ "id": download })).await);
+        let row = &got["download"];
+        let history: Vec<String> = got["history"]
+            .as_array()
+            .map(|entries| {
+                entries
+                    .iter()
+                    .map(|entry| entry["kind"].as_str().unwrap_or("?").to_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        said.push_str(&format!(
+            " -> {} of {} bytes, state {}, error {} ({}), history {}",
+            row["downloaded_size"],
+            row["total_size"],
+            row["state"],
+            row["error"],
+            got["error_detail"],
+            history.join(" ")
+        ));
+    }
+    said
+}
+
+/// The last lines of the engine's log of this check, where one is written
+/// (`service_host::logging::init_as`), for the words of a wait that ran out.
+fn log_tail(logs: &Path, lines: usize) -> String {
+    // The log is written by a thread of its own, a moment after the engine said something.
+    std::thread::sleep(Duration::from_millis(300));
+    let text = std::fs::read_to_string(logs.join("engine.log")).unwrap_or_default();
+    let all: Vec<&str> = text.lines().collect();
+    let from = all.len().saturating_sub(lines);
+    all[from..].join("\n")
+}
+
+/// The files of the downloads folder, with their sizes, for the same words.
+fn files_in(folder: &Path) -> String {
+    let mut names: Vec<String> = std::fs::read_dir(folder)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|entry| {
+                    let size = entry.metadata().map(|metadata| metadata.len()).unwrap_or(0);
+                    format!("{} ({size})", entry.file_name().to_string_lossy())
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names.join(", ")
+}
+
 /// What the stand-in wrote of how it was started, one line a start, beside the file.
 fn runs_of(output: &Path) -> Vec<String> {
     let mut runs = output.as_os_str().to_os_string();
@@ -858,6 +927,11 @@ fn the_line_queues_the_selected_items_one_at_a_time_under_the_policy_and_the_ite
 
 fn a_line_the_engines_end_interrupts_goes_on_at_the_next_start_and_a_refresh_keeps_what_each_item_had() {
     let folder = test_support::scratch_dir();
+    // The engine's log, for the words of a wait that runs out: the first run of the workflow
+    // on macOS (`4772c40`) saw the line after the restart stop at two items of three, with
+    // nothing in the log to say which, since no test keeps one. Set once for the process.
+    let logs = folder.path().join("logs");
+    let _log = service_host::logging::init_as(&logs, "engine.log").ok();
     let bin = folder.path().join("bin");
     fake_tool::copy_as(&bin, "yt-dlp");
     std::fs::write(bin.join("probe.json"), ITEM).unwrap();
@@ -880,6 +954,7 @@ fn a_line_the_engines_end_interrupts_goes_on_at_the_next_start_and_a_refresh_kee
         .collect();
     std::fs::write(bin.join("playlist.json"), listing("Long", &borrowed)).unwrap();
     let address = "https://media.example/playlist?list=PL-Long";
+    let began = Instant::now();
     let host = start_in(folder.path(), &[&bin]);
     let client = host.connect();
     let mut numbers = Numbers(1);
@@ -951,7 +1026,10 @@ fn a_line_the_engines_end_interrupts_goes_on_at_the_next_start_and_a_refresh_kee
         }
         imported.id
     });
+    let first_phase = began.elapsed();
+    let began = Instant::now();
     host.shutdown();
+    let shutdown = began.elapsed();
     let part = downloads.join("Item a.mp4.part");
     assert!(
         part.exists(),
@@ -960,19 +1038,50 @@ fn a_line_the_engines_end_interrupts_goes_on_at_the_next_start_and_a_refresh_kee
 
     // The next start: the first item is the queues' to resume, and the line goes on with the
     // rest; every item is completed and every file whole.
+    let began = Instant::now();
     let host = start_in(folder.path(), &[&bin]);
     let client = host.connect();
+    let restart = began.elapsed();
     run(async {
         hello(&client, &mut numbers).await;
-        let done = until(
-            &client,
-            &mut numbers,
-            id,
-            "the line after the restart",
-            Duration::from_secs(60),
-            |playlist| playlist.completed == 3,
-        )
-        .await;
+        // Waited for as `until` waits, and told in full when the wait runs out: where each
+        // item and its download stand, what the stand-in was started with, what is on the
+        // disk, and the engine's last words.
+        let patience = Duration::from_secs(60);
+        let began = Instant::now();
+        let done = loop {
+            let now = playlist(&client, &mut numbers, id).await;
+            if now.completed == 3 {
+                break now;
+            }
+            if began.elapsed() >= patience {
+                let items = where_the_items_stand(&client, &mut numbers, id).await;
+                let runs: Vec<String> = ["a", "b", "c"]
+                    .iter()
+                    .map(|name| {
+                        format!(
+                            "{name}: {:?}",
+                            runs_of(&downloads.join(format!("Item {name}.mp4")))
+                        )
+                    })
+                    .collect();
+                panic!(
+                    "the line after the restart did not happen within {} s: {now:?}{items}\n  starts of the stand-in: {}\n  files: {}\n  the engine's log:\n{}",
+                    patience.as_secs(),
+                    runs.join("; "),
+                    files_in(&downloads),
+                    log_tail(&logs, 80)
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        println!(
+            "the first phase took {:.2} s, the shutdown {:.2} s, the restart {:.2} s, and the line after it {:.2} s",
+            first_phase.as_secs_f64(),
+            shutdown.as_secs_f64(),
+            restart.as_secs_f64(),
+            began.elapsed().as_secs_f64()
+        );
         assert_eq!((done.queued, done.failed), (0, 0));
         for name in ["a", "b", "c"] {
             let output = downloads.join(format!("Item {name}.mp4"));

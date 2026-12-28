@@ -1000,10 +1000,13 @@ fn a_delegated_transfer_that_fails_says_why_and_one_the_engines_end_interrupts_g
     assert_eq!(std::fs::metadata(&part).unwrap().len(), held_at_the_end);
 
     // The next start takes it up with `--continue` and finishes the file.
+    let began = Instant::now();
     let host = start_in(folder.path(), Arc::clone(&source), &[&bin]);
     let client = host.connect();
+    let restart = began.elapsed();
     let whole = run(async {
         hello(&client).await;
+        let began = Instant::now();
         let completed = until(
             &client,
             &mut numbers,
@@ -1013,6 +1016,14 @@ fn a_delegated_transfer_that_fails_says_why_and_one_the_engines_end_interrupts_g
             |row| row.state == DownloadState::Completed,
         )
         .await;
+        // Said for the record of each system: the first run of the workflow on macOS
+        // (`4772c40`) took three to four times as long as Linux over the checks that end a
+        // tool by force and start the engine again.
+        println!(
+            "the restart took {:.2} s and the completion after it {:.2} s",
+            restart.as_secs_f64(),
+            began.elapsed().as_secs_f64()
+        );
         assert_eq!(completed.downloaded_size, 4_000_000);
         let output = downloads.join(&long_name);
         assert_eq!(std::fs::read(&output).unwrap(), fake_tool::file_of(4_000_000));
