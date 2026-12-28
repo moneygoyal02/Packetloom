@@ -647,7 +647,8 @@ pub fn file_of(bytes: u64) -> Vec<u8> {
 /// two streams of a pair, Phase 9). A file `<output>.fail` beside the output, holding a code,
 /// ends the run with that code half way and is removed, so that the next run goes through.
 /// Each start appends its arguments to `<output>.runs`, for a test to read how the tool was
-/// started. A standard output that cannot be written (the parent is gone) ends the tool at
+/// started; with `timing=1` the end writes `<output>.timing`, saying the steps made, the wait
+/// asked between them, the time the whole took and the longest step. A standard output that cannot be written (the parent is gone) ends the tool at
 /// once, without its file being whole.
 fn transfer(output: &std::path::Path, address: &str, arguments: &[String], exit_code: i32) -> i32 {
     let query: std::collections::HashMap<String, String> = address
@@ -755,6 +756,16 @@ fn transfer(output: &std::path::Path, address: &str, arguments: &[String], exit_
     if resumes {
         let _ = writeln!(stdout, "[download] Resuming download at byte {done}");
     }
+    // The timing of the transfer, for a test that asks where its time went (`timing=1`; the
+    // playlist test of Phase 11A, docs/roadmap.md, D162): how many steps were made, the wait
+    // asked between two of them, and the whole time taken, with the longest step, beside the
+    // file as `<output>.timing` once the transfer is over.
+    let timed = number("timing", 0) == 1;
+    let began = std::time::Instant::now();
+    let from_byte = done;
+    let mut steps: u64 = 0;
+    let mut longest_step = std::time::Duration::ZERO;
+    let mut last_step = began;
     let mut first_step = true;
     let mut copied = copied.map(std::io::BufReader::new);
     if let Some(reader) = &mut copied
@@ -800,8 +811,24 @@ fn transfer(output: &std::path::Path, address: &str, arguments: &[String], exit_
         if done < bytes {
             std::thread::sleep(wait);
         }
+        steps += 1;
+        longest_step = longest_step.max(last_step.elapsed());
+        last_step = std::time::Instant::now();
     }
     drop(file);
+    if timed {
+        let mut timing = output.as_os_str().to_os_string();
+        timing.push(".timing");
+        let _ = std::fs::write(
+            timing,
+            format!(
+                "from_byte={from_byte} steps={steps} wait_ms={} took_ms={} longest_step_ms={}\n",
+                wait.as_millis(),
+                began.elapsed().as_millis(),
+                longest_step.as_millis()
+            ),
+        );
+    }
     if renames && std::fs::rename(&part, output).is_err() {
         let mut stderr = std::io::stderr().lock();
         let _ = writeln!(stderr, "ERROR: unable to rename the part file");

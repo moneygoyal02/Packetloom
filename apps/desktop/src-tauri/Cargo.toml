@@ -31,6 +31,13 @@ tauri-plugin-single-instance = { workspace = true }
 tokio = { workspace = true, features = ["sync", "time"] }
 tracing = { workspace = true }
 
+# Linux: the bindings of WebKitGTK, the same crate wry is built on, for what the shell tells the
+# WebView once it exists (src/platform.rs, `after_start`; Phase 11, subphase 11B): no name looked
+# up ahead of a link, no hyperlink audited, no peer connection, no media stream, no inspector, and
+# while developing the development server let past the proxy that leads nowhere.
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = { workspace = true }
+
 [dev-dependencies]
 tauri = { workspace = true, features = ["test"] }
 test-support = { workspace = true }

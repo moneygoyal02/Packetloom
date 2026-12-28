@@ -3,6 +3,8 @@
 use std::fmt;
 use std::path::PathBuf;
 
+use crate::environment;
+
 /// The diagnostic arguments are honoured only when this environment variable is set to `1`. They
 /// exist for the test and measurement scripts, and an ordinary launch cannot switch them on.
 pub const DIAGNOSTICS_SWITCH: &str = "DLM_DIAGNOSTICS";
@@ -20,12 +22,16 @@ pub enum Action {
 }
 
 /// Why a launch does nothing at all, and ends with [`REFUSED_EXIT_CODE`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
     /// `--folders` came without a folder that is named by its whole path. A run that is told to
     /// keep to a folder of its own, and is not told which, must not go on in the folders of the
     /// user instead: the test that started it would then change what belongs to the user.
     NoFolderToKeepTo,
+    /// A variable of the WebView's own is set in the environment of the program, and this launch
+    /// did not name it as one to keep (`environment`; Phase 11, subphase 11B): the WebView would
+    /// read it, and would not be the one this program starts on its own.
+    WebViewEnvironment { name: String },
 }
 
 impl fmt::Display for Refusal {
@@ -37,6 +43,12 @@ impl fmt::Display for Refusal {
             Self::NoFolderToKeepTo => formatter.write_str(
                 "--folders needs a folder named by its whole path; nothing was started, so that \
                  this run does not use the folders of the user instead",
+            ),
+            Self::WebViewEnvironment { name } => write!(
+                formatter,
+                "{name} is set in the environment, and the WebView would read it; nothing was \
+                 started, so that the WebView is the one this program starts on its own. Unset \
+                 it, or, for a test that sets it on purpose, name it with --webview-environment"
             ),
         }
     }
@@ -58,6 +70,10 @@ pub struct Launch {
     /// Diagnostic: write to this file, when the program ends, how many events of each name were
     /// handed to the window.
     pub delivery_report: Option<PathBuf>,
+    /// Diagnostic: the variables of the WebView's own that this run keeps in its environment,
+    /// each named in so many words (`environment`). A test that sets one on purpose names it;
+    /// one that is set and not named refuses the launch.
+    pub webview_environment: Vec<String>,
     /// Set when this launch must do nothing: whoever runs the program looks here first.
     pub refused: Option<Refusal>,
 }
@@ -111,11 +127,36 @@ impl Launch {
                         launch.delivery_report = value.map(PathBuf::from);
                     }
                 }
+                "--webview-environment" => {
+                    let value = arguments.next();
+                    if diagnostics_allowed
+                        && let Some(name) = value.filter(|name| environment::is_of_a_webview(name))
+                    {
+                        launch.webview_environment.push(name);
+                    }
+                }
                 // `--show` is the default action, and anything else is not ours.
                 _ => {}
             }
         }
         launch
+    }
+
+    /// Judges the environment of the program, whose variables are given by name: a variable of
+    /// the WebView's own that is set and that this launch did not name refuses the launch, the
+    /// first of them by name (`environment`). A launch that is refused already stays so. What was
+    /// found is returned, for the log.
+    pub fn judge_environment<'names>(
+        &mut self,
+        set: impl IntoIterator<Item = &'names str>,
+    ) -> environment::Judgement {
+        let judgement = environment::judge(set, &self.webview_environment);
+        if self.refused.is_none()
+            && let Some(name) = judgement.refused.first()
+        {
+            self.refused = Some(Refusal::WebViewEnvironment { name: name.clone() });
+        }
+        judgement
     }
 }
 
@@ -248,5 +289,64 @@ mod tests {
         assert!(said.starts_with("--folders needs a folder"), "{said}");
         assert!(said.contains("whole path"), "{said}");
         assert!(said.contains("nothing was started"), "{said}");
+    }
+
+    #[test]
+    fn a_variable_of_the_webview_that_is_set_refuses_the_launch_unless_it_is_named() {
+        let set = ["PATH", "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "DLM_DIAGNOSTICS"];
+
+        // An ordinary launch, and one that names nothing: refused, by the variable's name, and
+        // the name is in the sentence the user reads.
+        let mut launch = parse(&[], false);
+        let found = launch.judge_environment(set);
+        assert_eq!(
+            launch.refused,
+            Some(Refusal::WebViewEnvironment {
+                name: "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS".to_owned()
+            })
+        );
+        assert_eq!(found.refused, ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"]);
+        let said = launch.refused.unwrap().to_string();
+        assert!(
+            said.starts_with("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS is set"),
+            "{said}"
+        );
+        assert!(said.contains("nothing was started"), "{said}");
+        assert!(said.contains("--webview-environment"), "{said}");
+
+        // A diagnostic launch that names it keeps it; one that names it without the switch does
+        // not, since the argument is not read then.
+        let mut named = parse(
+            &["--webview-environment", "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"],
+            true,
+        );
+        let found = named.judge_environment(set);
+        assert_eq!(named.refused, None);
+        assert_eq!(found.kept, ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"]);
+        let mut unnamed = parse(
+            &["--webview-environment", "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"],
+            false,
+        );
+        unnamed.judge_environment(set);
+        assert!(unnamed.refused.is_some());
+
+        // Only a variable of a WebView can be named: anything else is passed over, and the
+        // value is consumed either way.
+        let launch = parse(&["--webview-environment", "PATH", "--quit"], true);
+        assert!(launch.webview_environment.is_empty());
+        assert_eq!(launch.action, Action::Quit);
+        assert_eq!(
+            parse(&["--webview-environment", "--quit"], true).action,
+            Action::Show
+        );
+
+        // A refusal that stands is not replaced, and an environment without the variables
+        // refuses nothing.
+        let mut refused_before = parse(&["--folders"], true);
+        refused_before.judge_environment(set);
+        assert_eq!(refused_before.refused, Some(Refusal::NoFolderToKeepTo));
+        let mut clean = parse(&[], false);
+        clean.judge_environment(["PATH", "HOME"]);
+        assert_eq!(clean.refused, None);
     }
 }

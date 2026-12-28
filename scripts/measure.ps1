@@ -831,7 +831,9 @@ if ($NetworkLogMinutes -gt 0) {
     Remove-Item -LiteralPath $networkLogPath -ErrorAction SilentlyContinue
     [Environment]::SetEnvironmentVariable($argumentsVariable, "--log-net-log=`"$networkLogPath`"")
     try {
-        $program = Start-Program
+        # Named in so many words: a launch that finds the variable set without being told to keep
+        # it is refused (apps\desktop\src-tauri\src\environment.rs; Phase 11, subphase 11B).
+        $program = Start-Program -Arguments @("--webview-environment", $argumentsVariable)
     } finally {
         [Environment]::SetEnvironmentVariable($argumentsVariable, $null)
     }

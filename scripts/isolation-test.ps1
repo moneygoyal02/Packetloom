@@ -23,7 +23,10 @@
     With -NetworkLog the WebView also keeps its own network log for the run, and the script checks
     it: no name looked up, no connection attempted, nothing sent on any socket, and every request
     that reached the WebView's network layer failed there. The log is switched on through WebView2's
-    environment variable for additional arguments, so the program is the one under test, unchanged.
+    environment variable for additional arguments, so the program is the one under test, unchanged;
+    the launch names that variable in so many words (--webview-environment), since a launch that
+    finds a variable of the WebView's own in its environment, and was not told to keep it, is
+    refused (Phase 11, subphase 11B), which the script shows once with another variable first.
 
     The program's window opens once while this runs. No elevation is needed.
 
@@ -73,11 +76,15 @@ Set-Patience $Patience
 $startedAt = [DateTime]::UtcNow
 
 $expectedProbes = @(
-    "fetch", "xhr", "websocket", "eventsource", "beacon", "image", "media", "script", "stylesheet",
-    "worker", "preconnect", "prefetch", "webrtc", "webtransport", "frame", "popup", "form", "names",
-    "link", "navigation"
+    "fetch", "https", "xhr", "websocket", "eventsource", "beacon", "image", "media", "script",
+    "stylesheet", "worker", "preconnect", "prefetch", "webrtc", "webtransport", "frame", "popup",
+    "form", "names", "link", "navigation"
 )
 $argumentsVariable = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"
+# A variable of the WebView's own that the program refuses to start with, unless the launch names
+# it (apps\desktop\src-tauri\src\environment.rs; Phase 11, subphase 11B): this one is set below,
+# once, to see the refusal.
+$refusedVariable = "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER"
 # The proxy address the program gives its WebView: nothing can listen there.
 $nowhere = "0.0.0.0:1"
 
@@ -233,9 +240,32 @@ try {
         [bool]$noticed -and ($kinds -join ",") -eq "TCP connection,UDP datagram") "port $port"
     Reset-Arrivals
 
+    # A launch that finds a variable of the WebView's own in the environment, which it was not told
+    # to keep, does nothing at all and says which one: the WebView would read it, and would not be
+    # the one the program starts on its own. Seen once here, with a variable the program never
+    # names, before the run that is judged.
+    [Environment]::SetEnvironmentVariable($refusedVariable, (Join-Path $outputFolder "no-such-browser"))
+    try {
+        $refusedLaunch = Start-Program -Arguments @("--isolation-test", "$port")
+        $ended = $refusedLaunch.WaitForExit((Get-Patient 20000))
+        $refusedCode = if ($ended) { $refusedLaunch.ExitCode } else { "still running" }
+        if (-not $ended) {
+            Stop-Process -Id $refusedLaunch.Id -Force -ErrorAction SilentlyContinue
+        }
+    } finally {
+        [Environment]::SetEnvironmentVariable($refusedVariable, $null)
+    }
+    Add-Check $checks "a launch with $refusedVariable set, which it was not told to keep, is refused with exit code 2" (
+        $ended -and $refusedCode -eq 2) "exit code $refusedCode"
+
+    $keptVariables = @()
     if ($NetworkLog) {
         $logArgument = "--log-net-log=`"$networkLogPath`""
         [Environment]::SetEnvironmentVariable($argumentsVariable, ("$argumentsFromOutside $logArgument").Trim())
+        # Named in so many words, or the program would refuse the launch (above).
+        $keptVariables = @("--webview-environment", $argumentsVariable)
+    } elseif ($argumentsFromOutside) {
+        $keptVariables = @("--webview-environment", $argumentsVariable)
     }
     # Where the WebView that is tested keeps its files: in its own folder, or in the spare one
     # when the first looks held to the program because this test put the file there that says so.
@@ -244,10 +274,10 @@ try {
         $null = Set-WebViewFolderHeld -Folder (Get-WebViewFolder)
     }
     try {
-        $program = Start-Program -Arguments @(
+        $program = Start-Program -Arguments (@(
             "--isolation-test", "$port",
             "--isolation-report", $ReportPath
-        )
+        ) + $keptVariables)
     } finally {
         [Environment]::SetEnvironmentVariable($argumentsVariable, $argumentsFromOutside)
     }
@@ -316,6 +346,15 @@ try {
             $missing.Count -eq 0 -and $report.port -eq $port) "missing: $($missing -join ', ')"
         $succeeded = @($results | Where-Object { $_.outcome -eq "succeeded" })
         Add-Check $checks "no attempt succeeded" ($succeeded.Count -eq 0) "$(($succeeded | ForEach-Object { $_.probe }) -join ', ')"
+        # What the attempts must not break: the page's own way to the shell, asked once more after
+        # them; and what the program says it gave its WebView on this system (Phase 11, subphase 11B).
+        Add-Check $checks "the page reached the shell over its own bridge after its attempts" (
+            $report.bridge_reached -eq $true) "bridge_reached: $($report.bridge_reached)"
+        $measures = @($report.measures)
+        Add-Check $checks "the report names the system and the measures its WebView was given" (
+            $report.system -eq "windows" -and $measures -contains "proxy-to-nowhere" -and
+            $measures -contains "no-name-resolution" -and $measures -contains "peer-connections-through-the-proxy") (
+            "$($report.system): $($measures -join ', ')")
 
         Write-Host ""
         Write-Host ("        {0,-12} {1,-10} {2}" -f "attempt", "outcome", "stopped by")

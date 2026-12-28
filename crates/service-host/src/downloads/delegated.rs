@@ -795,7 +795,12 @@ impl Transfer {
                     }
                 }
             };
+            let started = tokio::time::Instant::now();
             let ended = transfer(&SystemStarter, &run, on_progress, until).await;
+            // The record of Phase 11A (docs/roadmap.md, D162): how long the tool took, and
+            // whether an end was found by asking rather than told by the runtime.
+            let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            let ends_found_by_asking = media_manager::tools::ends_found_by_asking();
             let now = *numbers.borrow();
             held = held.max(now.bytes);
             match ended {
@@ -805,6 +810,8 @@ impl Transfer {
                         download = self.id,
                         ?reason,
                         bytes = held,
+                        elapsed_ms,
+                        ends_found_by_asking,
                         "a delegated transfer ended the tool"
                     );
                     self.checkpoint(held, now.total).await;
@@ -815,8 +822,24 @@ impl Transfer {
                     }
                     return StreamEnd::Told(reason);
                 }
-                Ok(TransferEnd::Ended { code: Some(0), .. }) => return StreamEnd::Whole,
+                Ok(TransferEnd::Ended { code: Some(0), .. }) => {
+                    tracing::info!(
+                        download = self.id,
+                        bytes = held,
+                        elapsed_ms,
+                        ends_found_by_asking,
+                        "a delegated transfer's tool ended whole"
+                    );
+                    return StreamEnd::Whole;
+                }
                 Ok(TransferEnd::Ended { code, stderr_tail }) => {
+                    tracing::info!(
+                        download = self.id,
+                        ?code,
+                        elapsed_ms,
+                        ends_found_by_asking,
+                        "a delegated transfer's tool ended with a code other than zero"
+                    );
                     let last = last_line_of(&stderr_tail);
                     let detail = match (code, last.is_empty()) {
                         (Some(code), true) => format!("yt-dlp ended with code {code}"),

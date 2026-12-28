@@ -49,7 +49,13 @@ async function runIsolationSelfTestIfRequested(bridge: ShellBridge): Promise<voi
     // Let the interface connect and render first, so the test runs against the page as it is used.
     await store.getState().start();
     const results = await runIsolationProbes(port);
-    await bridge.reportIsolation(results);
+    // The attempts must not have broken the page's own way to the shell: asked once more, and
+    // said in the report, which goes over that same way.
+    const bridgeReached = await bridge.diagnostics().then(
+      () => true,
+      () => false,
+    );
+    await bridge.reportIsolation(results, bridgeReached);
   } catch {
     // Without a report the harness fails the test, which is the correct result.
   }

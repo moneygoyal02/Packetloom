@@ -7,10 +7,12 @@
 //! it at work (the setting `engine.background` and the third answer of the quit's question;
 //! docs/roadmap.md, D117), and the tray can stop it while the program runs.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 use ipc_protocol::{
     ClientInfo, CloseButton, FiredWhat, GeneralSettings, HelloParams, OnComplete, PROTOCOL_VERSION,
@@ -28,6 +30,7 @@ use crate::arguments::{Action, Launch, REFUSED_EXIT_CODE};
 use crate::bridge::Bridge;
 use crate::diagnostics::{Clock, Deliveries, IsolationTest, Moment, Timeline};
 use crate::engine::EngineLink;
+use crate::environment::Judgement;
 use crate::folders;
 use crate::picker::OneDialog;
 use crate::{commands, tray, window};
@@ -47,6 +50,10 @@ pub struct ShellState {
     deliveries: Arc<Deliveries>,
     /// The folder the system WebView keeps its own files in.
     webview_folder: Option<PathBuf>,
+    /// Which of the WebView's folders the window that is open started in, and when the window
+    /// of each was last closed: a window that is opened while both are held starts in the one
+    /// let go of longer ago (`platform::isolate`; docs/roadmap.md, D93 and section 2.1, row 24).
+    webview_folders: Mutex<WebViewFolders>,
     /// The settings the shell itself acts on, as the engine last reported them.
     preferences: Mutex<GeneralSettings>,
     /// Whether the engine keeps downloading after the program is quit, as the engine last
@@ -60,7 +67,7 @@ pub struct ShellState {
     questions: Mutex<Questions>,
     /// Whether the page of the window was told that nobody can see it: its window is minimised
     /// (`window::follow_minimising`).
-    page_is_hidden: AtomicBool,
+    pub(crate) page_is_hidden: AtomicBool,
     /// Keeps the log writer running. Released last, so that the final lines reach the file.
     log_guard: Mutex<Option<LogGuard>>,
 }
@@ -82,6 +89,7 @@ impl ShellState {
             folder_dialog: OneDialog::default(),
             deliveries,
             webview_folder,
+            webview_folders: Mutex::default(),
             preferences: Mutex::new(GeneralSettings::default()),
             background: AtomicBool::new(false),
             tray_is_present: AtomicBool::new(false),
@@ -97,6 +105,27 @@ impl ShellState {
 
     pub fn webview_folder(&self) -> Option<&Path> {
         self.webview_folder.as_deref()
+    }
+
+    /// When the window of each of the WebView's folders was last closed, as far as this run
+    /// has seen: for the choice of the folder a new window starts in.
+    pub fn webview_let_go(&self) -> LetGo {
+        LetGo {
+            at: lock(&self.webview_folders).let_go_at.clone(),
+        }
+    }
+
+    /// The window that is open started its WebView in `folder`.
+    pub fn webview_started_in(&self, folder: PathBuf) {
+        lock(&self.webview_folders).in_use = Some(folder);
+    }
+
+    /// The window is gone: its folder is the one let go of now.
+    fn webview_let_go_now(&self) {
+        let mut folders = lock(&self.webview_folders);
+        if let Some(folder) = folders.in_use.take() {
+            folders.let_go_at.insert(folder, Instant::now());
+        }
     }
 
     /// The theme for the window frame: the user's choice, or `None` to follow the system.
@@ -137,6 +166,42 @@ impl ShellState {
     }
 }
 
+/// The WebView's folders as this run has used them (`ShellState::webview_folders`).
+#[derive(Debug, Default)]
+struct WebViewFolders {
+    in_use: Option<PathBuf>,
+    let_go_at: HashMap<PathBuf, Instant>,
+}
+
+/// When the window of each of the WebView's folders was last closed, for the choice of the
+/// folder a new window starts in (`platform::isolate`).
+#[derive(Debug, Clone, Default)]
+pub struct LetGo {
+    at: HashMap<PathBuf, Instant>,
+}
+
+impl LetGo {
+    /// For a test: nothing let go of yet.
+    #[cfg(test)]
+    pub fn nothing() -> Self {
+        Self::default()
+    }
+
+    /// For a test: `folder` let go of `ago` before now.
+    #[cfg(test)]
+    pub fn with(mut self, folder: &Path, ago: std::time::Duration) -> Self {
+        let now = Instant::now();
+        self.at
+            .insert(folder.to_path_buf(), now.checked_sub(ago).unwrap_or(now));
+        self
+    }
+
+    /// When the window of `folder` was last closed, if one was in this run.
+    pub fn at(&self, folder: &Path) -> Option<Instant> {
+        self.at.get(folder).copied()
+    }
+}
+
 /// Whether the program goes on running once its last window has been closed.
 ///
 /// Without a tray icon there would be no way back to a hidden program, so it quits whatever the
@@ -146,10 +211,10 @@ fn stays_in_tray(close_button: CloseButton, tray_is_present: bool, quitting: boo
 }
 
 /// Runs the program until it quits and returns its exit code.
-pub fn run(launch: Launch, clock: Clock) -> ExitCode {
+pub fn run(launch: Launch, environment: Judgement, clock: Clock) -> ExitCode {
     // Before anything is set up, and before a running program could be handed this launch: a
     // launch that asked for what it cannot be given does nothing at all.
-    if let Some(refusal) = launch.refused {
+    if let Some(refusal) = &launch.refused {
         eprintln!("{refusal}");
         return ExitCode::from(REFUSED_EXIT_CODE);
     }
@@ -164,7 +229,7 @@ pub fn run(launch: Launch, clock: Clock) -> ExitCode {
         ))
         .invoke_handler(commands::handler())
         .setup(move |app| {
-            start(app, &launch, clock);
+            start(app, &launch, &environment, clock);
             Ok(())
         });
 
@@ -188,7 +253,7 @@ pub fn context<R: Runtime>() -> tauri::Context<R> {
 }
 
 /// Reached only by the first running instance; a later launch is handled by [`second_launch`].
-fn start<R: Runtime>(app: &mut App<R>, launch: &Launch, clock: Clock) {
+fn start<R: Runtime>(app: &mut App<R>, launch: &Launch, environment: &Judgement, clock: Clock) {
     let handle = app.handle().clone();
     if launch.action == Action::Quit {
         // Nothing else is running, so there is nothing to quit and nothing to start.
@@ -202,6 +267,20 @@ fn start<R: Runtime>(app: &mut App<R>, launch: &Launch, clock: Clock) {
     let log_guard = folders.as_ref().and_then(|folders| start_logging(&folders.own));
     if launch.folders.is_some() {
         tracing::info!("this run was given a folder and keeps everything it writes below it");
+    }
+    // What the environment held of the WebView's variables, by name (`environment`): a refused
+    // one never gets here, so what is left is kept on purpose or passes.
+    if !environment.kept.is_empty() {
+        tracing::info!(
+            variables = ?environment.kept,
+            "this run keeps variables of the WebView in its environment, as it was told to: the WebView is not the one the program starts on its own"
+        );
+    }
+    if !environment.passed.is_empty() {
+        tracing::info!(
+            variables = ?environment.passed,
+            "the environment holds variables of how the WebView draws, which pass"
+        );
     }
     let scratch = folders.as_ref().map(|folders| folders.own.cache_dir.clone());
     let webview_folder = folders.as_ref().map(folders::RunFolders::webview);
@@ -805,6 +884,18 @@ fn on_run_event<R: Runtime>(app: &AppHandle<R>, event: RunEvent) {
                 window::follow_minimising(&window, &state.page_is_hidden);
             }
         }
+        // A window that is minimised loses the keys and gets them back when it is brought back:
+        // macOS says nothing else of it (no change of size), so the page hears of both from
+        // here, as it hears of a change of size (Phase 11, subphase 11B).
+        RunEvent::WindowEvent {
+            label,
+            event: WindowEvent::Focused(_),
+            ..
+        } => {
+            if let Some(window) = app.get_webview_window(&label) {
+                window::follow_minimising(&window, &state.page_is_hidden);
+            }
+        }
         RunEvent::WindowEvent {
             label,
             event: WindowEvent::Destroyed,
@@ -819,6 +910,8 @@ fn on_run_event<R: Runtime>(app: &AppHandle<R>, event: RunEvent) {
             let _had_one = state.bridge.end_session(&label);
             // The window that follows it begins as one that can be seen.
             state.page_is_hidden.store(false, Ordering::SeqCst);
+            // And its WebView's folder is let go of now: the next window weighs that.
+            state.webview_let_go_now();
         }
         RunEvent::Exit => state.shut_down(),
         _ => {}
@@ -837,6 +930,50 @@ mod tests {
     use tauri::test::mock_builder;
 
     use super::*;
+
+    #[test]
+    fn a_folder_let_go_of_is_told_with_its_moment_and_one_never_let_go_of_with_none() {
+        let first = Path::new("webview");
+        let spare = Path::new("webview-spare");
+        let nothing = LetGo::nothing();
+        assert_eq!(nothing.at(first), None);
+
+        let let_go = nothing.with(first, Duration::from_secs(20));
+        let after = Instant::now();
+        let moment = let_go.at(first).expect("the first folder was let go of");
+        assert!(moment <= after, "let go of twenty seconds before now");
+        assert!(after.duration_since(moment) >= Duration::from_secs(20));
+        assert!(after.duration_since(moment) < Duration::from_secs(21));
+        assert_eq!(let_go.at(spare), None);
+
+        // A moment further back than the program has been running is the start, not a panic.
+        let far_back = LetGo::nothing().with(spare, Duration::from_secs(1 << 40));
+        assert!(far_back.at(spare).is_some());
+    }
+
+    #[test]
+    fn the_folder_a_window_took_is_the_one_let_go_of_when_the_window_goes() {
+        let scratch = test_support::scratch_dir();
+        let state = ShellState::new(
+            None,
+            &Launch::default(),
+            Clock::start(),
+            None,
+            Some(scratch.path().join("webview")),
+        );
+        let folder = scratch.path().join("webview");
+        assert_eq!(state.webview_let_go().at(&folder), None);
+
+        state.webview_started_in(folder.clone());
+        assert_eq!(state.webview_let_go().at(&folder), None, "held, not let go of");
+
+        state.webview_let_go_now();
+        assert!(state.webview_let_go().at(&folder).is_some());
+        // Let go of once: the next word says the same, for the same folder, and nothing of another.
+        state.webview_let_go_now();
+        assert!(state.webview_let_go().at(&folder).is_some());
+        assert_eq!(state.webview_let_go().at(&folder.join("spare")), None);
+    }
 
     #[test]
     fn a_second_launch_that_asks_for_the_window_is_given_it() {

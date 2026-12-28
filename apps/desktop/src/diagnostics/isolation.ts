@@ -29,6 +29,8 @@ type Outcome = ProbeResult["outcome"];
 interface Target {
   port: number;
   httpUrl: string;
+  /** The same address with TLS asked for: a WebView with a way out would open the connection before the handshake could fail. */
+  httpsUrl: string;
   socketUrl: string;
   /** A name that cannot exist, for the attempt that tries to cause a lookup. */
   name: string;
@@ -51,6 +53,7 @@ export async function runIsolationProbes(port: number): Promise<ProbeResult[]> {
       const target: Target = {
         port,
         httpUrl: `http://127.0.0.1:${port}/isolation-probe/${probe}`,
+        httpsUrl: `https://127.0.0.1:${port}/isolation-probe/${probe}`,
         socketUrl: `ws://127.0.0.1:${port}/isolation-probe/${probe}`,
         name: `isolation-probe-${port}.invalid`,
       };
@@ -134,6 +137,15 @@ const PROBES: ReadonlyArray<readonly [string, Attempt]> = [
     "fetch",
     async ({ httpUrl }) => {
       await fetch(httpUrl, { mode: "no-cors", cache: "no-store" });
+      return "succeeded";
+    },
+  ],
+  [
+    "https",
+    async ({ httpsUrl }) => {
+      // The listener speaks no TLS, so a connection that is made fails in the handshake; the
+      // listener still sees it. Refused is a request that never left.
+      await fetch(httpsUrl, { mode: "no-cors", cache: "no-store" });
       return "succeeded";
     },
   ],

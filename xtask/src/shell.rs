@@ -55,9 +55,12 @@ const CREATORS: &[&str] = &[
     "WindowBuilder::new",
 ];
 
-/// The call that starts the WebView with nowhere to go, and the setting it is made with.
+/// The call that starts the WebView with nowhere to go, and the settings it is made with: the
+/// arguments of WebView2 on Windows, and since Phase 11 (subphase 11B) the proxy that leads
+/// nowhere, which WebKitGTK takes on Linux. Each is named in `platform.rs` and nowhere else.
 const ISOLATION: &str = "platform::isolate(";
 const WEBVIEW_ARGUMENTS: &str = "additional_browser_args";
+const WEBVIEW_PROXY: &str = "proxy_url";
 
 /// The calls that tell the WebView to keep nothing of what happens in its page, each with the
 /// word it is made with and with what the WebView would do without it (docs/phase-5b-plan.md,
@@ -196,6 +199,7 @@ pub fn webview(workspace: &Workspace) -> Check {
     let mut created = 0;
     let mut isolated = false;
     let mut arguments_given = false;
+    let mut proxy_given = false;
     let mut told_to_keep_nothing = [false; KEEPS_NOTHING.len()];
 
     for path in workspace.files_ending_with(&[".rs"]) {
@@ -225,6 +229,15 @@ pub fn webview(workspace: &Workspace) -> Check {
                 ));
             }
         }
+        if code.contains(WEBVIEW_PROXY) {
+            if path == PLATFORM {
+                proxy_given = true;
+            } else {
+                check.problem(format!(
+                    "{path}: `{WEBVIEW_PROXY}` is set outside {PLATFORM}; the WebView's start-up settings belong in one place"
+                ));
+            }
+        }
         if path == WINDOW && code.contains(ISOLATION) {
             isolated = true;
         }
@@ -248,6 +261,11 @@ pub fn webview(workspace: &Workspace) -> Check {
     if !arguments_given {
         check.problem(format!(
             "{PLATFORM} no longer sets `{WEBVIEW_ARGUMENTS}`; the WebView would start with a route to the network"
+        ));
+    }
+    if !proxy_given {
+        check.problem(format!(
+            "{PLATFORM} no longer sets `{WEBVIEW_PROXY}`; the WebView would start with a route to the network on Linux"
         ));
     }
     for (told, (call, word, otherwise)) in told_to_keep_nothing.iter().zip(KEEPS_NOTHING) {

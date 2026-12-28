@@ -4,11 +4,13 @@
 //! the operating system are allowed in that crate and in this module, and nowhere else.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use platform_services::Taskbar;
 use tauri::image::Image;
-use tauri::{Manager, Runtime, Url, WebviewWindowBuilder};
+use tauri::{Manager, Runtime, Url, WebviewWindow, WebviewWindowBuilder};
+
+use crate::shell::LetGo;
 
 /// Whether the shell opens the file of a download, or its folder, on this system
 /// (`commands::shell_open`): on Windows so far, where `platform-services` has the call for it.
@@ -64,22 +66,58 @@ pub const BUNDLED_INTERFACE: &str = "tauri://localhost";
 
 /// Whether the shell has to tell the page that its window was minimised or brought back.
 ///
-/// WebView2 lives in a child window, and a child window hears nothing when the window around it
-/// is minimised: its page goes on reporting that it can be seen, and goes on with everything it
-/// does for somebody who looks at it. Microsoft's description of the `IsVisible` property of a
-/// WebView2 controller leaves it to the host to say so, and wry, which hosts the WebView here,
-/// does not say it. Measured in step 3 of Phase 5B: the page of a minimised window was handed
-/// the numbers of a download four times a second (`scripts/desktop-e2e.ps1`).
-#[cfg(windows)]
+/// On Windows, WebView2 lives in a child window, and a child window hears nothing when the window
+/// around it is minimised: its page goes on reporting that it can be seen, and goes on with
+/// everything it does for somebody who looks at it. Microsoft's description of the `IsVisible`
+/// property of a WebView2 controller leaves it to the host to say so, and wry, which hosts the
+/// WebView here, does not say it. Measured in step 3 of Phase 5B: the page of a minimised window
+/// was handed the numbers of a download four times a second (`scripts/desktop-e2e.ps1`).
+///
+/// On macOS and Linux the shell says the same since Phase 11, subphase 11B (docs/roadmap.md,
+/// section 2.1, row 16), and says it once: a page that has heard it already is told nothing
+/// (`window::follow_minimising`). WebKit on macOS follows the window's own state by itself, by
+/// its design, so the shell's word there repeats what the page knows, which costs nothing; the
+/// measurement on a real Mac, and on the runner by the self-driven run of 11E, is pending (the
+/// owner's checklist). On Linux, GTK reports a minimised window on X11, and the shell's word
+/// follows it; on Wayland the system tells a program nothing of its window being minimised, so
+/// neither the WebView nor the shell has anything to say there.
 pub const SHELL_TELLS_THE_PAGE_OF_MINIMISING: bool = true;
 
-/// Whether the shell has to tell the page that its window was minimised or brought back.
-///
-/// On this system the WebView is left to notice for itself. Whether it does has not been
-/// measured here: the end-to-end test of the window runs on Windows only so far
-/// (docs/phase-5b-plan.md, Decision A).
-#[cfg(not(windows))]
-pub const SHELL_TELLS_THE_PAGE_OF_MINIMISING: bool = false;
+/// The proxy the WebView is told to send everything through, at which nothing can listen: the
+/// unspecified address is not a destination on Windows, and on Linux a connection to it reaches
+/// the loopback at port 1, which nobody but the root user may serve (and the isolation self-test
+/// shows that nobody does). The same address on every system, so that the scripts know it.
+pub const NOWHERE: &str = "http://0.0.0.0:1";
+
+/// What this system's WebView was given to cut it off from the network, by name, for the report
+/// of the isolation self-test (`diagnostics::IsolationTest`): the self-driven run of 11E reads
+/// it beside what the page found, so that a system whose measures are fewer is judged for what
+/// it has.
+pub fn isolation_measures() -> &'static [&'static str] {
+    if cfg!(windows) {
+        &[
+            "proxy-to-nowhere",
+            "no-name-resolution",
+            "peer-connections-through-the-proxy",
+            "private-session",
+            "page-policy",
+            "navigation-refused",
+        ]
+    } else if cfg!(target_os = "linux") {
+        &[
+            "proxy-to-nowhere",
+            "no-dns-prefetching",
+            "no-hyperlink-auditing",
+            "no-peer-connections",
+            "no-media-streams",
+            "ephemeral-session",
+            "page-policy",
+            "navigation-refused",
+        ]
+    } else {
+        &["ephemeral-session", "page-policy", "navigation-refused"]
+    }
+}
 
 /// Starts the system WebView without a route to the network, in a folder of its own.
 ///
@@ -98,34 +136,142 @@ pub const SHELL_TELLS_THE_PAGE_OF_MINIMISING: bool = false;
 /// the one exception.
 ///
 /// The folder is `folder`, or the spare one below it while the WebView of a window that was
-/// closed still holds `folder` (`webview2::folder_to_start_in`). Whichever it is, it is given
-/// its restrictions before a WebView starts in it.
+/// closed still holds `folder` (`webview2::folder_to_start_in`, which weighs `let_go` where both
+/// are held). Whichever it is, it is given its restrictions before a WebView starts in it, and it
+/// is returned, so that the shell knows which one the window took.
 #[cfg(windows)]
 pub fn isolate<'a, R: Runtime, M: Manager<R>>(
     builder: WebviewWindowBuilder<'a, R, M>,
     folder: &Path,
     development_server: Option<&Url>,
-) -> io::Result<WebviewWindowBuilder<'a, R, M>> {
-    let folder = webview2::folder_to_start_in(folder);
+    let_go: &LetGo,
+) -> io::Result<(WebviewWindowBuilder<'a, R, M>, PathBuf)> {
+    let folder = webview2::folder_to_start_in(folder, let_go);
     webview2::restrict_peer_connections(&folder)?;
-    Ok(builder
-        .data_directory(folder)
-        .additional_browser_args(&webview2::arguments(development_server)))
+    let builder = builder
+        .data_directory(folder.clone())
+        .additional_browser_args(&webview2::arguments(development_server));
+    Ok((builder, folder))
+}
+
+/// Starts the system WebView without a route to the network (Phase 11, subphase 11B;
+/// docs/phase-11-plan.md, section 4.2; docs/roadmap.md, section 2.1, row 6).
+///
+/// WebKitGTK: every request of the WebView's network session goes to a proxy address at which
+/// nothing listens ([`NOWHERE`]), with no exception, which wry sets on the session's data manager
+/// before the WebView exists; the session is ephemeral, since the window asks for the private mode
+/// (`window.rs`), so nothing of it is on the disk; and once the WebView exists it is told the
+/// rest, which its settings hold ([`after_start`]): no name looked up ahead of a link, no
+/// hyperlink audited, no peer connection and no media stream, and no inspector. The bundled
+/// interface and the bridge are served by WebKit's own scheme handlers inside the program, and
+/// never reach the session. While developing, the development server on this machine is the one
+/// exception, made after the start, since the proxy wry sets takes none.
+///
+/// The folder plays no part here: an ephemeral session keeps no files, and WebKit holds no
+/// folder of the program's. It is returned as it was given.
+#[cfg(target_os = "linux")]
+pub fn isolate<'a, R: Runtime, M: Manager<R>>(
+    builder: WebviewWindowBuilder<'a, R, M>,
+    folder: &Path,
+    _development_server: Option<&Url>,
+    _let_go: &LetGo,
+) -> io::Result<(WebviewWindowBuilder<'a, R, M>, PathBuf)> {
+    let nowhere: Url = NOWHERE
+        .parse()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, format!("{error}")))?;
+    Ok((builder.proxy_url(nowhere), folder.to_path_buf()))
 }
 
 /// Starts the system WebView.
 ///
-/// On this system the WebView is not yet cut off from the network. The measures used on Windows
-/// belong to WebView2; their counterparts for WebKit have been neither built nor tested. Until the
-/// isolation self-test passes here, this system is not supported (docs/roadmap.md).
-#[cfg(not(windows))]
+/// macOS: the page's policy, the refusal of navigations and the non-persistent data store hold
+/// here as everywhere (`window.rs`). The WebView's own measures, a proxy that leads nowhere through
+/// the Network framework (macOS 14 and later) or a content rule list that refuses every load
+/// beyond the interface's own scheme, each take a call that the project's rules put to the owner
+/// first: the one links a framework the audit refuses, the other needs `unsafe` calls outside
+/// the one file that may make them (docs/roadmap.md, D163). Until that word the page is held by
+/// its own measures alone, and the log says so; the isolation self-test of 11E measures what
+/// they leave open on the runner.
+#[cfg(target_os = "macos")]
 pub fn isolate<'a, R: Runtime, M: Manager<R>>(
     builder: WebviewWindowBuilder<'a, R, M>,
-    _folder: &Path,
+    folder: &Path,
     _development_server: Option<&Url>,
-) -> io::Result<WebviewWindowBuilder<'a, R, M>> {
-    tracing::warn!("on this system the page is not yet cut off from the network");
-    Ok(builder)
+    _let_go: &LetGo,
+) -> io::Result<(WebviewWindowBuilder<'a, R, M>, PathBuf)> {
+    tracing::warn!(
+        proxy_elsewhere = NOWHERE,
+        "on this system the page is held by its own policy, the refusal of navigations and the ephemeral session: the proxy that leads nowhere on the other systems, and the WebView's other measures, wait for the owner's word (D163)"
+    );
+    Ok((builder, folder.to_path_buf()))
+}
+
+/// What the WebView is told once it exists, on WebKitGTK: the settings that the builder has no
+/// word for, and, while developing, the one exception to the proxy that leads nowhere.
+///
+/// Each setting is one WebKit keeps for the WebView alone, through the bindings wry itself is
+/// built on, in safe code: no name is looked up ahead of a link (`enable-dns-prefetching`, off by
+/// WebKit's default and held off here), no `<a ping>` is audited (`enable-hyperlink-auditing`,
+/// on by default: a request the policy does not govern), no peer connection and no media stream
+/// (`enable-webrtc` and `enable-media-stream`, off by default and held off: a peer connection
+/// sends UDP the proxy never sees), and no inspector beyond a development build
+/// (`enable-developer-extras`). The settings are told on the main thread, where the WebView
+/// lives, a moment after it was made: the page the WebView loads first is the bundled one, which
+/// asks for nothing of the network, and the proxy stood before the WebView did.
+#[cfg(target_os = "linux")]
+pub fn after_start<R: Runtime>(window: &WebviewWindow<R>, development_server: Option<&Url>) {
+    let development_server = development_server.cloned();
+    let told = window.with_webview(move |webview| {
+        webkitgtk::hold(&webview.inner(), development_server.as_ref());
+    });
+    if let Err(error) = told {
+        tracing::error!(%error, "the WebView could not be given its settings");
+    }
+}
+
+/// What the WebView is told once it exists: nothing on this system (see [`isolate`]).
+#[cfg(not(target_os = "linux"))]
+pub fn after_start<R: Runtime>(_window: &WebviewWindow<R>, _development_server: Option<&Url>) {}
+
+#[cfg(target_os = "linux")]
+mod webkitgtk {
+    use tauri::Url;
+    use webkit2gtk::{
+        NetworkProxyMode, NetworkProxySettings, SettingsExt, WebContextExt, WebView, WebViewExt,
+        WebsiteDataManagerExt,
+    };
+
+    /// Tells `view` what [`super::after_start`] says.
+    pub fn hold(view: &WebView, development_server: Option<&Url>) {
+        match WebViewExt::settings(view) {
+            Some(settings) => {
+                settings.set_enable_dns_prefetching(false);
+                settings.set_enable_hyperlink_auditing(false);
+                settings.set_enable_webrtc(false);
+                settings.set_enable_media_stream(false);
+                settings.set_enable_developer_extras(tauri::is_dev());
+            }
+            None => tracing::error!("the WebView has no settings to be told"),
+        }
+        if let Some(server) = development_server {
+            // While developing, the page comes from the development server on this machine:
+            // the proxy that leads nowhere is told to let that one address past, and no other.
+            let past_the_proxy = match (server.host_str(), server.port_or_known_default()) {
+                (Some(host), Some(port)) => format!("{host}:{port}"),
+                _ => {
+                    tracing::warn!("the development server has no host and port to let past the proxy");
+                    return;
+                }
+            };
+            let Some(manager) = view.context().and_then(|context| context.website_data_manager()) else {
+                tracing::error!("the WebView has no network session to tell of the development server");
+                return;
+            };
+            let mut settings = NetworkProxySettings::new(Some(super::NOWHERE), &[past_the_proxy.as_str()]);
+            manager.set_network_proxy_settings(NetworkProxyMode::Custom, Some(&mut settings));
+            tracing::info!(server = %past_the_proxy, "while developing, the development server alone is let past the proxy");
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -141,8 +287,7 @@ mod webview2 {
     /// address checks with Microsoft's service.
     const TAURI_DEFAULTS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
 
-    /// A proxy that cannot exist: the unspecified address is not a destination.
-    const NOWHERE: &str = "http://0.0.0.0:1";
+    use super::{LetGo, NOWHERE};
 
     /// WebView2 keeps the settings of its one profile here, below the folder it is given.
     const PROFILE_SETTINGS: [&str; 3] = ["EBWebView", "Default", "Preferences"];
@@ -168,18 +313,42 @@ mod webview2 {
     ///
     /// The two folders are the same to the program. The WebView keeps nothing of a session in
     /// either (`window::create`), and what it keeps there can be made again. Where both are
-    /// held, the first is waited for, as it was before there was a spare one. That the browser
-    /// keeps this file is how WebView2 is built and not something Microsoft promises: should it
-    /// stop, no folder looks held, and every WebView starts in the first, as before.
-    pub fn folder_to_start_in(folder: &Path) -> PathBuf {
+    /// held, the one whose window was closed longer ago is taken, since its browser has had the
+    /// longer to finish (`let_go`; Phase 11, subphase 11B, docs/roadmap.md, section 2.1, row
+    /// 24); where this run closed no window in one of them, the first is waited for, as it was
+    /// before there was a spare one. That the browser keeps this file is how WebView2 is built
+    /// and not something Microsoft promises: should it stop, no folder looks held, and every
+    /// WebView starts in the first, as before.
+    pub fn folder_to_start_in(folder: &Path, let_go: &LetGo) -> PathBuf {
         let spare = folder.join(SPARE);
-        if is_held(folder) && !is_held(&spare) {
-            tracing::info!(
-                "the WebView that was closed still holds its folder, and the new one starts in the spare folder"
-            );
-            spare
-        } else {
-            folder.to_path_buf()
+        match (is_held(folder), is_held(&spare)) {
+            (false, _) => folder.to_path_buf(),
+            (true, false) => {
+                tracing::info!(
+                    "the WebView that was closed still holds its folder, and the new one starts in the spare folder"
+                );
+                spare
+            }
+            (true, true) => match (let_go.at(folder), let_go.at(&spare)) {
+                (Some(first), Some(second)) if second < first => {
+                    tracing::info!(
+                        "both folders of the WebView are held, and the new one starts in the spare folder, whose window was closed longer ago"
+                    );
+                    spare
+                }
+                (Some(_), Some(_)) => {
+                    tracing::info!(
+                        "both folders of the WebView are held, and the new one starts in the first, whose window was closed longer ago"
+                    );
+                    folder.to_path_buf()
+                }
+                _ => {
+                    tracing::info!(
+                        "both folders of the WebView are held, and the new one waits for the first"
+                    );
+                    folder.to_path_buf()
+                }
+            },
         }
     }
 
@@ -425,13 +594,13 @@ mod webview2 {
             let folder = scratch.path().join("webview");
 
             // A folder that is not there yet, as on the first start of all.
-            assert_eq!(folder_to_start_in(&folder), folder);
+            assert_eq!(folder_to_start_in(&folder, &LetGo::nothing()), folder);
             // And one a WebView has used and let go of: its files are there, the held file is not.
             write_settings(&folder, "{}");
-            assert_eq!(folder_to_start_in(&folder), folder);
+            assert_eq!(folder_to_start_in(&folder, &LetGo::nothing()), folder);
             // The spare one being held is no reason to leave the first.
             hold(&folder.join("spare"));
-            assert_eq!(folder_to_start_in(&folder), folder);
+            assert_eq!(folder_to_start_in(&folder, &LetGo::nothing()), folder);
         }
 
         #[test]
@@ -440,17 +609,37 @@ mod webview2 {
             let folder = scratch.path().join("webview");
             hold(&folder);
 
-            assert_eq!(folder_to_start_in(&folder), folder.join("spare"));
+            assert_eq!(
+                folder_to_start_in(&folder, &LetGo::nothing()),
+                folder.join("spare")
+            );
         }
 
         #[test]
-        fn where_both_folders_are_held_the_first_is_waited_for() {
+        fn where_both_folders_are_held_the_one_whose_window_was_closed_longer_ago_is_taken() {
             let scratch = test_support::scratch_dir();
             let folder = scratch.path().join("webview");
+            let spare = folder.join("spare");
             hold(&folder);
-            hold(&folder.join("spare"));
+            hold(&spare);
+            let second = std::time::Duration::from_secs(1);
 
-            assert_eq!(folder_to_start_in(&folder), folder);
+            // Nothing known of either: the first is waited for, as before there was a spare one.
+            assert_eq!(folder_to_start_in(&folder, &LetGo::nothing()), folder);
+            // Known of one alone: the same, since the other may be the older by any amount.
+            assert_eq!(
+                folder_to_start_in(&folder, &LetGo::nothing().with(&spare, 20 * second)),
+                folder
+            );
+            // Known of both: the one let go of longer ago, whichever it is.
+            let spare_first = LetGo::nothing()
+                .with(&spare, 20 * second)
+                .with(&folder, 2 * second);
+            assert_eq!(folder_to_start_in(&folder, &spare_first), spare);
+            let first_first = LetGo::nothing()
+                .with(&folder, 20 * second)
+                .with(&spare, 2 * second);
+            assert_eq!(folder_to_start_in(&folder, &first_first), folder);
         }
 
         #[test]

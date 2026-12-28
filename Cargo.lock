@@ -889,6 +889,7 @@ dependencies = [
  "test-support",
  "tokio",
  "tracing",
+ "webkit2gtk",
 ]
 
 [[package]]

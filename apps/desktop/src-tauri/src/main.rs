@@ -14,6 +14,7 @@ mod bridge;
 mod commands;
 mod diagnostics;
 mod engine;
+mod environment;
 mod folders;
 mod picker;
 mod platform;
@@ -28,6 +29,13 @@ fn main() -> ExitCode {
     let clock = diagnostics::Clock::start();
     let diagnostics_allowed =
         std::env::var_os(arguments::DIAGNOSTICS_SWITCH).is_some_and(|value| value == "1");
-    let launch = arguments::Launch::parse(std::env::args().skip(1), diagnostics_allowed);
-    shell::run(launch, clock)
+    let mut launch = arguments::Launch::parse(std::env::args().skip(1), diagnostics_allowed);
+    // The environment is judged before anything starts: a variable the WebView would read, which
+    // this launch did not name, refuses the launch (`environment`). The names alone are kept, for
+    // the log; no value is read.
+    let names: Vec<String> = std::env::vars_os()
+        .filter_map(|(name, _)| name.into_string().ok())
+        .collect();
+    let environment = launch.judge_environment(names.iter().map(String::as_str));
+    shell::run(launch, environment, clock)
 }

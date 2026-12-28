@@ -10,7 +10,7 @@ use std::pin::Pin;
 
 use tokio::io::AsyncRead;
 
-pub use platform_services::processes::Restraint;
+pub use platform_services::processes::{Restraint, ends_found_by_asking};
 
 /// A pipe of a started tool, read by the wrapper.
 pub type Output = Box<dyn AsyncRead + Send + Unpin>;

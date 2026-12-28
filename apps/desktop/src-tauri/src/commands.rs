@@ -95,15 +95,18 @@ pub fn shell_diagnostics<R: Runtime>(window: WebviewWindow<R>) -> ShellDiagnosti
 }
 
 /// Receives the result of the isolation self-test. Refused unless this run is such a test.
+/// `bridge_reached` is what the page says of its own bridge to the shell after its attempts:
+/// a page from before Phase 11, subphase 11B, says nothing of it.
 #[tauri::command]
 pub fn shell_report_isolation<R: Runtime>(
     window: WebviewWindow<R>,
     results: Vec<ProbeResult>,
+    bridge_reached: Option<bool>,
 ) -> Result<(), String> {
     window
         .state::<ShellState>()
         .isolation
-        .record(&results)
+        .record(&results, bridge_reached)
         .map_err(|error| error.to_string())
 }
 
@@ -540,12 +543,19 @@ mod tests {
         let results = json!({ "results": [
             { "probe": "fetch", "outcome": "refused", "directive": "connect-src", "detail": "", "started_unix_ms": 1 },
             { "probe": "beacon", "outcome": "no-signal", "directive": null, "detail": "", "started_unix_ms": 2 },
-        ] });
+        ], "bridgeReached": true });
         call(&main, BUNDLED_INTERFACE, "shell_report_isolation", results).unwrap();
 
         let written: Value = serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
         assert_eq!(written["port"], 49152);
         assert_eq!(written["results"].as_array().unwrap().len(), 2);
+        assert_eq!(written["bridge_reached"], true);
+        assert_eq!(written["system"], std::env::consts::OS);
+        assert!(
+            written["measures"]
+                .as_array()
+                .is_some_and(|measures| !measures.is_empty())
+        );
     }
 
     #[test]

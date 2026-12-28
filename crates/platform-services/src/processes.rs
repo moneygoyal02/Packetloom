@@ -132,6 +132,21 @@ pub struct Tool {
 #[cfg(feature = "tools")]
 const LOOK_FOR_THE_END: std::time::Duration = std::time::Duration::from_millis(100);
 
+/// How many ends of tools were found by asking, not told by the runtime ([`Tool::wait`]),
+/// since the program started. This crate writes no log of its own; the host reads the count
+/// through [`ends_found_by_asking`] and says it beside a tool's end.
+#[cfg(feature = "tools")]
+static ENDS_FOUND_BY_ASKING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many ends of tools were found by asking the system, not told by the runtime, since the
+/// program started: one more than before means a signal of the tool's end was missed, or
+/// came after [`LOOK_FOR_THE_END`] (the record of Phase 11A, docs/roadmap.md, D162).
+#[cfg(feature = "tools")]
+#[must_use]
+pub fn ends_found_by_asking() -> u64 {
+    ENDS_FOUND_BY_ASKING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[cfg(feature = "tools")]
 impl std::fmt::Debug for Tool {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -205,6 +220,9 @@ impl Tool {
                 Ok(status) => return Ok(status?.code()),
                 Err(_not_yet) => {
                     if let Some(status) = self.child.try_wait()? {
+                        // Counted for the record: a tool whose end the runtime did not tell
+                        // of within the wait is one whose signal was missed, or was late.
+                        ENDS_FOUND_BY_ASKING.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         return Ok(status.code());
                     }
                 }

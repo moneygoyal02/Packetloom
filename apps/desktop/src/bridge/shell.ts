@@ -49,8 +49,11 @@ export interface ShellBridge {
   /** What the shell was asked to do on its command line for diagnostics, if anything. */
   diagnostics(): Promise<ShellDiagnostics>;
 
-  /** Hands the results of the isolation self-test back to the shell. */
-  reportIsolation(results: ProbeResult[]): Promise<void>;
+  /**
+   * Hands the results of the isolation self-test back to the shell, with whether the page reached
+   * the shell over this bridge once more after its attempts, which they must not break.
+   */
+  reportIsolation(results: ProbeResult[], bridgeReached: boolean): Promise<void>;
 
   /**
    * Has the shell load this page again. The page that follows starts from nothing: it shakes
@@ -84,7 +87,8 @@ export function createTauriShell(): ShellBridge {
     answerQuit: (ticket, answer) => invoke("shell_quit", { ticket, answer }),
     frontendReady: () => invoke("shell_frontend_ready"),
     diagnostics: () => invoke<ShellDiagnostics>("shell_diagnostics"),
-    reportIsolation: (results) => invoke("shell_report_isolation", { results }),
+    reportIsolation: (results, bridgeReached) =>
+      invoke("shell_report_isolation", { results, bridgeReached }),
     reload: () => invoke("shell_reload"),
     pickFolder: (title, startIn) =>
       invoke<string | null>("shell_pick_folder", { title, startIn: startIn ?? null }),

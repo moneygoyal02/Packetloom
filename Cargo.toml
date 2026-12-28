@@ -100,6 +100,12 @@ sha2 = "0.11.3"
 tauri = { version = "=2.13.0", features = ["tray-icon"] }
 tauri-build = "=2.8.0"
 tauri-plugin-single-instance = "=2.5.5"
+# The bindings of WebKitGTK that wry is built on, for the settings the shell tells the WebView on
+# Linux once it exists (apps/desktop/src-tauri/src/platform.rs; Phase 11, subphase 11B): the
+# version wry 0.58 names, so that the two are one crate in the build, and the feature of the
+# WebKitGTK release the settings need (2.38, for `enable-webrtc`; the proxy's needs 2.32), which
+# wry asks for as well.
+webkit2gtk = { version = "=3.0.0", features = ["v2_38"] }
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 # Tokio is declared without features; each crate names the ones it needs. Only `network-manager`

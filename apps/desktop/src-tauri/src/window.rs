@@ -28,6 +28,10 @@ pub fn show<R: Runtime>(app: &AppHandle<R>) {
         if let Err(error) = shown {
             tracing::warn!(%error, "the window could not be brought to the front");
         }
+        // A window brought back this way says so by its size or its keys as well; where it does
+        // not, its page is told here that it can be seen, once.
+        let state = app.state::<ShellState>();
+        follow_minimising(&window, &state.page_is_hidden);
     } else if let Err(error) = create(app) {
         tracing::error!(%error, "the window could not be created");
     }
@@ -109,7 +113,26 @@ fn create<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
                 PageLoadEvent::Finished => state.timeline.mark(Moment::PageLoaded),
             }
         });
-    platform::isolate(builder, folder, development_server.as_ref())?.build()?;
+    let let_go = state.webview_let_go();
+    let (builder, started_in) = platform::isolate(builder, folder, development_server.as_ref(), &let_go)?;
+    let window = builder.build()?;
+    // The log says which folder the window took and, where a window had taken it before in this
+    // run, how long ago that window closed (docs/roadmap.md, section 2.1, row 24): on a machine
+    // whose processors are all busy, that is what a slow window comes down to.
+    match let_go.at(&started_in) {
+        Some(closed) => tracing::info!(
+            folder = %started_in.display(),
+            closed_ms_ago = u64::try_from(closed.elapsed().as_millis()).unwrap_or(u64::MAX),
+            "the window starts its WebView in a folder a window of this run had before"
+        ),
+        None => tracing::info!(
+            folder = %started_in.display(),
+            "the window starts its WebView in a folder no window of this run had before"
+        ),
+    }
+    state.webview_started_in(started_in);
+    // What the WebView is told once it exists, on the systems whose WebView takes it that way.
+    platform::after_start(&window, development_server.as_ref());
     state.timeline.mark(Moment::WindowCreated);
     Ok(())
 }
@@ -254,14 +277,12 @@ mod tests {
         follow_minimising(&window, &hidden);
         assert!(!hidden.load(Ordering::SeqCst));
 
-        // A page that was told that nobody sees it is told otherwise, where the shell is the
-        // one to tell it; elsewhere the shell tells nothing and keeps no account of it.
+        // A page that was told that nobody sees it is told otherwise: the shell is the one to
+        // tell it on every system since Phase 11, subphase 11B
+        // (`platform::SHELL_TELLS_THE_PAGE_OF_MINIMISING`).
         let hidden = AtomicBool::new(true);
         follow_minimising(&window, &hidden);
-        assert_eq!(
-            hidden.load(Ordering::SeqCst),
-            !platform::SHELL_TELLS_THE_PAGE_OF_MINIMISING
-        );
+        assert!(!hidden.load(Ordering::SeqCst));
     }
 
     #[test]

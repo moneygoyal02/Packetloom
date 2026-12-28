@@ -301,6 +301,74 @@ fn files_in(folder: &Path) -> String {
     names.join(", ")
 }
 
+/// Where the time of the line went, for the words of a wait that ran out or took long: where
+/// each item and its download stand ([`where_the_items_stand`]) with the moments of each
+/// download's history, relative to its first; what the stand-in was started with for each
+/// item, and the timing it wrote of each transfer (`timing=1`); the files of the downloads
+/// folder; and the last lines of the engine's log, timestamped.
+async fn where_the_time_went(
+    client: &InProcessClient,
+    numbers: &mut Numbers,
+    id: u64,
+    downloads: &Path,
+    logs: &Path,
+) -> String {
+    let standing = where_the_items_stand(client, numbers, id).await;
+    let mut moments = String::new();
+    for item in items(client, numbers, id).await {
+        let Some(download) = item.download else {
+            continue;
+        };
+        let got: Value =
+            result_of(call(client, numbers, method::DOWNLOADS_GET, json!({ "id": download })).await);
+        let entries = got["history"].as_array().cloned().unwrap_or_default();
+        let first = entries
+            .first()
+            .and_then(|entry| entry["at"].as_u64())
+            .unwrap_or(0);
+        let history: Vec<String> = entries
+            .iter()
+            .map(|entry| {
+                let since = entry["at"].as_u64().unwrap_or(first).saturating_sub(first);
+                format!(
+                    "{}@+{}.{:03}s",
+                    entry["kind"].as_str().unwrap_or("?"),
+                    since / 1000,
+                    since % 1000
+                )
+            })
+            .collect();
+        moments.push_str(&format!(
+            "\n  download {download} (item {}): created {}, completed {:?}, history {}",
+            item.position,
+            got["download"]["created_at"],
+            got["download"]["completed_at"],
+            history.join(" ")
+        ));
+    }
+    let runs: Vec<String> = ["a", "b", "c"]
+        .iter()
+        .map(|name| {
+            let output = downloads.join(format!("Item {name}.mp4"));
+            let mut timing = output.as_os_str().to_os_string();
+            timing.push(".timing");
+            format!(
+                "{name}: {:?}, timing: {}",
+                runs_of(&output),
+                std::fs::read_to_string(timing)
+                    .map(|text| text.trim().to_owned())
+                    .unwrap_or_else(|_| "not written".to_owned())
+            )
+        })
+        .collect();
+    format!(
+        "{standing}{moments}\n  starts of the stand-in: {}\n  files: {}\n  the engine's log:\n{}",
+        runs.join("; "),
+        files_in(downloads),
+        log_tail(logs, 120)
+    )
+}
+
 /// What the stand-in wrote of how it was started, one line a start, beside the file.
 fn runs_of(output: &Path) -> Vec<String> {
     let mut runs = output.as_os_str().to_os_string();
@@ -927,24 +995,27 @@ fn the_line_queues_the_selected_items_one_at_a_time_under_the_policy_and_the_ite
 
 fn a_line_the_engines_end_interrupts_goes_on_at_the_next_start_and_a_refresh_keeps_what_each_item_had() {
     let folder = test_support::scratch_dir();
-    // The engine's log, for the words of a wait that runs out: the first run of the workflow
-    // on macOS (`4772c40`) saw the line after the restart stop at two items of three, with
-    // nothing in the log to say which, since no test keeps one. Set once for the process.
+    // The engine's log, for the words of a wait that runs out or takes long: the first run of
+    // the workflow on macOS (`4772c40`) saw the line after the restart stop at two items of
+    // three, with nothing in the log to say which, since no test keeps one; the second
+    // (`76ce7c3`) saw it take 59.46 s of the 60 s allowed (docs/roadmap.md, D162). Kept at
+    // debug, so that the engine's timestamps say where the time went. Set once for the process.
     let logs = folder.path().join("logs");
-    let _log = service_host::logging::init_as(&logs, "engine.log").ok();
+    let _log = service_host::logging::init_debug_as(&logs, "engine.log").ok();
     let bin = folder.path().join("bin");
     fake_tool::copy_as(&bin, "yt-dlp");
     std::fs::write(bin.join("probe.json"), ITEM).unwrap();
     let downloads = folder.path().join("downloads");
     std::fs::create_dir_all(&downloads).unwrap();
     // Three items whose transfers take a while: 4,000,000 bytes in steps of 20,000, 20 ms
-    // apart, about four seconds each.
+    // apart, about four seconds each; the stand-in writes the timing of each transfer beside
+    // the file (`timing=1`), for the words below.
     let entries: Vec<(String, String)> = ["a", "b", "c"]
         .iter()
         .map(|id| {
             (
                 (*id).to_owned(),
-                format!("https://media.example/watch?v={id}&bytes=4000000&step=20000&ms=20"),
+                format!("https://media.example/watch?v={id}&bytes=4000000&step=20000&ms=20&timing=1"),
             )
         })
         .collect();
@@ -1044,10 +1115,14 @@ fn a_line_the_engines_end_interrupts_goes_on_at_the_next_start_and_a_refresh_kee
     let restart = began.elapsed();
     run(async {
         hello(&client, &mut numbers).await;
-        // Waited for as `until` waits, and told in full when the wait runs out: where each
-        // item and its download stand, what the stand-in was started with, what is on the
-        // disk, and the engine's last words.
+        // Waited for as `until` waits, and told in full when the wait runs out, or when the
+        // line took longer than the transfers account for (some twelve seconds of steps on a
+        // quiet machine; the second macOS run took 59.46 s, docs/roadmap.md, D162): where
+        // each item and its download stand, with the moments of their history, what the
+        // stand-in was started with and how long each of its transfers took, what is on the
+        // disk, and the engine's words, timestamped.
         let patience = Duration::from_secs(60);
+        let slow = Duration::from_secs(5);
         let began = Instant::now();
         let done = loop {
             let now = playlist(&client, &mut numbers, id).await;
@@ -1055,33 +1130,29 @@ fn a_line_the_engines_end_interrupts_goes_on_at_the_next_start_and_a_refresh_kee
                 break now;
             }
             if began.elapsed() >= patience {
-                let items = where_the_items_stand(&client, &mut numbers, id).await;
-                let runs: Vec<String> = ["a", "b", "c"]
-                    .iter()
-                    .map(|name| {
-                        format!(
-                            "{name}: {:?}",
-                            runs_of(&downloads.join(format!("Item {name}.mp4")))
-                        )
-                    })
-                    .collect();
+                let words = where_the_time_went(&client, &mut numbers, id, &downloads, &logs).await;
                 panic!(
-                    "the line after the restart did not happen within {} s: {now:?}{items}\n  starts of the stand-in: {}\n  files: {}\n  the engine's log:\n{}",
-                    patience.as_secs(),
-                    runs.join("; "),
-                    files_in(&downloads),
-                    log_tail(&logs, 80)
+                    "the line after the restart did not happen within {} s: {now:?}{words}",
+                    patience.as_secs()
                 );
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         };
+        let line_after = began.elapsed();
         println!(
             "the first phase took {:.2} s, the shutdown {:.2} s, the restart {:.2} s, and the line after it {:.2} s",
             first_phase.as_secs_f64(),
             shutdown.as_secs_f64(),
             restart.as_secs_f64(),
-            began.elapsed().as_secs_f64()
+            line_after.as_secs_f64()
         );
+        if line_after > slow {
+            println!(
+                "the line after the restart took longer than {} s: {done:?}{}",
+                slow.as_secs(),
+                where_the_time_went(&client, &mut numbers, id, &downloads, &logs).await
+            );
+        }
         assert_eq!((done.queued, done.failed), (0, 0));
         for name in ["a", "b", "c"] {
             let output = downloads.join(format!("Item {name}.mp4"));

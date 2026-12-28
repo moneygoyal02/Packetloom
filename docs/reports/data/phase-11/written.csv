@@ -14,3 +14,17 @@ at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2026-12-28T09:48:52,11A,check-architecture after the fixes of the macOS run,0,72,55.8,90.3,85
 2026-12-28T09:50:43,11A,the cross-target check of the workspace for aarch64-apple-darwin after the fixes of the macOS run with the stand-in C compiler,0,40,10.7,41,52
 2026-12-28T09:52:00,11A,the small runs outside the counter while the fixes were written: the endpoint's tests of platform-services twice and the playlist test of service-host twice as they were edited (the first a build of four crates) and the tests of xtask with the baselines (an estimate),0,420,900.0,900.0,0
+2026-12-28T12:16:27,11B,the playlist tests of service-host with the breadcrumbs of a tool's end and the words of a slow line,101,35,190.1,455,11
+2026-12-28T12:17:31,11B,the playlist tests of service-host with the breadcrumbs of a tool's end and the words of a slow line (the second try),0,28,146.9,228.7,73
+2026-12-28T12:18:45,11B,the tests of the desktop shell with the environment judged and the WebView's folder rule,0,46,489.4,495.6,30
+2026-12-28T12:20:40,11B,clippy of the workspace with every target after the isolation of WebKitGTK and the breadcrumbs,101,34,29.4,224.3,75
+2026-12-28T12:22:32,11B,clippy of the workspace with every target after the isolation of WebKitGTK and the breadcrumbs (the second try),0,3,0.1,96.8,8
+2026-12-28T12:22:57,11B,the tests of platform-services and of media-manager's library with the count of ends found by asking and the tests of xtask with the marker of the proxy then check-architecture,0,68,240.8,552.7,126
+2026-12-28T12:26:14,11B,the interface's tests typecheck lint and format check with the bridge's report of the isolation,1,46,1.9,205.4,71
+2026-12-28T12:28:39,11B,the release build of the desktop program the engine the client and the bridge for the scripts (pnpm build),0,354,267.2,2231.5,63
+2026-12-28T12:34:45,11B,the smoke test and the isolation self-test plain with the network log and in the spare folder on the release build,0,76,22.9,311.9,84
+2026-12-28T12:36:27,11B,the cross-target check of the workspace for aarch64-apple-darwin after 11B with the stand-in C compiler,0,24,10.5,108.7,57
+2026-12-28T12:40:10,11B,the shell's tests clippy of the workspace and the cross-target check for aarch64-apple-darwin again after the warnings of the other systems were answered,101,9,123.7,80.8,8
+2026-12-28T12:41:27,11B,the shell's tests clippy of the workspace and the cross-target check for aarch64-apple-darwin again after the warnings of the other systems were answered (the second try),0,40,153.3,488.5,95
+2026-12-28T12:42:30,11B,check-architecture and the tests of xtask after the last edits of the shell and of the reason in the Linux baseline,0,16,3.7,18.5,68
+2026-12-28T11:41:50,11B,the run of the shell's tests that the end of the session cut off while it compiled the crates of the shell for the test profile before the run that is counted above it (an estimate),0,300,400.0,400.0,0

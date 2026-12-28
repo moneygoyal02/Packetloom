@@ -26,6 +26,17 @@ pub fn init(logs_dir: &Path) -> io::Result<LogGuard> {
 /// [`init`], with the log under `file_name` in that folder: for a program that keeps its log
 /// beside another program's, in the same folder (the engine process, Phase 7).
 pub fn init_as(logs_dir: &Path, file_name: &str) -> io::Result<LogGuard> {
+    init_at(logs_dir, file_name, tracing::Level::INFO)
+}
+
+/// [`init_as`], keeping the lines said at debug level as well: for a test that reads the log
+/// of the engine it hosts to tell what took the time (the playlist test of Phase 11A,
+/// docs/roadmap.md, D162). The product's own log stays at info.
+pub fn init_debug_as(logs_dir: &Path, file_name: &str) -> io::Result<LogGuard> {
+    init_at(logs_dir, file_name, tracing::Level::DEBUG)
+}
+
+fn init_at(logs_dir: &Path, file_name: &str, level: tracing::Level) -> io::Result<LogGuard> {
     std::fs::create_dir_all(logs_dir)?;
     let file = RotatingFile::open(logs_dir.join(file_name), MAX_FILE_BYTES, MAX_FILES)?;
     let (writer, worker) = tracing_appender::non_blocking(file);
@@ -33,7 +44,7 @@ pub fn init_as(logs_dir: &Path, file_name: &str) -> io::Result<LogGuard> {
     let subscriber = tracing_subscriber::fmt()
         .with_writer(writer)
         .with_ansi(false)
-        .with_max_level(tracing::Level::INFO)
+        .with_max_level(level)
         .finish();
     tracing::subscriber::set_global_default(subscriber)
         .map_err(|error| io::Error::new(io::ErrorKind::AlreadyExists, error))?;

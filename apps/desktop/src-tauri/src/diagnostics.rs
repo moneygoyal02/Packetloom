@@ -160,6 +160,16 @@ pub enum ProbeOutcome {
 #[derive(Debug, Serialize)]
 struct IsolationReport<'results> {
     port: u16,
+    /// The system the WebView is of, as Rust names it (`windows`, `linux`, `macos`), and what
+    /// that system's WebView was given to cut it off from the network, by name
+    /// (`platform::isolation_measures`): for the self-driven run of 11E, which judges each
+    /// system for what it has.
+    system: &'static str,
+    measures: &'static [&'static str],
+    /// Whether the page reached the shell over its own bridge once more, after its attempts:
+    /// what the attempts must not break. `None` where the page said nothing of it (a page from
+    /// before Phase 11, subphase 11B).
+    bridge_reached: Option<bool>,
     results: &'results [ProbeResult],
 }
 
@@ -180,7 +190,7 @@ impl IsolationTest {
     }
 
     /// Writes what the page reported to the file the test script named.
-    pub fn record(&self, results: &[ProbeResult]) -> io::Result<()> {
+    pub fn record(&self, results: &[ProbeResult], bridge_reached: Option<bool>) -> io::Result<()> {
         let (Some(port), Some(path)) = (self.port, &self.report) else {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -200,7 +210,16 @@ impl IsolationTest {
                 "the isolation results are larger than a self-test produces",
             ));
         }
-        write_json(path, &IsolationReport { port, results })
+        write_json(
+            path,
+            &IsolationReport {
+                port,
+                system: std::env::consts::OS,
+                measures: crate::platform::isolation_measures(),
+                bridge_reached,
+                results,
+            },
+        )
     }
 }
 
@@ -466,14 +485,26 @@ mod tests {
 
         let not_requested = IsolationTest::new(None, None);
         assert_eq!(not_requested.port(), None);
-        assert!(not_requested.record(&results).is_err());
+        assert!(not_requested.record(&results, Some(true)).is_err());
 
         let requested = IsolationTest::new(Some(49152), Some(path.clone()));
         assert_eq!(requested.port(), Some(49152));
-        requested.record(&results).unwrap();
+        requested.record(&results, Some(true)).unwrap();
 
         let report: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(report["port"], 49152);
+        assert_eq!(report["system"], std::env::consts::OS);
+        assert_eq!(report["bridge_reached"], true);
+        // The measures of this system, by name, the page's policy and the refusal of
+        // navigations among them on every system.
+        let measures: Vec<&str> = report["measures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|measure| measure.as_str().unwrap())
+            .collect();
+        assert_eq!(measures, crate::platform::isolation_measures());
+        assert!(measures.contains(&"page-policy") && measures.contains(&"navigation-refused"));
         assert_eq!(report["results"][0]["probe"], "fetch");
         assert_eq!(report["results"][0]["outcome"], "refused");
         assert_eq!(report["results"][1]["outcome"], "no-signal");
@@ -485,11 +516,11 @@ mod tests {
         let test = IsolationTest::new(Some(49152), Some(folder.path().join("isolation.json")));
 
         let too_many = vec![result("fetch", ProbeOutcome::Refused); MAX_RESULTS + 1];
-        assert!(test.record(&too_many).is_err());
+        assert!(test.record(&too_many, None).is_err());
 
         let mut too_long = result("fetch", ProbeOutcome::Refused);
         too_long.detail = "x".repeat(MAX_TEXT_CHARS + 1);
-        assert!(test.record(&[too_long]).is_err());
+        assert!(test.record(&[too_long], None).is_err());
         assert!(!folder.path().join("isolation.json").exists());
     }
 

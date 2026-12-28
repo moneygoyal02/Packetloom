@@ -1039,6 +1039,7 @@ pub(super) async fn probe(
         ));
     }
     let run = run_of(&yt_dlp.path, &tools_folder, runtime, proxy, address);
+    let started = tokio::time::Instant::now();
     let outcome = match execute(&SystemStarter, &run).await {
         Ok(outcome) => outcome,
         Err(error) => {
@@ -1046,6 +1047,14 @@ pub(super) async fn probe(
             return Err(probe_refusal(&ProbeFailure::Run(error)));
         }
     };
+    // The record of Phase 11A (docs/roadmap.md, D162): how long the tool took, and whether an
+    // end was found by asking rather than told by the runtime.
+    tracing::info!(
+        code = ?outcome.code,
+        elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        ends_found_by_asking = media_manager::tools::ends_found_by_asking(),
+        "a probe's tool ended"
+    );
     match outcome.code {
         Some(0) => {}
         Some(code) => {
