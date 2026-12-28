@@ -173,11 +173,19 @@ impl Lab {
 
     /// The same for bytes that are no text: a key.
     fn anything_on_the_disk_holds_bytes(&self, bytes: &[u8]) -> bool {
-        fn holds(folder: &Path, wanted: &[u8]) -> bool {
+        self.anything_on_the_disk_but_one_file_holds_bytes(None, bytes)
+    }
+
+    /// The same, with one file left out of the search: the key file, on the system where it
+    /// holds the key itself and is looked at by itself (`assert_they_are_nowhere`).
+    fn anything_on_the_disk_but_one_file_holds_bytes(&self, left_out: Option<&Path>, bytes: &[u8]) -> bool {
+        fn holds(folder: &Path, left_out: Option<&Path>, wanted: &[u8]) -> bool {
             std::fs::read_dir(folder).unwrap().any(|entry| {
                 let path = entry.unwrap().path();
                 if path.is_dir() {
-                    holds(&path, wanted)
+                    holds(&path, left_out, wanted)
+                } else if left_out == Some(path.as_path()) {
+                    false
                 } else {
                     let bytes = std::fs::read(&path).unwrap();
                     bytes.windows(wanted.len()).any(|window| window == wanted)
@@ -188,7 +196,7 @@ impl Lab {
             .into_iter()
             .map(|name| self.folder.path().join(name))
             .filter(|folder| folder.is_dir())
-            .any(|folder| holds(&folder, bytes))
+            .any(|folder| holds(&folder, left_out, bytes))
     }
 }
 
@@ -5404,7 +5412,11 @@ impl tracing::Subscriber for Forwarded {
 /// Checks 2 and 4 of the plan's privacy checks: none of `secrets` and none of `keys` is in a
 /// file of the application's folders, the snapshots of its database among them, in a line of
 /// the program's log, or in anything a session was answered or told (`said`). The host of the
-/// lab has ended.
+/// lab has ended. On Linux, where the program keeps the key itself in the key file (D164,
+/// point 6), that one file is left out of the search for the keys and looked at by itself: it
+/// holds one of the keys as it is, and nothing else, and the user alone may read it; every
+/// other file (the database, its log and its snapshots, the lock, the log of the program, the
+/// settings, the downloads) is searched as on every system.
 fn assert_they_are_nowhere(lab: &Lab, said: &[String], secrets: &[String], keys: &[[u8; SecretKey::LENGTH]]) {
     let log = Log::of_this_program();
     // What is searched is there to be searched: a database, lines of a log, answers. And a
@@ -5420,13 +5432,26 @@ fn assert_they_are_nowhere(lab: &Lab, said: &[String], secrets: &[String], keys:
         "a session was told nothing"
     );
 
+    let key_file = KeyFile::new(lab.paths().key_file());
+    let the_file_that_holds_the_key = if KeyFile::HOLDS_THE_KEY && key_file.path().is_file() {
+        assert_eq!(key_file.mode().unwrap(), Some(0o600), "the mode of the key file");
+        let held = std::fs::read(key_file.path()).unwrap();
+        assert!(
+            keys.iter().any(|key| held == key),
+            "the key file holds something that is no key of this test ({} bytes)",
+            held.len()
+        );
+        Some(key_file.path())
+    } else {
+        None
+    };
     let mut texts: Vec<(String, String)> = secrets
         .iter()
         .map(|secret| (secret.clone(), secret.clone()))
         .collect();
     for (number, key) in keys.iter().enumerate() {
         assert!(
-            !lab.anything_on_the_disk_holds_bytes(key),
+            !lab.anything_on_the_disk_but_one_file_holds_bytes(the_file_that_holds_the_key, key),
             "key {number} is on the disk"
         );
         // A key is not printed by a test that fails either.
@@ -6081,8 +6106,17 @@ fn a_host_that_is_told_nothing_has_the_system_keep_the_key_in_the_data_folder() 
         return;
     }
 
-    // What the file holds is the key as the system sealed it: the key itself is in no file.
+    // What the file holds is the key as the system sealed it: the key itself is in no file. On
+    // Linux the file holds the key itself, for the user alone to read (D164, point 6), and it
+    // is in no other file; `assert_they_are_nowhere` looks at the file by itself there.
     let first_key = key_that_is_kept();
+    if KeyFile::HOLDS_THE_KEY {
+        assert_eq!(std::fs::read(&key_file).unwrap(), first_key);
+        assert_eq!(KeyFile::new(&key_file).mode().unwrap(), Some(0o600));
+    } else {
+        let sealed = std::fs::read(&key_file).unwrap();
+        assert!(!sealed.windows(first_key.len()).any(|window| window == first_key));
+    }
     assert_eq!(
         stored_under(&lab, &first_key),
         [(id, SECRET_USER.to_owned(), SECRET_PASSWORD.to_owned())]
@@ -6121,9 +6155,9 @@ fn a_host_that_is_told_nothing_has_the_system_keep_the_key_in_the_data_folder() 
     );
     assert_eq!(key_that_is_kept(), first_key);
 
-    // The file is damaged: what it holds opens for nobody. The third run lets go of what was
-    // stored, the download asks, and the answer is sealed under a new key, which takes the
-    // place of the file.
+    // The file is damaged: what it holds opens for nobody (on Linux, it is of no length a key
+    // has). The third run lets go of what was stored, the download asks, and the answer is
+    // sealed under a new key, which takes the place of the file.
     let damaged = b"this is no key that Windows sealed for anybody";
     std::fs::write(&key_file, damaged).unwrap();
     let host = lab.start();

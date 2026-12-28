@@ -2989,13 +2989,22 @@ impl Coordinator {
         let refused_by_a_test = self.environment.hooks.mark_refused.clone();
         // What the record keeps of where the file came from, for the systems whose mark names
         // it (Phase 11, subphase 11C, Decision G): the final address without its query, as the
-        // record keeps it, or the address asked for where no answer was recorded, and the
-        // referrer as it was given.
-        let origin = self.final_url.clone().unwrap_or_else(|| {
-            let asked = &self.request.url;
-            asked[..asked.find(['?', '#']).unwrap_or(asked.len())].to_owned()
-        });
-        let referrer = self.request.referrer.clone();
+        // record keeps it, or the address asked for where no answer was recorded; and the
+        // referrer cut down as the network layer sends it (D23: no user, no password, no
+        // query), or none where what was given is no address.
+        let origin = self.final_url.clone().map_or_else(
+            || {
+                let asked = &self.request.url;
+                asked[..asked.find(['?', '#']).unwrap_or(asked.len())].to_owned()
+            },
+            |recorded| without_the_mark_of_a_query(&recorded),
+        );
+        let referrer = self
+            .request
+            .referrer
+            .as_deref()
+            .and_then(|referrer| network_manager::parse_url(referrer).ok())
+            .map(|parsed| without_the_mark_of_a_query(&parsed.url.redacted()));
         let origin_mark = blocking(move || {
             #[cfg(feature = "testing")]
             if let Some(reason) = refused_by_a_test {
@@ -3276,6 +3285,13 @@ fn mismatch_in_words(reference: &Reference, computed: &Digest) -> String {
 fn has_gzip_extension(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     name.ends_with(".gz") || name.ends_with(".tgz")
+}
+
+/// An address as the record keeps it (`CheckedUrl::redacted`), without the mark that stands
+/// where its query was: the mark of a finished file names the address without the query, and
+/// without a sign that there was one.
+fn without_the_mark_of_a_query(recorded: &str) -> String {
+    recorded.strip_suffix("?…").unwrap_or(recorded).to_owned()
 }
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
-//! The calls to Linux and macOS that have no safe form in Rust's standard library, and the one
-//! entry into Tokio that runs code in a tool's process before the program replaces it (Phase 11,
-//! subphase 11C; docs/roadmap.md, D161, points E, F and G, and D164).
+//! The calls to Linux and macOS that have no safe form in Rust's standard library, the one
+//! entry into Tokio that runs code in a tool's process before the program replaces it, and the
+//! one call on a type of the Core Foundation bindings that gives a list of the system's its
+//! type (Phase 11, subphase 11C; docs/roadmap.md, D161, points E, F and G, and D164).
 //!
 //! This is the second of the two files of the project that contain `unsafe` code, beside
 //! `windows.rs` (docs/architecture.md, section 4, rule 10). The compiler refuses it in every other
@@ -13,13 +14,15 @@
 //! | `setpriority` | The priority of a tool's whole group: `nice 10` in Economy and Balanced, so that the window and the engine's own work come first (Decision F) |
 //! | `setxattr` on Linux, and on macOS the same call under the name `setxattr_with_position`, since it takes a position there | The extended attribute that marks a finished file (`origin.rs`): the origin and the referrer on Linux (`user.xdg.origin.url`, `user.xdg.referrer.url`), the quarantine on macOS (`com.apple.quarantine`) (Decision G) |
 //! | `pre_exec`, Linux alone | The entry into Tokio that runs the floor of the sandbox in the tool's own process, after it was forked and before the program replaces it (`sandbox.rs`): the seccomp filter and the Landlock ruleset, both built in this process beforehand, so that nothing is computed there (Decision E) |
+//! | `CFArray::wrap_under_get_rule`, macOS alone | The call on a type of the Core Foundation bindings that reads the list of hosts that need no proxy, which the SystemConfiguration framework hands out untyped, as a list of values, so that safe code reads each as text (`proxy.rs`; D164, point 7) |
 //!
 //! Each is behind a function that is safe to call, with the reason written at the call. None of
 //! them opens a connection, reads the content of a file or starts a program: the signal and the
 //! priority reach a group this process made for a tool it started, and nothing else (a group of
 //! another process is refused before the call); the attribute is written beside a file this
 //! process wrote; the entry runs what `sandbox.rs` prepared, in a process that is this one's
-//! child, before it is anything else.
+//! child, before it is anything else; the list is one the system handed this process, read and
+//! let go of.
 #![allow(unsafe_code)]
 
 use std::io;
@@ -31,6 +34,10 @@ use libc::setxattr;
 use libc::setxattr as setxattr_with_position;
 #[cfg(feature = "tools")]
 use libc::{kill, setpriority};
+#[cfg(target_os = "macos")]
+use system_configuration::core_foundation::array::CFArray;
+#[cfg(target_os = "macos")]
+use system_configuration::core_foundation::base::{CFType, TCFType};
 
 /// The smallest process identifier a tool of this process can have: 0 would name this process's
 /// own group, 1 the system's first process, and `kill` with -1 would reach every process of the
@@ -142,4 +149,18 @@ pub fn enter_the_floor_before_exec(
 ) {
     let closure = crate::sandbox::entry_of(floor);
     let _ = unsafe { command.pre_exec(closure) };
+}
+
+/// The values of `list`, a list the SystemConfiguration framework handed out without a type
+/// for its entries (the hosts that need no proxy, `proxy.rs`), as values of Core Foundation,
+/// each of which safe code then asks for its type and reads as text. The bindings give an
+/// untyped list its type with a call that is `unsafe` in them, since a list of the bindings'
+/// own could hold numbers in the place of references; this list is the system's: a value of
+/// its dynamic store, which holds property lists alone, so that every entry is a reference to a
+/// value of Core Foundation, and the caller has checked that it is a list (`CFType::downcast`).
+/// The "get" rule keeps a reference of its own on the list, which goes with the value returned.
+#[cfg(target_os = "macos")]
+pub fn values_of_the_list(list: &CFArray) -> CFArray<CFType> {
+    let reference = list.as_concrete_TypeRef();
+    unsafe { CFArray::wrap_under_get_rule(reference) }
 }

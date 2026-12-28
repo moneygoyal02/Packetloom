@@ -44,18 +44,94 @@ pub const fn is_built() -> bool {
     cfg!(any(windows, target_os = "linux", target_os = "macos"))
 }
 
+/// What the mark of this system is, by name, for whoever reads a marked file back (the tests
+/// of the engine and of the service, which may not name a system themselves): where it is
+/// kept and what it holds, as the words of this module say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SystemMark {
+    /// Windows: the stream `:Zone.Identifier` beside the file's content, holding the zone and
+    /// nothing of the source.
+    Zone {
+        /// Appended to the file's own name, the stream is read as a file.
+        stream_suffix: &'static str,
+        /// What the stream holds.
+        content: &'static [u8],
+    },
+    /// Linux: the extended attributes of the origin and of the referrer.
+    Attributes {
+        origin: &'static str,
+        referrer: &'static str,
+    },
+    /// macOS: the quarantine attribute, holding the flags, the time and the agent.
+    Quarantine {
+        attribute: &'static str,
+        flags: &'static str,
+        agent: &'static str,
+    },
+    /// A system the mark is not built for.
+    None,
+}
+
+/// The mark of the system this runs on ([`SystemMark`]).
+pub const fn system_mark() -> SystemMark {
+    if cfg!(windows) {
+        SystemMark::Zone {
+            stream_suffix: STREAM_SUFFIX,
+            content: ZONE_INTERNET,
+        }
+    } else if cfg!(target_os = "linux") {
+        SystemMark::Attributes {
+            origin: ORIGIN_ATTRIBUTE,
+            referrer: REFERRER_ATTRIBUTE,
+        }
+    } else if cfg!(target_os = "macos") {
+        SystemMark::Quarantine {
+            attribute: QUARANTINE_ATTRIBUTE,
+            flags: QUARANTINE_FLAGS,
+            agent: AGENT,
+        }
+    } else {
+        SystemMark::None
+    }
+}
+
 /// Marks the file at `path` as downloaded from the internet, from `provenance` where the
 /// system's mark names it.
 pub fn mark_as_downloaded(path: &Path, provenance: Provenance<'_>) -> OriginMark {
     mark(path, provenance)
 }
 
+/// The extended attribute `name` of the file at `path`, as the system keeps it: `None` where
+/// the file has none of that name. For the tests of the crates above this one alone (the
+/// feature `testing`), which read back the marks of Linux and macOS: the product writes its
+/// marks and reads none. On Windows a file carries its mark in a stream, which a test reads as
+/// a file, and every reading here is an error.
+///
+/// # Errors
+///
+/// What the system says: a file system without extended attributes among it.
+#[cfg(all(feature = "testing", unix))]
+pub fn extended_attribute(path: &Path, name: &str) -> std::io::Result<Option<Vec<u8>>> {
+    xattr::get(path, name)
+}
+
+/// Windows keeps no extended attributes of this kind: every reading is an error.
+///
+/// # Errors
+///
+/// Always.
+#[cfg(all(feature = "testing", not(unix)))]
+pub fn extended_attribute(_path: &Path, _name: &str) -> std::io::Result<Option<Vec<u8>>> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "this system keeps no extended attributes",
+    ))
+}
+
 /// The content of the mark: the zone, and nothing that says where the file came from.
-#[cfg(any(windows, test))]
 const ZONE_INTERNET: &[u8] = b"[ZoneTransfer]\r\nZoneId=3\r\n";
 
 /// The name of the stream, appended to the file's own name.
-#[cfg(any(windows, test))]
 const STREAM_SUFFIX: &str = ":Zone.Identifier";
 
 #[cfg(windows)]
@@ -72,19 +148,14 @@ fn mark(path: &Path, _provenance: Provenance<'_>) -> OriginMark {
 }
 
 /// The attributes of Linux: the origin and the referrer, each where the record has it.
-#[cfg(any(target_os = "linux", test))]
 const ORIGIN_ATTRIBUTE: &str = "user.xdg.origin.url";
-#[cfg(any(target_os = "linux", test))]
 const REFERRER_ATTRIBUTE: &str = "user.xdg.referrer.url";
 
 /// The attribute of macOS, and its flags: `0081`, a download that the system has not yet
 /// looked at, which is what Safari writes for one, with the time the mark was written as the
 /// seconds since 1970 in hexadecimal, the agent, and no event identifier.
-#[cfg(any(target_os = "macos", test))]
 const QUARANTINE_ATTRIBUTE: &str = "com.apple.quarantine";
-#[cfg(any(target_os = "macos", test))]
 const QUARANTINE_FLAGS: &str = "0081";
-#[cfg(any(target_os = "macos", test))]
 const AGENT: &str = "Packetloom";
 
 /// The value of the quarantine attribute, written `now` seconds after 1970.

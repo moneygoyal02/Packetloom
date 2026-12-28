@@ -15,6 +15,7 @@ use download_engine::{
     AttentionKind, DownloadState, ErrorCode, Event, IdentityStrength, IntegrityLevel, OriginMark,
     RangeSupport, TransferMode,
 };
+use platform_services::SystemMark;
 use test_support::{Content, FileResource, Ranges, Reply, TestServer, Then};
 
 // ---------------------------------------------------------------------------------------------
@@ -79,34 +80,105 @@ async fn a_file_is_fetched_in_spans_over_one_connection() {
     assert_private(&run.report, &[&server]);
 }
 
+/// The mark a finished file carries, on each system as `platform_services::origin` says it
+/// (Phase 11, subphase 11C, Decision G): on Windows the zone and nothing of the source; on
+/// Linux the origin without its query and the referrer cut down as it is sent; on macOS the
+/// quarantine, its flags, the time and the agent. The secret in the address is in none of
+/// them, and the stream of Windows is on no other system. A folder on a file system without
+/// extended attributes takes no mark, which the outcome says in so many words, and the file is
+/// complete all the same.
 #[tokio::test]
 async fn the_finished_file_carries_the_mark_of_a_downloaded_file_and_nothing_about_its_source() {
     let content = Content::new(12, 5_000);
     let server = file_server(content);
     let lab = Lab::new();
+    let takes_the_mark = lab.takes_the_mark();
 
-    let run = lab
-        .fetch(&server.url("/tool.bin?token=secret-in-the-address"))
-        .await;
+    let mut request = lab.request(&server.url("/tool.bin?token=secret-in-the-address"));
+    request.referrer = Some("http://someone:secret@pages.test/where/the/link/was?q=private#top".to_owned());
+    let run = lab.run(request).await;
 
     let completed = run.completed();
+    let mut stream = completed.path.clone().into_os_string();
+    stream.push(":Zone.Identifier");
     match &completed.origin_mark {
-        OriginMark::Applied => {
-            // The mark is the zone and nothing else: the address is not written into the file.
-            let mut stream = completed.path.clone().into_os_string();
-            stream.push(":Zone.Identifier");
-            assert_eq!(std::fs::read(&stream).unwrap(), b"[ZoneTransfer]\r\nZoneId=3\r\n");
-        }
-        // A system the mark is not built for says so, in the outcome and to the user.
+        OriginMark::Applied => match platform_services::system_mark() {
+            SystemMark::Zone {
+                stream_suffix,
+                content,
+            } => {
+                // The mark is the zone and nothing else: the address is not written into the file.
+                assert_eq!(stream_suffix, ":Zone.Identifier");
+                assert_eq!(std::fs::read(&stream).unwrap(), content);
+                assert_eq!(content, b"[ZoneTransfer]\r\nZoneId=3\r\n");
+            }
+            SystemMark::Attributes { origin, referrer } => {
+                let origin = platform_services::origin::extended_attribute(&completed.path, origin)
+                    .unwrap()
+                    .expect("the origin is on the file");
+                assert_eq!(origin, server.url("/tool.bin").as_bytes());
+                let referrer = platform_services::origin::extended_attribute(&completed.path, referrer)
+                    .unwrap()
+                    .expect("the referrer is on the file");
+                assert_eq!(referrer, b"http://pages.test/where/the/link/was");
+                assert!(
+                    std::fs::read(&stream).is_err(),
+                    "no stream of Windows on this system"
+                );
+            }
+            SystemMark::Quarantine {
+                attribute,
+                flags,
+                agent,
+            } => {
+                let quarantine = platform_services::origin::extended_attribute(&completed.path, attribute)
+                    .unwrap()
+                    .expect("the quarantine is on the file");
+                let quarantine = String::from_utf8(quarantine).unwrap();
+                let parts: Vec<&str> = quarantine.split(';').collect();
+                assert_eq!(parts.len(), 4, "{quarantine}");
+                assert_eq!(parts[0], flags);
+                assert!(
+                    !parts[1].is_empty() && parts[1].bytes().all(|byte| byte.is_ascii_hexdigit()),
+                    "{quarantine}"
+                );
+                assert_eq!(parts[2], agent);
+                assert_eq!(parts[3], "", "no event of the system's is named: {quarantine}");
+                assert!(!quarantine.contains("tool.bin"), "{quarantine}");
+                assert!(
+                    std::fs::read(&stream).is_err(),
+                    "no stream of Windows on this system"
+                );
+            }
+            SystemMark::None => panic!("the mark was applied on a system without one"),
+        },
+        // A system the mark is not built for says so, in the outcome and to the user; so does
+        // a folder that takes none.
         OriginMark::NotApplied { reason } => {
             assert!(run.notes().iter().any(|note| note.contains(reason.as_str())));
+            assert!(
+                std::fs::read(&stream).is_err(),
+                "no stream where the mark was not applied"
+            );
         }
     }
-    // Where marking is built, the folder the tests use can hold the mark, so it is there.
-    assert_eq!(
-        completed.origin_mark == OriginMark::Applied,
-        platform_services::origin::is_built()
-    );
+    // Where marking is built and the folder of the lab takes the mark, it is there.
+    assert_eq!(completed.origin_mark == OriginMark::Applied, takes_the_mark);
+    // Whatever the mark, the secret of the address and of the referrer are in no attribute
+    // of the file: what is on the file is read as a whole, where the system lets a test read it.
+    for name in [
+        "user.xdg.origin.url",
+        "user.xdg.referrer.url",
+        "com.apple.quarantine",
+    ] {
+        if let Ok(Some(value)) = platform_services::origin::extended_attribute(&completed.path, name) {
+            let value = String::from_utf8_lossy(&value);
+            assert!(
+                !value.contains("secret") && !value.contains("private"),
+                "{name}: {value}"
+            );
+        }
+    }
     assert_private(&run.report, &[&server]);
 }
 

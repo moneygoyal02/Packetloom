@@ -25,6 +25,7 @@ use download_engine::{
     ErrorCode, Event, IntegrityLevel, OriginMark, Outcome, RecoverError, Recovered, Reference, Resume,
     ResumeError, Sha256Digest, SystemClock,
 };
+use platform_services::SystemMark;
 use segment_manager::held_ranges;
 use segment_manager::testing::{Loss, Power};
 use test_support::{Content, FileResource, Limits, Options, Ranges, Reply, TestServer};
@@ -117,11 +118,29 @@ fn assert_what_is_on_record_is_in_the_file(record: &Record, content: Content) {
     }
 }
 
-/// The mark of a downloaded file, where the system has one and the file carries it.
-fn mark_of(path: &Path) -> Option<Vec<u8>> {
-    let mut stream = path.as_os_str().to_owned();
-    stream.push(":Zone.Identifier");
-    std::fs::read(stream).ok()
+/// Whether `path` carries the mark of a downloaded file as this system writes it
+/// (`platform_services::origin`): the stream of the zone on Windows, the origin attribute on
+/// Linux, the quarantine attribute on macOS. `None` on a system without a mark.
+fn carries_the_mark(path: &Path) -> Option<bool> {
+    match platform_services::system_mark() {
+        SystemMark::Zone {
+            stream_suffix,
+            content,
+        } => {
+            let mut stream = path.as_os_str().to_owned();
+            stream.push(stream_suffix);
+            Some(std::fs::read(stream).is_ok_and(|read| read == content))
+        }
+        SystemMark::Attributes { origin, .. } => Some(
+            platform_services::origin::extended_attribute(path, origin)
+                .is_ok_and(|value| value.is_some_and(|value| !value.is_empty())),
+        ),
+        SystemMark::Quarantine { attribute, flags, .. } => Some(
+            platform_services::origin::extended_attribute(path, attribute)
+                .is_ok_and(|value| value.is_some_and(|value| value.starts_with(flags.as_bytes()))),
+        ),
+        SystemMark::None => None,
+    }
 }
 
 /// The one partial file in the destination folder of the lab.
@@ -175,7 +194,6 @@ async fn ended_after_its_step(lab: &mut Lab, reached: &AtomicBool, request: Down
 
 #[tokio::test]
 async fn a_run_that_ends_after_any_step_of_finishing_leaves_a_file_the_next_start_completes() {
-    let marks = platform_services::origin::is_built();
     let steps = [
         // The step after which the run ended, whether the file had its final name by then,
         // and whether it carried the mark.
@@ -190,6 +208,9 @@ async fn a_run_that_ends_after_any_step_of_finishing_leaves_a_file_the_next_star
             let content = Content::new(1200 + number as u64, 300_000);
             let server = file_server(content);
             let (mut lab, records) = lab();
+            // Whether the folder of this lab takes the mark: it does wherever the mark is
+            // built, unless its file system takes no extended attributes.
+            let marks = lab.takes_the_mark();
             let reached = stay_after(&mut lab, step);
             let mut request = lab.request(&server.url("/finished.bin"));
             if with_digest {
@@ -213,7 +234,7 @@ async fn a_run_that_ends_after_any_step_of_finishing_leaves_a_file_the_next_star
                 assert_eq!(lab.files(), ["finished.bin"], "{case}");
                 assert_file_is(&final_path, content);
                 if marks {
-                    assert_eq!(mark_of(&final_path).is_some(), marked, "{case}");
+                    assert_eq!(carries_the_mark(&final_path), Some(marked), "{case}");
                 }
             } else {
                 // The partial file alone, with every byte on record.
@@ -276,11 +297,7 @@ async fn a_run_that_ends_after_any_step_of_finishing_leaves_a_file_the_next_star
             // The mark is applied again, whether or not the run before had got to it.
             assert_eq!(completed.origin_mark == OriginMark::Applied, marks, "{case}");
             if marks {
-                assert_eq!(
-                    mark_of(&final_path).as_deref(),
-                    Some(&b"[ZoneTransfer]\r\nZoneId=3\r\n"[..]),
-                    "{case}"
-                );
+                assert_eq!(carries_the_mark(&final_path), Some(true), "{case}");
             }
             // A download that found its file in place says so.
             assert_eq!(

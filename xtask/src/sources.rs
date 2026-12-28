@@ -148,7 +148,7 @@ const EXCEPTIONS: &[Exception] = &[
     Exception {
         path: UNSAFE_FILE_UNIX,
         lint: "unsafe_code",
-        reason: "the one file of Linux and macOS with `unsafe` code: four calls to the C library that have no safe form, each behind a safe function, and the one entry into Tokio that runs the floor of a tool's sandbox in the tool's process (Phase 11, subphase 11C; docs/roadmap.md, D161, point E, and D164)",
+        reason: "the one file of Linux and macOS with `unsafe` code: four calls to the C library that have no safe form, each behind a safe function, the one entry into Tokio that runs the floor of a tool's sandbox in the tool's process, and the one call on a type of the Core Foundation bindings that gives the list of hosts that need no proxy its type on macOS (Phase 11, subphase 11C; docs/roadmap.md, D161, point E, and D164, points 1 and 7)",
     },
     Exception {
         path: "crates/platform-services/src/processes.rs",
@@ -460,13 +460,22 @@ pub const UNSAFE_CREATE: &str = "create_with_security_attributes_raw";
 /// is a name, made in one place.
 pub const UNSAFE_PRE_EXEC: &str = "pre_exec";
 
+/// The one call on a type of the Unix file (Phase 11, subphase 11C; D164, point 7): the call of
+/// the Core Foundation bindings that gives the list of hosts that need no proxy, which macOS
+/// hands out untyped, its type, as `CFArray::wrap_under_get_rule(<reference>)`, whose one
+/// argument is a name, made in one place. A further form needs a decision of the owner, and
+/// then a rule here.
+pub const UNSAFE_ON_A_TYPE: &str = "CFArray::wrap_under_get_rule";
+
 /// What a file that may contain `unsafe` code may contain: its calls, each in one place; its
-/// read, where it has one; and its entry into Tokio, a method on a name over so many names.
+/// read, where it has one; its entry into Tokio, a method on a name over so many names; and its
+/// call on a type, where it has one, a function of a type over so many names.
 struct UnsafeFile {
     path: &'static str,
     calls: &'static [&'static str],
     read: Option<&'static str>,
     entry: (&'static str, usize),
+    on_a_type: Option<(&'static str, usize)>,
 }
 
 const UNSAFE_FILES: &[UnsafeFile] = &[
@@ -475,12 +484,14 @@ const UNSAFE_FILES: &[UnsafeFile] = &[
         calls: UNSAFE_CALLS,
         read: Some(UNSAFE_READ),
         entry: (UNSAFE_CREATE, 2),
+        on_a_type: None,
     },
     UnsafeFile {
         path: UNSAFE_FILE_UNIX,
         calls: UNSAFE_CALLS_UNIX,
         read: None,
         entry: (UNSAFE_PRE_EXEC, 1),
+        on_a_type: Some((UNSAFE_ON_A_TYPE, 1)),
     },
 ];
 
@@ -493,11 +504,13 @@ enum Approved {
     Read,
     /// The file's entry into Tokio, on a name, over its names.
     Entry,
+    /// The file's call on a type, over its names.
+    OnAType,
 }
 
 pub fn unsafe_code(workspace: &Workspace) -> Check {
     let mut check = Check::new(
-        "`unsafe` code is in two files: the one of Windows makes the twenty-four approved calls, the one approved read and the one approved entry into Tokio, the one of Linux and macOS the four approved calls and the one approved entry, and neither anything else",
+        "`unsafe` code is in two files: the one of Windows makes the twenty-four approved calls, the one approved read and the one approved entry into Tokio, the one of Linux and macOS the four approved calls, the one approved entry and the one approved call on a type, and neither anything else",
     );
     let mut sources: Vec<(&str, String)> = Vec::new();
     for path in workspace.files_ending_with(&[".rs"]) {
@@ -510,7 +523,7 @@ pub fn unsafe_code(workspace: &Workspace) -> Check {
         check.problem(problem);
     }
     check.note(format!(
-        "{files} Rust files; `unsafe` only in {UNSAFE_FILE}: {}; one read, {UNSAFE_READ} of two names; and one entry into Tokio, {UNSAFE_CREATE} of two names; and in {UNSAFE_FILE_UNIX}: {}; and one entry into Tokio, {UNSAFE_PRE_EXEC} of one name",
+        "{files} Rust files; `unsafe` only in {UNSAFE_FILE}: {}; one read, {UNSAFE_READ} of two names; and one entry into Tokio, {UNSAFE_CREATE} of two names; and in {UNSAFE_FILE_UNIX}: {}; one entry into Tokio, {UNSAFE_PRE_EXEC} of one name; and one call on a type, {UNSAFE_ON_A_TYPE} of one name",
         UNSAFE_CALLS.join(", "),
         UNSAFE_CALLS_UNIX.join(", ")
     ));
@@ -522,8 +535,9 @@ pub fn unsafe_code(workspace: &Workspace) -> Check {
 /// Outside the two files the word may not appear in code at all. Inside each, every use must be
 /// a block that consists of one of that file's approved calls and nothing else, with arguments in
 /// which nothing is called or dereferenced, or its approved read, whose arguments are two names,
-/// or its approved entry, on a name, over its names; and each approved call, the read and the
-/// entry must be made in exactly one place.
+/// or its approved entry, on a name, over its names, or its approved call on a type, over its
+/// names; and each approved call, the read, the entry and the call on a type must be made in
+/// exactly one place.
 pub fn unsafe_code_problems<'files>(
     files: impl IntoIterator<Item = (&'files str, &'files str)>,
 ) -> Vec<String> {
@@ -550,11 +564,13 @@ pub fn unsafe_code_problems<'files>(
         let mut made: BTreeMap<&str, usize> = BTreeMap::new();
         let mut reads = 0_usize;
         let mut entries = 0_usize;
+        let mut on_a_type = 0_usize;
         for position in uses {
             match approved_block(&code, position, file) {
                 Ok(Approved::Call(call)) => *made.entry(call).or_default() += 1,
                 Ok(Approved::Read) => reads += 1,
                 Ok(Approved::Entry) => entries += 1,
+                Ok(Approved::OnAType) => on_a_type += 1,
                 Err(what) => problems.push(format!("{path}:{}: {what}", line_of(&code, position))),
             }
         }
@@ -578,6 +594,17 @@ pub fn unsafe_code_problems<'files>(
             times => problems.push(format!(
                 "{path}: {entry} is used in {times} places; the entry is made in one place, behind one safe function"
             )),
+        }
+        if let Some((call, _)) = file.on_a_type {
+            match on_a_type {
+                1 => {}
+                0 => problems.push(format!(
+                    "{path}: the call on a type {call} is approved and is not made; remove it from the rule in xtask/src/sources.rs"
+                )),
+                times => problems.push(format!(
+                    "{path}: {call} is used in {times} places; the call on a type is made in one place, behind one safe function"
+                )),
+            }
         }
         for call in file.calls {
             match made.get(call).copied().unwrap_or(0) {
@@ -624,6 +651,13 @@ fn approved_block(code: &str, position: usize, file: &UnsafeFile) -> Result<Appr
     {
         return approved_names(rest.trim_start(), read, 2, Approved::Read);
     }
+    // The call on a type: `Type::function`, over its names.
+    if let Some((on_a_type, arity)) = file.on_a_type
+        && let Some(rest) = block.strip_prefix(on_a_type)
+        && !rest.bytes().next().is_some_and(is_rust_word_byte)
+    {
+        return approved_names(rest.trim_start(), on_a_type, arity, Approved::OnAType);
+    }
     let name_length = block.bytes().take_while(|byte| is_rust_word_byte(*byte)).count();
     let name = &block[..name_length];
     // The entry into Tokio: a method on a name, over its names.
@@ -668,10 +702,10 @@ fn approved_block(code: &str, position: usize, file: &UnsafeFile) -> Result<Appr
 }
 
 /// A block of one of the fixed forms that are no call to the system (the read, the entry into
-/// Tokio), given what follows its name: its parentheses, with `arity` names between them, and
-/// nothing else. The names are what safe code prepared before the block: the address and the
-/// length a call to Windows wrote, the options and the attributes of a pipe, the closure that
-/// runs in a tool's process.
+/// Tokio, the call on a type), given what follows its name: its parentheses, with `arity` names
+/// between them, and nothing else. The names are what safe code prepared before the block: the
+/// address and the length a call to Windows wrote, the options and the attributes of a pipe,
+/// the closure that runs in a tool's process, the reference of a list the system handed out.
 fn approved_names(rest: &str, form: &str, arity: usize, approved: Approved) -> Result<Approved, String> {
     let whole_block = || format!("the `unsafe` block with {form} holds more than that one use");
     if !rest.starts_with('(') {
@@ -2030,13 +2064,19 @@ mod tests {
     /// The one entry into Tokio the Unix file may make, in a function of its own.
     const THE_PRE_EXEC: &str = "fn enter() {\n    let _ = unsafe { command.pre_exec(closure) };\n}\n";
 
-    /// The Unix file as the rule wants it: its four calls, each once, and its entry.
+    /// The one call on a type the Unix file may make, in a function of its own.
+    const THE_WRAP: &str =
+        "fn wrap() {\n    let values = unsafe { CFArray::wrap_under_get_rule(reference) };\n}\n";
+
+    /// The Unix file as the rule wants it: its four calls, each once, its entry, and its call
+    /// on a type.
     fn the_unix_file() -> String {
         let mut text: String = UNSAFE_CALLS_UNIX
             .iter()
             .map(|call| format!("fn f() {{ unsafe {{ {call}(group, signal) }}; }}\n"))
             .collect();
         text.push_str(THE_PRE_EXEC);
+        text.push_str(THE_WRAP);
         text
     }
 
@@ -2078,7 +2118,7 @@ mod tests {
     }
 
     #[test]
-    fn the_unix_file_makes_its_four_calls_and_its_entry_once_each_and_nothing_else() {
+    fn the_unix_file_makes_its_four_calls_its_entry_and_its_call_on_a_type_once_each_and_nothing_else() {
         let windows: String = UNSAFE_CALLS
             .iter()
             .map(|call| format!("fn f() {{ unsafe {{ {call}(handle, &raw mut output) }}; }}\n"))
@@ -2087,6 +2127,7 @@ mod tests {
         let problems_of =
             |unix: &str| unsafe_code_problems([(UNSAFE_FILE, windows.as_str()), (UNSAFE_FILE_UNIX, unix)]);
         assert_eq!(UNSAFE_CALLS_UNIX.len(), 4);
+        assert_eq!(UNSAFE_ON_A_TYPE, "CFArray::wrap_under_get_rule");
         assert_eq!(problems_of(&the_unix_file()), Vec::<String>::new());
 
         // The entry is not there; it is there twice; it is over two names, or over none.
@@ -2121,6 +2162,57 @@ mod tests {
                 "{is}: {problems:?}"
             );
         }
+
+        // The call on a type likewise: not there; there twice; over a call, two names or none;
+        // and on another type, which is no approved call of either kind.
+        let without = the_unix_file().replace(THE_WRAP, "");
+        let problems = problems_of(&without);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0]
+                .contains("the call on a type CFArray::wrap_under_get_rule is approved and is not made"),
+            "{problems:?}"
+        );
+        let twice = format!("{}{}", the_unix_file(), THE_WRAP.replace("fn wrap", "fn again"));
+        assert!(
+            problems_of(&twice)
+                .iter()
+                .any(|problem| problem.contains("CFArray::wrap_under_get_rule is used in 2 places")),
+            "{:?}",
+            problems_of(&twice)
+        );
+        for (was, is) in [
+            ("(reference)", "(list.as_concrete_TypeRef())"),
+            ("(reference)", "(reference, more)"),
+            ("(reference)", "()"),
+        ] {
+            let text = format!("{without}{}", THE_WRAP.replace(was, is));
+            let problems = problems_of(&text);
+            assert!(
+                problems.iter().any(|problem| problem
+                    .contains("the arguments of CFArray::wrap_under_get_rule must be one name")),
+                "{is}: {problems:?}"
+            );
+        }
+        let other_type = format!("{without}{}", THE_WRAP.replace("CFArray::", "CFString::"));
+        let problems = problems_of(&other_type);
+        assert!(
+            problems
+                .iter()
+                .any(|problem| problem.contains("must consist of one of the approved calls")),
+            "{problems:?}"
+        );
+        // The Windows file has no call on a type.
+        let problems = unsafe_code_problems([
+            (UNSAFE_FILE, format!("{windows}{THE_WRAP}").as_str()),
+            (UNSAFE_FILE_UNIX, the_unix_file().as_str()),
+        ]);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0].starts_with(UNSAFE_FILE)
+                && problems[0].contains("must consist of one of the approved calls"),
+            "{problems:?}"
+        );
 
         // A call of the Windows file is not one of the Unix file's, and the read is not for it.
         let text = format!(

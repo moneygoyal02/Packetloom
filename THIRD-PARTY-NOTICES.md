@@ -349,23 +349,24 @@ not listed.
 - **wry 0.58.2** (Rust): licence `Apache-2.0 OR MIT`; source <https://crates.io/crates/wry/0.58.2>; text [12] [217] [218]
 - **x11 2.21.0** (Rust): licence `MIT`; source <https://crates.io/crates/x11/2.21.0>; text [3]
 - **x11-dl 2.21.0** (Rust): licence `MIT`; source <https://crates.io/crates/x11-dl/2.21.0>; text [3]
+- **xattr 1.7.0** (Rust): licence `MIT OR Apache-2.0`; source <https://crates.io/crates/xattr/1.7.0>; text [12] [219]
 - **yoke 0.8.4** (Rust): licence `Unicode-3.0`; source <https://crates.io/crates/yoke/0.8.4>; text [96]
-- **zbus 5.19.0** (Rust): licence `MIT`; source <https://crates.io/crates/zbus/5.19.0>; text [219]
-- **zbus_names 4.3.5** (Rust): licence `MIT`; source <https://crates.io/crates/zbus_names/4.3.5>; text [219]
-- **zcheapstr 1.4.0** (Rust): licence `MIT`; source <https://crates.io/crates/zcheapstr/1.4.0>; text [220]
+- **zbus 5.19.0** (Rust): licence `MIT`; source <https://crates.io/crates/zbus/5.19.0>; text [220]
+- **zbus_names 4.3.5** (Rust): licence `MIT`; source <https://crates.io/crates/zbus_names/4.3.5>; text [220]
+- **zcheapstr 1.4.0** (Rust): licence `MIT`; source <https://crates.io/crates/zcheapstr/1.4.0>; text [221]
 - **zerofrom 0.1.8** (Rust): licence `Unicode-3.0`; source <https://crates.io/crates/zerofrom/0.1.8>; text [96]
-- **zeroize 1.9.2** (Rust): licence `Apache-2.0 OR MIT`; source <https://crates.io/crates/zeroize/1.9.2>; text [58] [221]
+- **zeroize 1.9.2** (Rust): licence `Apache-2.0 OR MIT`; source <https://crates.io/crates/zeroize/1.9.2>; text [58] [222]
 - **zerotrie 0.2.5** (Rust): licence `Unicode-3.0`; source <https://crates.io/crates/zerotrie/0.2.5>; text [96]
 - **zerovec 0.11.9** (Rust): licence `Unicode-3.0`; source <https://crates.io/crates/zerovec/0.11.9>; text [96]
-- **zlib-rs 0.6.9** (Rust): licence `Zlib`; source <https://crates.io/crates/zlib-rs/0.6.9>; text [222]
+- **zlib-rs 0.6.9** (Rust): licence `Zlib`; source <https://crates.io/crates/zlib-rs/0.6.9>; text [223]
 - **zmij 1.0.23** (Rust): licence `MIT`; source <https://crates.io/crates/zmij/1.0.23>; text [3]
-- **zvariant 5.15.1** (Rust): licence `MIT`; source <https://crates.io/crates/zvariant/5.15.1>; text [219]
+- **zvariant 5.15.1** (Rust): licence `MIT`; source <https://crates.io/crates/zvariant/5.15.1>; text [220]
 - **zvariant_utils 4.2.0** (Rust): licence `MIT`; source <https://crates.io/crates/zvariant_utils/4.2.0>; text [3]
 - **@tauri-apps/api 2.13.0** (JavaScript): licence `Apache-2.0 OR MIT`; source <https://www.npmjs.com/package/@tauri-apps/api/v/2.13.0>; text [66] [182]
-- **react 19.3.1** (JavaScript): licence `MIT`; source <https://www.npmjs.com/package/react/v/19.3.1>; text [223]
-- **react-dom 19.3.1** (JavaScript): licence `MIT`; source <https://www.npmjs.com/package/react-dom/v/19.3.1>; text [223]
-- **scheduler 0.28.0** (JavaScript): licence `MIT`; source <https://www.npmjs.com/package/scheduler/v/0.28.0>; text [223]
-- **zustand 5.1.0** (JavaScript): licence `MIT`; source <https://www.npmjs.com/package/zustand/v/5.1.0>; text [224]
+- **react 19.3.1** (JavaScript): licence `MIT`; source <https://www.npmjs.com/package/react/v/19.3.1>; text [224]
+- **react-dom 19.3.1** (JavaScript): licence `MIT`; source <https://www.npmjs.com/package/react-dom/v/19.3.1>; text [224]
+- **scheduler 0.28.0** (JavaScript): licence `MIT`; source <https://www.npmjs.com/package/scheduler/v/0.28.0>; text [224]
+- **zustand 5.1.0** (JavaScript): licence `MIT`; source <https://www.npmjs.com/package/zustand/v/5.1.0>; text [225]
 
 ## Programs Packetloom can fetch for you, which it does not ship
 
@@ -14456,7 +14457,37 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/wry.git
 Creator: Person: Daniel Thompson-Yvetot
 ```
 
-### [219] LICENSE of zbus 5.19.0
+### [219] LICENSE-MIT of xattr 1.7.0
+
+```text
+Copyright (c) 2015 Steven Allen
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+```
+
+### [220] LICENSE of zbus 5.19.0
 
 ```text
 Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
@@ -14486,7 +14517,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### [220] LICENSE of zcheapstr 1.4.0
+### [221] LICENSE of zcheapstr 1.4.0
 
 ```text
 Copyright (c) 2026 Zeeshan Ali Khan & zcheapstr contributors
@@ -14516,7 +14547,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### [221] LICENSE-MIT of zeroize 1.9.2
+### [222] LICENSE-MIT of zeroize 1.9.2
 
 ```text
 Copyright (c) 2018-2026 The RustCrypto Project Developers
@@ -14546,7 +14577,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### [222] LICENSE of zlib-rs 0.6.9
+### [223] LICENSE of zlib-rs 0.6.9
 
 ```text
 (C) 2024 Trifecta Tech Foundation 
@@ -14570,7 +14601,7 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 ```
 
-### [223] LICENSE of react 19.3.1
+### [224] LICENSE of react 19.3.1
 
 ```text
 MIT License
@@ -14596,7 +14627,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### [224] LICENSE of zustand 5.1.0
+### [225] LICENSE of zustand 5.1.0
 
 ```text
 MIT License

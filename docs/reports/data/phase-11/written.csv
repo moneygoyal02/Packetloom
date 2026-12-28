@@ -43,3 +43,13 @@ at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2026-12-28T15:29:13,11C,the interface's tests typecheck lint and the format check of everything after 11C,0,70,2.3,201.6,71
 2026-12-28T15:30:47,11C,the release build of the four programs then the smoke test and the isolation self-test plain and with the network log on it,1,517,394.2,1471.9,95
 2026-12-28T15:40:28,11C,the shell's tests clippy of the shell the release build of the desktop program again then the smoke test and the isolation self-test plain and with the network log (the refusal of an argument writes no log),0,267,544.7,942.8,159
+2026-12-28T17:12:58,11C,check of platform-services network-manager download-engine service-host and xtask with their tests after the fixes of the four tests and the list of macOS,101,8,1.8,31.6,6
+2026-12-28T17:18:51,11C,check of platform-services network-manager download-engine service-host and xtask with their tests after the fixes of the four tests and the list of macOS (xattr behind the testing feature),0,12,14.2,30.8,40
+2026-12-28T17:19:26,11C,the macOS cross-target check of the whole workspace after the fixes (the list of the proxy setting read),0,40,324.8,290,96
+2026-12-28T17:20:18,11C,the Linux cross-target check of the library crates the engine the client and the bridge after the fixes,0,16,11.7,101.1,55
+2026-12-28T17:20:53,11C,the format check and clippy of platform-services network-manager download-engine service-host xtask and test-support with their tests after the fixes,1,4,0.1,25.4,7
+2026-12-28T17:21:07,11C,cargo fmt then the format check and clippy of platform-services network-manager download-engine service-host xtask and test-support with their tests after the fixes,0,21,18.4,33.4,58
+2026-12-28T17:21:50,11C,the tests of platform-services network-manager and xtask then check-architecture after the fixes,0,80,316.8,330.7,136
+2026-12-28T17:23:44,11C,the mark tests of the engine and of the resumption and the key tests of service-host after the fixes,0,67,636.2,496.7,35
+2026-12-28T17:28:32,11C,the format check clippy of platform-services and xtask check-architecture the licence notices and prettier after the docs of the fix,1,53,79,100.2,127
+2026-12-28T17:30:59,11C,clippy of the six crates touched then the Linux and macOS cross-target checks again on the lock with xattr alone added then prettier,0,41,32.6,205.7,147

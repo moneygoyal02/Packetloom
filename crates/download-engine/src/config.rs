@@ -258,13 +258,14 @@ fn proxy_setting_of_this_system() -> SystemProxy {
             ) -> Option<(&str, Option<u16>)> {
                 endpoint.map(|endpoint| (endpoint.host.as_str(), endpoint.port))
             }
+            let exceptions: Vec<&str> = values.exceptions.iter().map(String::as_str).collect();
             SystemProxy::from_macos(&MacOsSetting {
                 http: endpoint(values.http.as_ref()),
                 https: endpoint(values.https.as_ref()),
                 socks: endpoint(values.socks.as_ref()),
                 script: values.script.as_deref(),
                 discovers: values.discovers,
-                exceptions_not_read: values.exceptions_not_read,
+                exceptions: &exceptions,
                 excludes_simple_hostnames: values.excludes_simple_hostnames,
             })
         }

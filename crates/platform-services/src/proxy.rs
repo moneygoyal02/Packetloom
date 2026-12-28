@@ -47,12 +47,12 @@ pub struct MacOsProxyValues {
     pub script: Option<String>,
     /// `ProxyAutoDiscoveryEnable`: whether the system is set to look for a proxy on the network.
     pub discovers: bool,
-    /// `ExceptionsList`: how many hosts the user listed as needing no proxy. The entries
-    /// themselves are not read: the bindings hand the list out as an array of untyped
-    /// references, and turning one into text takes a call that is `unsafe` in them, which the
-    /// rules of this project put to the owner first (docs/roadmap.md, D164). A proxy with such
-    /// a list beside it is a setting the engine cannot follow, and says so.
-    pub exceptions_not_read: usize,
+    /// `ExceptionsList`: the hosts the user listed as needing no proxy, each entry as the user
+    /// typed it (`*.local` and `169.254/16` on a Mac as installed). The bindings hand the list
+    /// out untyped, and it is given its type in the one place that may (`unix.rs`; D164,
+    /// point 7); an entry that is no text is left out here. What an entry means is the network
+    /// layer's to say, by the convention of macOS.
+    pub exceptions: Vec<String>,
     /// `ExcludeSimpleHostnames`: whether a name without a dot needs no proxy.
     pub excludes_simple_hostnames: bool,
 }
@@ -132,7 +132,9 @@ fn values_of_this_system() -> io::Result<SystemProxyValues> {
 /// macOS: the proxies of the network settings, read through the SystemConfiguration framework
 /// in safe code: a dynamic store of the system's is asked for the proxies of the current
 /// location, and the few values of the dictionary it answers with are read by name. Nothing
-/// is watched, and nothing is written.
+/// is watched, and nothing is written. The one list among the values, the hosts that need no
+/// proxy, is handed out untyped and is given its type in `unix.rs` (D164, point 7), the one
+/// call of this reading that is not safe code.
 #[cfg(target_os = "macos")]
 mod macos {
     use std::io;
@@ -167,14 +169,21 @@ mod macos {
                 .map(|text| text.to_string())
         }
 
-        /// How many entries a list has: the list itself is handed out untyped, and is not
-        /// read (`MacOsProxyValues::exceptions_not_read`).
-        fn count(&self, key: &str) -> usize {
-            self.dictionary
+        /// The entries of a list, each that is text. The list is handed out untyped, and is
+        /// given its type in the one place that may (`crate::unix::values_of_the_list`).
+        fn texts(&self, key: &str) -> Vec<String> {
+            let Some(list) = self
+                .dictionary
                 .find(CFString::new(key))
                 .and_then(|value| value.downcast::<CFArray>())
-                .map(|array| usize::try_from(array.len()).unwrap_or(0))
-                .unwrap_or(0)
+            else {
+                return Vec::new();
+            };
+            crate::unix::values_of_the_list(&list)
+                .iter()
+                .filter_map(|value| value.downcast::<CFString>())
+                .map(|text| text.to_string())
+                .collect()
         }
 
         fn switched_on(&self, key: &str) -> bool {
@@ -218,7 +227,7 @@ mod macos {
                 .map(|script| script.trim().to_owned())
                 .filter(|script| !script.is_empty()),
             discovers: proxies.switched_on("ProxyAutoDiscoveryEnable"),
-            exceptions_not_read: proxies.count("ExceptionsList"),
+            exceptions: proxies.texts("ExceptionsList"),
             excludes_simple_hostnames: proxies.switched_on("ExcludeSimpleHostnames"),
         })
     }
@@ -558,6 +567,18 @@ mod tests {
         assert_eq!(system_setting_is_read(), read_as != "not read");
         // Read twice, it is the same: nothing was written by the first reading.
         assert_eq!(system_proxy_values().unwrap(), values);
+
+        // On a Mac the list of hosts that need no proxy is read entry by entry (D164, point
+        // 7): each is text, and a Mac as installed lists `*.local` and `169.254/16`. The job of
+        // the workflow prints what the runner holds, whatever it is.
+        if let SystemProxyValues::MacOs(macos) = &values {
+            eprintln!("the hosts that need no proxy on this Mac: {:?}", macos.exceptions);
+            assert!(
+                macos.exceptions.iter().all(|entry| !entry.trim().is_empty()),
+                "{:?}",
+                macos.exceptions
+            );
+        }
 
         // A run of the tests that sets the proxy variables says so with this one, and then the
         // values that were read are the ones it set: the job of the workflow on Linux does

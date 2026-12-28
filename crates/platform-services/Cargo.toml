@@ -40,8 +40,10 @@ tools = ["tokio/process"]
 # Places of a test's own for the registration with the browsers (src/browsers.rs, `testing`):
 # folders of the test's, and on Windows a key of the test's own in the user's hive, which is
 # removed with the test. For the tests of the crates above this one; no program is built with
-# it (xtask/src/graph.rs, TEST_ONLY_FEATURES).
-testing = []
+# it (xtask/src/graph.rs, TEST_ONLY_FEATURES). Since Phase 11, subphase 11C, also the reading of
+# a file's extended attributes (src/origin.rs, `extended_attribute`), with which the tests of
+# the engine read back the marks of Linux and macOS: the product writes them and reads none.
+testing = ["dep:xattr"]
 
 # Twenty-four calls to Windows that have no safe form in Rust's standard library (docs/roadmap.md,
 # D26, D41, D50, D81, D116, D128, D154 and D157): what a volume can do, marking a file sparse, free space, the
@@ -87,6 +89,9 @@ windows-sys = { workspace = true, features = [
 # sandbox in the tool's process before it starts. A further call needs a decision of the owner.
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
+# The reading of extended attributes for the tests alone (the feature `testing` above); in no
+# program. On Windows the crate does not build, and a test reads the stream of the mark as a file.
+xattr = { workspace = true, optional = true }
 
 # Linux: the floor of a tool's sandbox (src/unix.rs; docs/roadmap.md, D161, point E): the seccomp
 # filter and the Landlock ruleset, each built in this process and put on the tool in its own

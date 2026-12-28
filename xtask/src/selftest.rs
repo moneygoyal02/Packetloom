@@ -280,6 +280,20 @@ const CONTENT_PROBES: &[ContentProbe] = &[
         expected: "must be one name",
     },
     ContentProbe {
+        what: "the call on a type of the Unix file made over a reference that is taken where it is used",
+        path: UNSAFE_FILE_UNIX,
+        extra: "fn again(list: &CFArray) -> CFArray<CFType> {\n    unsafe { CFArray::wrap_under_get_rule(list.as_concrete_TypeRef()) }\n}\n",
+        with_the_approved: true,
+        expected: "the arguments of CFArray::wrap_under_get_rule must be one name",
+    },
+    ContentProbe {
+        what: "the call on a type of the Unix file made on another type",
+        path: UNSAFE_FILE_UNIX,
+        extra: "fn text(reference: CFStringRef) -> CFString {\n    unsafe { CFString::wrap_under_get_rule(reference) }\n}\n",
+        with_the_approved: true,
+        expected: "an `unsafe` block that begins with `CFString::wrap_under_get_rule",
+    },
+    ContentProbe {
         what: "a call that is not approved in the one file",
         path: UNSAFE_FILE,
         extra: "fn one_more(name: *const u16) {\n    unsafe { DeleteFileW(name) };\n}\n",
@@ -365,14 +379,17 @@ fn the_approved_calls() -> String {
     text
 }
 
-/// The approved calls of the Unix file, each in a block of its own, and its one approved entry
-/// into Tokio, as a source text.
+/// The approved calls of the Unix file, each in a block of its own, its one approved entry into
+/// Tokio, and its one approved call on a type, as a source text.
 fn the_approved_unix_calls() -> String {
     let mut text: String = UNSAFE_CALLS_UNIX
         .iter()
         .map(|call| format!("fn call_{call}() {{\n    let _ = unsafe {{ {call}(group, signal) }};\n}}\n"))
         .collect();
     text.push_str("fn enter_the_floor() {\n    let _ = unsafe { command.pre_exec(closure) };\n}\n");
+    text.push_str(
+        "fn values_of_the_list() {\n    let _ = unsafe { CFArray::wrap_under_get_rule(reference) };\n}\n",
+    );
     text
 }
 

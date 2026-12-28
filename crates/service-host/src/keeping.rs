@@ -9,8 +9,10 @@
 //!
 //! A host that is started without a word about it has the system keep the key
 //! ([`SystemKeeper`]): on Windows the key is sealed by the system's data protection for the
-//! user and kept as a file in the application's data folder; macOS and Linux have no store in
-//! this phase.
+//! user and kept as a file in the application's data folder; on macOS the keychain keeps it
+//! and the file names the entry; on Linux the program keeps it in the file itself, which the
+//! user alone may read (`platform_services::keys`; Phase 11, subphase 11C; docs/roadmap.md,
+//! D164, point 6).
 //!
 //! Where nothing keeps a key ([`NoStore`]), nothing is stored: a user and a password live in
 //! memory until the engine ends, a download that needs them asks again after that, and
@@ -154,18 +156,35 @@ mod tests {
             Kept::Key(kept) => assert_eq!(kept.expose(), key.expose()),
             other => panic!("{other:?}"),
         }
-        // The file holds the key as the system sealed it, and not the key.
+        // The file holds the key as the system sealed it, and not the key; on Linux, where the
+        // program keeps the key itself (D164, point 6), it holds the key and nothing else, and
+        // the user alone may read it.
         let file = std::fs::read(&path).unwrap();
-        assert!(
-            !file
-                .windows(SecretKey::LENGTH)
-                .any(|window| window == key.expose())
-        );
+        if KeyFile::HOLDS_THE_KEY {
+            assert_eq!(file, key.expose());
+            assert_eq!(
+                KeyFile::new(&path).mode().unwrap(),
+                Some(0o600),
+                "the mode of the file"
+            );
+        } else {
+            assert!(
+                !file
+                    .windows(SecretKey::LENGTH)
+                    .any(|window| window == key.expose())
+            );
+        }
 
-        // What is kept and does not open counts as no key, and says why.
+        // What is kept and does not open counts as no key, and says why: where the file holds
+        // the key itself, a file of another length than a key's is no key.
         std::fs::write(&path, b"no key of this user").unwrap();
+        let expected = if KeyFile::HOLDS_THE_KEY {
+            format!("what is kept has 19 bytes, and a key has {}", SecretKey::LENGTH)
+        } else {
+            "it does not open for this user".to_owned()
+        };
         match keeper.kept() {
-            Kept::Unopenable(why) => assert!(why.starts_with("it does not open for this user"), "{why}"),
+            Kept::Unopenable(why) => assert!(why.starts_with(&expected), "{why}"),
             other => panic!("{other:?}"),
         }
         // A new key takes its place.

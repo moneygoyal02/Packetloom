@@ -204,10 +204,12 @@ impl SystemProxy {
     /// proxy for `http` sources and the one for `https` sources, each its own where one is
     /// switched on and the SOCKS proxy otherwise; a proxy script cannot be followed, as on
     /// Windows; a system set to discover a proxy is not searched for one (D47), and the report
-    /// says so; and a list of hosts that need no proxy, which this program cannot read on that
-    /// system yet (`exceptions_not_read`), makes a setting with a proxy one that cannot be
-    /// followed, since the engine must not send to a proxy what the user kept from it. Names
-    /// without a dot need no proxy where the setting says so (`<local>`, as Windows has it).
+    /// says so; and the hosts that need no proxy as the user listed them, read by the
+    /// convention of macOS (`SystemList::MacOs`: a name for that host alone, patterns, a range
+    /// with its address cut short), an entry that is not understood left out with a note, so
+    /// that the host it was meant for goes through the proxy and never the other way round.
+    /// Names without a dot need no proxy where the setting says so (`<local>`, as Windows has
+    /// it).
     pub fn from_macos(setting: &MacOsSetting<'_>) -> Self {
         if set(setting.script).is_some() {
             return Self::cannot_follow(
@@ -259,25 +261,13 @@ impl SystemProxy {
                 did_not_look: setting.discovers,
             };
         }
-        if setting.exceptions_not_read > 0 {
-            return Self::cannot_follow(format_args!(
-                "the system names a proxy and {} {} that need none, which the engine cannot read on this system yet",
-                setting.exceptions_not_read,
-                if setting.exceptions_not_read == 1 {
-                    "host"
-                } else {
-                    "hosts"
-                }
-            ));
+        // The hosts that need no proxy, as the user listed them, and the names without a dot
+        // where the setting says so.
+        let mut entries: Vec<&str> = setting.exceptions.to_vec();
+        if setting.excludes_simple_hostnames {
+            entries.push("<local>");
         }
-        let (bypass, left_out) = BypassList::of_a_system(
-            if setting.excludes_simple_hostnames {
-                "<local>"
-            } else {
-                ""
-            },
-            SystemList::Windows,
-        );
+        let (bypass, left_out) = BypassList::of_a_system(&entries.join(";"), SystemList::MacOs);
         notes.extend(left_out.iter().map(left_out_note));
         Self::Follow {
             rules: Box::new(ProxyRules { http, https, bypass }),
@@ -298,9 +288,8 @@ pub struct MacOsSetting<'setting> {
     pub script: Option<&'setting str>,
     /// Whether the system is set to look for a proxy on the network.
     pub discovers: bool,
-    /// How many hosts the user listed as needing no proxy, which this program cannot read on
-    /// that system yet.
-    pub exceptions_not_read: usize,
+    /// The hosts the user listed as needing no proxy, each entry as typed.
+    pub exceptions: &'setting [&'setting str],
     /// Whether a name without a dot needs no proxy.
     pub excludes_simple_hostnames: bool,
 }
@@ -1010,9 +999,9 @@ mod tests {
     }
 
     #[test]
-    fn macos_with_no_proxy_on_comes_to_a_direct_connection_and_the_list_it_cannot_read_does_not_matter() {
+    fn macos_with_no_proxy_on_comes_to_a_direct_connection_whatever_the_list_holds() {
         let setting = MacOsSetting {
-            exceptions_not_read: 2,
+            exceptions: &["*.local", "169.254/16", "not understood:8080"],
             excludes_simple_hostnames: true,
             ..macos()
         };
@@ -1080,26 +1069,77 @@ mod tests {
     }
 
     #[test]
-    fn macos_with_a_script_or_an_unread_list_of_exceptions_beside_a_proxy_cannot_be_followed() {
+    fn macos_with_a_script_cannot_be_followed() {
         let script = MacOsSetting {
             script: Some("http://proxies.example/proxy.pac"),
             http: Some(("proxy.example", Some(8080))),
             ..macos()
         };
         assert!(refused(SystemProxy::from_macos(&script)).contains("proxy script"));
+    }
 
-        let unread = MacOsSetting {
+    /// The hosts that need no proxy, as a Mac is installed with them and as a user adds to
+    /// them (D164, point 7): read by the convention of macOS, an entry that is not understood
+    /// left out with a note, the host it was meant for going through the proxy.
+    #[test]
+    fn macos_hosts_that_need_no_proxy_are_followed_and_an_entry_not_understood_is_left_out_with_a_note() {
+        let installed = MacOsSetting {
             http: Some(("proxy.example", Some(8080))),
-            exceptions_not_read: 2,
+            exceptions: &["*.local", "169.254/16"],
             ..macos()
         };
-        let why = refused(SystemProxy::from_macos(&unread));
-        assert!(why.contains("2 hosts that need none"), "{why}");
-        let one = MacOsSetting {
-            exceptions_not_read: 1,
-            ..unread
+        let (rules, notes) = followed(SystemProxy::from_macos(&installed));
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(rules.bypass.to_string(), "*.local, 169.254.0.0/16");
+        assert_eq!(way(&rules, "http://printer.local/status"), None);
+        assert_eq!(way(&rules, "http://169.254.7.7/"), None);
+        assert_eq!(
+            way(&rules, "http://files.example/a"),
+            Some("http://proxy.example:8080".to_owned())
+        );
+        // A name without a dot goes through the proxy unless the setting says otherwise.
+        assert_eq!(
+            way(&rules, "http://nas/share"),
+            Some("http://proxy.example:8080".to_owned())
+        );
+
+        // A user's own entries beside them: a host, a range in full, a pattern, and one that
+        // is not understood, which is left out with a note and whose host goes through the
+        // proxy. With `<local>` as the setting says.
+        let added = MacOsSetting {
+            exceptions: &[
+                "*.local",
+                "169.254/16",
+                "files.example",
+                "10.0.0.0/8",
+                "build-*",
+                "other.example:8080",
+            ],
+            excludes_simple_hostnames: true,
+            ..installed
         };
-        assert!(refused(SystemProxy::from_macos(&one)).contains("1 host that need none"));
+        let (rules, notes) = followed(SystemProxy::from_macos(&added));
+        assert_eq!(
+            rules.bypass.to_string(),
+            "*.local, 169.254.0.0/16, files.example, 10.0.0.0/8, build-*, <local>"
+        );
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(
+            notes[0].contains("`other.example:8080`") && notes[0].contains("no port"),
+            "{notes:?}"
+        );
+        assert_eq!(way(&rules, "http://files.example/a"), None);
+        assert_eq!(way(&rules, "http://10.9.8.7/a"), None);
+        assert_eq!(way(&rules, "http://build-7/a"), None);
+        assert_eq!(way(&rules, "http://nas/share"), None);
+        assert_eq!(
+            way(&rules, "http://www.files.example/a"),
+            Some("http://proxy.example:8080".to_owned())
+        );
+        assert_eq!(
+            way(&rules, "http://other.example:8080/a"),
+            Some("http://proxy.example:8080".to_owned())
+        );
     }
 
     #[test]

@@ -185,12 +185,29 @@ impl KeyFile {
         "nobody: this system has no store"
     };
 
+    /// Whether the file holds the key itself: on Linux, where the program keeps it (D164,
+    /// point 6). On Windows and macOS the file holds what the system made of the key, and
+    /// nothing of the key; a test that searches the disk for the key leaves the file out where
+    /// this is true, and looks at the file by itself.
+    pub const HOLDS_THE_KEY: bool = cfg!(target_os = "linux");
+
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self { path: path.into() }
     }
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The mode of the file, its lowest nine bits (`0o600` where the user alone may read and
+    /// write it), on the systems that have one; `None` on Windows, which has none.
+    ///
+    /// # Errors
+    ///
+    /// If the file cannot be looked at.
+    pub fn mode(&self) -> io::Result<Option<u32>> {
+        let permissions = std::fs::metadata(&self.path)?.permissions();
+        Ok(mode_of(&permissions))
     }
 
     /// What is kept, opened by this system for the user who runs the program.
@@ -332,6 +349,18 @@ fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = options.open(path)?;
     file.write_all(bytes)?;
     file.sync_all()
+}
+
+/// The mode bits of a file, where the system has them.
+#[cfg(unix)]
+fn mode_of(permissions: &std::fs::Permissions) -> Option<u32> {
+    use std::os::unix::fs::PermissionsExt;
+    Some(permissions.mode() & 0o777)
+}
+
+#[cfg(not(unix))]
+fn mode_of(_permissions: &std::fs::Permissions) -> Option<u32> {
+    None
 }
 
 #[cfg(test)]
@@ -493,13 +522,17 @@ mod tests {
     #[test]
     fn on_windows_the_key_is_sealed_for_this_user_and_kept_as_a_file() {
         const { assert!(KeyFile::HAS_A_STORE) };
+        const { assert!(!KeyFile::HOLDS_THE_KEY) };
         let folder = test_support::scratch_dir();
         let file = KeyFile::new(folder.path().join("secrets.key"));
         assert!(matches!(file.load(), KeptKey::Nothing));
+        assert_eq!(file.mode().unwrap_err().kind(), io::ErrorKind::NotFound);
 
         let key = a_key(0xc0);
         file.store(&key).unwrap();
         assert_eq!(names_in(folder.path()), ["secrets.key"]);
+        // Windows has no mode bits to speak of.
+        assert_eq!(file.mode().unwrap(), None);
         // The file is what Windows made of the key: longer than the key, and without it.
         let kept = std::fs::read(file.path()).unwrap();
         assert!(kept.len() > key.len());
@@ -570,18 +603,24 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn on_linux_the_key_is_kept_by_the_program_in_a_file_the_user_alone_may_read() {
-        use std::os::unix::fs::PermissionsExt;
-
         const { assert!(KeyFile::HAS_A_STORE) };
+        const { assert!(KeyFile::HOLDS_THE_KEY) };
         assert_eq!(KeyFile::KEEPER, "the program, in a file the user alone may read");
         let folder = test_support::scratch_dir();
         let file = KeyFile::new(folder.path().join("secrets.key"));
         assert!(matches!(file.load(), KeptKey::Nothing));
+        assert_eq!(file.mode().unwrap_err().kind(), io::ErrorKind::NotFound);
         file.store(&a_key(1)).unwrap();
-        let mode = std::fs::metadata(file.path()).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600, "the mode of the file");
+        assert_eq!(file.mode().unwrap(), Some(0o600), "the mode of the file");
+        // The file holds the key as it is, and nothing else.
+        assert_eq!(std::fs::read(file.path()).unwrap(), a_key(1));
         assert!(matches!(file.load(), KeptKey::Key(key) if *key == a_key(1)));
         file.store(&a_key(2)).unwrap();
+        assert_eq!(
+            file.mode().unwrap(),
+            Some(0o600),
+            "the mode of the file written again"
+        );
         assert!(matches!(file.load(), KeptKey::Key(key) if *key == a_key(2)));
         assert_eq!(names_in(folder.path()), vec!["secrets.key".to_owned()]);
     }
@@ -594,6 +633,7 @@ mod tests {
     #[test]
     fn on_macos_the_key_is_kept_in_the_keychain_and_the_file_names_the_entry() {
         const { assert!(KeyFile::HAS_A_STORE) };
+        const { assert!(!KeyFile::HOLDS_THE_KEY) };
         assert_eq!(KeyFile::KEEPER, "the keychain");
         let folder = test_support::scratch_dir();
         let file = KeyFile::new(folder.path().join("secrets.key"));
@@ -610,6 +650,7 @@ mod tests {
         }
         let kept = file.load();
         let named = std::fs::read(file.path()).unwrap();
+        let mode = file.mode();
         let other = KeyFile::new(folder.path().join("other.key"));
         std::fs::write(other.path(), &named).unwrap();
         let of_another = other.load();
@@ -619,6 +660,7 @@ mod tests {
             account.as_bytes(),
             "the file names the entry and holds nothing of the key"
         );
+        assert_eq!(mode.unwrap(), Some(0o600), "the mode of the file");
         assert!(
             matches!(&kept, KeptKey::Key(key) if **key == a_key(1)),
             "{kept:?}"

@@ -2896,6 +2896,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "windows-sys 0.101.0",
+ "xattr",
  "zeroize",
 ]
 
@@ -5470,6 +5471,16 @@ dependencies = [
  "rusticata-macros",
  "thiserror 2.0.21",
  "time",
+]
+
+[[package]]
+name = "xattr"
+version = "1.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "963d6fab92d5504b971dc8bd90ca743c2575e590bc8071ea5bc571598667ae08"
+dependencies = [
+ "libc",
+ "rustix",
 ]
 
 [[package]]

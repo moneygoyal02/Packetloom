@@ -20,8 +20,11 @@
 //!
 //! The list of a system is written by the system's own convention ([`BypassList::of_a_system`]).
 //! In the environment a plain name stands for the host and for every host below it; in the
-//! settings of Windows it stands for that host alone, as it does in the table above.
+//! settings of Windows it stands for that host alone, as it does in the table above, and so it
+//! does in the network settings of macOS, which also write a range with its address cut short
+//! (`169.254/16` for `169.254.0.0/16`).
 
+use std::borrow::Cow;
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -53,6 +56,13 @@ pub enum SystemList {
     /// The variable `NO_PROXY`: entries separated by commas, a name for the host and for every
     /// host below it, addresses and ranges, and `*` for everything.
     Environment,
+    /// The network settings of a macOS user ("Bypass proxy settings for these Hosts & Domains";
+    /// Phase 11, subphase 11C, D164): the entries as the system hands them out one by one,
+    /// joined by semicolons as on Windows; a name for that host alone, patterns with `*`
+    /// (`*.local`), and a range whose address is cut short, `169.254/16` for `169.254.0.0/16`,
+    /// as macOS writes the one it is installed with. A range without a slash is not guessed
+    /// at, as on the other systems.
+    MacOs,
 }
 
 /// One entry of a list.
@@ -128,11 +138,16 @@ impl BypassList {
             return (Self { rules }, left_out);
         }
         let separates = |character: char| match how {
-            SystemList::Windows => character == ';' || character.is_whitespace(),
+            SystemList::Windows | SystemList::MacOs => character == ';' || character.is_whitespace(),
             SystemList::Environment => character == ',' || character.is_whitespace(),
         };
         for entry in text.split(separates).filter(|entry| !entry.is_empty()) {
-            let rule = match read(entry) {
+            let as_read = if how == SystemList::MacOs {
+                with_the_octets_filled_in(entry)
+            } else {
+                Cow::Borrowed(entry)
+            };
+            let rule = match read(&as_read) {
                 // In the environment a name is a domain: itself and what lies below it.
                 Ok(Rule::Host(name)) if how == SystemList::Environment => Rule::Domain(name),
                 Ok(rule) => rule,
@@ -320,6 +335,29 @@ fn read_address(text: &str) -> Option<IpAddr> {
         .filter(|inner| inner.contains(':'))
         .unwrap_or(text);
     bare.parse::<IpAddr>().ok().map(|address| address.to_canonical())
+}
+
+/// A range as macOS writes it, with the address cut short after one, two or three of its
+/// octets (`169.254/16`), written in full (`169.254.0.0/16`), which is how the system reads
+/// it: the octets left out are zero. Anything else is left as it is, for [`read`] to judge.
+fn with_the_octets_filled_in(entry: &str) -> Cow<'_, str> {
+    let Some((address, prefix)) = entry.split_once('/') else {
+        return Cow::Borrowed(entry);
+    };
+    let octets: Vec<&str> = address.split('.').collect();
+    let is_an_octet = |octet: &&str| {
+        !octet.is_empty() && octet.len() <= 3 && octet.bytes().all(|byte| byte.is_ascii_digit())
+    };
+    if !(1..4).contains(&octets.len()) || !octets.iter().all(is_an_octet) {
+        return Cow::Borrowed(entry);
+    }
+    let mut filled_in = address.to_owned();
+    for _ in octets.len()..4 {
+        filled_in.push_str(".0");
+    }
+    filled_in.push('/');
+    filled_in.push_str(prefix);
+    Cow::Owned(filled_in)
 }
 
 /// A range of addresses: an address, a slash, and how many of its bits count.
@@ -705,8 +743,8 @@ mod tests {
         );
         assert!(!list.covers("example.com") && !list.covers("other.example"));
 
-        // The star for everything, in both.
-        for how in [SystemList::Windows, SystemList::Environment] {
+        // The star for everything, in all three.
+        for how in [SystemList::Windows, SystemList::Environment, SystemList::MacOs] {
             let (everything, left_out) = BypassList::of_a_system("*", how);
             assert!(left_out.is_empty());
             assert!(everything.covers("anything.example") && everything.covers("192.0.2.1"));
@@ -731,6 +769,85 @@ mod tests {
                 count: MAX_BYPASS_ENTRIES + 1
             }]
         );
+    }
+
+    /// The list of a macOS user (Phase 11, subphase 11C, D164): the two entries a Mac is
+    /// installed with, a name for that host alone as on Windows, and a range with its address
+    /// cut short, which is read as the system reads it; a range cut short without a slash, an
+    /// octet beyond 255 and a prefix beyond 32 are not guessed at.
+    #[test]
+    fn the_list_of_macos_is_read_by_its_convention_with_a_range_cut_short_filled_in() {
+        let (installed, left_out) = BypassList::of_a_system("*.local;169.254/16", SystemList::MacOs);
+        assert!(left_out.is_empty(), "{left_out:?}");
+        assert_eq!(installed.to_string(), "*.local, 169.254.0.0/16");
+        for covered in ["printer.local", "a.b.local", "169.254.7.7", "169.254.255.1"] {
+            assert!(installed.covers(covered), "{covered}");
+        }
+        for not_covered in [
+            "local",
+            "example.local.evil.test",
+            "169.255.0.1",
+            "10.0.0.1",
+            "::1",
+        ] {
+            assert!(!installed.covers(not_covered), "{not_covered}");
+        }
+
+        // One, two and three octets, and all four; a name is that host alone.
+        let (list, left_out) = BypassList::of_a_system(
+            "10/8;192.168/16;192.168.1/24;192.0.2.0/24;files.example;<local>",
+            SystemList::MacOs,
+        );
+        assert!(left_out.is_empty(), "{left_out:?}");
+        assert_eq!(
+            list.to_string(),
+            "10.0.0.0/8, 192.168.0.0/16, 192.168.1.0/24, 192.0.2.0/24, files.example, <local>"
+        );
+        assert!(list.covers("10.200.1.1") && list.covers("192.168.44.3") && list.covers("192.0.2.9"));
+        assert!(list.covers("files.example") && !list.covers("www.files.example"));
+        assert!(list.covers("nas") && !list.covers("11.0.0.1"));
+
+        // What is not understood is left out with the reason, and the entry is shown as it
+        // was written.
+        let (list, left_out) =
+            BypassList::of_a_system("169.254;300.1/8;10/33;fine.example", SystemList::MacOs);
+        assert_eq!(list.to_string(), "fine.example");
+        let said: Vec<String> = left_out.iter().map(ToString::to_string).collect();
+        assert_eq!(said.len(), 3, "{said:?}");
+        assert!(
+            said[0].contains("`169.254`") && said[0].contains("written in full"),
+            "{said:?}"
+        );
+        assert!(
+            said[1].contains("`300.1/8`") && said[1].contains("in front of the slash"),
+            "{said:?}"
+        );
+        assert!(
+            said[2].contains("`10/33`") && said[2].contains("how many bits"),
+            "{said:?}"
+        );
+
+        // The filling in is for the convention of macOS alone: Windows and the environment
+        // read the same entry as the user wrote it, and leave it out.
+        for how in [SystemList::Windows, SystemList::Environment] {
+            let (list, left_out) = BypassList::of_a_system("169.254/16", how);
+            assert!(list.is_empty(), "{how:?}");
+            assert_eq!(left_out.len(), 1, "{how:?}");
+        }
+        assert_eq!(with_the_octets_filled_in("169.254/16"), "169.254.0.0/16");
+        assert_eq!(with_the_octets_filled_in("169.254.0.0/16"), "169.254.0.0/16");
+        for as_it_is in [
+            "169.254",
+            "fd00::/8",
+            "*.local",
+            "a.b/16",
+            "1.2.3.4.5/8",
+            "1234/8",
+            "/16",
+            "./8",
+        ] {
+            assert_eq!(with_the_octets_filled_in(as_it_is), as_it_is, "{as_it_is}");
+        }
     }
 
     #[test]

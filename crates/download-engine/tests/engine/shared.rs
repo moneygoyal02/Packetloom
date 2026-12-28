@@ -378,6 +378,39 @@ impl Lab {
     pub fn files(&self) -> Vec<String> {
         names_in(self.path())
     }
+
+    /// Whether a file of the destination folder takes the mark of a downloaded file
+    /// (`platform_services::origin`; Phase 11, subphase 11C, Decision G): it does wherever
+    /// the mark is built, unless the folder lies on a file system that takes no extended
+    /// attributes (Linux and macOS), which a file marked on probe says. The probe is gone
+    /// before this returns.
+    pub fn takes_the_mark(&self) -> bool {
+        if !platform_services::origin::is_built() {
+            return false;
+        }
+        let probe = self.path().join("probe-of-the-mark.bin");
+        std::fs::write(&probe, b"probe").unwrap();
+        let mark = platform_services::mark_as_downloaded(
+            &probe,
+            platform_services::Provenance {
+                origin: Some("https://probe.test/probe-of-the-mark.bin"),
+                referrer: None,
+            },
+        );
+        std::fs::remove_file(&probe).unwrap();
+        match mark {
+            download_engine::OriginMark::Applied => true,
+            download_engine::OriginMark::NotApplied { reason }
+                if reason.contains("takes no extended attributes") =>
+            {
+                eprintln!("{}: the destination folder takes no mark: {reason}", this_test());
+                false
+            }
+            download_engine::OriginMark::NotApplied { reason } => {
+                panic!("the probe of the mark was not marked: {reason}")
+            }
+        }
+    }
 }
 
 pub fn names_in(folder: &Path) -> Vec<String> {

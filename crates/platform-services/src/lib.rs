@@ -49,7 +49,7 @@ pub use files::PositionalFile;
 pub use identity::{AppIdentity, IdentityError};
 pub use lock::{FolderLock, LockError};
 pub use moving::{MoveError, Moved, move_replacing, move_without_replacing, staging_path};
-pub use origin::{OriginMark, Provenance, mark_as_downloaded};
+pub use origin::{OriginMark, Provenance, SystemMark, mark_as_downloaded, system_mark};
 pub use paths::{AppPaths, PathsError, user_downloads_dir};
 #[cfg(feature = "tools")]
 pub use processes::{NotHeld, Reach};

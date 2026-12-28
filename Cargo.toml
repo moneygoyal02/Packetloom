@@ -108,6 +108,13 @@ tauri-plugin-single-instance = "=2.5.5"
 webkit2gtk = { version = "=3.0.0", features = ["v2_38"] }
 tempfile = "3.27.0"
 thiserror = "2.0.21"
+# Reads the extended attributes of a file, for the tests of the marks a finished file gets on
+# Linux and macOS (Phase 11, subphase 11C, Decision G): the origin and the referrer, the
+# quarantine. Named by `platform-services` alone, on Unix and behind its `testing` feature, which
+# no program is built with; the product writes its marks through the one approved call of
+# `unix.rs` and reads none back. The crate does not build on Windows, which is why it stands in
+# no manifest without a target table.
+xattr = "1.7.0"
 # Tokio is declared without features; each crate names the ones it needs. Only `network-manager`
 # and the test server in `test-support` may enable `net` (xtask/src/graph.rs checks this).
 tokio = { version = "1.54.1", default-features = false }
