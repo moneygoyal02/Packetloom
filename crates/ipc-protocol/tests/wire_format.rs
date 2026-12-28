@@ -503,6 +503,7 @@ fn engine_info_has_the_documented_shape() {
         mode: None,
         speed_limit: None,
         credentials_kept: None,
+        credentials_keeper: None,
         database_moved_aside: None,
     };
     // An engine that runs no downloads has no mode to tell and keeps no credentials, and leaves
@@ -539,6 +540,17 @@ fn engine_info_has_the_documented_shape() {
         with_downloads
     );
     // Where the system has no place for the key, the engine says that it keeps none.
+    // Who keeps the key, where credentials are kept (Phase 11, subphase 11C): after the fact
+    // that they are, and left out where they are not.
+    let with_a_keeper = EngineInfo {
+        credentials_keeper: Some("the keychain".into()),
+        ..with_downloads.clone()
+    };
+    assert!(
+        to_json(&with_a_keeper).ends_with(r#","credentials_kept":true,"credentials_keeper":"the keychain"}"#),
+        "{}",
+        to_json(&with_a_keeper)
+    );
     let in_memory_only = EngineInfo {
         credentials_kept: Some(false),
         ..with_downloads

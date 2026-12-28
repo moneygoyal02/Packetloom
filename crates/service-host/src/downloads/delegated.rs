@@ -949,7 +949,17 @@ impl Transfer {
                     .await;
             }
         };
-        let origin_mark = platform_services::mark_as_downloaded(output);
+        // The origin the systems that record one are given (Phase 11, subphase 11C, Decision
+        // G): the page the item was probed at, without its query, which is what the record
+        // keeps of a delegated transfer; the file's own address is the tool's, and not kept.
+        let origin = without_query(&self.row.url);
+        let origin_mark = platform_services::mark_as_downloaded(
+            output,
+            platform_services::Provenance {
+                origin: Some(&origin),
+                referrer: None,
+            },
+        );
         let mut patch = DownloadPatch::new()
             .status(DownloadState::Completed)
             .error(None)
@@ -1100,8 +1110,31 @@ fn unix_milliseconds() -> i64 {
     i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
 }
 
+/// `address` without its query and its fragment: what the mark of a finished file is given of
+/// the page a media item was probed at (Decision G), as the record keeps an address.
+fn without_query(address: &str) -> String {
+    let end = address.find(['?', '#']).unwrap_or(address.len());
+    address[..end].to_owned()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_origin_of_a_mark_is_the_page_without_its_query() {
+        assert_eq!(
+            super::without_query("https://media.example/watch?v=abc#t=10"),
+            "https://media.example/watch"
+        );
+        assert_eq!(
+            super::without_query("https://media.example/plain"),
+            "https://media.example/plain"
+        );
+        assert_eq!(
+            super::without_query("https://media.example/#top"),
+            "https://media.example/"
+        );
+    }
+
     use super::*;
 
     /// The name under the policy: the name itself where nothing is at it; the next free number,

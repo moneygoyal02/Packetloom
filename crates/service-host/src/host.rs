@@ -287,7 +287,11 @@ impl ServiceHost {
             service,
         };
         runtime.spawn(router::run(inbox, context));
-        tracing::info!("engine started");
+        tracing::info!(
+            tools_floor = %media_manager::tools::floor_of_this_system(),
+            credentials_keeper = platform_services::keys::KeyFile::KEEPER,
+            "engine started"
+        );
 
         Ok(Self {
             runtime: Some(runtime),

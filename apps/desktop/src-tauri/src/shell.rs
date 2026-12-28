@@ -213,9 +213,16 @@ fn stays_in_tray(close_button: CloseButton, tray_is_present: bool, quitting: boo
 /// Runs the program until it quits and returns its exit code.
 pub fn run(launch: Launch, environment: Judgement, clock: Clock) -> ExitCode {
     // Before anything is set up, and before a running program could be handed this launch: a
-    // launch that asked for what it cannot be given does nothing at all.
+    // launch that asked for what it cannot be given does nothing at all, and says so on its
+    // standard error. One refusal is written to the log of the run as well (the audit of
+    // subphase 11B, M-1): the one of the environment, which a program started by a double
+    // click, with no console and no arguments, can meet, and would be refused in silence
+    // otherwise; a refusal of an argument was typed, and is answered where it was typed.
     if let Some(refusal) = &launch.refused {
         eprintln!("{refusal}");
+        if matches!(refusal, crate::arguments::Refusal::WebViewEnvironment { .. }) {
+            note_the_refusal(&launch, refusal);
+        }
         return ExitCode::from(REFUSED_EXIT_CODE);
     }
 
@@ -330,6 +337,23 @@ fn start_logging(folders: &AppPaths) -> Option<LogGuard> {
             None
         }
     }
+}
+
+/// A refused launch, written to the log of the run it would have been, in the folder that run
+/// would have kept its log in (`folders::of_run`, as `start` finds it): the one line, with the
+/// time, and nothing of the environment's values. Nothing else is started; a folder that
+/// cannot be found or written leaves the refusal on the standard error alone.
+fn note_the_refusal(launch: &Launch, refusal: &crate::arguments::Refusal) {
+    let identifier = context::<tauri::Wry>().config().identifier.clone();
+    let Some(folders) = folders::of_run(&identifier, launch.folders.as_deref()) else {
+        return;
+    };
+    let Ok(guard) = logging::init(&folders.own.logs_dir) else {
+        return;
+    };
+    tracing::error!(%refusal, "the launch was refused, and nothing was started");
+    // The guard flushes the line when it is let go of.
+    drop(guard);
 }
 
 /// Reads the settings the shell itself acts on, and keeps following them; and follows the

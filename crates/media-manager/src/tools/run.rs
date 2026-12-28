@@ -18,7 +18,7 @@ use std::time::Duration;
 use ipc_protocol::{JsRuntime, Tool};
 
 use super::output::{OutputEnd, OutputLimits, read_capped, read_tail};
-use super::starter::{Restraint, Starter};
+use super::starter::{Reach, Restraint, Starter};
 
 /// One option of a run, as a typed variant. What each renders is fixed here and nowhere else.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -306,6 +306,10 @@ pub struct Run {
     /// How the tool is held back while it runs (Phase 9, Decision B): the cap of the mode on
     /// its processor time, where there is one; none for a version, a probe or a listing.
     pub restraint: Restraint,
+    /// Folders the tool writes beside its working folder, where a run has any (Phase 11,
+    /// subphase 11C): the floor of the sandbox lets it write these and the working folder,
+    /// the temporary folder and the profile of the tools, and nothing else ([`Run::reach`]).
+    pub writes: Vec<PathBuf>,
 }
 
 impl Run {
@@ -320,6 +324,7 @@ impl Run {
             tools_folder,
             limits: Limits::PROBE,
             restraint: Restraint::NONE,
+            writes: Vec::new(),
         }
     }
 
@@ -346,6 +351,42 @@ impl Run {
     pub fn held_back(mut self, restraint: Restraint) -> Self {
         self.restraint = restraint;
         self
+    }
+
+    /// With `folder` among the folders the tool may write (Phase 11, subphase 11C).
+    #[must_use]
+    pub fn writing(mut self, folder: PathBuf) -> Self {
+        if !self.writes.contains(&folder) {
+            self.writes.push(folder);
+        }
+        self
+    }
+
+    /// Where the tool may reach while it runs (Phase 11, subphase 11C; Decision E): the
+    /// folders it may write are its working folder, where that is not the tools' folder
+    /// itself (a version, a probe or a listing runs there and writes nothing of its own), the
+    /// temporary folder and the profile the tools are given, and what [`Run::writing`] added;
+    /// and yt-dlp alone may reach the network, since it fetches: its runtime, FFmpeg and
+    /// FFprobe have no business there.
+    pub fn reach(&self) -> Reach {
+        let mut writes: Vec<PathBuf> = Vec::new();
+        let mut add = |folder: PathBuf| {
+            if !writes.contains(&folder) {
+                writes.push(folder);
+            }
+        };
+        if self.working_folder != self.tools_folder {
+            add(self.working_folder.clone());
+        }
+        add(self.tools_folder.join("tmp"));
+        add(self.tools_folder.join("home"));
+        for folder in &self.writes {
+            add(folder.clone());
+        }
+        Reach {
+            writes,
+            network: self.tool == Tool::YtDlp,
+        }
     }
 
     /// The command line, as the tool is given it: the fixed flags, the variants in their order,
@@ -748,6 +789,7 @@ pub async fn execute(starter: &dyn Starter, run: &Run) -> Result<Outcome, RunErr
             &environment,
             &run.working_folder,
             run.restraint,
+            &run.reach(),
         )
         .map_err(RunError::of_a_start)?;
     let stdout = started.take_stdout();
@@ -1130,6 +1172,7 @@ mod tests {
             _environment: &[(OsString, OsString)],
             _working_folder: &Path,
             _restraint: super::super::starter::Restraint,
+            _reach: &super::super::starter::Reach,
         ) -> std::io::Result<Box<dyn super::super::starter::Started>> {
             Err((self.0)())
         }

@@ -64,7 +64,7 @@ pub use network_manager::{
 };
 use network_manager::{LimitHandle, parse_url};
 pub use placement::PARTIAL_EXTENSION;
-pub use platform_services::OriginMark;
+pub use platform_services::{OriginMark, Provenance};
 pub use records::{DownloadId, Records, Recovered};
 pub use resource_manager::{Mode, ModeSettings, Tuning, UnknownMode};
 pub use retry::Backoff;

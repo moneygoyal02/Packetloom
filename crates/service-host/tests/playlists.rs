@@ -1007,15 +1007,19 @@ fn a_line_the_engines_end_interrupts_goes_on_at_the_next_start_and_a_refresh_kee
     std::fs::write(bin.join("probe.json"), ITEM).unwrap();
     let downloads = folder.path().join("downloads");
     std::fs::create_dir_all(&downloads).unwrap();
-    // Three items whose transfers take a while: 4,000,000 bytes in steps of 20,000, 20 ms
-    // apart, about four seconds each; the stand-in writes the timing of each transfer beside
+    // Three items whose transfers take a while: 4,000,000 bytes in forty steps of 100,000,
+    // 20 ms apart, under a second each on a quiet machine. The steps were 200 of 20,000
+    // until the third run of the macOS job (`7aa7a31`, 2026-12-28; docs/roadmap.md, D162,
+    // point 2): the runner there stretches a sleep of 20 ms to some 100 ms, which made three
+    // transfers take 59.5 s of the 60 s allowed; fewer steps keep the same bytes, the same
+    // resume and the same deadline. The stand-in writes the timing of each transfer beside
     // the file (`timing=1`), for the words below.
     let entries: Vec<(String, String)> = ["a", "b", "c"]
         .iter()
         .map(|id| {
             (
                 (*id).to_owned(),
-                format!("https://media.example/watch?v={id}&bytes=4000000&step=20000&ms=20&timing=1"),
+                format!("https://media.example/watch?v={id}&bytes=4000000&step=100000&ms=20&timing=1"),
             )
         })
         .collect();
@@ -1116,8 +1120,9 @@ fn a_line_the_engines_end_interrupts_goes_on_at_the_next_start_and_a_refresh_kee
     run(async {
         hello(&client, &mut numbers).await;
         // Waited for as `until` waits, and told in full when the wait runs out, or when the
-        // line took longer than the transfers account for (some twelve seconds of steps on a
-        // quiet machine; the second macOS run took 59.46 s, docs/roadmap.md, D162): where
+        // line took longer than the transfers account for (some three seconds of steps on a
+        // quiet machine; the second macOS run took 59.46 s with five times the steps,
+        // docs/roadmap.md, D162): where
         // each item and its download stand, with the moments of their history, what the
         // stand-in was started with and how long each of its transfers took, what is on the
         // disk, and the engine's words, timestamped.

@@ -146,6 +146,11 @@ const EXCEPTIONS: &[Exception] = &[
         reason: "the one file with `unsafe` code: twenty-four calls to Windows that have no safe form, each behind a safe function, the one read of what two of them hand out, and the one entry into Tokio that takes raw security attributes (docs/roadmap.md, D26, D41, D50, D65, D81, D116, D154 and D157)",
     },
     Exception {
+        path: UNSAFE_FILE_UNIX,
+        lint: "unsafe_code",
+        reason: "the one file of Linux and macOS with `unsafe` code: four calls to the C library that have no safe form, each behind a safe function, and the one entry into Tokio that runs the floor of a tool's sandbox in the tool's process (Phase 11, subphase 11C; docs/roadmap.md, D161, point E, and D164)",
+    },
+    Exception {
         path: "crates/platform-services/src/processes.rs",
         lint: "clippy::disallowed_types",
         reason: "the one file of the product that starts a program of the product's own: the engine process, beside the program that starts it (rule 9; docs/roadmap.md, D117)",
@@ -374,27 +379,31 @@ pub fn own_lint_table_problems(workspace_manifest: &str, crate_manifest: &str) -
 }
 
 // ---------------------------------------------------------------------------------------------
-// Rule 10: `unsafe` code in one file, and ten calls and one read in it
+// Rule 10: `unsafe` code in two files, and the calls, the read and the entries approved for each
 // ---------------------------------------------------------------------------------------------
 
-/// The one file that may contain `unsafe` code (docs/roadmap.md, decisions D26, D41, D50, D65
-/// and D81).
+/// The one file of Windows that may contain `unsafe` code (docs/roadmap.md, decisions D26, D41,
+/// D50, D65 and D81).
 pub const UNSAFE_FILE: &str = "crates/platform-services/src/windows.rs";
 
-/// The manifest of the crate that file belongs to: the one crate with lint tables of its own.
+/// The one file of Linux and macOS that may contain `unsafe` code (Phase 11, subphase 11C;
+/// docs/roadmap.md, D161, point E, and D164).
+pub const UNSAFE_FILE_UNIX: &str = "crates/platform-services/src/unix.rs";
+
+/// The manifest of the crate those files belong to: the one crate with lint tables of its own.
 pub const UNSAFE_CRATE_MANIFEST: &str = "crates/platform-services/Cargo.toml";
 
-/// The calls that file may make: the five of D26; the one of D41 that reads a value of the
-/// user's settings in the registry; the three of D50, with which Windows seals the key of the
-/// stored credentials for the user, opens it again, and takes back the memory in which the two
-/// hand out their result; the one of D81, which hands a completed download or its folder to the
-/// system to be opened; and the seven of D116, for the local endpoint of Phase 7: the security
-/// descriptor of its pipes from its text, the user of this process and of the process at the
-/// other end of a pipe, and the handles those take; and the two of D128, for the registration
-/// with the browsers: the one that writes where a browser of the user's finds the host manifest,
-/// below the user's own hive of the registry, and the one that removes that key again (the
-/// reading is the call of D41). A further call needs a decision of the owner, and then a line
-/// here.
+/// The calls the Windows file may make: the five of D26; the one of D41 that reads a value of
+/// the user's settings in the registry; the three of D50, with which Windows seals the key of
+/// the stored credentials for the user, opens it again, and takes back the memory in which the
+/// two hand out their result; the one of D81, which hands a completed download or its folder to
+/// the system to be opened; and the seven of D116, for the local endpoint of Phase 7: the
+/// security descriptor of its pipes from its text, the user of this process and of the process
+/// at the other end of a pipe, and the handles those take; and the two of D128, for the
+/// registration with the browsers: the one that writes where a browser of the user's finds the
+/// host manifest, below the user's own hive of the registry, and the one that removes that key
+/// again (the reading is the call of D41). A further call needs a decision of the owner, and
+/// then a line here.
 pub const UNSAFE_CALLS: &[&str] = &[
     "GetVolumeInformationByHandleW",
     "DeviceIoControl",
@@ -426,31 +435,69 @@ pub const UNSAFE_CALLS: &[&str] = &[
     "GetProcessIoCounters",
 ];
 
-/// The one block of that file that is not a call to Windows (docs/roadmap.md, D65): the read of
-/// what the two data-protection calls hand out, an address and a length, as a slice of bytes.
-/// It is made in one place, and its two arguments are names. A second kind of block needs a
-/// decision of the owner, and then a rule here.
+/// The calls the Unix file may make (Phase 11, subphase 11C; D161, points E, F and G; D164): the
+/// signal to a tool's whole process group and the group's priority (Decision F), and the
+/// extended attribute that marks a finished file (Decision G), which is one call of the C
+/// library on Linux and, under the second name here, the same call on macOS, where it takes a
+/// position. A further call needs a decision of the owner, and then a line here.
+pub const UNSAFE_CALLS_UNIX: &[&str] = &["kill", "setpriority", "setxattr", "setxattr_with_position"];
+
+/// The one block of the Windows file that is not a call to Windows (docs/roadmap.md, D65): the
+/// read of what the two data-protection calls hand out, an address and a length, as a slice of
+/// bytes. It is made in one place, and its two arguments are names. A second kind of block needs
+/// a decision of the owner, and then a rule here.
 pub const UNSAFE_READ: &str = "std::slice::from_raw_parts_mut";
 
-/// The one entry into Tokio that is `unsafe` (docs/roadmap.md, D116): the creation of the server
-/// end of a named pipe with raw security attributes, as `<options>.create_with_security_attributes_raw(<name>, <attributes>)`,
-/// whose two arguments are names, made in one place.
+/// The one entry into Tokio of the Windows file that is `unsafe` (docs/roadmap.md, D116): the
+/// creation of the server end of a named pipe with raw security attributes, as
+/// `<options>.create_with_security_attributes_raw(<name>, <attributes>)`, whose two arguments
+/// are names, made in one place.
 pub const UNSAFE_CREATE: &str = "create_with_security_attributes_raw";
 
-/// What an `unsafe` block of the one file may be.
+/// The one entry into Tokio of the Unix file that is `unsafe` (Phase 11, subphase 11C; D161,
+/// point E): what runs in a tool's process after Tokio has forked it and before the program
+/// replaces it, the floor of the sandbox, as `<command>.pre_exec(<closure>)`, whose one argument
+/// is a name, made in one place.
+pub const UNSAFE_PRE_EXEC: &str = "pre_exec";
+
+/// What a file that may contain `unsafe` code may contain: its calls, each in one place; its
+/// read, where it has one; and its entry into Tokio, a method on a name over so many names.
+struct UnsafeFile {
+    path: &'static str,
+    calls: &'static [&'static str],
+    read: Option<&'static str>,
+    entry: (&'static str, usize),
+}
+
+const UNSAFE_FILES: &[UnsafeFile] = &[
+    UnsafeFile {
+        path: UNSAFE_FILE,
+        calls: UNSAFE_CALLS,
+        read: Some(UNSAFE_READ),
+        entry: (UNSAFE_CREATE, 2),
+    },
+    UnsafeFile {
+        path: UNSAFE_FILE_UNIX,
+        calls: UNSAFE_CALLS_UNIX,
+        read: None,
+        entry: (UNSAFE_PRE_EXEC, 1),
+    },
+];
+
+/// What an `unsafe` block of one of the two files may be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Approved {
-    /// One of [`UNSAFE_CALLS`].
+    /// One of the file's calls.
     Call(&'static str),
-    /// [`UNSAFE_READ`] over two names.
+    /// The file's read, over two names.
     Read,
-    /// [`UNSAFE_CREATE`] on a name, over two names.
-    Create,
+    /// The file's entry into Tokio, on a name, over its names.
+    Entry,
 }
 
 pub fn unsafe_code(workspace: &Workspace) -> Check {
     let mut check = Check::new(
-        "`unsafe` code is in one file, which makes the twenty-four approved calls, the one approved read and the one approved entry into Tokio, and nothing else",
+        "`unsafe` code is in two files: the one of Windows makes the twenty-four approved calls, the one approved read and the one approved entry into Tokio, the one of Linux and macOS the four approved calls and the one approved entry, and neither anything else",
     );
     let mut sources: Vec<(&str, String)> = Vec::new();
     for path in workspace.files_ending_with(&[".rs"]) {
@@ -463,23 +510,25 @@ pub fn unsafe_code(workspace: &Workspace) -> Check {
         check.problem(problem);
     }
     check.note(format!(
-        "{files} Rust files; `unsafe` only in {UNSAFE_FILE}: {}; one read, {UNSAFE_READ} of two names; and one entry into Tokio, {UNSAFE_CREATE} of two names",
-        UNSAFE_CALLS.join(", ")
+        "{files} Rust files; `unsafe` only in {UNSAFE_FILE}: {}; one read, {UNSAFE_READ} of two names; and one entry into Tokio, {UNSAFE_CREATE} of two names; and in {UNSAFE_FILE_UNIX}: {}; and one entry into Tokio, {UNSAFE_PRE_EXEC} of one name",
+        UNSAFE_CALLS.join(", "),
+        UNSAFE_CALLS_UNIX.join(", ")
     ));
     check
 }
 
 /// What is wrong with the `unsafe` code in a set of source files, given as path and text.
 ///
-/// Outside the one file the word may not appear in code at all. Inside it, every use must be a
-/// block that consists of one of the approved calls and nothing else, with arguments in which
-/// nothing is called or dereferenced, or the one approved read, whose arguments are two names;
-/// and each approved call, and the read, must be made in exactly one place.
+/// Outside the two files the word may not appear in code at all. Inside each, every use must be
+/// a block that consists of one of that file's approved calls and nothing else, with arguments in
+/// which nothing is called or dereferenced, or its approved read, whose arguments are two names,
+/// or its approved entry, on a name, over its names; and each approved call, the read and the
+/// entry must be made in exactly one place.
 pub fn unsafe_code_problems<'files>(
     files: impl IntoIterator<Item = (&'files str, &'files str)>,
 ) -> Vec<String> {
     let mut problems = Vec::new();
-    let mut seen_the_file = false;
+    let mut seen: Vec<&'static str> = Vec::new();
     for (path, source) in files {
         let code = rust_code_only(source);
         let uses: Vec<usize> = words(&code, is_rust_word_byte)
@@ -487,47 +536,50 @@ pub fn unsafe_code_problems<'files>(
             .filter(|(_, word)| *word == "unsafe")
             .map(|(position, _)| position)
             .collect();
-        if path != UNSAFE_FILE {
+        let Some(file) = UNSAFE_FILES.iter().find(|file| file.path == path) else {
             for position in uses {
                 problems.push(format!(
-                    "{path}:{}: `unsafe` code; only {UNSAFE_FILE} may contain any",
+                    "{path}:{}: `unsafe` code; only {UNSAFE_FILE} and {UNSAFE_FILE_UNIX} may contain any",
                     line_of(&code, position)
                 ));
             }
             continue;
-        }
+        };
 
-        seen_the_file = true;
+        seen.push(file.path);
         let mut made: BTreeMap<&str, usize> = BTreeMap::new();
         let mut reads = 0_usize;
-        let mut creates = 0_usize;
+        let mut entries = 0_usize;
         for position in uses {
-            match approved_block(&code, position) {
+            match approved_block(&code, position, file) {
                 Ok(Approved::Call(call)) => *made.entry(call).or_default() += 1,
                 Ok(Approved::Read) => reads += 1,
-                Ok(Approved::Create) => creates += 1,
+                Ok(Approved::Entry) => entries += 1,
                 Err(what) => problems.push(format!("{path}:{}: {what}", line_of(&code, position))),
             }
         }
-        match reads {
+        if let Some(read) = file.read {
+            match reads {
+                1 => {}
+                0 => problems.push(format!(
+                    "{path}: the read with {read} is approved and is not made; remove it from the rule in xtask/src/sources.rs"
+                )),
+                times => problems.push(format!(
+                    "{path}: {read} is used in {times} places; what Windows hands out is read in one place, behind one safe function"
+                )),
+            }
+        }
+        let (entry, _) = file.entry;
+        match entries {
             1 => {}
             0 => problems.push(format!(
-                "{path}: the read with {UNSAFE_READ} is approved and is not made; remove it from the rule in xtask/src/sources.rs"
+                "{path}: the entry {entry} is approved and is not made; remove it from the rule in xtask/src/sources.rs"
             )),
             times => problems.push(format!(
-                "{path}: {UNSAFE_READ} is used in {times} places; what Windows hands out is read in one place, behind one safe function"
+                "{path}: {entry} is used in {times} places; the entry is made in one place, behind one safe function"
             )),
         }
-        match creates {
-            1 => {}
-            0 => problems.push(format!(
-                "{path}: the entry {UNSAFE_CREATE} is approved and is not made; remove it from the rule in xtask/src/sources.rs"
-            )),
-            times => problems.push(format!(
-                "{path}: {UNSAFE_CREATE} is used in {times} places; the server end of a pipe is made in one place, behind one safe function"
-            )),
-        }
-        for call in UNSAFE_CALLS {
+        for call in file.calls {
             match made.get(call).copied().unwrap_or(0) {
                 1 => {}
                 0 => problems.push(format!(
@@ -539,17 +591,20 @@ pub fn unsafe_code_problems<'files>(
             }
         }
     }
-    if !seen_the_file {
-        problems.push(format!(
-            "{UNSAFE_FILE} does not exist; remove the rule for it, and the lint tables of its crate"
-        ));
+    for file in UNSAFE_FILES {
+        if !seen.contains(&file.path) {
+            problems.push(format!(
+                "{} does not exist; remove the rule for it, and the lint tables of its crate",
+                file.path
+            ));
+        }
     }
     problems
 }
 
-/// What the `unsafe` block at `position` consists of, an approved call or the approved read, or
-/// what is wrong with it.
-fn approved_block(code: &str, position: usize) -> Result<Approved, String> {
+/// What the `unsafe` block at `position` consists of, an approved call, the approved read or the
+/// approved entry of `file`, or what is wrong with it.
+fn approved_block(code: &str, position: usize, file: &UnsafeFile) -> Result<Approved, String> {
     let bytes = code.as_bytes();
     let open = skip_white_space(bytes, position + "unsafe".len());
     if bytes.get(open) != Some(&b'{') {
@@ -563,26 +618,32 @@ fn approved_block(code: &str, position: usize) -> Result<Approved, String> {
     };
     let block = code[open + 1..close].trim();
 
-    if let Some(rest) = block.strip_prefix(UNSAFE_READ)
+    if let Some(read) = file.read
+        && let Some(rest) = block.strip_prefix(read)
         && !rest.bytes().next().is_some_and(is_rust_word_byte)
     {
-        return approved_read(rest.trim_start());
+        return approved_names(rest.trim_start(), read, 2, Approved::Read);
     }
     let name_length = block.bytes().take_while(|byte| is_rust_word_byte(*byte)).count();
     let name = &block[..name_length];
-    // The entry into Tokio: a method on a name, over two names.
+    // The entry into Tokio: a method on a name, over its names.
+    let (entry, arity) = file.entry;
     if let Some(rest) = block[name_length..].strip_prefix('.')
-        && let Some(rest) = rest.strip_prefix(UNSAFE_CREATE)
+        && let Some(rest) = rest.strip_prefix(entry)
         && !rest.bytes().next().is_some_and(is_rust_word_byte)
         && name_length > 0
     {
-        return approved_two_names(rest.trim_start(), UNSAFE_CREATE, Approved::Create);
+        return approved_names(rest.trim_start(), entry, arity, Approved::Entry);
     }
-    let Some(call) = UNSAFE_CALLS.iter().copied().find(|call| *call == name) else {
+    let Some(call) = file.calls.iter().copied().find(|call| *call == name) else {
         return Err(format!(
-            "an `unsafe` block that begins with `{}`; it must consist of one of the approved calls, or of the one read with {UNSAFE_READ}: {}",
+            "an `unsafe` block that begins with `{}`; it must consist of one of the approved calls{}: {}",
             block.chars().take(40).collect::<String>(),
-            UNSAFE_CALLS.join(", ")
+            match file.read {
+                Some(read) => format!(", or of the one read with {read}"),
+                None => String::new(),
+            },
+            file.calls.join(", ")
         ));
     };
     // The call's own parentheses must be all that follows its name inside the block.
@@ -606,17 +667,12 @@ fn approved_block(code: &str, position: usize) -> Result<Approved, String> {
     Ok(Approved::Call(call))
 }
 
-/// The approved read, given what follows its name inside the block: its parentheses, with two
-/// names between them, and nothing else. The names are the address and the length that a call
-/// to Windows wrote; whatever has to be computed of them is computed in safe code before the
-/// block.
-fn approved_read(rest: &str) -> Result<Approved, String> {
-    approved_two_names(rest, UNSAFE_READ, Approved::Read)
-}
-
-/// A block of one of the two fixed forms that are no call to Windows, given what follows its
-/// name: its parentheses, with two names between them, and nothing else.
-fn approved_two_names(rest: &str, form: &str, approved: Approved) -> Result<Approved, String> {
+/// A block of one of the fixed forms that are no call to the system (the read, the entry into
+/// Tokio), given what follows its name: its parentheses, with `arity` names between them, and
+/// nothing else. The names are what safe code prepared before the block: the address and the
+/// length a call to Windows wrote, the options and the attributes of a pipe, the closure that
+/// runs in a tool's process.
+fn approved_names(rest: &str, form: &str, arity: usize, approved: Approved) -> Result<Approved, String> {
     let whole_block = || format!("the `unsafe` block with {form} holds more than that one use");
     if !rest.starts_with('(') {
         return Err(whole_block());
@@ -627,7 +683,7 @@ fn approved_two_names(rest: &str, form: &str, approved: Approved) -> Result<Appr
     }
     let mut arguments: Vec<&str> = rest[1..end].split(',').map(str::trim).collect();
     // A comma after the last argument is how the formatter writes a call over several lines.
-    if arguments.len() == 3 && arguments[2].is_empty() {
+    if arguments.len() == arity + 1 && arguments[arity].is_empty() {
         arguments.pop();
     }
     let is_a_name = |argument: &&str| {
@@ -635,9 +691,14 @@ fn approved_two_names(rest: &str, form: &str, approved: Approved) -> Result<Appr
             && argument.bytes().all(is_rust_word_byte)
             && !argument.as_bytes()[0].is_ascii_digit()
     };
-    if arguments.len() != 2 || !arguments.iter().all(is_a_name) {
+    if arguments.len() != arity || !arguments.iter().all(is_a_name) {
+        let names = match arity {
+            1 => "one name".to_owned(),
+            2 => "two names".to_owned(),
+            other => format!("{other} names"),
+        };
         return Err(format!(
-            "the arguments of {form} must be two names; nothing may be called, dereferenced or computed inside an `unsafe` block"
+            "the arguments of {form} must be {names}; nothing may be called, dereferenced or computed inside an `unsafe` block"
         ));
     }
     Ok(approved)
@@ -1959,12 +2020,25 @@ mod tests {
             .collect()
     }
 
-    /// The one read the one file may make, in a function of its own.
+    /// The one read the Windows file may make, in a function of its own.
     const THE_READ: &str =
         "fn read() {\n    let bytes = unsafe { std::slice::from_raw_parts_mut(address, length) };\n}\n";
 
-    /// The one entry into Tokio the one file may make, in a function of its own.
+    /// The one entry into Tokio the Windows file may make, in a function of its own.
     const THE_CREATE: &str = "fn create() {\n    let server = unsafe { options.create_with_security_attributes_raw(name, pointer) };\n}\n";
+
+    /// The one entry into Tokio the Unix file may make, in a function of its own.
+    const THE_PRE_EXEC: &str = "fn enter() {\n    let _ = unsafe { command.pre_exec(closure) };\n}\n";
+
+    /// The Unix file as the rule wants it: its four calls, each once, and its entry.
+    fn the_unix_file() -> String {
+        let mut text: String = UNSAFE_CALLS_UNIX
+            .iter()
+            .map(|call| format!("fn f() {{ unsafe {{ {call}(group, signal) }}; }}\n"))
+            .collect();
+        text.push_str(THE_PRE_EXEC);
+        text
+    }
 
     #[test]
     fn the_word_unsafe_is_found_in_code_and_not_in_comments_text_or_longer_words() {
@@ -1976,22 +2050,102 @@ mod tests {
         approved.push_str(THE_READ);
         approved.push_str(THE_CREATE);
         let the_file = (UNSAFE_FILE, approved.as_str());
+        let unix = the_unix_file();
+        let the_unix_file = (UNSAFE_FILE_UNIX, unix.as_str());
 
         // Comments, strings, and words that only contain it are not code that is unsafe.
         let harmless = "#![forbid(unsafe_code)]\n// unsafe { }\nconst TEXT: &str = \"unsafe { }\";\nfn unsafe_free() {}\n";
-        assert!(unsafe_code_problems([(elsewhere, harmless), the_file]).is_empty());
+        assert!(unsafe_code_problems([(elsewhere, harmless), the_file, the_unix_file]).is_empty());
 
         let block = "fn f(p: *const u8) -> u8 {\n    unsafe { *p }\n}\n";
-        let problems = unsafe_code_problems([(elsewhere, block), the_file]);
+        let problems = unsafe_code_problems([(elsewhere, block), the_file, the_unix_file]);
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(
             problems[0].starts_with("crates/storage/src/lib.rs:2: `unsafe` code"),
             "{problems:?}"
         );
 
-        // Without the one file there is nothing for the rule to be about.
+        // Without the two files there is nothing for the rule to be about: each is missed.
         let problems = unsafe_code_problems([(elsewhere, harmless)]);
-        assert!(problems[0].contains("does not exist"), "{problems:?}");
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(
+            problems.iter().all(|problem| problem.contains("does not exist")),
+            "{problems:?}"
+        );
+        let problems = unsafe_code_problems([(elsewhere, harmless), the_file]);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].starts_with(UNSAFE_FILE_UNIX), "{problems:?}");
+    }
+
+    #[test]
+    fn the_unix_file_makes_its_four_calls_and_its_entry_once_each_and_nothing_else() {
+        let windows: String = UNSAFE_CALLS
+            .iter()
+            .map(|call| format!("fn f() {{ unsafe {{ {call}(handle, &raw mut output) }}; }}\n"))
+            .chain([THE_READ.to_owned(), THE_CREATE.to_owned()])
+            .collect();
+        let problems_of =
+            |unix: &str| unsafe_code_problems([(UNSAFE_FILE, windows.as_str()), (UNSAFE_FILE_UNIX, unix)]);
+        assert_eq!(UNSAFE_CALLS_UNIX.len(), 4);
+        assert_eq!(problems_of(&the_unix_file()), Vec::<String>::new());
+
+        // The entry is not there; it is there twice; it is over two names, or over none.
+        let calls: String = the_unix_file().replace(THE_PRE_EXEC, "");
+        let problems = problems_of(&calls);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0].contains("the entry pre_exec is approved and is not made"),
+            "{problems:?}"
+        );
+        let twice = format!(
+            "{}{}",
+            the_unix_file(),
+            THE_PRE_EXEC.replace("fn enter", "fn again")
+        );
+        assert!(
+            problems_of(&twice)
+                .iter()
+                .any(|problem| problem.contains("pre_exec is used in 2 places"))
+        );
+        for (was, is) in [
+            ("(closure)", "(closure, more)"),
+            ("(closure)", "()"),
+            ("(closure)", "(make_closure())"),
+        ] {
+            let text = format!("{calls}{}", THE_PRE_EXEC.replace(was, is));
+            let problems = problems_of(&text);
+            assert!(
+                problems
+                    .iter()
+                    .any(|problem| problem.contains("must be one name")),
+                "{is}: {problems:?}"
+            );
+        }
+
+        // A call of the Windows file is not one of the Unix file's, and the read is not for it.
+        let text = format!(
+            "{}{}",
+            the_unix_file(),
+            "fn g() { unsafe { CloseHandle(handle) }; }\n"
+        );
+        let problems = problems_of(&text);
+        assert!(
+            problems
+                .iter()
+                .any(|problem| problem.contains("must consist of one of the approved calls")),
+            "{problems:?}"
+        );
+        let text = format!("{}{THE_READ}", the_unix_file());
+        assert!(!problems_of(&text).is_empty());
+        // One of the calls is missing.
+        let text = the_unix_file().replacen("fn f() { unsafe { kill(group, signal) }; }\n", "", 1);
+        let problems = problems_of(&text);
+        assert!(
+            problems
+                .iter()
+                .any(|problem| problem.contains("kill is approved and is not called")),
+            "{problems:?}"
+        );
     }
 
     #[test]
@@ -2000,9 +2154,10 @@ mod tests {
             .iter()
             .map(|call| format!("fn f() {{ unsafe {{ {call}(handle, &raw mut output) }}; }}\n"))
             .collect();
+        let unix = the_unix_file();
         let problems_of = |create: &str| {
             let text = format!("{calls}{THE_READ}{create}");
-            unsafe_code_problems([(UNSAFE_FILE, text.as_str())])
+            unsafe_code_problems([(UNSAFE_FILE, text.as_str()), (UNSAFE_FILE_UNIX, unix.as_str())])
         };
         assert_eq!(problems_of(THE_CREATE), Vec::<String>::new());
         // Not there, and there twice.
@@ -2047,15 +2202,25 @@ mod tests {
         // D116, D128, D154 and D157): a call that is added here without a decision changes this
         // number.
         assert_eq!(UNSAFE_CALLS.len(), 24);
+        let unix = the_unix_file();
         let calls: String = UNSAFE_CALLS.iter().map(|call| block(call)).collect();
         let approved = format!("{calls}{THE_READ}{THE_CREATE}");
-        assert!(unsafe_code_problems([(UNSAFE_FILE, approved.as_str())]).is_empty());
+        assert!(
+            unsafe_code_problems([
+                (UNSAFE_FILE, approved.as_str()),
+                (UNSAFE_FILE_UNIX, unix.as_str())
+            ])
+            .is_empty()
+        );
 
         // One of them is missing.
         let mut all_but_one: String = UNSAFE_CALLS[1..].iter().map(|call| block(call)).collect();
         all_but_one.push_str(THE_READ);
         all_but_one.push_str(THE_CREATE);
-        let problems = unsafe_code_problems([(UNSAFE_FILE, all_but_one.as_str())]);
+        let problems = unsafe_code_problems([
+            (UNSAFE_FILE, all_but_one.as_str()),
+            (UNSAFE_FILE_UNIX, unix.as_str()),
+        ]);
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(problems[0].contains("GetVolumeInformationByHandleW is approved and is not called"));
 
@@ -2076,7 +2241,8 @@ mod tests {
             ),
         ] {
             let text = format!("{approved}{addition}");
-            let problems = unsafe_code_problems([(UNSAFE_FILE, text.as_str())]);
+            let problems =
+                unsafe_code_problems([(UNSAFE_FILE, text.as_str()), (UNSAFE_FILE_UNIX, unix.as_str())]);
             assert!(
                 problems.iter().any(|problem| problem.contains(expected)),
                 "{addition}: {problems:?}"
@@ -2088,14 +2254,16 @@ mod tests {
             ("{ let x = 1; x }", "`{`"),
         ] {
             let text = approved.replacen("handle,", &format!("{argument},"), 1);
-            let problems = unsafe_code_problems([(UNSAFE_FILE, text.as_str())]);
+            let problems =
+                unsafe_code_problems([(UNSAFE_FILE, text.as_str()), (UNSAFE_FILE_UNIX, unix.as_str())]);
             assert!(
                 problems.iter().any(|problem| problem.contains(found)),
                 "{argument}: {problems:?}"
             );
         }
         let text = approved.replacen(")\n    };", ");\n        other()\n    };", 1);
-        let problems = unsafe_code_problems([(UNSAFE_FILE, text.as_str())]);
+        let problems =
+            unsafe_code_problems([(UNSAFE_FILE, text.as_str()), (UNSAFE_FILE_UNIX, unix.as_str())]);
         assert!(
             problems[0].contains("holds more than that one call"),
             "{problems:?}"
@@ -2109,7 +2277,9 @@ mod tests {
             .map(|call| format!("fn f() {{ unsafe {{ {call}(handle, &raw mut output) }}; }}\n"))
             .collect();
         let with = |read: &str| format!("{calls}{read}{THE_CREATE}");
-        let problems_of = |text: &str| unsafe_code_problems([(UNSAFE_FILE, text)]);
+        let unix = the_unix_file();
+        let problems_of =
+            |text: &str| unsafe_code_problems([(UNSAFE_FILE, text), (UNSAFE_FILE_UNIX, unix.as_str())]);
 
         // The form, as the formatter writes it on one line and over several.
         assert!(problems_of(&with(THE_READ)).is_empty());

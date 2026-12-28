@@ -5,7 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use network_manager::{
-    Ceilings, EnvironmentSetting, ProxySetting, Resolver, SystemProxy, SystemResolver, WindowsSetting,
+    Ceilings, EnvironmentSetting, MacOsSetting, ProxySetting, Resolver, SystemProxy, SystemResolver,
+    WindowsSetting,
 };
 use platform_services::proxy::SystemProxyValues;
 use resource_manager::{Mode, Tuning};
@@ -251,6 +252,22 @@ fn proxy_setting_of_this_system() -> SystemProxy {
             all_proxy: values.all_proxy.as_deref(),
             no_proxy: values.no_proxy.as_deref(),
         }),
+        Ok(SystemProxyValues::MacOs(values)) => {
+            fn endpoint(
+                endpoint: Option<&platform_services::proxy::ProxyEndpoint>,
+            ) -> Option<(&str, Option<u16>)> {
+                endpoint.map(|endpoint| (endpoint.host.as_str(), endpoint.port))
+            }
+            SystemProxy::from_macos(&MacOsSetting {
+                http: endpoint(values.http.as_ref()),
+                https: endpoint(values.https.as_ref()),
+                socks: endpoint(values.socks.as_ref()),
+                script: values.script.as_deref(),
+                discovers: values.discovers,
+                exceptions_not_read: values.exceptions_not_read,
+                excludes_simple_hostnames: values.excludes_simple_hostnames,
+            })
+        }
         Ok(SystemProxyValues::NotRead) => SystemProxy::not_read_here(),
         Err(problem) => SystemProxy::unreadable(&problem),
     }

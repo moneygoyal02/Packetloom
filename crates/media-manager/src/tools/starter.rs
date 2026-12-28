@@ -10,7 +10,8 @@ use std::pin::Pin;
 
 use tokio::io::AsyncRead;
 
-pub use platform_services::processes::{Restraint, ends_found_by_asking};
+pub use platform_services::processes::{Reach, Restraint, ends_found_by_asking};
+pub use platform_services::sandbox::floor_of_this_system;
 
 /// A pipe of a started tool, read by the wrapper.
 pub type Output = Box<dyn AsyncRead + Send + Unpin>;
@@ -29,7 +30,9 @@ pub trait Started: Send {
 
 /// Starts a tool: `program` by its absolute path, `arguments` as given, `environment` as its
 /// whole environment, in `working_folder`, held back as `restraint` says (Phase 9, Decision B:
-/// the cap of the mode on the tool's processor time, where there is one).
+/// the cap of the mode on the tool's processor time, where there is one), and held to `reach`
+/// by the floor of the system's sandbox (Phase 11, subphase 11C, Decision E: the folders it
+/// may write, and whether it may reach the network).
 pub trait Starter: Send + Sync {
     /// # Errors
     ///
@@ -42,6 +45,7 @@ pub trait Starter: Send + Sync {
         environment: &[(OsString, OsString)],
         working_folder: &Path,
         restraint: Restraint,
+        reach: &Reach,
     ) -> io::Result<Box<dyn Started>>;
 }
 
@@ -57,6 +61,7 @@ impl Starter for SystemStarter {
         environment: &[(OsString, OsString)],
         working_folder: &Path,
         restraint: Restraint,
+        reach: &Reach,
     ) -> io::Result<Box<dyn Started>> {
         let tool = platform_services::processes::start_tool(
             program,
@@ -64,6 +69,7 @@ impl Starter for SystemStarter {
             environment,
             working_folder,
             restraint,
+            reach,
         )?;
         Ok(Box::new(SystemTool { tool }))
     }
@@ -100,7 +106,14 @@ mod tests {
     #[test]
     fn the_system_starter_starts_by_an_absolute_path_alone() {
         let folder = test_support::scratch_dir();
-        let refused = SystemStarter.start(Path::new("yt-dlp.exe"), &[], &[], folder.path(), Restraint::NONE);
+        let refused = SystemStarter.start(
+            Path::new("yt-dlp.exe"),
+            &[],
+            &[],
+            folder.path(),
+            Restraint::NONE,
+            &Reach::NOWHERE,
+        );
         assert_eq!(
             refused.err().map(|error| error.kind()),
             Some(io::ErrorKind::InvalidInput)

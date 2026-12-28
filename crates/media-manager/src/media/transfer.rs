@@ -151,6 +151,7 @@ where
             &environment,
             &run.working_folder,
             run.restraint,
+            &run.reach(),
         )
         .map_err(RunError::of_a_start)?;
     let stdout = started.take_stdout();
@@ -465,6 +466,7 @@ mod tests {
             _environment: &[(OsString, OsString)],
             _working_folder: &Path,
             _restraint: crate::tools::Restraint,
+            _reach: &crate::tools::Reach,
         ) -> io::Result<Box<dyn Started>> {
             let scripted = self.make.lock().unwrap().take().expect("one start");
             Ok(Box::new(scripted))

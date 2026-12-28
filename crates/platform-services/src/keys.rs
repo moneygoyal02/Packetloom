@@ -7,8 +7,15 @@
 //! the key opened. The file is of no use in a copy of the folder on another machine, or in
 //! another user's hands. Nothing is written outside the application's own folder.
 //!
-//! **On macOS and on Linux** there is no store in this phase: no key is kept, and none is
-//! taken. Their stores come when each system is brought up.
+//! **On macOS** (Phase 11, subphase 11C; docs/phase-11-plan.md, section 4.3) the key is kept in
+//! the user's keychain, as a generic password of the Security framework under this program's
+//! name, and the file holds the name of the entry alone, so that it says where the key is and
+//! holds nothing of it; a program that runs as this user may read the entry, and the keychain
+//! asks the user where it is not this program's own. **On Linux** the key is kept by the
+//! program, not by the system: as it is, in the file, which the user alone may read (`0600`);
+//! the Secret Service of the desktop is not asked (docs/roadmap.md, D164). A copy of the file
+//! on another machine, or in another user's hands, holds the key there: the folder it is in is
+//! the user's own, and the settings say who keeps the key ([`KeyFile::KEEPER`]).
 //!
 //! The rules of the file are the same on every system: what is not there is no key; what is
 //! there and does not open is no key either, and says why; a key is written whole or not at
@@ -85,6 +92,76 @@ impl Sealing for ProtectedByWindows {
     }
 }
 
+/// macOS: the keychain of the user, through the generic passwords of the Security framework
+/// (`SecItemAdd`, `SecItemCopyMatching`, `SecItemUpdate`): the key is the password of an
+/// entry under this program's name, whose account is the key file's own path, so that each
+/// installation of the user's has an entry of its own. What is sealed is the account's name.
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptInTheKeychain {
+    account: String,
+}
+
+#[cfg(target_os = "macos")]
+impl KeptInTheKeychain {
+    /// The service every entry of this program stands under.
+    const SERVICE: &str = "Packetloom";
+
+    /// The sealing whose entry is named after `file`.
+    pub fn for_file(file: &Path) -> Self {
+        Self {
+            account: file.to_string_lossy().into_owned(),
+        }
+    }
+
+    fn failed(what: &str, error: &security_framework::base::Error) -> io::Error {
+        io::Error::other(format!("the keychain did not {what} the entry: {error}"))
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Sealing for KeptInTheKeychain {
+    fn seal(&self, key: &[u8]) -> io::Result<Vec<u8>> {
+        security_framework::passwords::set_generic_password(Self::SERVICE, &self.account, key)
+            .map_err(|error| Self::failed("take", &error))?;
+        Ok(self.account.clone().into_bytes())
+    }
+
+    fn open(&self, sealed: &[u8]) -> io::Result<Zeroizing<Vec<u8>>> {
+        let account = std::str::from_utf8(sealed).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the file does not name an entry of the keychain",
+            )
+        })?;
+        if account != self.account {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the file names an entry of another installation",
+            ));
+        }
+        let key = security_framework::passwords::get_generic_password(Self::SERVICE, account)
+            .map_err(|error| Self::failed("hand out", &error))?;
+        Ok(Zeroizing::new(key))
+    }
+}
+
+/// Linux: the key as it is, kept by the program in the file, which the user alone may read.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct KeptByTheProgram;
+
+#[cfg(target_os = "linux")]
+impl Sealing for KeptByTheProgram {
+    fn seal(&self, key: &[u8]) -> io::Result<Vec<u8>> {
+        Ok(key.to_vec())
+    }
+
+    fn open(&self, sealed: &[u8]) -> io::Result<Zeroizing<Vec<u8>>> {
+        Ok(Zeroizing::new(sealed.to_vec()))
+    }
+}
+
 /// The file a sealed key is kept in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyFile {
@@ -94,7 +171,19 @@ pub struct KeyFile {
 impl KeyFile {
     /// Whether this system has a place to keep a key in: where it has none, [`KeyFile::load`]
     /// says so and [`KeyFile::store`] keeps nothing.
-    pub const HAS_A_STORE: bool = cfg!(windows);
+    pub const HAS_A_STORE: bool = cfg!(any(windows, target_os = "macos", target_os = "linux"));
+
+    /// Who keeps the key on this system, in the words the settings say it with
+    /// (`engine.info`, `credentials_keeper`).
+    pub const KEEPER: &str = if cfg!(windows) {
+        "the system, sealed for the user"
+    } else if cfg!(target_os = "macos") {
+        "the keychain"
+    } else if cfg!(target_os = "linux") {
+        "the program, in a file the user alone may read"
+    } else {
+        "nobody: this system has no store"
+    };
 
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self { path: path.into() }
@@ -110,8 +199,20 @@ impl KeyFile {
         self.load_with(&ProtectedByWindows)
     }
 
+    /// What is kept: the key the keychain holds for the entry the file names.
+    #[cfg(target_os = "macos")]
+    pub fn load(&self) -> KeptKey {
+        self.load_with(&KeptInTheKeychain::for_file(&self.path))
+    }
+
+    /// What is kept: the key as the file holds it.
+    #[cfg(target_os = "linux")]
+    pub fn load(&self) -> KeptKey {
+        self.load_with(&KeptByTheProgram)
+    }
+
     /// There is no store on this system: nothing is read.
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     pub fn load(&self) -> KeptKey {
         KeptKey::NoStore
     }
@@ -128,12 +229,32 @@ impl KeyFile {
         self.store_with(&ProtectedByWindows, key)
     }
 
+    /// Keeps `key` from now on in the keychain, and its entry's name in the file.
+    ///
+    /// # Errors
+    ///
+    /// As on Windows.
+    #[cfg(target_os = "macos")]
+    pub fn store(&self, key: &[u8]) -> io::Result<()> {
+        self.store_with(&KeptInTheKeychain::for_file(&self.path), key)
+    }
+
+    /// Keeps `key` from now on in the file, which the user alone may read.
+    ///
+    /// # Errors
+    ///
+    /// As on Windows.
+    #[cfg(target_os = "linux")]
+    pub fn store(&self, key: &[u8]) -> io::Result<()> {
+        self.store_with(&KeptByTheProgram, key)
+    }
+
     /// There is no store on this system: nothing is written.
     ///
     /// # Errors
     ///
     /// Always, on this system.
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     pub fn store(&self, _key: &[u8]) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
@@ -197,13 +318,18 @@ impl KeyFile {
     }
 }
 
-/// Writes `bytes` as the whole content of the file `path` and puts them on the disk.
+/// Writes `bytes` as the whole content of the file `path` and puts them on the disk. On Linux
+/// and macOS the file is made for the user alone to read and write (`0600`): on Linux it holds
+/// the key itself.
 fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(path)?;
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
     file.write_all(bytes)?;
     file.sync_all()
 }
@@ -423,7 +549,7 @@ mod tests {
         assert_eq!(the_key(file.load()), a_key(0xe0));
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     #[test]
     fn where_there_is_no_store_no_key_is_kept_and_none_is_taken() {
         const { assert!(!KeyFile::HAS_A_STORE) };
@@ -436,5 +562,67 @@ mod tests {
         assert!(names_in(folder.path()).is_empty());
         std::fs::write(file.path(), b"something").unwrap();
         assert!(matches!(file.load(), KeptKey::NoStore));
+    }
+
+    /// Linux (Phase 11, subphase 11C): the key is kept by the program, as it is, in a file the
+    /// user alone may read; a key that is replaced is the new one, and a file of another
+    /// length than a key is not a key for the keeper above this crate to say so.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn on_linux_the_key_is_kept_by_the_program_in_a_file_the_user_alone_may_read() {
+        use std::os::unix::fs::PermissionsExt;
+
+        const { assert!(KeyFile::HAS_A_STORE) };
+        assert_eq!(KeyFile::KEEPER, "the program, in a file the user alone may read");
+        let folder = test_support::scratch_dir();
+        let file = KeyFile::new(folder.path().join("secrets.key"));
+        assert!(matches!(file.load(), KeptKey::Nothing));
+        file.store(&a_key(1)).unwrap();
+        let mode = std::fs::metadata(file.path()).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "the mode of the file");
+        assert!(matches!(file.load(), KeptKey::Key(key) if *key == a_key(1)));
+        file.store(&a_key(2)).unwrap();
+        assert!(matches!(file.load(), KeptKey::Key(key) if *key == a_key(2)));
+        assert_eq!(names_in(folder.path()), vec!["secrets.key".to_owned()]);
+    }
+
+    /// macOS (Phase 11, subphase 11C): the key is kept in the keychain, and the file names the
+    /// entry; a file that names an entry of another installation does not open. The runner's
+    /// keychain takes an entry of the test's (the default keychain of the user is unlocked
+    /// there); the entry is removed at the end.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn on_macos_the_key_is_kept_in_the_keychain_and_the_file_names_the_entry() {
+        const { assert!(KeyFile::HAS_A_STORE) };
+        assert_eq!(KeyFile::KEEPER, "the keychain");
+        let folder = test_support::scratch_dir();
+        let file = KeyFile::new(folder.path().join("secrets.key"));
+        let account = file.path().to_string_lossy().into_owned();
+        assert!(matches!(file.load(), KeptKey::Nothing));
+        let outcome = file.store(&a_key(1));
+        let cleanup = || {
+            let _ =
+                security_framework::passwords::delete_generic_password(KeptInTheKeychain::SERVICE, &account);
+        };
+        if let Err(error) = &outcome {
+            cleanup();
+            panic!("the keychain of this machine did not take the key: {error}");
+        }
+        let kept = file.load();
+        let named = std::fs::read(file.path()).unwrap();
+        let other = KeyFile::new(folder.path().join("other.key"));
+        std::fs::write(other.path(), &named).unwrap();
+        let of_another = other.load();
+        cleanup();
+        assert_eq!(
+            named,
+            account.as_bytes(),
+            "the file names the entry and holds nothing of the key"
+        );
+        assert!(
+            matches!(&kept, KeptKey::Key(key) if **key == a_key(1)),
+            "{kept:?}"
+        );
+        assert!(matches!(of_another, KeptKey::Unopenable(why) if why.contains("another installation")));
     }
 }

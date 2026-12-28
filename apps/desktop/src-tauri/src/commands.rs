@@ -196,7 +196,7 @@ pub async fn shell_open<R: Runtime>(
     target: Target,
 ) -> Result<(), String> {
     if !platform::OPEN_SUPPORTED {
-        return Err("Opening is only available on Windows.".into());
+        return Err("Opening is not built for this system.".into());
     }
     let state = window.state::<ShellState>();
     let _guard = state.folder_dialog.begin().ok_or("Another dialog is in use.")?;
@@ -619,7 +619,7 @@ mod tests {
                 "shell_open",
                 json!({ "downloadId": 1, "target": "folder" }),
             );
-            assert_eq!(refused, Err(json!("Opening is only available on Windows.")));
+            assert_eq!(refused, Err(json!("Opening is not built for this system.")));
             return;
         }
 

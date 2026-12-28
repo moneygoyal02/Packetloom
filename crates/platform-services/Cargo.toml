@@ -80,6 +80,27 @@ windows-sys = { workspace = true, features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+# The calls to Linux and macOS that have no safe form in Rust's standard library, made in
+# src/unix.rs and nowhere else (Phase 11, subphase 11C; docs/roadmap.md, D161, point E, and D164):
+# the signal to a tool's whole process group, the priority of that group, and the extended
+# attribute that marks a finished file; on Linux the entry into Tokio that runs the floor of the
+# sandbox in the tool's process before it starts. A further call needs a decision of the owner.
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+# Linux: the floor of a tool's sandbox (src/unix.rs; docs/roadmap.md, D161, point E): the seccomp
+# filter and the Landlock ruleset, each built in this process and put on the tool in its own
+# process before it starts.
+[target.'cfg(target_os = "linux")'.dependencies]
+seccompiler = { workspace = true }
+landlock = { workspace = true }
+
+# macOS: the keychain, for the key of the stored credentials (src/keys.rs), and the system's proxy
+# setting through the SystemConfiguration framework (src/proxy.rs; docs/roadmap.md, D46).
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = { workspace = true }
+system-configuration = { workspace = true }
+
 [dev-dependencies]
 test-support = { workspace = true }
 # The runtime of the tests of the endpoint, and the reading of a tool's output in the tests of

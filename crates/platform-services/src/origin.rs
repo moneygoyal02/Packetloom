@@ -1,14 +1,20 @@
 //! Marking a file as downloaded, so that the operating system's own protections apply to it
-//! (docs/download-engine.md, section 18, step 5).
+//! (docs/download-engine.md, section 18, step 5; Phase 11, subphase 11C, Decision G).
 //!
 //! On Windows the mark is a small named stream beside the file's content, `Zone.Identifier`, which
 //! says which security zone the file came from. Zone 3 is "the internet": it is what makes Windows
 //! warn before such a file is run, and Office open it in protected view. The engine writes the zone
 //! and nothing else. The address the file came from is not recorded in the file.
 //!
-//! The quarantine attribute of macOS and the origin attributes of Linux are not built yet; they
-//! need calls that cannot be compiled or tested on the development machine. On those systems the
-//! mark is reported as not applied, with the reason.
+//! On macOS the mark is the extended attribute `com.apple.quarantine`, which Gatekeeper reads
+//! before a downloaded program runs: the flags of a download not yet looked at, the time, the
+//! name of this program as the agent, and no identifier of an event, since the record of events
+//! is the system's own and this program does not write it. On Linux the marks are the extended
+//! attributes `user.xdg.origin.url` and `user.xdg.referrer.url` (the "shared MIME-info" and
+//! "xattr" conventions of freedesktop.org), which file managers show as where a file came from:
+//! the address as the record keeps it, without its query, and the referrer where there was one.
+//! A file system that takes no extended attributes (`ENOTSUP`) refuses the mark, and the file is
+//! complete all the same: the mark is reported as not applied, with the reason.
 
 use std::path::Path;
 
@@ -22,15 +28,26 @@ pub enum OriginMark {
     },
 }
 
+/// Where a finished file came from, for the marks of Linux. Windows records the zone alone,
+/// and macOS the quarantine alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Provenance<'a> {
+    /// The address the file was fetched from, as the record keeps it: without its query.
+    pub origin: Option<&'a str>,
+    /// The referrer the request carried, as the record keeps it.
+    pub referrer: Option<&'a str>,
+}
+
 /// Whether marking is built for the system this runs on. Where it is not, every attempt reports
 /// [`OriginMark::NotApplied`].
 pub const fn is_built() -> bool {
-    cfg!(windows)
+    cfg!(any(windows, target_os = "linux", target_os = "macos"))
 }
 
-/// Marks the file at `path` as downloaded from the internet.
-pub fn mark_as_downloaded(path: &Path) -> OriginMark {
-    mark(path)
+/// Marks the file at `path` as downloaded from the internet, from `provenance` where the
+/// system's mark names it.
+pub fn mark_as_downloaded(path: &Path, provenance: Provenance<'_>) -> OriginMark {
+    mark(path, provenance)
 }
 
 /// The content of the mark: the zone, and nothing that says where the file came from.
@@ -42,7 +59,7 @@ const ZONE_INTERNET: &[u8] = b"[ZoneTransfer]\r\nZoneId=3\r\n";
 const STREAM_SUFFIX: &str = ":Zone.Identifier";
 
 #[cfg(windows)]
-fn mark(path: &Path) -> OriginMark {
+fn mark(path: &Path, _provenance: Provenance<'_>) -> OriginMark {
     let mut stream = path.as_os_str().to_owned();
     stream.push(STREAM_SUFFIX);
     match std::fs::write(&stream, ZONE_INTERNET) {
@@ -54,16 +71,87 @@ fn mark(path: &Path) -> OriginMark {
     }
 }
 
-#[cfg(not(windows))]
-fn mark(_path: &Path) -> OriginMark {
+/// The attributes of Linux: the origin and the referrer, each where the record has it.
+#[cfg(any(target_os = "linux", test))]
+const ORIGIN_ATTRIBUTE: &str = "user.xdg.origin.url";
+#[cfg(any(target_os = "linux", test))]
+const REFERRER_ATTRIBUTE: &str = "user.xdg.referrer.url";
+
+/// The attribute of macOS, and its flags: `0081`, a download that the system has not yet
+/// looked at, which is what Safari writes for one, with the time the mark was written as the
+/// seconds since 1970 in hexadecimal, the agent, and no event identifier.
+#[cfg(any(target_os = "macos", test))]
+const QUARANTINE_ATTRIBUTE: &str = "com.apple.quarantine";
+#[cfg(any(target_os = "macos", test))]
+const QUARANTINE_FLAGS: &str = "0081";
+#[cfg(any(target_os = "macos", test))]
+const AGENT: &str = "Packetloom";
+
+/// The value of the quarantine attribute, written `now` seconds after 1970.
+#[cfg(any(target_os = "macos", test))]
+fn quarantine_value(now: u64) -> String {
+    format!("{QUARANTINE_FLAGS};{now:x};{AGENT};")
+}
+
+#[cfg(target_os = "linux")]
+fn mark(path: &Path, provenance: Provenance<'_>) -> OriginMark {
+    let Some(origin) = provenance.origin.filter(|origin| !origin.is_empty()) else {
+        return OriginMark::NotApplied {
+            reason: "the record holds no address to mark the file with".to_owned(),
+        };
+    };
+    if let Err(error) = crate::unix::set_extended_attribute(path, ORIGIN_ATTRIBUTE, origin.as_bytes()) {
+        return not_applied(&error);
+    }
+    if let Some(referrer) = provenance.referrer.filter(|referrer| !referrer.is_empty())
+        && let Err(error) = crate::unix::set_extended_attribute(path, REFERRER_ATTRIBUTE, referrer.as_bytes())
+    {
+        return not_applied(&error);
+    }
+    OriginMark::Applied
+}
+
+#[cfg(target_os = "macos")]
+fn mark(path: &Path, _provenance: Provenance<'_>) -> OriginMark {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| since.as_secs())
+        .unwrap_or(0);
+    match crate::unix::set_extended_attribute(path, QUARANTINE_ATTRIBUTE, quarantine_value(now).as_bytes()) {
+        Ok(()) => OriginMark::Applied,
+        Err(error) => not_applied(&error),
+    }
+}
+
+/// Why an attribute was not written, as the user reads it: a file system without extended
+/// attributes is the usual reason, and is told apart from the rest.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn not_applied(error: &std::io::Error) -> OriginMark {
+    let reason =
+        if error.raw_os_error() == Some(libc::ENOTSUP) || error.raw_os_error() == Some(libc::EOPNOTSUPP) {
+            "the file system takes no extended attributes, which the mark is".to_owned()
+        } else {
+            format!("the file system did not take the mark: {error}")
+        };
+    OriginMark::NotApplied { reason }
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+fn mark(_path: &Path, _provenance: Provenance<'_>) -> OriginMark {
     OriginMark::NotApplied {
-        reason: "marking downloaded files is not built for this system yet".to_owned(),
+        reason: "marking downloaded files is not built for this system".to_owned(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A provenance of the tests.
+    const FROM: Provenance<'static> = Provenance {
+        origin: Some("https://files.example/setup.exe"),
+        referrer: Some("https://files.example/downloads"),
+    };
 
     #[test]
     fn the_mark_names_the_zone_and_nothing_else() {
@@ -73,6 +161,15 @@ mod tests {
         assert_eq!(STREAM_SUFFIX, ":Zone.Identifier");
     }
 
+    #[test]
+    fn the_quarantine_value_holds_the_flags_the_time_and_the_agent_and_no_event() {
+        assert_eq!(quarantine_value(0x5f0a_2d2b), "0081;5f0a2d2b;Packetloom;");
+        assert_eq!(quarantine_value(0), "0081;0;Packetloom;");
+        assert_eq!(QUARANTINE_ATTRIBUTE, "com.apple.quarantine");
+        assert_eq!(ORIGIN_ATTRIBUTE, "user.xdg.origin.url");
+        assert_eq!(REFERRER_ATTRIBUTE, "user.xdg.referrer.url");
+    }
+
     #[cfg(windows)]
     #[test]
     fn a_marked_file_carries_exactly_the_zone_and_keeps_its_content() {
@@ -80,7 +177,7 @@ mod tests {
         let path = folder.path().join("setup.exe");
         std::fs::write(&path, b"content").unwrap();
 
-        assert_eq!(mark_as_downloaded(&path), OriginMark::Applied);
+        assert_eq!(mark_as_downloaded(&path, FROM), OriginMark::Applied);
 
         let mut stream = path.as_os_str().to_owned();
         stream.push(":Zone.Identifier");
@@ -90,7 +187,7 @@ mod tests {
         assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
 
         // Marking again changes nothing.
-        assert_eq!(mark_as_downloaded(&path), OriginMark::Applied);
+        assert_eq!(mark_as_downloaded(&path, FROM), OriginMark::Applied);
         assert_eq!(std::fs::read(&stream).unwrap(), b"[ZoneTransfer]\r\nZoneId=3\r\n");
     }
 
@@ -100,17 +197,54 @@ mod tests {
         let folder = test_support::scratch_dir();
         // No volume without named streams is available here; a file that does not exist stands in
         // for one, because the write fails in the same way: there is nothing to attach the stream to.
-        let outcome = mark_as_downloaded(&folder.path().join("missing").join("file.bin"));
+        let outcome = mark_as_downloaded(&folder.path().join("missing").join("file.bin"), FROM);
         assert!(
             matches!(&outcome, OriginMark::NotApplied { reason } if reason.contains("did not take the mark")),
             "{outcome:?}"
         );
     }
 
-    #[cfg(not(windows))]
+    /// Linux and macOS: a file of the test's folder takes the mark where the file system takes
+    /// extended attributes (the runner's does), and keeps its content; a file that is not there
+    /// is reported and no error.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
-    fn other_systems_say_plainly_that_the_mark_is_not_built() {
-        let outcome = mark_as_downloaded(Path::new("/tmp/does-not-matter"));
-        assert!(matches!(outcome, OriginMark::NotApplied { .. }));
+    fn a_marked_file_takes_the_attributes_and_keeps_its_content() {
+        let folder = test_support::scratch_dir();
+        let path = folder.path().join("setup.bin");
+        std::fs::write(&path, b"content").unwrap();
+
+        let outcome = mark_as_downloaded(&path, FROM);
+        if let OriginMark::NotApplied { reason } = &outcome {
+            assert!(
+                reason.contains("takes no extended attributes"),
+                "a file system of the test machine refused the mark for another reason: {reason}"
+            );
+            eprintln!("the file system of this test takes no extended attributes: {reason}");
+            return;
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), b"content");
+        // Marking again changes nothing.
+        assert_eq!(mark_as_downloaded(&path, FROM), OriginMark::Applied);
+
+        let missing = mark_as_downloaded(&folder.path().join("missing").join("file.bin"), FROM);
+        assert!(
+            matches!(&missing, OriginMark::NotApplied { reason } if reason.contains("did not take the mark")),
+            "{missing:?}"
+        );
+    }
+
+    /// Linux: a record without an address has nothing to mark the file with.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_without_an_origin_on_record_is_not_marked_and_says_so() {
+        let folder = test_support::scratch_dir();
+        let path = folder.path().join("file.bin");
+        std::fs::write(&path, b"content").unwrap();
+        let outcome = mark_as_downloaded(&path, Provenance::default());
+        assert!(
+            matches!(&outcome, OriginMark::NotApplied { reason } if reason.contains("no address")),
+            "{outcome:?}"
+        );
     }
 }

@@ -15,7 +15,9 @@ use std::path::Path;
 
 use crate::process;
 use crate::report::Check;
-use crate::sources::{self, UNSAFE_CALLS, UNSAFE_CRATE_MANIFEST, UNSAFE_FILE};
+use crate::sources::{
+    self, UNSAFE_CALLS, UNSAFE_CALLS_UNIX, UNSAFE_CRATE_MANIFEST, UNSAFE_FILE, UNSAFE_FILE_UNIX,
+};
 use crate::workspace::Workspace;
 
 const SCRATCH: &str = "target/xtask/restriction-probe";
@@ -257,11 +259,25 @@ struct ContentProbe {
 
 const CONTENT_PROBES: &[ContentProbe] = &[
     ContentProbe {
-        what: "`unsafe` code in a second file",
+        what: "`unsafe` code in a third file",
         path: "crates/platform-services/src/files.rs",
         extra: "pub fn probe(value: &u8) -> u8 {\n    let pointer: *const u8 = value;\n    unsafe { *pointer }\n}\n",
         with_the_approved: false,
-        expected: "only crates/platform-services/src/windows.rs may contain any",
+        expected: "only crates/platform-services/src/windows.rs and crates/platform-services/src/unix.rs may contain any",
+    },
+    ContentProbe {
+        what: "a call of the Windows file made in the Unix file",
+        path: UNSAFE_FILE_UNIX,
+        extra: "fn closed(handle: *mut u8) {\n    unsafe { CloseHandle(handle) };\n}\n",
+        with_the_approved: true,
+        expected: "it must consist of one of the approved calls",
+    },
+    ContentProbe {
+        what: "the entry of the Unix file made over a closure that is made where it is used",
+        path: UNSAFE_FILE_UNIX,
+        extra: "fn again(command: &mut Command) {\n    let _ = unsafe { command.pre_exec(make_closure()) };\n}\n",
+        with_the_approved: true,
+        expected: "must be one name",
     },
     ContentProbe {
         what: "a call that is not approved in the one file",
@@ -349,9 +365,24 @@ fn the_approved_calls() -> String {
     text
 }
 
+/// The approved calls of the Unix file, each in a block of its own, and its one approved entry
+/// into Tokio, as a source text.
+fn the_approved_unix_calls() -> String {
+    let mut text: String = UNSAFE_CALLS_UNIX
+        .iter()
+        .map(|call| format!("fn call_{call}() {{\n    let _ = unsafe {{ {call}(group, signal) }};\n}}\n"))
+        .collect();
+    text.push_str("fn enter_the_floor() {\n    let _ = unsafe { command.pre_exec(closure) };\n}\n");
+    text
+}
+
 /// The text of a content probe.
 fn content_of(probe: &ContentProbe) -> String {
-    let approved = the_approved_calls();
+    let approved = if probe.path == UNSAFE_FILE_UNIX {
+        the_approved_unix_calls()
+    } else {
+        the_approved_calls()
+    };
     match probe.expected {
         // The first call gets a statement after it inside its block.
         "holds more than that one call" => approved.replacen(
@@ -406,16 +437,25 @@ pub fn restrictions(workspace: &Workspace) -> Result<Check, String> {
         );
     }
 
-    // The rule on what the one file contains, given a file that breaks it in each way.
+    // The rule on what the two files contain, given a file that breaks it in each way.
     let approved = the_approved_calls();
-    if !sources::unsafe_code_problems([(UNSAFE_FILE, approved.as_str())]).is_empty() {
-        check.problem("the rule on the one file with `unsafe` code rejects the form it is meant to accept");
+    let approved_unix = the_approved_unix_calls();
+    if !sources::unsafe_code_problems([
+        (UNSAFE_FILE, approved.as_str()),
+        (UNSAFE_FILE_UNIX, approved_unix.as_str()),
+    ])
+    .is_empty()
+    {
+        check.problem("the rule on the two files with `unsafe` code rejects the form it is meant to accept");
     }
     for probe in CONTENT_PROBES {
         let text = content_of(probe);
         let mut files = vec![(probe.path, text.as_str())];
         if probe.path != UNSAFE_FILE {
             files.push((UNSAFE_FILE, approved.as_str()));
+        }
+        if probe.path != UNSAFE_FILE_UNIX {
+            files.push((UNSAFE_FILE_UNIX, approved_unix.as_str()));
         }
         let problems = sources::unsafe_code_problems(files);
         if !problems.iter().any(|problem| problem.contains(probe.expected)) {
@@ -431,7 +471,7 @@ pub fn restrictions(workspace: &Workspace) -> Result<Check, String> {
         PROBES.len() + NETWORK_PROBES.len()
     ));
     check.note(format!(
-        "`unsafe` in one file: a second file refused by the compiler, and {} breaches of the form of that file refused by the rule",
+        "`unsafe` in two files: a third file refused by the compiler, and {} breaches of the form of those files refused by the rule",
         CONTENT_PROBES.len()
     ));
     Ok(check)
@@ -681,14 +721,29 @@ mod tests {
     #[test]
     fn the_form_the_rule_accepts_and_each_way_of_breaking_it() {
         let approved = the_approved_calls();
-        assert!(sources::unsafe_code_problems([(UNSAFE_FILE, approved.as_str())]).is_empty());
+        let approved_unix = the_approved_unix_calls();
+        assert!(
+            sources::unsafe_code_problems([
+                (UNSAFE_FILE, approved.as_str()),
+                (UNSAFE_FILE_UNIX, approved_unix.as_str())
+            ])
+            .is_empty()
+        );
 
         for probe in CONTENT_PROBES {
             let text = content_of(probe);
-            assert_ne!(text, approved, "{}: the probe changes nothing", probe.what);
+            let unchanged = if probe.path == UNSAFE_FILE_UNIX {
+                &approved_unix
+            } else {
+                &approved
+            };
+            assert_ne!(&text, unchanged, "{}: the probe changes nothing", probe.what);
             let mut files = vec![(probe.path, text.as_str())];
             if probe.path != UNSAFE_FILE {
                 files.push((UNSAFE_FILE, approved.as_str()));
+            }
+            if probe.path != UNSAFE_FILE_UNIX {
+                files.push((UNSAFE_FILE_UNIX, approved_unix.as_str()));
             }
             let problems = sources::unsafe_code_problems(files);
             assert!(

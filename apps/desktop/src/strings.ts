@@ -127,7 +127,7 @@ export const strings = {
   opening: {
     file: "Open file",
     folder: "Open folder",
-    unsupported: "Opening files and folders is only available on Windows.",
+    unsupported: "Opening files and folders is not built for this system.",
     unfinished: "Complete the download first.",
   },
   detail: {

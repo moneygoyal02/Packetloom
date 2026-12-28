@@ -199,6 +199,112 @@ impl SystemProxy {
     }
 }
 
+impl SystemProxy {
+    /// What the network settings of a macOS user come to (Phase 11, subphase 11C; D46): the
+    /// proxy for `http` sources and the one for `https` sources, each its own where one is
+    /// switched on and the SOCKS proxy otherwise; a proxy script cannot be followed, as on
+    /// Windows; a system set to discover a proxy is not searched for one (D47), and the report
+    /// says so; and a list of hosts that need no proxy, which this program cannot read on that
+    /// system yet (`exceptions_not_read`), makes a setting with a proxy one that cannot be
+    /// followed, since the engine must not send to a proxy what the user kept from it. Names
+    /// without a dot need no proxy where the setting says so (`<local>`, as Windows has it).
+    pub fn from_macos(setting: &MacOsSetting<'_>) -> Self {
+        if set(setting.script).is_some() {
+            return Self::cannot_follow(
+                "the system is set to a proxy script, and the engine does not run proxy scripts",
+            );
+        }
+        let mut notes = Vec::new();
+        if setting.discovers {
+            notes.push(DID_NOT_LOOK.to_owned());
+        }
+        let proxy = |kind: &str, endpoint: Option<(&str, Option<u16>)>| -> Result<Option<Proxy>, String> {
+            let Some((host, port)) = endpoint else {
+                return Ok(None);
+            };
+            let Some(host) = set(Some(host)) else {
+                return Ok(None);
+            };
+            let Some(port) = port else {
+                return Err(format!(
+                    "the {kind} proxy in the system's setting names no port, and the engine does not guess one"
+                ));
+            };
+            Proxy::parse(&format!("{kind}://{host}:{port}"))
+                .map(Some)
+                .map_err(|problem| {
+                    format!("the {kind} proxy in the system's setting is not understood: {problem}")
+                })
+        };
+        let socks = match proxy("socks5", setting.socks) {
+            Ok(socks) => socks,
+            Err(problem) => return Self::cannot_follow(problem),
+        };
+        let for_kind = |named: Result<Option<Proxy>, String>| match named {
+            Ok(Some(proxy)) => Ok(Some(proxy)),
+            Ok(None) => Ok(socks.clone()),
+            Err(problem) => Err(problem),
+        };
+        let (http, https) = match (
+            for_kind(proxy("http", setting.http)),
+            for_kind(proxy("http", setting.https)),
+        ) {
+            (Ok(http), Ok(https)) => (http, https),
+            (Err(problem), _) | (_, Err(problem)) => return Self::cannot_follow(problem),
+        };
+        if http.is_none() && https.is_none() {
+            return Self::Follow {
+                rules: Box::new(ProxyRules::direct()),
+                notes,
+                did_not_look: setting.discovers,
+            };
+        }
+        if setting.exceptions_not_read > 0 {
+            return Self::cannot_follow(format_args!(
+                "the system names a proxy and {} {} that need none, which the engine cannot read on this system yet",
+                setting.exceptions_not_read,
+                if setting.exceptions_not_read == 1 {
+                    "host"
+                } else {
+                    "hosts"
+                }
+            ));
+        }
+        let (bypass, left_out) = BypassList::of_a_system(
+            if setting.excludes_simple_hostnames {
+                "<local>"
+            } else {
+                ""
+            },
+            SystemList::Windows,
+        );
+        notes.extend(left_out.iter().map(left_out_note));
+        Self::Follow {
+            rules: Box::new(ProxyRules { http, https, bypass }),
+            notes,
+            did_not_look: setting.discovers,
+        }
+    }
+}
+
+/// The network settings of a macOS user, as macOS keeps them for the current location. A proxy
+/// that is switched off is `None`; one that is on is its host and, where set, its port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MacOsSetting<'setting> {
+    pub http: Option<(&'setting str, Option<u16>)>,
+    pub https: Option<(&'setting str, Option<u16>)>,
+    pub socks: Option<(&'setting str, Option<u16>)>,
+    /// The address of a proxy script, where one is switched on.
+    pub script: Option<&'setting str>,
+    /// Whether the system is set to look for a proxy on the network.
+    pub discovers: bool,
+    /// How many hosts the user listed as needing no proxy, which this program cannot read on
+    /// that system yet.
+    pub exceptions_not_read: usize,
+    /// Whether a name without a dot needs no proxy.
+    pub excludes_simple_hostnames: bool,
+}
+
 /// A value of a setting, if it is set to anything: one that is empty counts as not set.
 fn set(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|value| !value.is_empty())
@@ -895,5 +1001,130 @@ mod tests {
         let denied = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "access is denied");
         let why = refused(SystemProxy::unreadable(&denied));
         assert!(why.contains("could not be read (access is denied)"), "{why}");
+    }
+
+    // --- macOS (Phase 11, subphase 11C; D46) ---
+
+    fn macos() -> MacOsSetting<'static> {
+        MacOsSetting::default()
+    }
+
+    #[test]
+    fn macos_with_no_proxy_on_comes_to_a_direct_connection_and_the_list_it_cannot_read_does_not_matter() {
+        let setting = MacOsSetting {
+            exceptions_not_read: 2,
+            excludes_simple_hostnames: true,
+            ..macos()
+        };
+        let (rules, notes) = followed(SystemProxy::from_macos(&setting));
+        assert_eq!(rules, ProxyRules::direct());
+        assert!(notes.is_empty(), "{notes:?}");
+    }
+
+    #[test]
+    fn macos_proxies_of_each_kind_are_followed_and_socks_stands_in_for_a_kind_without_one() {
+        let setting = MacOsSetting {
+            http: Some(("proxy.example", Some(3128))),
+            socks: Some(("socks.example", Some(1080))),
+            ..macos()
+        };
+        let (rules, _) = followed(SystemProxy::from_macos(&setting));
+        assert_eq!(
+            way(&rules, "http://files.example/a"),
+            Some("http://proxy.example:3128".to_owned())
+        );
+        assert_eq!(
+            way(&rules, "https://files.example/a"),
+            Some("socks5://socks.example:1080".to_owned())
+        );
+        assert_eq!(rules.https.as_ref().map(Proxy::kind), Some(ProxyKind::Socks5));
+
+        // A proxy for one kind alone leaves the other kind direct.
+        let setting = MacOsSetting {
+            https: Some(("proxy.example", Some(3128))),
+            ..macos()
+        };
+        let (rules, _) = followed(SystemProxy::from_macos(&setting));
+        assert_eq!(
+            way(&rules, "https://files.example/a"),
+            Some("http://proxy.example:3128".to_owned())
+        );
+        assert_eq!(way(&rules, "http://files.example/a"), None);
+    }
+
+    #[test]
+    fn macos_with_a_proxy_without_a_port_cannot_be_followed() {
+        let setting = MacOsSetting {
+            https: Some(("proxy.example", None)),
+            ..macos()
+        };
+        let why = refused(SystemProxy::from_macos(&setting));
+        assert!(why.contains("names no port"), "{why}");
+    }
+
+    #[test]
+    fn macos_set_to_discover_a_proxy_is_not_searched_and_the_report_says_so() {
+        let setting = MacOsSetting {
+            http: Some(("proxy.example", Some(8080))),
+            discovers: true,
+            ..macos()
+        };
+        assert!(did_not_look(SystemProxy::from_macos(&setting)));
+        let (_, notes) = followed(SystemProxy::from_macos(&setting));
+        assert!(notes.iter().any(|note| note == DID_NOT_LOOK), "{notes:?}");
+        // So is a system that discovers and names no proxy.
+        assert!(did_not_look(SystemProxy::from_macos(&MacOsSetting {
+            discovers: true,
+            ..macos()
+        })));
+    }
+
+    #[test]
+    fn macos_with_a_script_or_an_unread_list_of_exceptions_beside_a_proxy_cannot_be_followed() {
+        let script = MacOsSetting {
+            script: Some("http://proxies.example/proxy.pac"),
+            http: Some(("proxy.example", Some(8080))),
+            ..macos()
+        };
+        assert!(refused(SystemProxy::from_macos(&script)).contains("proxy script"));
+
+        let unread = MacOsSetting {
+            http: Some(("proxy.example", Some(8080))),
+            exceptions_not_read: 2,
+            ..macos()
+        };
+        let why = refused(SystemProxy::from_macos(&unread));
+        assert!(why.contains("2 hosts that need none"), "{why}");
+        let one = MacOsSetting {
+            exceptions_not_read: 1,
+            ..unread
+        };
+        assert!(refused(SystemProxy::from_macos(&one)).contains("1 host that need none"));
+    }
+
+    #[test]
+    fn macos_names_without_a_dot_need_no_proxy_where_the_setting_says_so() {
+        let setting = MacOsSetting {
+            http: Some(("proxy.example", Some(8080))),
+            excludes_simple_hostnames: true,
+            ..macos()
+        };
+        let (rules, notes) = followed(SystemProxy::from_macos(&setting));
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(way(&rules, "http://intranet/page"), None);
+        assert_eq!(
+            way(&rules, "http://files.example/a"),
+            Some("http://proxy.example:8080".to_owned())
+        );
+    }
+
+    #[test]
+    fn macos_with_a_proxy_that_is_not_understood_cannot_be_followed() {
+        let setting = MacOsSetting {
+            http: Some(("proxy.example:8080:extra", Some(8080))),
+            ..macos()
+        };
+        let why = refused(SystemProxy::from_macos(&setting));
+        assert!(why.contains("not understood"), "{why}");
     }
 }

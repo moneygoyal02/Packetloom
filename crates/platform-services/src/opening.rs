@@ -129,8 +129,11 @@ impl Item {
         }
     }
 
-    /// Checks the item once more and hands it to the system to be opened. On a system other
-    /// than Windows nothing is opened: that is not built there yet.
+    /// Checks the item once more and hands it to the system to be opened: on Windows through
+    /// the shell's own call (`ShellExecuteW`, D81), on Linux and macOS through the system's own
+    /// program for that, `xdg-open` or `open`, started with the path as its one argument and
+    /// never through a shell (Phase 11, subphase 11C; docs/phase-11-plan.md, section 4.3). The
+    /// program is one of a fixed few places, never looked up on a path.
     ///
     /// # Errors
     ///
@@ -140,13 +143,39 @@ impl Item {
         self.check()?;
         #[cfg(windows)]
         return crate::windows::open_item(&self.path);
-        #[cfg(not(windows))]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let Some(opener) = OPENERS.iter().map(Path::new).find(|opener| opener.is_file()) else {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "The system has no program to open a file or a folder with.",
+                ));
+            };
+            crate::processes::start_detached(opener, &[self.path.as_os_str()])?;
+            Ok(())
+        }
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Opening is only available on Windows.",
+            "Opening is not built for this system.",
         ))
     }
 }
+
+/// Whether opening is built for the system this runs on: where it is not, [`Item::open`]
+/// refuses with `Unsupported`.
+pub const fn is_built() -> bool {
+    cfg!(any(windows, target_os = "linux", target_os = "macos"))
+}
+
+/// Linux: the places the desktop's own opener is at, tried in this order; a system without
+/// one at any of them opens nothing.
+#[cfg(target_os = "linux")]
+const OPENERS: &[&str] = &["/usr/bin/xdg-open", "/usr/local/bin/xdg-open"];
+
+/// macOS: the system's own opener.
+#[cfg(target_os = "macos")]
+const OPENERS: &[&str] = &["/usr/bin/open"];
 
 #[cfg(test)]
 mod tests {

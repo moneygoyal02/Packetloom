@@ -48,22 +48,37 @@ pub struct Judgement {
     pub passed: Vec<String>,
 }
 
+/// A name as it is compared: on Windows the names of the environment are read whatever their
+/// case, so `webview2_additional_browser_arguments` is the variable WebView2 reads, and is
+/// compared in capitals (the audit of subphase 11B, M-2); on Linux and macOS the case is the
+/// name, and is kept.
+fn comparable(name: &str) -> std::borrow::Cow<'_, str> {
+    if crate::platform::ENVIRONMENT_NAMES_IGNORE_CASE {
+        std::borrow::Cow::Owned(name.to_ascii_uppercase())
+    } else {
+        std::borrow::Cow::Borrowed(name)
+    }
+}
+
 /// Whether `name` is a variable of a WebView's own.
 pub fn is_of_a_webview(name: &str) -> bool {
+    let name = comparable(name);
     name.starts_with(WEBVIEW2_PREFIX) || name.starts_with(WEBKIT_PREFIX)
 }
 
 /// Judges the names of the variables that are set, against the ones the launch keeps. The
-/// names come sorted in the judgement, so that what is said of them is the same every time.
+/// names come sorted in the judgement, as they were set, so that what is said of them is the
+/// same every time.
 pub fn judge<'names>(set: impl IntoIterator<Item = &'names str>, kept: &[String]) -> Judgement {
     let mut judgement = Judgement::default();
     for name in set {
         if !is_of_a_webview(name) {
             continue;
         }
-        if kept.iter().any(|wanted| wanted == name) {
+        let compared = comparable(name);
+        if kept.iter().any(|wanted| comparable(wanted) == compared) {
             judgement.kept.push(name.to_owned());
-        } else if PASSED.contains(&name) {
+        } else if PASSED.contains(&compared.as_ref()) {
             judgement.passed.push(name.to_owned());
         } else {
             judgement.refused.push(name.to_owned());
@@ -100,15 +115,38 @@ mod tests {
         ] {
             assert!(is_of_a_webview(name), "{name}");
         }
-        for name in [
-            "PATH",
-            "HOME",
-            "DLM_DIAGNOSTICS",
-            "GDK_BACKEND",
-            "webkit_lower",
-            "XWEBKIT_",
-        ] {
+        for name in ["PATH", "HOME", "DLM_DIAGNOSTICS", "GDK_BACKEND", "XWEBKIT_"] {
             assert!(!is_of_a_webview(name), "{name}");
+        }
+        // A name in small letters is the variable on Windows, where the names of the
+        // environment are read whatever their case, and another name on Linux and macOS.
+        assert_eq!(
+            is_of_a_webview("webkit_lower"),
+            crate::platform::ENVIRONMENT_NAMES_IGNORE_CASE
+        );
+        assert_eq!(
+            is_of_a_webview("webview2_additional_browser_arguments"),
+            crate::platform::ENVIRONMENT_NAMES_IGNORE_CASE
+        );
+    }
+
+    #[test]
+    fn on_windows_the_case_of_a_name_does_not_tell_it_apart_and_elsewhere_it_does() {
+        let judgement = judge(
+            [
+                "webview2_additional_browser_arguments",
+                "Webkit_Disable_Compositing_Mode",
+            ],
+            &names(&["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"]),
+        );
+        if crate::platform::ENVIRONMENT_NAMES_IGNORE_CASE {
+            // Kept under the name the launch gave, in capitals; passed as the knob it is; and
+            // said as they were set.
+            assert_eq!(judgement.kept, names(&["webview2_additional_browser_arguments"]));
+            assert_eq!(judgement.passed, names(&["Webkit_Disable_Compositing_Mode"]));
+            assert!(judgement.refused.is_empty(), "{judgement:?}");
+        } else {
+            assert_eq!(judgement, Judgement::default());
         }
     }
 

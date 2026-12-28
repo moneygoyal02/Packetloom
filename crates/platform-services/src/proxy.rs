@@ -14,7 +14,7 @@
 //! |---|---|
 //! | Windows | The user's Internet settings in the registry: whether a proxy is on, its address, the hosts that need none, the address of a proxy script, and whether a proxy is to be detected automatically |
 //! | Linux | The environment of the process: `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY`, in capitals or in small letters |
-//! | macOS | Kept by a framework of the system. Not read yet: nothing has run on a Mac |
+//! | macOS | The network settings of the user's current location, as the SystemConfiguration framework reports them (`SCDynamicStoreCopyProxies`; Phase 11, subphase 11C; docs/roadmap.md, D46): a proxy for `http`, one for `https`, a SOCKS proxy, a proxy script, automatic discovery, and the hosts that need none |
 
 use std::io;
 
@@ -25,8 +25,43 @@ pub enum SystemProxyValues {
     Windows(WindowsProxyValues),
     /// The environment variables of the process.
     Environment(ProxyEnvironment),
+    /// macOS: the network settings of the user's current location.
+    MacOs(MacOsProxyValues),
     /// The setting of this system is not read.
     NotRead,
+}
+
+/// What macOS keeps of the proxies in the network settings of the user's current location.
+/// A proxy that is switched off is `None`, as is one without a host.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MacOsProxyValues {
+    /// `HTTPEnable`, `HTTPProxy` and `HTTPPort`: the proxy for `http` sources.
+    pub http: Option<ProxyEndpoint>,
+    /// `HTTPSEnable`, `HTTPSProxy` and `HTTPSPort`: the proxy for `https` sources.
+    pub https: Option<ProxyEndpoint>,
+    /// `SOCKSEnable`, `SOCKSProxy` and `SOCKSPort`: the SOCKS proxy, for every source that
+    /// has no proxy of its kind.
+    pub socks: Option<ProxyEndpoint>,
+    /// `ProxyAutoConfigEnable` and `ProxyAutoConfigURLString`: the address of a proxy script,
+    /// where one is switched on.
+    pub script: Option<String>,
+    /// `ProxyAutoDiscoveryEnable`: whether the system is set to look for a proxy on the network.
+    pub discovers: bool,
+    /// `ExceptionsList`: how many hosts the user listed as needing no proxy. The entries
+    /// themselves are not read: the bindings hand the list out as an array of untyped
+    /// references, and turning one into text takes a call that is `unsafe` in them, which the
+    /// rules of this project put to the owner first (docs/roadmap.md, D164). A proxy with such
+    /// a list beside it is a setting the engine cannot follow, and says so.
+    pub exceptions_not_read: usize,
+    /// `ExcludeSimpleHostnames`: whether a name without a dot needs no proxy.
+    pub excludes_simple_hostnames: bool,
+}
+
+/// A proxy of the macOS settings: its host as typed, and its port where one is set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProxyEndpoint {
+    pub host: String,
+    pub port: Option<u16>,
 }
 
 /// What Windows keeps for the user under `Internet Settings`. A value that is not there is `None`.
@@ -60,7 +95,7 @@ pub struct ProxyEnvironment {
 /// Whether the setting of the system this program runs on is read at all. Where it is not, an
 /// engine has to be told which proxy to use, or that it is to use none.
 pub const fn system_setting_is_read() -> bool {
-    cfg!(any(windows, target_os = "linux"))
+    cfg!(any(windows, target_os = "linux", target_os = "macos"))
 }
 
 /// Reads the setting of the system this program runs on.
@@ -84,9 +119,109 @@ fn values_of_this_system() -> io::Result<SystemProxyValues> {
     })))
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+fn values_of_this_system() -> io::Result<SystemProxyValues> {
+    macos::values().map(SystemProxyValues::MacOs)
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn values_of_this_system() -> io::Result<SystemProxyValues> {
     Ok(SystemProxyValues::NotRead)
+}
+
+/// macOS: the proxies of the network settings, read through the SystemConfiguration framework
+/// in safe code: a dynamic store of the system's is asked for the proxies of the current
+/// location, and the few values of the dictionary it answers with are read by name. Nothing
+/// is watched, and nothing is written.
+#[cfg(target_os = "macos")]
+mod macos {
+    use std::io;
+
+    use system_configuration::core_foundation::array::CFArray;
+    use system_configuration::core_foundation::base::CFType;
+    use system_configuration::core_foundation::dictionary::CFDictionary;
+    use system_configuration::core_foundation::number::CFNumber;
+    use system_configuration::core_foundation::string::CFString;
+    use system_configuration::dynamic_store::SCDynamicStoreBuilder;
+
+    use super::{MacOsProxyValues, ProxyEndpoint};
+
+    /// The dictionary of the proxies, as the framework hands it out, read by the names Apple
+    /// gives its keys (`SCSchemaDefinitions.h`, `kSCPropNetProxies*`).
+    struct Proxies {
+        dictionary: CFDictionary<CFString, CFType>,
+    }
+
+    impl Proxies {
+        fn number(&self, key: &str) -> Option<i64> {
+            self.dictionary
+                .find(CFString::new(key))
+                .and_then(|value| value.downcast::<CFNumber>())
+                .and_then(|number| number.to_i64())
+        }
+
+        fn text(&self, key: &str) -> Option<String> {
+            self.dictionary
+                .find(CFString::new(key))
+                .and_then(|value| value.downcast::<CFString>())
+                .map(|text| text.to_string())
+        }
+
+        /// How many entries a list has: the list itself is handed out untyped, and is not
+        /// read (`MacOsProxyValues::exceptions_not_read`).
+        fn count(&self, key: &str) -> usize {
+            self.dictionary
+                .find(CFString::new(key))
+                .and_then(|value| value.downcast::<CFArray>())
+                .map(|array| usize::try_from(array.len()).unwrap_or(0))
+                .unwrap_or(0)
+        }
+
+        fn switched_on(&self, key: &str) -> bool {
+            self.number(key).is_some_and(|number| number != 0)
+        }
+
+        /// The proxy of one kind: switched on, with a host; its port where one is set.
+        fn endpoint(&self, kind: &str) -> Option<ProxyEndpoint> {
+            if !self.switched_on(&format!("{kind}Enable")) {
+                return None;
+            }
+            let host = self.text(&format!("{kind}Proxy"))?;
+            let host = host.trim().to_owned();
+            if host.is_empty() {
+                return None;
+            }
+            let port = self
+                .number(&format!("{kind}Port"))
+                .and_then(|port| u16::try_from(port).ok());
+            Some(ProxyEndpoint { host, port })
+        }
+    }
+
+    pub fn values() -> io::Result<MacOsProxyValues> {
+        let store = SCDynamicStoreBuilder::new("Packetloom")
+            .build()
+            .ok_or_else(|| io::Error::other("the system's dynamic store could not be opened"))?;
+        // No dictionary means no proxy settings at all, which is "no proxy".
+        let Some(dictionary) = store.get_proxies() else {
+            return Ok(MacOsProxyValues::default());
+        };
+        let proxies = Proxies { dictionary };
+        Ok(MacOsProxyValues {
+            http: proxies.endpoint("HTTP"),
+            https: proxies.endpoint("HTTPS"),
+            socks: proxies.endpoint("SOCKS"),
+            script: proxies
+                .switched_on("ProxyAutoConfigEnable")
+                .then(|| proxies.text("ProxyAutoConfigURLString"))
+                .flatten()
+                .map(|script| script.trim().to_owned())
+                .filter(|script| !script.is_empty()),
+            discovers: proxies.switched_on("ProxyAutoDiscoveryEnable"),
+            exceptions_not_read: proxies.count("ExceptionsList"),
+            excludes_simple_hostnames: proxies.switched_on("ExcludeSimpleHostnames"),
+        })
+    }
 }
 
 /// The key of the user's Internet settings, and the key below it with the settings of each
@@ -407,12 +542,15 @@ mod tests {
         let read_as = match &values {
             SystemProxyValues::Windows(_) => "the settings of a Windows user",
             SystemProxyValues::Environment(_) => "the environment",
+            SystemProxyValues::MacOs(_) => "the network settings of a macOS user",
             SystemProxyValues::NotRead => "not read",
         };
         let expected = if cfg!(windows) {
             "the settings of a Windows user"
         } else if cfg!(target_os = "linux") {
             "the environment"
+        } else if cfg!(target_os = "macos") {
+            "the network settings of a macOS user"
         } else {
             "not read"
         };

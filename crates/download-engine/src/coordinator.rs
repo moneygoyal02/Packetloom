@@ -29,7 +29,7 @@ use network_manager::{
     Expectation, Fetched, Framing, NetworkError, RangeTrust, Request, RequestOrigin, ResponseHead, Session,
     SessionConfig, SystemProxy, Violation, check_partial, fetch, status_error,
 };
-use platform_services::{OriginMark, SparseFiles, mark_as_downloaded};
+use platform_services::{OriginMark, Provenance, SparseFiles, mark_as_downloaded};
 use resource_manager::{Controller, Epoch, Reason, Sampler, Tuning};
 use segment_manager::{
     Allocation, FileSink, PoolShare, SegmentMap, Span, WaitLedger, WorkerId, WriteFailure, Writer,
@@ -2987,12 +2987,27 @@ impl Coordinator {
     async fn mark(&self, path: PathBuf) -> Result<OriginMark, Stop> {
         #[cfg(feature = "testing")]
         let refused_by_a_test = self.environment.hooks.mark_refused.clone();
+        // What the record keeps of where the file came from, for the systems whose mark names
+        // it (Phase 11, subphase 11C, Decision G): the final address without its query, as the
+        // record keeps it, or the address asked for where no answer was recorded, and the
+        // referrer as it was given.
+        let origin = self.final_url.clone().unwrap_or_else(|| {
+            let asked = &self.request.url;
+            asked[..asked.find(['?', '#']).unwrap_or(asked.len())].to_owned()
+        });
+        let referrer = self.request.referrer.clone();
         let origin_mark = blocking(move || {
             #[cfg(feature = "testing")]
             if let Some(reason) = refused_by_a_test {
                 return OriginMark::NotApplied { reason };
             }
-            mark_as_downloaded(&path)
+            mark_as_downloaded(
+                &path,
+                Provenance {
+                    origin: Some(origin.as_str()),
+                    referrer: referrer.as_deref(),
+                },
+            )
         })
         .await?;
         if let OriginMark::NotApplied { reason } = &origin_mark {

@@ -63,6 +63,8 @@ pub use request::{ByteRange, Get, Head, Request};
 pub use resolver::{Resolver, Resolving, SystemResolver};
 pub use response::{Body, Framing, Response, ResponseHead};
 pub use session::{Line, Session, SessionConfig};
-pub use system_proxy::{DETECTS_AUTOMATICALLY, EnvironmentSetting, SystemProxy, WindowsSetting};
+pub use system_proxy::{
+    DETECTS_AUTOMATICALLY, EnvironmentSetting, MacOsSetting, SystemProxy, WindowsSetting,
+};
 pub use trust::{TRUST_LIST_LIFETIME, TrustList, TrustSummary};
 pub use validate::{Accepted, Change, Expectation, Violation, check_partial, compare_validators};

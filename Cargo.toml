@@ -131,6 +131,25 @@ zeroize = "1.9.2"
 # safe form in the standard library, all of them in one file (roadmap.md, D26, D41, D50, D81,
 # D116 and D128). It is the version that `directories` already brings into that crate.
 windows-sys = "0.101.0"
+# Declarations of the C library of Linux and macOS. `platform-services` names it for the calls
+# that have no safe form in the standard library on those systems, all of them in one file,
+# `src/unix.rs` (Phase 11, subphase 11C; roadmap.md, D161, point E, and D164): a signal to a
+# tool's process group, the priority of that group, and the extended attribute that marks a
+# finished file. It is the version the graph holds already (dirs-sys, tokio).
+libc = "0.2.191"
+# Linux, the floor of a tool's sandbox (Phase 11, subphase 11C; roadmap.md, D161, point E):
+# a seccomp filter that refuses the calls a tool has no business making, compiled in this
+# program from a list and put on the tool before it starts (rust-vmm; Apache-2.0 OR BSD-3-Clause),
+# and Landlock, which holds the tool to the folders it may write (MIT OR Apache-2.0). Both in
+# `platform-services` alone, and only on Linux.
+seccompiler = { version = "0.5.0", default-features = false }
+landlock = "0.4.8"
+# macOS, the keychain for the key of the stored credentials (Phase 11, subphase 11C; roadmap.md,
+# D161, point E; the generic password of the Security framework, which the engine links already
+# for the trust settings of the keychain), and the system's proxy setting (D46), read through the
+# SystemConfiguration framework. Both in `platform-services` alone, and only on macOS.
+security-framework = { version = "3.7.0", default-features = false, features = ["OSX_10_15"] }
+system-configuration = "0.7.0"
 
 [workspace.lints.rust]
 # No crate contains `unsafe` code, and none can allow it for itself: `forbid` cannot be lowered from

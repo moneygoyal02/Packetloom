@@ -728,6 +728,9 @@ impl Router {
             mode: told.map(|told| told.mode),
             speed_limit: told.and_then(|told| told.speed_limit),
             credentials_kept: Some(self.credentials_kept()),
+            credentials_keeper: self
+                .credentials_kept()
+                .then(|| platform_services::keys::KeyFile::KEEPER.to_owned()),
             database_moved_aside: self.database_moved_aside.clone(),
         })
     }

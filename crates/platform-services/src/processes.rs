@@ -125,7 +125,42 @@ pub struct Tool {
     /// the tool is, and closed with it, which ends the tool's whole tree.
     #[cfg(windows)]
     _job: crate::windows::JobObject,
+    /// Linux and macOS: the process group the tool leads (Phase 11, subphase 11C, Decision F),
+    /// which is its own identifier, for as long as the system has not let go of its process:
+    /// once that is reaped the identifier can be given to another, and the group is signalled
+    /// no more.
+    #[cfg(unix)]
+    group: Option<i32>,
 }
+
+/// Linux and macOS: how long a tool's group is given to end in order after `SIGTERM` before it
+/// is ended by force with `SIGKILL` ([`Tool::end`]): FFmpeg writes what it has and ends within
+/// the time, an interpreter ends at once, and a cancel is to be over within half a second
+/// (Phase 9, M3), which the grace leaves time for.
+#[cfg(all(feature = "tools", unix))]
+const GROUP_GRACE: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// Linux and macOS: the niceness every tool's group is given in Economy and Balanced, where
+/// Windows caps the tree (Decision F): below the window and the engine's own work, and above
+/// idle. In Performance the group keeps the engine's own priority.
+#[cfg(all(feature = "tools", unix))]
+const NICENESS_WHEN_CAPPED: i32 = 10;
+
+/// Linux and macOS: a tool that is let go of while it runs takes its group with it, as the
+/// job object takes the tree on Windows: the runtime ends the tool's own process
+/// (`kill_on_drop`), and the group hears `SIGKILL` first, while the tool's identifier is
+/// still its group's.
+#[cfg(all(feature = "tools", unix))]
+impl Drop for Tool {
+    fn drop(&mut self) {
+        let _ = self.signal_the_group(libc::SIGKILL);
+    }
+}
+
+/// The command a tool is started with, by the name this file gives it: the one place that may
+/// name the type (clippy.toml), for `unix.rs`, which hands a command the floor of the sandbox.
+#[cfg(all(feature = "tools", target_os = "linux"))]
+pub(crate) type ToolCommand = tokio::process::Command;
 
 /// How often a tool that is waited for is asked whether it has ended, beside the word of the
 /// runtime ([`Tool::wait`]).
@@ -184,6 +219,30 @@ impl Restraint {
     }
 }
 
+/// Where a tool may reach while it runs (Phase 11, subphase 11C; docs/roadmap.md, D161, point
+/// E): the floor of the sandbox on Linux and macOS is built from it (`sandbox.rs`). On Windows
+/// the job object holds the tool, and this is not read there.
+#[cfg(feature = "tools")]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Reach {
+    /// The folders the tool may write, with everything below each: its working folder, the
+    /// folders of its outputs, and the temporary folder and the profile the tools are given.
+    pub writes: Vec<PathBuf>,
+    /// Whether the tool may open connections: yt-dlp may, since it fetches; its runtime,
+    /// FFmpeg and FFprobe have no business on the network.
+    pub network: bool,
+}
+
+#[cfg(feature = "tools")]
+impl Reach {
+    /// A tool that may write nowhere beyond the system's own temporary folders, and open no
+    /// connection: for a version asked of a tool.
+    pub const NOWHERE: Self = Self {
+        writes: Vec::new(),
+        network: false,
+    };
+}
+
 #[cfg(feature = "tools")]
 impl Tool {
     /// The process identifier the system gave it.
@@ -217,12 +276,16 @@ impl Tool {
     pub async fn wait(&mut self) -> io::Result<Option<i32>> {
         loop {
             match tokio::time::timeout(LOOK_FOR_THE_END, self.child.wait()).await {
-                Ok(status) => return Ok(status?.code()),
+                Ok(status) => {
+                    self.reaped();
+                    return Ok(status?.code());
+                }
                 Err(_not_yet) => {
                     if let Some(status) = self.child.try_wait()? {
                         // Counted for the record: a tool whose end the runtime did not tell
                         // of within the wait is one whose signal was missed, or was late.
                         ENDS_FOUND_BY_ASKING.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        self.reaped();
                         return Ok(status.code());
                     }
                 }
@@ -233,9 +296,48 @@ impl Tool {
     /// Ends the tool by force and waits until the system has let go of it: on a cancel, on a
     /// pause, on a stall, and when the engine exits. A tool that has ended already is waited
     /// for all the same, and the wait looks for the end as [`Tool::wait`] does.
+    ///
+    /// On Windows the process is ended, and the job object ends the rest of its tree. On
+    /// Linux and macOS the whole group is told to end (`SIGTERM`), given [`GROUP_GRACE`], and
+    /// then ended by force (`SIGKILL`), the group with it: the runtime yt-dlp started, or
+    /// anything else of the tool's, goes with the tool (Decision F).
     pub async fn end(&mut self) {
+        #[cfg(unix)]
+        {
+            if self.signal_the_group(libc::SIGTERM) {
+                let ended_in_order = tokio::time::timeout(GROUP_GRACE, self.child.wait()).await;
+                if let Ok(Ok(_)) = ended_in_order {
+                    // The tool ended in order, and the system has let go of its process:
+                    // its identifier may be another's from here on, so the group is not
+                    // signalled again. What the tool had started heard the same `SIGTERM`,
+                    // and ends as the tool did.
+                    self.reaped();
+                    return;
+                }
+                // The tool is still there, so its identifier is still its group's: the group
+                // is ended by force, the tool with it, and the tool is reaped below.
+                let _ = self.signal_the_group(libc::SIGKILL);
+            }
+        }
         let _ = self.child.start_kill();
         let _ = self.wait().await;
+    }
+
+    /// Linux and macOS: `signal` to the tool's whole group, while the system has not let go of
+    /// its leader. Whether it was sent.
+    #[cfg(unix)]
+    fn signal_the_group(&self, signal: i32) -> bool {
+        self.group
+            .is_some_and(|group| crate::unix::signal_group(group, signal).is_ok())
+    }
+
+    /// The system has let go of the tool's process: its identifier may be given to another,
+    /// so on Linux and macOS the group it named is signalled no more.
+    fn reaped(&mut self) {
+        #[cfg(unix)]
+        {
+            self.group = None;
+        }
     }
 
     /// Whether the tool has ended by itself, without waiting: its exit code where it has,
@@ -245,7 +347,11 @@ impl Tool {
     ///
     /// If the system cannot be asked about the process.
     pub fn has_ended(&mut self) -> io::Result<Option<Option<i32>>> {
-        Ok(self.child.try_wait()?.map(|status| status.code()))
+        let ended = self.child.try_wait()?.map(|status| status.code());
+        if ended.is_some() {
+            self.reaped();
+        }
+        Ok(ended)
     }
 
     /// The processor time the tool's process has used so far, in its own code and in the
@@ -269,17 +375,23 @@ impl Tool {
 /// Starts a tool of the media manager: `program` by its absolute path, with `arguments` as
 /// they are given, in `working_folder`, with `environment` as its whole environment and nothing
 /// of this process's, no window on Windows, below normal priority, its standard input closed and
-/// its outputs piped to the caller. The process is not detached from this one's group: it is
-/// this process's child, ended by it. On Windows it is put under a job object the moment it is
-/// started (Phase 9, Decision B): the job ends the tool's whole tree when the tool is let go
-/// of, and holds the tree to the cap of `restraint`; a process that cannot be put under its
-/// job is ended at once and the start fails, so that no tool runs outside one.
+/// its outputs piped to the caller. It is this process's child, ended by it. On Windows it is
+/// put under a job object the moment it is started (Phase 9, Decision B): the job ends the
+/// tool's whole tree when the tool is let go of, and holds the tree to the cap of `restraint`;
+/// a process that cannot be put under its job is ended at once and the start fails, so that no
+/// tool runs outside one. On Linux and macOS it leads a process group of its own, which is
+/// ended as a whole when the tool is, and is given `nice 10` where `restraint` names a cap
+/// (Phase 11, subphase 11C, Decision F); and it is held to the floor of this system's sandbox,
+/// built from `reach` (`sandbox.rs`, Decision E): on Linux the seccomp filter and the Landlock
+/// ruleset are put on the tool's process before the program replaces it, on macOS the tool is
+/// started through `sandbox-exec` with the profile of its reach. A floor the system does not
+/// offer is left out, and the start goes on.
 ///
 /// # Errors
 ///
 /// `InvalidInput` for a program that is not an absolute path, or a working folder that is
 /// not; otherwise what the system says when it cannot start the program, make the job, or put
-/// the process under it.
+/// the process under it, or build the floor.
 #[cfg(feature = "tools")]
 pub fn start_tool(
     program: &Path,
@@ -287,6 +399,7 @@ pub fn start_tool(
     environment: &[(OsString, OsString)],
     working_folder: &Path,
     restraint: Restraint,
+    reach: &Reach,
 ) -> io::Result<Tool> {
     if !program.is_absolute() || !working_folder.is_absolute() {
         return Err(io::Error::new(
@@ -294,6 +407,10 @@ pub fn start_tool(
             "a tool is started by an absolute path, in an absolute folder",
         ));
     }
+    #[cfg(target_os = "macos")]
+    let (program, arguments) = crate::sandbox::wrapped(program, arguments, reach);
+    #[cfg(target_os = "macos")]
+    let (program, arguments) = (program.as_path(), arguments.as_slice());
     let mut command = tokio::process::Command::new(program);
     command
         .args(arguments)
@@ -305,7 +422,7 @@ pub fn start_tool(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     no_window(&mut command);
-    held_back(command, restraint)
+    held_back(command, restraint, reach)
 }
 
 /// Why a tool that the system started could not be held: the process could not be put under
@@ -342,7 +459,7 @@ impl std::error::Error for NotHeld {}
 /// [`NotHeld`]; the process is waited for by nobody here, since the handle goes with this
 /// function and the runtime reaps the process (`kill_on_drop`).
 #[cfg(all(feature = "tools", windows))]
-fn held_back(mut command: tokio::process::Command, restraint: Restraint) -> io::Result<Tool> {
+fn held_back(mut command: tokio::process::Command, restraint: Restraint, _reach: &Reach) -> io::Result<Tool> {
     let job = crate::windows::JobObject::new(restraint.cap_percent)?;
     let mut child = command.spawn()?;
     let Some(handle) = child.raw_handle() else {
@@ -360,12 +477,26 @@ fn held_back(mut command: tokio::process::Command, restraint: Restraint) -> io::
     Ok(Tool { child, _job: job })
 }
 
-/// Linux and macOS: no job object, and no cap; the tool is this process's child, ended by it.
+/// Linux and macOS: no job object, and no cap. The tool leads a group of its own from its
+/// first instruction (the group is set in its process before the program replaces it, by the
+/// standard library), the floor of the sandbox is put on it there as well (Linux; `unix.rs`),
+/// and once it runs its group is given the niceness of the mode. A priority that cannot be set
+/// costs the tool nothing: it runs at the engine's own, which the log of the engine says.
 #[cfg(all(feature = "tools", not(windows)))]
-fn held_back(mut command: tokio::process::Command, _restraint: Restraint) -> io::Result<Tool> {
-    Ok(Tool {
-        child: command.spawn()?,
-    })
+fn held_back(mut command: tokio::process::Command, restraint: Restraint, reach: &Reach) -> io::Result<Tool> {
+    command.process_group(0);
+    #[cfg(target_os = "linux")]
+    crate::unix::enter_the_floor_before_exec(&mut command, crate::sandbox::floor_for(reach)?);
+    #[cfg(not(target_os = "linux"))]
+    let _ = reach;
+    let child = command.spawn()?;
+    let group = child.id().and_then(|id| i32::try_from(id).ok());
+    if restraint.cap_percent.is_some()
+        && let Some(leader) = group
+    {
+        let _ = crate::unix::lower_priority_of_group(leader, NICENESS_WHEN_CAPPED);
+    }
+    Ok(Tool { child, group })
 }
 
 /// The names of the variables a tool's environment is built from on this system
@@ -530,6 +661,15 @@ pub(crate) fn pipe_descriptor_for_a_test(name: &str) -> io::Result<String> {
 mod tests {
     use super::*;
 
+    /// The reach of a tool of these tests: it may write the folder of the test, and reach the
+    /// network, as yt-dlp may.
+    fn reach_of(folder: &Path) -> Reach {
+        Reach {
+            writes: vec![folder.to_path_buf()],
+            network: true,
+        }
+    }
+
     #[test]
     fn a_program_beside_this_one_is_found_by_its_name_and_nothing_else_is() {
         // The test program itself stands beside itself.
@@ -553,10 +693,24 @@ mod tests {
     #[tokio::test]
     async fn a_tool_is_started_by_an_absolute_path_alone() {
         let folder = test_support::scratch_dir();
-        let relative = start_tool(Path::new("yt-dlp.exe"), &[], &[], folder.path(), Restraint::NONE);
+        let relative = start_tool(
+            Path::new("yt-dlp.exe"),
+            &[],
+            &[],
+            folder.path(),
+            Restraint::NONE,
+            &Reach::NOWHERE,
+        );
         assert_eq!(relative.unwrap_err().kind(), io::ErrorKind::InvalidInput);
         let own = std::env::current_exe().unwrap();
-        let relative_folder = start_tool(&own, &[], &[], Path::new("tools"), Restraint::NONE);
+        let relative_folder = start_tool(
+            &own,
+            &[],
+            &[],
+            Path::new("tools"),
+            Restraint::NONE,
+            &Reach::NOWHERE,
+        );
         assert_eq!(relative_folder.unwrap_err().kind(), io::ErrorKind::InvalidInput);
         let missing = start_tool(
             &folder.path().join("no-such-tool.exe"),
@@ -564,6 +718,7 @@ mod tests {
             &[],
             folder.path(),
             Restraint::NONE,
+            &Reach::NOWHERE,
         );
         assert_eq!(missing.unwrap_err().kind(), io::ErrorKind::NotFound);
     }
@@ -588,6 +743,7 @@ mod tests {
             &environment,
             folder.path(),
             Restraint::capped(50),
+            &reach_of(folder.path()),
         )
         .unwrap();
         assert!(tool.id().is_some());
@@ -600,6 +756,124 @@ mod tests {
         let code = tool.wait().await.unwrap();
         assert_eq!(code, Some(0), "{}", String::from_utf8_lossy(&read));
         tool.end().await;
+    }
+
+    /// Linux and macOS (Phase 11, subphase 11C, Decision F): a tool leads a group of its own,
+    /// and the group ends with the tool. The tool is the shell, told to start a sleep in the
+    /// background, print its number and sleep itself; when the tool is ended, the sleep is
+    /// gone with it, and when another is let go of without a word, so is its sleep.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_group_of_a_tool_ends_when_the_tool_is_ended_or_let_go_of() {
+        use tokio::io::AsyncBufReadExt;
+
+        async fn sleep_of_a_tool(folder: &Path) -> (Tool, u32) {
+            let arguments = [
+                OsString::from("-c"),
+                OsString::from("sleep 300 & echo $!; sleep 300"),
+            ];
+            let mut tool = start_tool(
+                Path::new("/bin/sh"),
+                &arguments,
+                &[],
+                folder,
+                Restraint::capped(25),
+                &reach_of(folder),
+            )
+            .unwrap();
+            let mut lines = tokio::io::BufReader::new(tool.take_stdout().unwrap()).lines();
+            let line = lines.next_line().await.unwrap().unwrap_or_default();
+            let sleep: u32 = line
+                .trim()
+                .parse()
+                .unwrap_or_else(|_| panic!("the shell printed {line:?}"));
+            (tool, sleep)
+        }
+
+        /// Whether the system still lists the process: asked of `ps`, which a test may start.
+        fn is_running(pid: u32) -> bool {
+            let output = Command::new("/bin/ps")
+                .args(["-o", "pid=", "-p", &pid.to_string()])
+                .stdin(Stdio::null())
+                .output()
+                .expect("ps answers");
+            !String::from_utf8_lossy(&output.stdout).trim().is_empty()
+        }
+
+        async fn gone_within(pid: u32, patience: std::time::Duration) -> bool {
+            let began = std::time::Instant::now();
+            while began.elapsed() < patience {
+                if !is_running(pid) {
+                    return true;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            !is_running(pid)
+        }
+
+        let folder = test_support::scratch_dir();
+        let (mut tool, sleep) = sleep_of_a_tool(folder.path()).await;
+        assert!(is_running(sleep), "the sleep {sleep} was started");
+        tool.end().await;
+        assert!(
+            gone_within(sleep, std::time::Duration::from_secs(5)).await,
+            "the sleep {sleep} of an ended tool is gone with its group"
+        );
+
+        let (tool, sleep) = sleep_of_a_tool(folder.path()).await;
+        assert!(is_running(sleep));
+        drop(tool);
+        assert!(
+            gone_within(sleep, std::time::Duration::from_secs(5)).await,
+            "the sleep {sleep} of a tool that was let go of is gone with its group"
+        );
+    }
+
+    /// Linux and macOS (Phase 11, subphase 11C, Decision E): a tool writes the folders of its
+    /// reach, and no other where the system's floor holds it (Landlock on Linux, `sandbox-exec`
+    /// on macOS); where the system offers no floor, the tool writes both, and the floor's own
+    /// words say so.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_tool_writes_the_folders_of_its_reach_and_no_other_where_the_floor_holds() {
+        let allowed = test_support::scratch_dir();
+        let refused = test_support::scratch_dir();
+        let script = format!(
+            "echo a > '{}/a.txt' && if echo b > '{}/b.txt' 2>/dev/null; then echo WROTE_OUTSIDE; else echo HELD; fi",
+            allowed.path().display(),
+            refused.path().display()
+        );
+        let arguments = [OsString::from("-c"), OsString::from(script)];
+        let mut tool = start_tool(
+            Path::new("/bin/sh"),
+            &arguments,
+            &[],
+            allowed.path(),
+            Restraint::NONE,
+            &reach_of(allowed.path()),
+        )
+        .unwrap();
+        let mut stdout = tool.take_stdout().unwrap();
+        let mut read = Vec::new();
+        tokio::io::AsyncReadExt::read_to_end(&mut stdout, &mut read)
+            .await
+            .unwrap();
+        let code = tool.wait().await.unwrap();
+        let said = String::from_utf8_lossy(&read).trim().to_owned();
+        assert_eq!(code, Some(0), "{said}");
+        assert!(
+            allowed.path().join("a.txt").is_file(),
+            "the folder of the reach is written"
+        );
+        let floor = crate::sandbox::floor_of_this_system();
+        let held = floor.contains("Landlock holds") || floor.contains("sandbox-exec at");
+        if held {
+            assert_eq!(said, "HELD", "the floor: {floor}");
+            assert!(!refused.path().join("b.txt").exists());
+        } else {
+            assert_eq!(said, "WROTE_OUTSIDE", "the floor: {floor}");
+        }
+        println!("the floor of this system: {floor}");
     }
 
     /// Windows (Phase 9, Decision B): a tool is under a job object that ends its whole tree when
@@ -626,6 +900,7 @@ mod tests {
             &system_environment(),
             folder.path(),
             Restraint::NONE,
+            &reach_of(folder.path()),
         )
         .unwrap();
         let mut stdout = tool.take_stdout().unwrap();
@@ -783,7 +1058,15 @@ public static class Burn {
         for name in ["TEMP", "TMP"] {
             environment.push((OsString::from(name), folder.as_os_str().to_owned()));
         }
-        let mut tool = start_tool(&powershell, &arguments, &environment, folder, restraint).unwrap();
+        let mut tool = start_tool(
+            &powershell,
+            &arguments,
+            &environment,
+            folder,
+            restraint,
+            &reach_of(folder),
+        )
+        .unwrap();
         let mut lines = tokio::io::BufReader::new(tool.take_stdout().unwrap()).lines();
         // Read while the tool is held: once it is waited for, there is nothing to read. The
         // reading of the processor time is taken at each of the two words.

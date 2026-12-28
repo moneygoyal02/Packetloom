@@ -12,10 +12,17 @@ use tauri::{Manager, Runtime, Url, WebviewWindow, WebviewWindowBuilder};
 
 use crate::shell::LetGo;
 
+/// Whether the names of the environment are read whatever their case on this system: on
+/// Windows they are, so `webview2_user_data_folder` is the variable WebView2 reads; on Linux
+/// and macOS the case is part of the name (`environment.rs`; the audit of subphase 11B, M-2).
+pub const ENVIRONMENT_NAMES_IGNORE_CASE: bool = cfg!(windows);
+
 /// Whether the shell opens the file of a download, or its folder, on this system
-/// (`commands::shell_open`): on Windows so far, where `platform-services` has the call for it.
-/// The page is told, and where it is not so it offers to open nothing.
-pub const OPEN_SUPPORTED: bool = cfg!(windows);
+/// (`commands::shell_open`): on Windows since step 8 of Phase 5B, where `platform-services` has
+/// the call for it, and on Linux and macOS since Phase 11, subphase 11C, where it starts the
+/// system's own opener (`platform_services::opening`). The page is told, and where it is not so
+/// it offers to open nothing.
+pub const OPEN_SUPPORTED: bool = platform_services::opening::is_built();
 
 /// The tray's icon for this system, and whether it is a template the system colours itself.
 ///

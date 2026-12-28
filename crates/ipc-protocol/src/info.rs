@@ -28,6 +28,12 @@ pub struct EngineInfo {
     /// runs no downloads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credentials_kept: Option<bool>,
+    /// Who keeps the key the credentials are sealed under, in the words of the system the
+    /// engine runs on (Phase 11, subphase 11C): the system, sealed for the user (Windows); the
+    /// keychain (macOS); the program, in a file the user alone may read (Linux). Left out by
+    /// an engine that runs no downloads, and where credentials are not kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credentials_keeper: Option<String>,
     /// Where the database of the run before was moved to, if this engine found at its start
     /// that it was damaged and began with a new, empty one (docs/database.md, section 8). The
     /// records of the downloads and the settings that were in it are not in use any more; the
