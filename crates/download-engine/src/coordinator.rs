@@ -2989,15 +2989,17 @@ impl Coordinator {
         let refused_by_a_test = self.environment.hooks.mark_refused.clone();
         // What the record keeps of where the file came from, for the systems whose mark names
         // it (Phase 11, subphase 11C, Decision G): the final address without its query, as the
-        // record keeps it, or the address asked for where no answer was recorded; and the
-        // referrer cut down as the network layer sends it (D23: no user, no password, no
-        // query), or none where what was given is no address.
+        // record keeps it, or the address asked for where no answer was recorded, read as the
+        // check at the start read it, so that a user, a password, a query or a fragment in it
+        // is in no mark; and the referrer cut down as the network layer sends it (D23: no
+        // user, no password, no query), or none where what was given is no address.
         let origin = self.final_url.clone().map_or_else(
             || {
-                let asked = &self.request.url;
-                asked[..asked.find(['?', '#']).unwrap_or(asked.len())].to_owned()
+                network_manager::parse_url(&self.request.url)
+                    .ok()
+                    .map(|parsed| without_the_mark_of_a_query(&parsed.url.redacted()))
             },
-            |recorded| without_the_mark_of_a_query(&recorded),
+            |recorded| Some(without_the_mark_of_a_query(&recorded)),
         );
         let referrer = self
             .request
@@ -3013,7 +3015,7 @@ impl Coordinator {
             mark_as_downloaded(
                 &path,
                 Provenance {
-                    origin: Some(origin.as_str()),
+                    origin: origin.as_deref(),
                     referrer: referrer.as_deref(),
                 },
             )

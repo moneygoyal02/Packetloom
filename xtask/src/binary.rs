@@ -506,12 +506,16 @@ impl Imports {
 /// The order of the questions decides where a function goes that two of them would take. The
 /// network comes first. The secrets come before the certificates: on Windows the functions that
 /// seal for the user are in the library of the certificate stores, and on macOS the keychain is
-/// in the framework of the certificates.
+/// in the framework of the certificates. A function of such a framework that is of neither
+/// store ([`OF_NO_SECTION`]) is recorded in no section, before the framework as a whole takes
+/// it for the certificates.
 fn section_of(library: &str, symbol: &str) -> Option<Section> {
     if is_network_library(library) || NETWORK_FUNCTIONS.contains(&symbol) {
         Some(Section::Network)
     } else if is_secrets_library(library) || is_secret_function(library, symbol) {
         Some(Section::Secrets)
+    } else if OF_NO_SECTION.contains(&symbol) {
+        None
     } else if is_certificate_library(library) || is_certificate_function(symbol) {
         Some(Section::Certificates)
     } else if PROCESS_FUNCTIONS.contains(&symbol) {
@@ -752,12 +756,29 @@ fn is_certificate_library(name: &str) -> bool {
     CERTIFICATE_LIBRARIES.contains(&name) || name.contains("Security.framework")
 }
 
-/// The certificate functions of macOS, which come from a framework that holds much else.
+/// The certificate functions of macOS, which come from a framework that holds much else, and
+/// the constants of the trust and the policies that go with them.
 fn is_certificate_function(symbol: &str) -> bool {
-    ["SecTrust", "SecCertificate", "SecPolicy"]
-        .iter()
-        .any(|prefix| symbol.starts_with(prefix))
+    [
+        "SecTrust",
+        "SecCertificate",
+        "SecPolicy",
+        "kSecTrust",
+        "kSecCertificate",
+        "kSecPolicy",
+    ]
+    .iter()
+    .any(|prefix| symbol.starts_with(prefix))
 }
+
+/// Functions of the Security framework of macOS that are recorded in no section, since they
+/// open no store and seal nothing: the words of macOS for the status of a call that failed,
+/// which security-framework asks for in the message of any error, of the certificate stores
+/// and of the keychain alike. A list by name, so that an unknown function of the framework
+/// still lands in a section, to be reviewed there (Phase 11, subphase 11C; D164, point 9: the
+/// tests of `platform-services` carry the keychain and its errors, and may have nothing of the
+/// certificate stores).
+const OF_NO_SECTION: &[&str] = &["SecCopyErrorMessageString"];
 
 /// System libraries whose purpose is to keep secrets for the user: the credential dialogs and
 /// the vault of Windows, and the library through which its data protection is also reached.
@@ -780,9 +801,12 @@ const CREDENTIAL_LIBRARIES: &[&str] = &["advapi32.dll", "sechost.dll"];
 ///
 /// On Windows: the data protection, whose functions sit in the library of the certificate
 /// stores (`CryptProtectData`, `CryptUnprotectData`, and their like for memory), its newer
-/// form, and the credential manager. On macOS: the keychain, in its two forms. Every one of
-/// them is recorded, so that the list of a program shows whether it can ask the system for a
-/// secret it keeps, and for which.
+/// form, and the credential manager. On macOS: the keychain, in its two forms, and the
+/// constants with which an item of it is described and asked for (`kSecClass`, the attributes,
+/// what is returned, the value), which are the keychain's and not the certificate stores',
+/// whose own constants name the trust and the policies. Every one of them is recorded, so that
+/// the list of a program shows whether it can ask the system for a secret it keeps, and for
+/// which.
 fn is_secret_function(library: &str, symbol: &str) -> bool {
     let data_protection = [
         "CryptProtect",
@@ -797,7 +821,8 @@ fn is_secret_function(library: &str, symbol: &str) -> bool {
             || library.starts_with("api-ms-win-security-credentials"));
     let keychain = ["SecItem", "SecKeychain"]
         .iter()
-        .any(|prefix| symbol.starts_with(prefix));
+        .any(|prefix| symbol.starts_with(prefix))
+        || (symbol.starts_with("kSec") && !is_certificate_function(symbol));
     data_protection || credential_manager || keychain
 }
 
@@ -1482,6 +1507,13 @@ mod tests {
         ));
         assert!(is_certificate_function("SecTrustEvaluateWithError"));
         assert!(!is_certificate_function("SecRandomCopyBytes"));
+        // The constants of the trust and the policies are the certificates', those of the
+        // keychain's items are not (see the secrets below).
+        assert!(is_certificate_function("kSecPolicyAppleSSL"));
+        assert!(is_certificate_function("kSecTrustResultValue"));
+        assert!(!is_certificate_function("kSecClass"));
+        // The words of an error are of neither store: recorded in no section.
+        assert_eq!(section_of(SECURITY, "SecCopyErrorMessageString"), None);
         // The library that fetches over the network is a networking library, and a refused one.
         assert!(is_network_library("cryptnet.dll"));
     }
@@ -1508,11 +1540,21 @@ mod tests {
             ("api-ms-win-security-credentials-l1-1-0.dll", "CredFree"),
             ("credui.dll", "CredUIPromptForCredentialsW"),
             ("vaultcli.dll", "VaultOpenVault"),
-            // macOS: the keychain, in its two forms.
+            // macOS: the keychain, in its two forms, and the constants of its items (Phase 11,
+            // subphase 11C: the key of the stored credentials, keys.rs).
             (SECURITY, "SecItemCopyMatching"),
             (SECURITY, "SecItemAdd"),
+            (SECURITY, "SecItemUpdate"),
+            (SECURITY, "SecItemDelete"),
             (SECURITY, "SecKeychainFindGenericPassword"),
             (SECURITY, "SecKeychainAddGenericPassword"),
+            (SECURITY, "kSecClass"),
+            (SECURITY, "kSecClassGenericPassword"),
+            (SECURITY, "kSecAttrService"),
+            (SECURITY, "kSecAttrAccount"),
+            (SECURITY, "kSecReturnData"),
+            (SECURITY, "kSecValueData"),
+            (SECURITY, "kSecMatchLimit"),
         ] {
             assert_eq!(
                 section_of(library, function),
@@ -1540,6 +1582,8 @@ mod tests {
             (SECURITY, "SecTrustEvaluateWithError", Some(Section::Certificates)),
             (SECURITY, "SecCertificateCopyData", Some(Section::Certificates)),
             (SECURITY, "SecRandomCopyBytes", Some(Section::Certificates)),
+            (SECURITY, "kSecPolicyAppleSSL", Some(Section::Certificates)),
+            (SECURITY, "SecCopyErrorMessageString", None),
             ("advapi32.dll", "RegGetValueW", Some(Section::Registry)),
             ("advapi32.dll", "CreateProcessAsUserW", Some(Section::Process)),
             ("advapi32.dll", "SystemFunction036", None),

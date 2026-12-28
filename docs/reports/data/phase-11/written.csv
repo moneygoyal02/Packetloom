@@ -53,3 +53,8 @@ at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2026-12-28T17:23:44,11C,the mark tests of the engine and of the resumption and the key tests of service-host after the fixes,0,67,636.2,496.7,35
 2026-12-28T17:28:32,11C,the format check clippy of platform-services and xtask check-architecture the licence notices and prettier after the docs of the fix,1,53,79,100.2,127
 2026-12-28T17:30:59,11C,clippy of the six crates touched then the Linux and macOS cross-target checks again on the lock with xattr alone added then prettier,0,41,32.6,205.7,147
+2026-12-28T18:37:45,11C,check of platform-services media-manager download-engine and xtask with their tests after the macOS fixes and the audit,0,9,6.6,27.3,19
+2026-12-28T18:44:19,11C,ci #118 on a707d38 green (windows 45 m 13 s; linux 25 m 34 s; macOS not run) and ci #117 on 76ea14a read (windows green; linux the four tests; macOS two tests and the five baselines): the owner's reading and no run of this machine,0,0,0,0,0
+2026-12-28T18:44:46,11C,cargo fmt the format check clippy of the five crates touched then the Linux and macOS cross-target checks after the macOS fixes and the audit,0,66,29.3,145,136
+2026-12-28T18:46:11,11C,the tests of platform-services media-manager's library and wrapper program and xtask then check-architecture and prettier after the macOS fixes and the audit,101,62,308.6,491.6,102
+2026-12-28T18:50:38,11C,the format check clippy of xtask its tests check-architecture and prettier after the audit's sections of the keychain,0,66,78.4,193.1,114

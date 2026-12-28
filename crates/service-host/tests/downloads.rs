@@ -5415,8 +5415,10 @@ impl tracing::Subscriber for Forwarded {
 /// lab has ended. On Linux, where the program keeps the key itself in the key file (D164,
 /// point 6), that one file is left out of the search for the keys and looked at by itself: it
 /// holds one of the keys as it is, and nothing else, and the user alone may read it; every
-/// other file (the database, its log and its snapshots, the lock, the log of the program, the
-/// settings, the downloads) is searched as on every system.
+/// other file of the application's own folders, its data, state and cache (the database, its
+/// log and its snapshots, the lock, what else the engine wrote there), and the log of the
+/// program are searched as on every system. The downloads folder of the lab lies beside those
+/// folders and is not searched, there as on every system.
 fn assert_they_are_nowhere(lab: &Lab, said: &[String], secrets: &[String], keys: &[[u8; SecretKey::LENGTH]]) {
     let log = Log::of_this_program();
     // What is searched is there to be searched: a database, lines of a log, answers. And a

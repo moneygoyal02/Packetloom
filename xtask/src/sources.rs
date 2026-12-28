@@ -438,9 +438,11 @@ pub const UNSAFE_CALLS: &[&str] = &[
 /// The calls the Unix file may make (Phase 11, subphase 11C; D161, points E, F and G; D164): the
 /// signal to a tool's whole process group and the group's priority (Decision F), and the
 /// extended attribute that marks a finished file (Decision G), which is one call of the C
-/// library on Linux and, under the second name here, the same call on macOS, where it takes a
-/// position. A further call needs a decision of the owner, and then a line here.
-pub const UNSAFE_CALLS_UNIX: &[&str] = &["kill", "setpriority", "setxattr", "setxattr_with_position"];
+/// library on Linux, the one that follows no link (`lsetxattr`; `setxattr` until the audit of
+/// `a707d38`), and, under the second name here, the same call on macOS, where it takes a
+/// position and is told to follow none. A further call needs a decision of the owner, and
+/// then a line here.
+pub const UNSAFE_CALLS_UNIX: &[&str] = &["kill", "setpriority", "lsetxattr", "setxattr_with_position"];
 
 /// The one block of the Windows file that is not a call to Windows (docs/roadmap.md, D65): the
 /// read of what the two data-protection calls hand out, an address and a length, as a slice of

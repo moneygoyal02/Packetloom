@@ -12,7 +12,7 @@
 //! |---|---|
 //! | `kill` | A signal to every process of a tool's group (`processes.rs`): `SIGTERM` when the tool is ended, `SIGKILL` after the grace, so that a runtime the tool started goes with it, as the job object takes the tree on Windows (Decision F) |
 //! | `setpriority` | The priority of a tool's whole group: `nice 10` in Economy and Balanced, so that the window and the engine's own work come first (Decision F) |
-//! | `setxattr` on Linux, and on macOS the same call under the name `setxattr_with_position`, since it takes a position there | The extended attribute that marks a finished file (`origin.rs`): the origin and the referrer on Linux (`user.xdg.origin.url`, `user.xdg.referrer.url`), the quarantine on macOS (`com.apple.quarantine`) (Decision G) |
+//! | `lsetxattr` on Linux, and on macOS the same call under the name `setxattr_with_position`, since it takes a position there; neither follows a link | The extended attribute that marks a finished file (`origin.rs`): the origin and the referrer on Linux (`user.xdg.origin.url`, `user.xdg.referrer.url`), the quarantine on macOS (`com.apple.quarantine`) (Decision G) |
 //! | `pre_exec`, Linux alone | The entry into Tokio that runs the floor of the sandbox in the tool's own process, after it was forked and before the program replaces it (`sandbox.rs`): the seccomp filter and the Landlock ruleset, both built in this process beforehand, so that nothing is computed there (Decision E) |
 //! | `CFArray::wrap_under_get_rule`, macOS alone | The call on a type of the Core Foundation bindings that reads the list of hosts that need no proxy, which the SystemConfiguration framework hands out untyped, as a list of values, so that safe code reads each as text (`proxy.rs`; D164, point 7) |
 //!
@@ -29,7 +29,7 @@ use std::io;
 use std::path::Path;
 
 #[cfg(target_os = "linux")]
-use libc::setxattr;
+use libc::lsetxattr;
 #[cfg(target_os = "macos")]
 use libc::setxattr as setxattr_with_position;
 #[cfg(feature = "tools")]
@@ -101,7 +101,9 @@ pub fn lower_priority_of_group(leader: i32, niceness: i32) -> io::Result<()> {
 
 /// Writes the extended attribute `name` of the file at `path` as `value`, made if it is not
 /// there and replaced if it is. Linux and macOS keep such attributes with the file, where the
-/// file system takes them.
+/// file system takes them. The attribute goes on the file at `path` itself and not on a link's
+/// target: a link put in the place of a finished file is marked, which the file system refuses
+/// for a link, and the file the link points at is left as it was.
 ///
 /// # Errors
 ///
@@ -118,9 +120,10 @@ pub fn set_extended_attribute(path: &Path, name: &str, value: &[u8]) -> io::Resu
     let value_length = value.len();
     #[cfg(target_os = "linux")]
     let result = {
-        // Neither `XATTR_CREATE` nor `XATTR_REPLACE`: made or replaced, whichever it takes.
+        // Neither `XATTR_CREATE` nor `XATTR_REPLACE`: made or replaced, whichever it takes;
+        // `lsetxattr`, so that a link in the file's place is not followed.
         let flags: libc::c_int = 0;
-        unsafe { setxattr(path_text, name_text, value_bytes, value_length, flags) }
+        unsafe { lsetxattr(path_text, name_text, value_bytes, value_length, flags) }
     };
     #[cfg(target_os = "macos")]
     let result = {

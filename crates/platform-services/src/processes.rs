@@ -73,6 +73,29 @@ impl Started {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+
+    /// Lets go of the process without reading its end: for the system's opener of a file or a
+    /// folder (`opening.rs`), whose outcome nobody reads. On Linux and macOS a thread of its
+    /// own waits for the process, so that the system can forget it once it has ended (a
+    /// process nobody waits for stays, as a zombie, until the one that started it ends; the
+    /// signal of a child's end is not ignored for the whole program, which would reach the
+    /// tools the engine waits for). On Windows the system forgets the process by itself once
+    /// its handle is closed, which letting go of the value does.
+    pub fn let_go(self) {
+        #[cfg(unix)]
+        {
+            let mut child = self.child;
+            // A thread that cannot be made leaves the process to the system, which keeps it
+            // until this program ends: a cost of a few bytes, and no harm.
+            let _ = std::thread::Builder::new()
+                .name("waits-for-the-opener".to_owned())
+                .spawn(move || {
+                    let _ = child.wait();
+                });
+        }
+        #[cfg(not(unix))]
+        drop(self);
+    }
 }
 
 /// Starts `program` with `arguments`, detached: without a console or window of its own, with
@@ -390,8 +413,8 @@ impl Tool {
 /// # Errors
 ///
 /// `InvalidInput` for a program that is not an absolute path, or a working folder that is
-/// not; otherwise what the system says when it cannot start the program, make the job, or put
-/// the process under it, or build the floor.
+/// not; `NotFound` for a program that is not there; otherwise what the system says when it
+/// cannot start the program, make the job, or put the process under it, or build the floor.
 #[cfg(feature = "tools")]
 pub fn start_tool(
     program: &Path,
@@ -407,6 +430,11 @@ pub fn start_tool(
             "a tool is started by an absolute path, in an absolute folder",
         ));
     }
+    // The program is looked for before anything else, so that a tool that is not there is
+    // `NotFound` on every system, the one error that means the tool is missing (`NotHeld`):
+    // on macOS the start goes through `sandbox-exec`, which the system finds whether or not
+    // the tool is there, and which would report the missing tool as a run that failed.
+    std::fs::metadata(program)?;
     #[cfg(target_os = "macos")]
     let (program, arguments) = crate::sandbox::wrapped(program, arguments, reach);
     #[cfg(target_os = "macos")]
@@ -515,6 +543,13 @@ pub struct ToolEnvironmentNames {
     pub system: &'static [&'static str],
     /// The variables set to a fixed value of this file's own, whatever this process has.
     pub fixed: &'static [(&'static str, &'static str)],
+    /// The variables the system itself puts into a process that loads its frameworks, whatever
+    /// environment the process was started with, so that a tool shows them although the engine
+    /// passed none of them: on macOS `__CF_USER_TEXT_ENCODING`, which CoreFoundation's
+    /// initializer sets from the user's id and text encoding in the process's own environment
+    /// when it is not there (in the tool, or in `sandbox-exec` in front of it, whichever loads
+    /// the framework); its value is made there, not inherited. None on Windows and Linux.
+    pub of_the_system_itself: &'static [&'static str],
 }
 
 /// The names on Windows: the root folder of the system and the system's drive are passed on,
@@ -527,6 +562,7 @@ pub const TOOL_ENVIRONMENT: ToolEnvironmentNames = ToolEnvironmentNames {
     temporary: &["TEMP", "TMP"],
     system: &["SYSTEMROOT", "SystemDrive"],
     fixed: &[],
+    of_the_system_itself: &[],
 };
 
 /// The names on Linux and macOS: `HOME`, `TMPDIR`, a `LANG` of UTF-8 so that the tool reads
@@ -538,6 +574,11 @@ pub const TOOL_ENVIRONMENT: ToolEnvironmentNames = ToolEnvironmentNames {
     temporary: &["TMPDIR"],
     system: &[],
     fixed: &[("LANG", "C.UTF-8")],
+    of_the_system_itself: if cfg!(target_os = "macos") {
+        &["__CF_USER_TEXT_ENCODING"]
+    } else {
+        &[]
+    },
 };
 
 /// The environment of a tool at `program`, built fresh (docs/phase-8-plan.md, Decision F):
@@ -874,6 +915,87 @@ mod tests {
             assert_eq!(said, "WROTE_OUTSIDE", "the floor: {floor}");
         }
         println!("the floor of this system: {floor}");
+    }
+
+    /// Linux (Phase 11, subphase 11C, Decision E): a tool with no business on the network is
+    /// refused a socket of the internet's family by the floor, and a tool with business on it
+    /// is not; the far end of the connection is a port nothing listens on, so that the tool
+    /// with the network is refused by the system instead. Where this kernel offers no seccomp,
+    /// both are refused by the system, which the floor's own words say. The tool is bash, whose
+    /// `/dev/tcp` opens a socket and connects, and says which of the two failed.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_tool_with_no_business_on_the_network_is_refused_a_socket_where_the_floor_holds() {
+        const BASH: &str = "/bin/bash";
+        if !Path::new(BASH).is_file() {
+            println!("{BASH} is not on this system: not tried");
+            return;
+        }
+        async fn said_by(folder: &Path, network: bool) -> String {
+            let arguments = [
+                OsString::from("-c"),
+                OsString::from("exec 3<>/dev/tcp/127.0.0.1/1"),
+            ];
+            let reach = Reach {
+                writes: vec![folder.to_path_buf()],
+                network,
+            };
+            let mut tool =
+                start_tool(Path::new(BASH), &arguments, &[], folder, Restraint::NONE, &reach).unwrap();
+            let mut stderr = tool.take_stderr().unwrap();
+            let mut read = Vec::new();
+            tokio::io::AsyncReadExt::read_to_end(&mut stderr, &mut read)
+                .await
+                .unwrap();
+            let code = tool.wait().await.unwrap();
+            assert_ne!(code, Some(0), "nothing listens on port 1");
+            String::from_utf8_lossy(&read).into_owned()
+        }
+        let folder = test_support::scratch_dir();
+        let without = said_by(folder.path(), false).await;
+        let with = said_by(folder.path(), true).await;
+        let floor = crate::sandbox::floor_of_this_system();
+        if floor.contains("seccomp refuses") {
+            assert!(
+                without.contains("Operation not permitted"),
+                "the floor: {floor}; the tool said: {without}"
+            );
+        } else {
+            assert!(
+                without.contains("Connection refused"),
+                "the floor: {floor}; the tool said: {without}"
+            );
+        }
+        assert!(
+            with.contains("Connection refused") && !with.contains("Operation not permitted"),
+            "the floor: {floor}; the tool with the network said: {with}"
+        );
+        println!("the floor of this system: {floor}");
+    }
+
+    /// Linux: a process let go of is waited for all the same, by a thread of its own, so that
+    /// the system forgets it once it has ended: its entry in `/proc` goes, rather than staying
+    /// as a zombie's would until this program ends.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_let_go_of_is_forgotten_by_the_system_once_it_has_ended() {
+        let none: [&str; 0] = [];
+        let started = start_detached(Path::new("/bin/true"), &none).unwrap();
+        let id = started.id();
+        started.let_go();
+        let status = format!("/proc/{id}/status");
+        let began = std::time::Instant::now();
+        while began.elapsed() < std::time::Duration::from_secs(5) {
+            if std::fs::read_to_string(&status).is_err() {
+                // Gone: reaped by the thread, and forgotten by the system.
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!(
+            "the process {id} is still known to the system after 5 s: {}",
+            std::fs::read_to_string(&status).unwrap_or_default()
+        );
     }
 
     /// Windows (Phase 9, Decision B): a tool is under a job object that ends its whole tree when

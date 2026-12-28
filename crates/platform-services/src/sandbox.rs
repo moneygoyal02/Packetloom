@@ -5,7 +5,7 @@
 //! | System | The floor |
 //! |---|---|
 //! | Windows | The job object of Phase 9 (`windows.rs`): the tool's whole tree ends with the engine, and the cap of the mode holds it. Nothing here |
-//! | Linux | A seccomp filter that refuses the calls a tool has no business making (tracing another process, mounting, loading a module, the keyring, the clock and the host's name, and for FFmpeg and FFprobe a connection), and Landlock, which holds the tool to the folders it may write, where the kernel offers it (5.13 and later). Both are built here, in this process, and put on the tool in its own process before the program replaces it (`unix.rs`, `pre_exec`) |
+//! | Linux | A seccomp filter that refuses the calls a tool has no business making (tracing another process, mounting, loading a module, the keyring, the clock and the host's name, and for FFmpeg and FFprobe the network: a socket of any family but the local one, a connection, a send, a listener), and Landlock, which holds the tool to the folders it may write, where the kernel offers it (5.13 and later). Both are built here, in this process, and put on the tool in its own process before the program replaces it (`unix.rs`, `pre_exec`) |
 //! | macOS | `sandbox-exec` with a profile that names the same folders and, for FFmpeg and FFprobe, no network: the tool is started through `/usr/bin/sandbox-exec`, which puts the profile on itself and then becomes the tool, in the same process. Apple calls the program deprecated and still ships it; it is a floor until Phase 12's App Sandbox |
 //!
 //! On every system the floor leaves yt-dlp what it needs: the unpacking of its `_MEI` folder in
@@ -166,7 +166,10 @@ mod linux {
         ABI, Access, AccessFs, CompatLevel, Compatible, Ruleset, RulesetAttr, RulesetCreated,
         RulesetCreatedAttr, path_beneath_rules,
     };
-    use seccompiler::{BpfProgram, SeccompAction, SeccompFilter, SeccompRule, TargetArch};
+    use seccompiler::{
+        BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
+        SeccompRule, TargetArch,
+    };
 
     /// The file the kernel keeps where seccomp filters are built in (4.14 and later).
     const SECCOMP_ACTIONS: &str = "/proc/sys/kernel/seccomp/actions_avail";
@@ -249,12 +252,35 @@ mod linux {
         calls
     }
 
-    /// The calls with which a connection is made or a datagram sent, refused for a tool that
-    /// has no business on the network (FFmpeg and FFprobe; Phase 9 saw zero connections of
-    /// theirs).
-    const NETWORK_CALLS: &[i64] = &[libc::SYS_connect, libc::SYS_sendto];
+    /// The calls with which a tool reaches the network, refused for one that has no business
+    /// on it (FFmpeg and FFprobe; Phase 9 saw zero connections of theirs): a connection, a
+    /// datagram sent with its address (`sendto`, `sendmsg` and `sendmmsg`, each of which can
+    /// name a destination on a socket that was never connected), a listener (`bind`, `listen`,
+    /// `accept` and `accept4`), and a ring of `io_uring`, through which a program can connect
+    /// and send without any of those calls; a runtime that asks for a ring and is refused
+    /// goes on without one (libuv does). The socket itself is refused by family
+    /// ([`filter`]): the local family stays, for what the C library opens on its own account.
+    const NETWORK_CALLS: &[i64] = &[
+        libc::SYS_connect,
+        libc::SYS_sendto,
+        libc::SYS_sendmsg,
+        libc::SYS_sendmmsg,
+        libc::SYS_bind,
+        libc::SYS_listen,
+        libc::SYS_accept,
+        libc::SYS_accept4,
+        libc::SYS_io_uring_setup,
+    ];
 
-    /// The filter for a tool, compiled for this machine: every call passes but those refused.
+    /// The one family of socket a tool without the network may make: the local one, with which
+    /// the C library asks the name service cache or the system's log, and which reaches no
+    /// host. Any other family (`AF_INET`, `AF_INET6`, `AF_NETLINK`, `AF_PACKET` and the rest)
+    /// is refused at the making of the socket.
+    const LOCAL_FAMILY: i32 = libc::AF_UNIX;
+
+    /// The filter for a tool, compiled for this machine: every call passes but those refused,
+    /// and for a tool without the network a socket of any family but the local one is refused
+    /// as well.
     pub fn filter(network: bool) -> io::Result<BpfProgram> {
         let mut rules: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
         for call in refused_calls() {
@@ -264,6 +290,19 @@ mod linux {
             for call in NETWORK_CALLS {
                 rules.insert(*call, Vec::new());
             }
+            // `socket(family, type, protocol)`: refused where the family, its first argument,
+            // is not the local one.
+            let not_local = SeccompCondition::new(
+                0,
+                SeccompCmpArgLen::Dword,
+                SeccompCmpOp::Ne,
+                u64::try_from(LOCAL_FAMILY).unwrap_or(1),
+            )
+            .and_then(|condition| SeccompRule::new(vec![condition]))
+            .map_err(|error| {
+                io::Error::other(format!("the rule of the socket could not be made: {error}"))
+            })?;
+            rules.insert(libc::SYS_socket, vec![not_local]);
         }
         let architecture = if cfg!(target_arch = "aarch64") {
             TargetArch::aarch64

@@ -133,7 +133,9 @@ impl Item {
     /// the shell's own call (`ShellExecuteW`, D81), on Linux and macOS through the system's own
     /// program for that, `xdg-open` or `open`, started with the path as its one argument and
     /// never through a shell (Phase 11, subphase 11C; docs/phase-11-plan.md, section 4.3). The
-    /// program is one of a fixed few places, never looked up on a path.
+    /// program is one of a fixed few places, never looked up on a path; its process is waited
+    /// for by a thread of its own, so that the system forgets it once it has ended
+    /// (`Started::let_go`).
     ///
     /// # Errors
     ///
@@ -151,7 +153,7 @@ impl Item {
                     "The system has no program to open a file or a folder with.",
                 ));
             };
-            crate::processes::start_detached(opener, &[self.path.as_os_str()])?;
+            crate::processes::start_detached(opener, &[self.path.as_os_str()])?.let_go();
             Ok(())
         }
         #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
