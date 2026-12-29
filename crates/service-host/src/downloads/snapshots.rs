@@ -36,8 +36,9 @@ impl Service {
 
     /// `snapshots.restore`: the word that the snapshot named is to be put in the database's
     /// place at the next start, kept beside the database; or the word taken back, where no
-    /// name is given. Refused with `conflict` while a download or a job of the media manager
-    /// is at work, and with `not_found` for a name the list does not have.
+    /// name is given. Refused with `not_found` for a name the list does not have, which is
+    /// judged first, and with `conflict` while a download or a job of the media manager is
+    /// at work.
     pub(super) fn snapshots_restore(&self, params: SnapshotsRestoreParams) -> Result<Value, ErrorBody> {
         let Some(name) = params.name else {
             self.database
@@ -47,6 +48,19 @@ impl Service {
                 restore_at_next_start: None,
             });
         };
+        // The name is judged first, as the parameters of every word are: a name the list does
+        // not have is wrong whatever is at work. Then what is at work: a download keeps its
+        // place a moment after its record says it is at rest, until the engine has let go of
+        // it, and the word is refused for that moment too.
+        let (snapshots, _) = self.snapshots_and_the_word()?;
+        let chosen = snapshots
+            .iter()
+            .find(|snapshot| {
+                snapshot.name == name
+                    && self.is_of_the_database_moved_aside(&snapshot.path)
+                        == params.of_the_database_moved_aside
+            })
+            .ok_or_else(|| ErrorBody::new(ErrorCode::NotFound, format!("no snapshot is named {name}")))?;
         let at_work = match (self.active.len(), self.jobs_at_work) {
             (0, 0) => None,
             (downloads, 0) => Some(format!("{downloads} download(s) are at work")),
@@ -60,15 +74,6 @@ impl Service {
                 "{at_work}; a snapshot is put back once nothing writes to the records"
             )));
         }
-        let (snapshots, _) = self.snapshots_and_the_word()?;
-        let chosen = snapshots
-            .iter()
-            .find(|snapshot| {
-                snapshot.name == name
-                    && self.is_of_the_database_moved_aside(&snapshot.path)
-                        == params.of_the_database_moved_aside
-            })
-            .ok_or_else(|| ErrorBody::new(ErrorCode::NotFound, format!("no snapshot is named {name}")))?;
         self.database
             .ask_restore(&chosen.path)
             .map_err(|error| self.faults.internal("keeping the word of a restore", &error))?;

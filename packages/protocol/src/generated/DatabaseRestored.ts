@@ -11,10 +11,12 @@ export type DatabaseRestored = {
  */
 snapshot: string,
 /**
- * Where the database of before is now. Left out where the snapshot was not put back.
+ * Where the database of before is now. Left out where the snapshot was not put back, and
+ * where there was no database to move aside.
  */
 replaced?: string,
 /**
- * Why the snapshot was not put back. Left out where it was.
+ * Why the snapshot was not put back. Left out where it was: `problem` says which of the
+ * two happened.
  */
 problem?: string, };

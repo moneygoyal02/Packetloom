@@ -29,7 +29,7 @@ use ipc_protocol::{
     ModeChanged, NoteKind, OnComplete, Priority, ProbeResult, ProgressData, ProxyChoice, Queue, QueueCounts,
     QueuesResult, RangeSupport, RequestEnvelope, ResourceMode, ResponseEnvelope, Schedule, ScheduleFired,
     SchedulesResult, Settings, SettingsPatch, ShutdownMode, ShutdownResult, SnapshotsRestoreResult,
-    SnapshotsResult, Theme, TopicsResult, method,
+    SnapshotsResult, StatsSample, Theme, TopicsResult, method,
 };
 use platform_services::keys::{KeptKey, KeyFile};
 use platform_services::{AppIdentity, AppPaths, LockError, paths};
@@ -8821,6 +8821,24 @@ fn now_in_seconds() -> u64 {
     now_in_milliseconds() / 1000
 }
 
+/// Waits until no download has a place in the engine: the record says a download is at rest
+/// a moment before the engine lets go of it and the service gives its place back, which the
+/// resource monitor counts (`downloads_active`).
+async fn until_nothing_is_at_work(session: &Session) {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let sample: StatsSample = session.ok(method::STATS_GET, Value::Null).await;
+        if sample.downloads_active == 0 {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "waited in vain for every download to give its place back: {sample:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 /// The folder the snapshots of the lab's database are kept in: beside the database, in the
 /// data folder.
 fn snapshots_folder(lab: &Lab) -> PathBuf {
@@ -9771,6 +9789,11 @@ fn a_snapshot_the_user_asks_for_is_put_in_the_databases_place_at_the_next_start_
             assert_eq!(refused.code, ErrorCode::BadRequest, "{not_a_name}: {refused:?}");
         }
         assert!(!marker.exists());
+
+        // The record says the download is at rest a moment before the engine has let go of it
+        // and its place is given back; the word is refused until then, so the test waits for
+        // the place, as the page waits for the user's next try.
+        until_nothing_is_at_work(&session).await;
 
         // The word is given, said back, said by the list, taken back, and given again.
         let asked: SnapshotsRestoreResult = session
