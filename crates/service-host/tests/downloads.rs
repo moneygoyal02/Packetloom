@@ -9763,11 +9763,20 @@ fn a_snapshot_the_user_asks_for_is_put_in_the_databases_place_at_the_next_start_
         let listed: SnapshotsResult = session.ok(method::SNAPSHOTS_LIST, Value::Null).await;
         assert_eq!(listed.restore_at_next_start, None);
 
-        // Paused, it is at rest; a name is a name of the list, and never a path.
+        // Paused once a piece of the file is there, it is at rest with its partial file, which
+        // no record of the snapshot names and which the restore must leave alone. A name is a
+        // name of the list, and never a path. The name is judged before what is at work: these
+        // are refused for the name whether or not the engine has let go of the download yet.
+        eventually("a piece of the file", || a_piece_has_arrived(&slow, "/part.bin")).await;
         let _: IdsResult = session
             .ok(method::DOWNLOADS_PAUSE, json!({ "ids": [part.id] }))
             .await;
         session.until_state(part.id, DownloadState::Paused).await;
+        assert!(
+            lab.files().iter().any(|name| name.ends_with(".dlmpart")),
+            "{:?}",
+            lab.files()
+        );
         for not_there in [
             json!({ "name": "snapshot-1.sqlite3" }),
             json!({ "name": snapshot_named(of_today), "of_the_database_moved_aside": true }),

@@ -193,6 +193,17 @@ jobs:
         if: ${{ !cancelled() }}
         shell: powershell
         run: scripts\isolation-test.ps1 -NetworkLog -SpareFolder -Patience 8
+      # The self-driven forms of the two scripts above (Phase 11, subphase 11E), which the Linux
+      # and the macOS jobs run as their only form: run here beside the UI Automation scripts, so
+      # that the form is held to the script and not the other way round.
+      - name: Smoke test, self-driven
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: scripts\smoke-self-test.ps1 -Patience 8
+      - name: Page isolation self-test, self-driven
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: scripts\isolation-self-test.ps1 -Patience 8
       # The end-to-end tests of the interface (docs/phase-5b-plan.md, Decision A): the program is
       # driven through its window, beside the test server of the engine, which the harness step
       # above has built. It grows with the steps of Phase 5B, and has passed on a runner since
@@ -286,7 +297,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
             build-essential libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
-            librsvg2-dev libxdo-dev libssl-dev
+            librsvg2-dev libxdo-dev libssl-dev xvfb dbus
       - name: Tools
         run: |
           # pnpm and the toolchain as in the Windows job.
@@ -408,6 +419,30 @@ jobs:
             fi
           done
           exit "$failed"
+      # The self-driven forms of the smoke test and the page isolation self-test (Phase 11,
+      # subphase 11E; docs/phase-11-plan.md, section 4.8; scripts/self-test-common.ps1): what
+      # the Windows scripts read through UI Automation is read here from what the program
+      # writes when asked (its timing, delivery and isolation reports) and from its command-line
+      # client, under PowerShell 7. The program needs a display, which Xvfb gives, and a session
+      # bus, which `dbus-run-session` gives, for the word that quits it (the single instance's
+      # door is on the bus). The two rendering knobs of WebKitGTK that the program lets pass are
+      # set, since the runner has no GPU; any other variable of the WebView's own that is set
+      # has the program refuse the launch, which the scripts say (D163, point 4). The isolation
+      # self-test prints the page's whole report and puts it on the summary page of the run:
+      # what WebKitGTK leaves open is read from there (D58, D79). The two run whatever the steps
+      # before them found.
+      - name: Smoke test, self-driven
+        if: ${{ !cancelled() }}
+        env:
+          WEBKIT_DISABLE_COMPOSITING_MODE: "1"
+          WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+        run: dbus-run-session -- xvfb-run -a -- pwsh -NoProfile -File scripts/smoke-self-test.ps1 -Patience 8
+      - name: Page isolation self-test, self-driven
+        if: ${{ !cancelled() }}
+        env:
+          WEBKIT_DISABLE_COMPOSITING_MODE: "1"
+          WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+        run: dbus-run-session -- xvfb-run -a -- pwsh -NoProfile -File scripts/isolation-self-test.ps1 -Patience 8
       # The engine's tests talk to servers on the loopback interface and to nothing else. Here they
       # run once more in a network namespace that has only that interface: no route to the outside
       # exists, so a test that tried to leave the machine would fail instead of passing unnoticed.
@@ -577,6 +612,17 @@ jobs:
           sandbox-exec -p '(version 1) (allow default) (deny network*) (allow network* (local ip "localhost:*")) (allow network* (remote ip "localhost:*")) (allow network* (remote unix-socket))' \
             cargo test --locked --offline $packages 2>&1 \
             | tee "$RUNNER_TEMP/tests-in-a-sandbox.log"
+      # The self-driven forms of the smoke test and the page isolation self-test (Phase 11,
+      # subphase 11E), as in the Linux job, on the runner's own display. The isolation
+      # self-test's report is what D163, point 2 (c), is read from: what the page's policy, the
+      # refusal of navigations and the ephemeral session leave open on WKWebView, which has no
+      # measure of the WebView's own yet. Each runs whatever the steps before it found.
+      - name: Smoke test, self-driven
+        if: ${{ !cancelled() }}
+        run: pwsh -NoProfile -File scripts/smoke-self-test.ps1 -Patience 8
+      - name: Page isolation self-test, self-driven
+        if: ${{ !cancelled() }}
+        run: pwsh -NoProfile -File scripts/isolation-self-test.ps1 -Patience 8
       # The summary page of a run shows, without the log, which tests failed and what they said:
       # what each test program printed between its line `failures:` and its result.
       - name: What failed, for the summary page of the run

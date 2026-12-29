@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Phase | 11 (`docs/phase-11-plan.md`, approved 2026-12-27; subphases 11A to 11H) |
-| Status | **In progress.** This file is begun in subphase 11D with what the plan asks the report to hold before the closing (the review of the crash path, the restart test's instructions); 11H writes the rest (`phase-11-plan.md` §12). 11A `76ce7c3` (D162), 11B `7aa7a31` (D163), 11C `76ea14a` + `a707d38` + `4526a9b` (D164), 11D the commit of this file (D165, put to the owner) |
+| Status | **In progress.** This file is begun in subphase 11D with what the plan asks the report to hold before the closing (the review of the crash path, the restart test's instructions); 11H writes the rest (`phase-11-plan.md` §12). 11A `76ce7c3` (D162), 11B `7aa7a31` (D163), 11C `76ea14a` + `a707d38` + `4526a9b` (D164), 11D `3021bca` + `693604a` + `dd2accc` (D165, confirmed pending its green run), 11E begun with the commit of its two self-driven scripts (D166, put to the owner) |
 | Report | The points of `phase-11-plan.md` §12 once 11H closes: what was built on each system, the tests, the runs of the three jobs, the audits against the baselines of three systems, the reliability and the security report, the owner's checklist on real hardware, the rating of Phase 10 appended to `reports/phase-10.md` §8.4 |
 
 ## 1. What was implemented
@@ -22,6 +22,19 @@ Not run by 11D and not marked done: the test restarts Windows, which only the ow
 4. The result goes to `docs\reports\data\phase-4c\restart-test.txt` (the script's own place since 4C; 11H copies the lines of this run beside this report under `docs\reports\data\phase-11\`). Beside what the script checks, look in the data folder for a `.damaged-` or `.replaced-` file (`database.md` §8): there must be none.
 
 What the test shows that no job can: the engine ended by the system's shutdown, its database closed in order under that end, and the partial files as the system left them after a restart that takes the disk's caches with it.
+
+### 7.2 What the first runs of 11E's self-driven scripts are read for
+
+The two scripts (`scripts/smoke-self-test.ps1`, `scripts/isolation-self-test.ps1`) run in the three jobs of the workflow since 11E's first commit, and the isolation self-test puts the page's whole report on the summary page of each run. What to read there, once:
+
+| Job | Step | Read for |
+|---|---|---|
+| Linux | Smoke test, self-driven | Whether the program starts under Xvfb with a session bus; the timings of its start; whether `--quit` reached it (the check "the program quit on the word"); the delivery report's counts (what crossed the pipe to the visible page); any `WEBKIT_*` variable the runner sets beyond the two that pass (printed as `env`) |
+| Linux | Page isolation self-test, self-driven | The report on WebKitGTK: `measures` as 11B gave them, every attempt's outcome, and above all "nothing reached the listeners" and "no attempt succeeded"; D58's exception for `libsoup-3.0` and D79's hold on the end-to-end run are reviewed against it (D166, point 2) |
+| macOS | both | Whether a window can be opened on the runner; the report on WKWebView, which has no measure of the WebView's own: an attempt that reaches the listeners decides 11B.1 (D163, point 2 (c); D166, point 3) |
+| Windows | both | That the self-driven form agrees with the UI Automation scripts beside it (8 and 12 checks on the development machine) |
+
+Not read on any runner: a hidden or minimised page (D163, point 3), which stays the owner's checklist on a real Mac and the Windows measurement of 5B and 10B.
 
 ## 8. Reviews
 
