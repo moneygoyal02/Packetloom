@@ -54,104 +54,14 @@ foreach ($variable in @(Get-WebViewEnvironment)) {
     Write-Host "env   $($variable.Name) is set ($standing)"
 }
 
-# The file the download fetches: two mebibytes drawn once from a seeded generator, so that the
-# server holds no file and the script knows the digest of the whole.
-$fileLength = 2 * 1024 * 1024
-$content = New-Object byte[] $fileLength
-(New-Object System.Random 4747).NextBytes($content)
-$sha256 = [System.Security.Cryptography.SHA256]::Create()
 $script:LastState = "(not listed)"
-$expectedDigest = ([BitConverter]::ToString($sha256.ComputeHash($content)) -replace "-", "").ToLowerInvariant()
-
-# A server of this script's own on the loopback interface, which answers the one file, whole or
-# from a byte on (a range of the form `bytes=<first>-`), and nothing else.
-function Start-FileServer {
-    foreach ($attempt in 1..20) {
-        $port = Get-Random -Minimum 49152 -Maximum 65536
-        $candidate = New-Object System.Net.HttpListener
-        $candidate.Prefixes.Add("http://127.0.0.1:$port/")
-        try {
-            $candidate.Start()
-            return [pscustomobject]@{ Listener = $candidate; Port = $port; Served = 0 }
-        } catch {
-            $candidate.Close()
-        }
-    }
-    throw "No port of the loopback interface could be taken for the file server in 20 attempts."
-}
-
-function Send-Answer {
-    param($Server, $Context)
-    $request = $Context.Request
-    $response = $Context.Response
-    try {
-        if ($request.Url.AbsolutePath -ne "/file.bin") {
-            $response.StatusCode = 404
-            $response.Close()
-            return
-        }
-        $from = 0
-        $range = $request.Headers["Range"]
-        if ($range -and $range -match '^bytes=(\d+)-$') {
-            $from = [int]$Matches[1]
-            $response.StatusCode = 206
-            $response.AddHeader("Content-Range", "bytes $from-$($fileLength - 1)/$fileLength")
-        } else {
-            $response.StatusCode = 200
-        }
-        $response.AddHeader("Accept-Ranges", "bytes")
-        $response.ContentType = "application/octet-stream"
-        $response.ContentLength64 = $fileLength - $from
-        if ($request.HttpMethod -ne "HEAD") {
-            $response.OutputStream.Write($content, $from, $fileLength - $from)
-        }
-        $response.Close()
-        $Server.Served += 1
-    } catch {
-        try { $response.Abort() } catch { }
-    }
-}
-
-# Answers what has arrived at the server, without blocking: called from every wait loop.
-function Update-FileServer {
-    param($Server)
-    while ($true) {
-        if ($null -eq $Server.Pending) {
-            $Server | Add-Member -NotePropertyName Pending -NotePropertyValue $Server.Listener.GetContextAsync() -Force
-        }
-        if (-not $Server.Pending.IsCompleted) {
-            return
-        }
-        $task = $Server.Pending
-        $Server.Pending = $null
-        if ($task.IsCompletedSuccessfully) {
-            Send-Answer -Server $Server -Context $task.Result
-        }
-    }
-}
-
-function Wait-WhileServing {
-    param([Parameter(Mandatory)]$Server, [Parameter(Mandatory)][int]$TimeoutMilliseconds, [Parameter(Mandatory)][scriptblock]$Condition)
-    $deadline = [DateTime]::UtcNow.AddMilliseconds($TimeoutMilliseconds)
-    while ($true) {
-        Update-FileServer -Server $Server
-        $result = & $Condition
-        if ($result) {
-            return $result
-        }
-        if ([DateTime]::UtcNow -ge $deadline) {
-            return $null
-        }
-        Start-Sleep -Milliseconds 100
-    }
-}
 
 $exitCode = 1
 try {
     $server = Start-FileServer
-    $server | Add-Member -NotePropertyName Pending -NotePropertyValue $null
     $listener = $server.Listener
-    $url = "http://127.0.0.1:$($server.Port)/file.bin"
+    $url = $server.Url
+    $expectedDigest = Get-FileDigest
 
     # The program starts, and its interface is ready: the timing report says when.
     $program = Start-Program -Arguments (@(
@@ -217,7 +127,7 @@ try {
     $file = Join-Path $downloads "file.bin"
     $digest = ""
     if (Test-Path -LiteralPath $file) {
-        $digest = ([BitConverter]::ToString($sha256.ComputeHash([IO.File]::ReadAllBytes($file))) -replace "-", "").ToLowerInvariant()
+        $digest = Get-DigestOfFile -Path $file
     }
     Add-Check $checks "the download completed, and the file has the bytes the server holds" (
         $state -eq "completed" -and $digest -eq $expectedDigest) "state $state; served $($server.Served) request(s); digest $(if ($digest -eq $expectedDigest) { 'matches' } else { 'differs or no file' })"
@@ -229,14 +139,14 @@ try {
         Add-Check $checks "the program quit on the word, and its engine ended with it" ($program.HasExited -and $enginesEnded) "exit code $($program.ExitCode)"
     }
     if ($null -ne $listener) {
-        try { $listener.Stop(); $listener.Close() } catch { }
+        Stop-FileServer -Server $server
     }
 }
 
 # What crossed the pipe to the page while the window was open: the delivery report, written when
 # the program ended (D163, point 3: the reading of a visible window on this system; a hidden or
 # minimised window is read where a window can be minimised, which the runners cannot).
-$delivered = @{}
+$delivered = @{ "download.added" = 0; "download.updated" = 0; "download.progress" = 0 }
 if (Test-Path -LiteralPath $deliveryReport) {
     $report = Get-Content -LiteralPath $deliveryReport -Raw | ConvertFrom-Json
     foreach ($row in @($report.events)) {
@@ -248,6 +158,8 @@ if (Test-Path -LiteralPath $deliveryReport) {
     }
     Write-Host "        subscriptions of the page: $($report.subscriptions)"
 }
+# The numbers of a download at work are handed over at most a few times a second: a file of 2 MiB
+# from the loopback interface can be whole before the first is due, and `progress` is then 0.
 $followed = ($delivered["download.added"] -ge 1) -and ($delivered["download.updated"] -ge 1)
 Add-Check $checks "the window was handed the events of the download while it was open" $followed $(
     if (Test-Path -LiteralPath $deliveryReport) { "added $($delivered['download.added']), updated $($delivered['download.updated']), progress $($delivered['download.progress'])" } else { "no delivery report" })

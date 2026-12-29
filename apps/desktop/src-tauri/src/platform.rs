@@ -174,8 +174,17 @@ pub fn isolate<'a, R: Runtime, M: Manager<R>>(
 /// never reach the session. While developing, the development server on this machine is the one
 /// exception, made after the start, since the proxy wry sets takes none.
 ///
-/// The folder plays no part here: an ephemeral session keeps no files, and WebKit holds no
-/// folder of the program's. It is returned as it was given.
+/// The folder is named to the WebView all the same, although the ephemeral session keeps
+/// nothing of the page in it: a builder that names none has Tauri name the application's
+/// local data folder of the user in its place (`~/.local/share/<identifier>`, `tauri`,
+/// `manager/webview.rs`, for Linux and Windows alike) and make it, and the persistent website
+/// data manager wry builds for that folder, which the ephemeral session then leaves aside, has
+/// WebKit write a few files of its own there (a salt, the cookie jar's file). The first run of
+/// the self-driven smoke test on the Linux job found four such files in the user's folder of a
+/// run that was told to keep to a folder of its own (Phase 11, subphase 11E, the
+/// hundred-and-twenty-fourth run). So the folder of the run is named, below its cache as on
+/// Windows, and the user's folders are left alone; what WebKit writes there is WebKit's, not
+/// the page's, and goes with the run.
 #[cfg(target_os = "linux")]
 pub fn isolate<'a, R: Runtime, M: Manager<R>>(
     builder: WebviewWindowBuilder<'a, R, M>,
@@ -186,7 +195,10 @@ pub fn isolate<'a, R: Runtime, M: Manager<R>>(
     let nowhere: Url = NOWHERE
         .parse()
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, format!("{error}")))?;
-    Ok((builder.proxy_url(nowhere), folder.to_path_buf()))
+    Ok((
+        builder.proxy_url(nowhere).data_directory(folder.to_path_buf()),
+        folder.to_path_buf(),
+    ))
 }
 
 /// Starts the system WebView.
@@ -198,7 +210,10 @@ pub fn isolate<'a, R: Runtime, M: Manager<R>>(
 /// first: the one links a framework the audit refuses, the other needs `unsafe` calls outside
 /// the one file that may make them (docs/roadmap.md, D163). Until that word the page is held by
 /// its own measures alone, and the log says so; the isolation self-test of 11E measures what
-/// they leave open on the runner.
+/// they leave open on the runner. No folder is named here: Tauri names the user's local data
+/// folder for a WebView without one on Linux and Windows alone, and a non-persistent data
+/// store of WKWebView holds no folder; the self-driven smoke test of 11E checks the user's
+/// folders of this system untouched all the same.
 #[cfg(target_os = "macos")]
 pub fn isolate<'a, R: Runtime, M: Manager<R>>(
     builder: WebviewWindowBuilder<'a, R, M>,

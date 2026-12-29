@@ -96,3 +96,7 @@ at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2026-12-29T14:14:19,11E,the two self-driven scripts on windows again after the subexpressions,1,12,0,34.1,1
 2026-12-29T14:16:14,11E,the two self-driven scripts on windows again after the environment given to the launch alone,0,26,0,37.2,1
 2026-12-29T14:20:50,11E,cargo fmt check-architecture and prettier after the two scripts the workflow and the docs,0,27,3.8,238.7,68
+2026-12-29T15:48:50,11E,cargo fmt clippy of the shell on windows the desktop's typecheck lint and tests after the names probe and the folder of the WebView on Linux,0,111,31.2,376.1,89
+2026-12-29T15:51:27,11E,the two self-driven scripts on windows after the shared file server and the folders file by file then check-architecture and prettier,1,178,547.6,848.2,102
+2026-12-29T15:55:00,11E,prettier writing isolation.ts then the two self-driven scripts on windows with the home folder hidden and prettier's check,0,38,0,39.1,7
+2026-12-29T15:56:15,11E,the tests of xtask after the baseline's reason and check-architecture after the WebDriver script,0,37,27.2,50.6,65

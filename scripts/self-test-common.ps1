@@ -129,34 +129,62 @@ function Get-OwnFolders {
     )
 }
 
-# What the application's own folders look like: for each, whether it is there, how many files it
-# holds and when the newest of them was written.
+# What the application's own folders look like: for each, whether it is there and, by the path
+# of each file below it, its length and when it was last written.
 function Get-OwnFolderState {
     $state = @{}
     foreach ($folder in Get-OwnFolders) {
+        $files = @{}
         if (Test-Path -LiteralPath $folder) {
-            $files = @(Get-ChildItem -LiteralPath $folder -Recurse -File -Force -ErrorAction SilentlyContinue)
-            $newest = if ($files.Count -gt 0) { ($files | Sort-Object LastWriteTimeUtc | Select-Object -Last 1).LastWriteTimeUtc.Ticks } else { 0 }
-            $state[$folder] = "there, $($files.Count) files, newest $newest"
+            foreach ($file in @(Get-ChildItem -LiteralPath $folder -Recurse -File -Force -ErrorAction SilentlyContinue)) {
+                $relative = $file.FullName.Substring($folder.Length).TrimStart([char]'\', [char]'/')
+                $files[$relative] = "$($file.Length) bytes, written $($file.LastWriteTimeUtc.ToString('o'))"
+            }
+            $state[$folder] = [pscustomobject]@{ There = $true; Files = $files }
         } else {
-            $state[$folder] = "not there"
+            $state[$folder] = [pscustomobject]@{ There = $false; Files = $files }
         }
     }
     return $state
 }
 
+# Checks that the application's own folders are as they were: each is named, with what changed
+# below it, file by file, so that a run of the workflow says at once what a run of the program
+# left in the folders of the user.
 function Add-OwnFolderCheck {
     param([Parameter(Mandatory)]$List, [Parameter(Mandatory)]$Before)
     $after = Get-OwnFolderState
     $changed = @()
-    foreach ($folder in $Before.Keys) {
-        if ($after[$folder] -ne $Before[$folder]) {
-            $changed += "$folder was '$($Before[$folder])' and is '$($after[$folder])'"
+    $said = @()
+    foreach ($folder in @($Before.Keys | Sort-Object)) {
+        $was = $Before[$folder]
+        $is = $after[$folder]
+        $said += "$folder (" + $(if ($was.There) { "there, $($was.Files.Count) files" } else { "not there" }) + ")"
+        $differences = @()
+        if ($was.There -ne $is.There) {
+            $differences += $(if ($is.There) { "the folder was made" } else { "the folder is gone" })
+        }
+        foreach ($path in @($is.Files.Keys | Sort-Object)) {
+            if (-not $was.Files.ContainsKey($path)) {
+                $differences += "added: $path ($($is.Files[$path]))"
+            } elseif ($was.Files[$path] -ne $is.Files[$path]) {
+                $differences += "written: $path ($($is.Files[$path]))"
+            }
+        }
+        foreach ($path in @($was.Files.Keys | Sort-Object)) {
+            if (-not $is.Files.ContainsKey($path)) {
+                $differences += "removed: $path"
+            }
+        }
+        if ($differences.Count -gt 0) {
+            $changed += "$folder`: $($differences -join '; ')"
         }
     }
-    $said = ($Before.Values | Sort-Object -Unique) -join "; "
     Add-Check $List "the application's own folders of the user are as they were before this run" ($changed.Count -eq 0) $(
-        if ($changed.Count -eq 0) { $said } else { $changed -join "; " })
+        if ($changed.Count -eq 0) { $said -join "; " } else { $changed -join " | " })
+    foreach ($line in $changed) {
+        Write-Host "        $(Hide-UserFolder $line)"
+    }
 }
 
 # --- Starting the program and its client -----------------------------------------------------------
@@ -378,6 +406,137 @@ function Stop-Program {
     return [bool]$enginesGone
 }
 
+# --- A file server of the scripts' own --------------------------------------------------------------
+#
+# One file on the loopback interface, two mebibytes drawn once from a seeded generator, so that
+# the server holds no file and the script knows the digest of the whole; answered whole or from
+# a byte on (a range of the form `bytes=<first>-`), and nothing else. The server is driven from
+# the script's own loop (Update-FileServer), so that no thread or job is needed.
+
+$script:FileLength = 2 * 1024 * 1024
+$script:FileContent = $null
+
+function Get-FileContent {
+    if ($null -eq $script:FileContent) {
+        $script:FileContent = New-Object byte[] $script:FileLength
+        (New-Object System.Random 4747).NextBytes($script:FileContent)
+    }
+    return $script:FileContent
+}
+
+function Get-FileDigest {
+    $sha256 = [System.Security.Cryptography.SHA256]::Create()
+    return ([BitConverter]::ToString($sha256.ComputeHash((Get-FileContent))) -replace "-", "").ToLowerInvariant()
+}
+
+function Get-DigestOfFile {
+    param([Parameter(Mandatory)][string]$Path)
+    $sha256 = [System.Security.Cryptography.SHA256]::Create()
+    return ([BitConverter]::ToString($sha256.ComputeHash([IO.File]::ReadAllBytes($Path))) -replace "-", "").ToLowerInvariant()
+}
+
+function Start-FileServer {
+    $null = Get-FileContent
+    foreach ($attempt in 1..20) {
+        $port = Get-Random -Minimum 49152 -Maximum 65536
+        $candidate = New-Object System.Net.HttpListener
+        $candidate.Prefixes.Add("http://127.0.0.1:$port/")
+        try {
+            $candidate.Start()
+            return [pscustomobject]@{
+                Listener = $candidate
+                Port     = $port
+                Url      = "http://127.0.0.1:$port/file.bin"
+                Served   = 0
+                Pending  = $null
+            }
+        } catch {
+            $candidate.Close()
+        }
+    }
+    throw "No port of the loopback interface could be taken for the file server in 20 attempts."
+}
+
+function Send-FileAnswer {
+    param($Server, $Context)
+    $request = $Context.Request
+    $response = $Context.Response
+    $content = Get-FileContent
+    $length = $script:FileLength
+    try {
+        if ($request.Url.AbsolutePath -ne "/file.bin") {
+            $response.StatusCode = 404
+            $response.Close()
+            return
+        }
+        $from = 0
+        $range = $request.Headers["Range"]
+        if ($range -and $range -match '^bytes=(\d+)-$') {
+            $from = [int]$Matches[1]
+            $response.StatusCode = 206
+            $response.AddHeader("Content-Range", "bytes $from-$($length - 1)/$length")
+        } else {
+            $response.StatusCode = 200
+        }
+        $response.AddHeader("Accept-Ranges", "bytes")
+        $response.ContentType = "application/octet-stream"
+        $response.ContentLength64 = $length - $from
+        if ($request.HttpMethod -ne "HEAD") {
+            $response.OutputStream.Write($content, $from, $length - $from)
+        }
+        $response.Close()
+        $Server.Served += 1
+    } catch {
+        try { $response.Abort() } catch { }
+    }
+}
+
+# Answers what has arrived at the server, without blocking: called from every wait loop.
+function Update-FileServer {
+    param($Server)
+    while ($true) {
+        if ($null -eq $Server.Pending) {
+            $Server.Pending = $Server.Listener.GetContextAsync()
+        }
+        if (-not $Server.Pending.IsCompleted) {
+            return
+        }
+        $task = $Server.Pending
+        $Server.Pending = $null
+        if ($task.IsCompletedSuccessfully) {
+            Send-FileAnswer -Server $Server -Context $task.Result
+        }
+    }
+}
+
+function Stop-FileServer {
+    param($Server)
+    if ($null -ne $Server) {
+        try { $Server.Listener.Stop(); $Server.Listener.Close() } catch { }
+    }
+}
+
+# Waits until `Condition` says so, serving the file meanwhile.
+function Wait-WhileServing {
+    param(
+        [Parameter(Mandatory)]$Server,
+        [Parameter(Mandatory)][int]$TimeoutMilliseconds,
+        [Parameter(Mandatory)][scriptblock]$Condition
+    )
+    $deadline = [DateTime]::UtcNow.AddMilliseconds($TimeoutMilliseconds)
+    while ($true) {
+        Update-FileServer -Server $Server
+        $result = & $Condition
+        if ($result) {
+            return $result
+        }
+        if ([DateTime]::UtcNow -ge $deadline) {
+            return $null
+        }
+        Start-Sleep -Milliseconds 100
+    }
+}
+
 # --- What the program wrote -------------------------------------------------------------------------
 
 # The lines of the program's log and the engine's for this run, the newest last.
@@ -447,6 +606,17 @@ function New-CheckList {
     }
 }
 
+# A path below the user's home folder, with the home folder written as `~`: what a check says is
+# printed, and what is printed may be kept with a report (as scripts/common.ps1 does it).
+function Hide-UserFolder {
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$Text)
+    $userHome = [Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
+    if ($userHome -and $Text.Contains($userHome)) {
+        return $Text.Replace($userHome, "~")
+    }
+    return $Text
+}
+
 function Add-Check {
     param(
         [Parameter(Mandatory)]$List,
@@ -454,9 +624,10 @@ function Add-Check {
         [Parameter(Mandatory)][bool]$Passed,
         [string]$Detail = ""
     )
+    $Name = Hide-UserFolder $Name
     $suffix = ""
     if ($Detail) {
-        $suffix = "  ($Detail)"
+        $suffix = "  ($(Hide-UserFolder $Detail))"
     }
     if ($Passed) {
         $List.Passed += 1

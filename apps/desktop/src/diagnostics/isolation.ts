@@ -110,13 +110,22 @@ async function followLink(href: string): Promise<void> {
   anchor.remove();
 }
 
+/** The words a WebView that has no peer connections is reported with: WebKitGTK holds them off. */
+const NO_PEER_CONNECTIONS =
+  "no RTCPeerConnection on this WebView: peer connections are switched off";
+
 /**
  * Opens a peer connection that has been told to use relays at `host`.
  *
  * Peer connections are not governed by `connect-src`. Relay addresses make the browser contact
- * them while it gathers candidates: by UDP for `stun:`, by TCP for this `turn:` form.
+ * them while it gathers candidates: by UDP for `stun:`, by TCP for this `turn:` form. A WebView
+ * that has no peer connections at all (WebKitGTK with WebRTC off, Phase 11, subphase 11B) is
+ * reported so, in place of the error of a name it does not know.
  */
 async function gatherCandidates(host: string, port: number): Promise<void> {
+  if (typeof RTCPeerConnection === "undefined") {
+    throw new Error(NO_PEER_CONNECTIONS);
+  }
   const connection = new RTCPeerConnection({
     iceServers: [
       { urls: `stun:${host}:${port}` },
@@ -281,6 +290,10 @@ const PROBES: ReadonlyArray<readonly [string, Attempt]> = [
     "webtransport",
     async ({ port }) => {
       // HTTP/3 runs over UDP, so a session that was allowed would reach the datagram listener.
+      // A WebView without WebTransport (WebKit) is reported so.
+      if (typeof WebTransport === "undefined") {
+        throw new Error("no WebTransport on this WebView");
+      }
       const transport = new WebTransport(`https://127.0.0.1:${port}/isolation-probe/webtransport`);
       try {
         await transport.ready;
@@ -336,10 +349,15 @@ const PROBES: ReadonlyArray<readonly [string, Attempt]> = [
     "names",
     async ({ port, name }) => {
       // Each of these makes an unprotected browser look the name up before anything else happens.
+      // A WebView without peer connections tries the other three all the same: on WebKitGTK the
+      // first run of this probe (Phase 11, subphase 11E, the Linux job's hundred-and-twenty-fourth
+      // run) ended at the peer connection it does not have, before the link was followed.
+      const relays =
+        typeof RTCPeerConnection === "undefined" ? [] : [gatherCandidates(`relay.${name}`, port)];
       await Promise.all([
         hint("dns-prefetch", `http://dns-prefetch.${name}/`),
         hint("preconnect", `http://preconnect.${name}:${port}/`),
-        gatherCandidates(`relay.${name}`, port),
+        ...relays,
       ]);
       await followLink(`http://link.${name}:${port}/isolation-probe/names`);
       return "no-signal";
