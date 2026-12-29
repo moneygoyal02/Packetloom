@@ -194,22 +194,35 @@ if ($argumentsFromOutside) {
 # ports from one protocol or the other (the exclusions of Hyper-V and of the container services,
 # `netsh interface ipv4 show excludedportrange udp`), and binding a UDP socket inside one fails
 # with "access forbidden" (10013), as the hundred-and-ninth run of the workflow showed on a
-# runner. So the pair is tried on another number, a few times, before the test gives up; a number
-# that is refused is said, since it is no fault of the program under test.
+# runner. The numbers the system hands out for TCP come one after the other, and such a range
+# holds a hundred of them in a row: the hundred-and-twentieth run walked twenty numbers of one
+# range, 55844 to 55863, and gave up. So the number is drawn at random from the whole range of
+# the ephemeral ports instead, and TCP and UDP are both bound to it; a number that either refuses
+# is said, since it is no fault of the program under test, and another is drawn, up to fifty
+# times. An error that is not the socket's is thrown as it is.
 $tcp = $null
 $udp = $null
 $port = 0
-foreach ($attempt in 1..20) {
-    $candidate = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
-    $candidate.Start()
-    $port = $candidate.LocalEndpoint.Port
+$triedPorts = @{}
+foreach ($attempt in 1..50) {
+    do {
+        $port = Get-Random -Minimum 49152 -Maximum 65536
+    } while ($triedPorts.ContainsKey($port))
+    $triedPorts[$port] = $true
+    $candidate = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, $port)
+    $datagram = $null
     try {
-        $udp = New-Object System.Net.Sockets.UdpClient(
+        $candidate.Start()
+        $datagram = New-Object System.Net.Sockets.UdpClient(
             (New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Loopback, $port)))
         $tcp = $candidate
+        $udp = $datagram
         break
     } catch {
         $candidate.Stop()
+        if ($null -ne $datagram) {
+            $datagram.Dispose()
+        }
         $inner = $_.Exception
         while ($null -ne $inner.InnerException) {
             $inner = $inner.InnerException
@@ -217,11 +230,11 @@ foreach ($attempt in 1..20) {
         if ($inner -isnot [System.Net.Sockets.SocketException]) {
             throw
         }
-        Write-Host "NOTE  port $port was given for TCP and refused for UDP ($($inner.SocketErrorCode)); another is tried"
+        Write-Host "NOTE  port $port was refused for TCP or for UDP ($($inner.SocketErrorCode)); another is drawn"
     }
 }
 if ($null -eq $tcp -or $null -eq $udp) {
-    throw "No port of the loopback interface could be taken for both TCP and UDP in 20 attempts."
+    throw "No port of the loopback interface could be taken for both TCP and UDP in 50 attempts."
 }
 try {
     # Controls: each listener notices when something reaches it.

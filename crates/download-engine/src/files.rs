@@ -6,6 +6,7 @@
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 use ipc_protocol::{AttentionKind, ConflictPolicy, Digest, DigestAlgorithm, ErrorCode};
 pub use platform_services::files::{NotTheFile as NotRead, Removal, RemoveError as NotRemoved};
@@ -209,6 +210,10 @@ pub(crate) struct Placed {
 /// Nothing is replaced unless the policy is to overwrite. A file that took the name while the
 /// download ran is treated by the same policy as one that was there before, except that the
 /// download, being complete, is never thrown away: where the policy was to skip, the user is asked.
+/// A file that is to be replaced and cannot be for a moment, because another program holds it
+/// open (a scanner, an indexer: on Windows such a file cannot be replaced), is tried once more
+/// after [`REPLACE_AGAIN_AFTER`] before the download fails (Phase 11, subphase 11D;
+/// docs/roadmap.md, section 2.1, the row of the file replaced a moment after it was written).
 ///
 /// # Errors
 ///
@@ -254,6 +259,7 @@ pub(crate) fn move_into_place_announced(
 ) -> Result<Placed, Halt> {
     let mut name = name.to_owned();
     let mut number = number;
+    let mut tried_once_more = false;
     loop {
         let target = folder.join(&name);
         announce(&name)?;
@@ -270,10 +276,26 @@ pub(crate) fn move_into_place_announced(
             Err(MoveError::DestinationExists) => {
                 return Err(Halt::Attention(AttentionKind::FileExists, exists_failure(&name)));
             }
+            Err(MoveError::Io { source, .. })
+                if conflict == ConflictPolicy::Overwrite
+                    && source.kind() == io::ErrorKind::PermissionDenied
+                    && !tried_once_more =>
+            {
+                // The file in the way is held open by another program for a moment: once
+                // more, after a wait; the name was announced already and is announced no
+                // further.
+                tried_once_more = true;
+                std::thread::sleep(REPLACE_AGAIN_AFTER);
+            }
             Err(MoveError::Io { step, source }) => return Err(file_halt(step, &source)),
         }
     }
 }
+
+/// How long a download waits before it tries once more to replace a file that another program
+/// holds open: a quarter of a second, which is longer than a scanner or an indexer keeps a
+/// file it has just seen, and short beside a download.
+pub(crate) const REPLACE_AGAIN_AFTER: Duration = Duration::from_millis(250);
 
 /// Removes the partial file of a download that is given up, by the path its record names.
 /// Blocks.
@@ -683,6 +705,84 @@ mod tests {
             std::fs::read(folder.join("file.bin")).unwrap(),
             b"taken meanwhile"
         );
+    }
+
+    /// Phase 11, subphase 11D (docs/roadmap.md, section 2.1): a file that is to be replaced and
+    /// cannot be for a moment, since another program holds it open, is tried once more a
+    /// quarter of a second later. The test holds the file in the way open for a moment on a
+    /// thread of its own; on Windows the first try is refused, and the second, after the
+    /// thread has let go, replaces the file. A system that replaces a held file at once (Linux,
+    /// macOS) takes the first try, and the outcome is the same.
+    #[test]
+    fn a_file_in_the_way_that_is_held_open_for_a_moment_is_replaced_at_the_second_try() {
+        let scratch = scratch_dir();
+        let folder = scratch.path();
+        let partial = folder.join("file.bin.0a1b2c3d.dlmpart");
+        std::fs::write(&partial, b"downloaded").unwrap();
+        let in_the_way = folder.join("file.bin");
+        std::fs::write(&in_the_way, b"an older file").unwrap();
+        // Held open as another program holds it, and let go of after a moment that is
+        // shorter than the wait.
+        let held = platform_services::files::hold_open_as_another_program(&in_the_way).unwrap();
+        let refuses_the_first_try = held.keeps_the_file_from_being_replaced();
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(REPLACE_AGAIN_AFTER / 2);
+            drop(held);
+        });
+        let began = std::time::Instant::now();
+        let placed = move_into_place_announced(
+            &partial,
+            folder,
+            "file.bin",
+            "file.bin",
+            0,
+            ConflictPolicy::Overwrite,
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+        holder.join().unwrap();
+        assert_eq!(placed.path, in_the_way);
+        assert_eq!(std::fs::read(&in_the_way).unwrap(), b"downloaded");
+        assert_eq!(names_in(folder), ["file.bin"]);
+        // Where the first try was refused, the second came after the wait and not before.
+        if refuses_the_first_try {
+            assert!(began.elapsed() >= REPLACE_AGAIN_AFTER, "{:?}", began.elapsed());
+        }
+    }
+
+    /// A file that stays held is refused at the second try as it was at the first, with the
+    /// code that says why; the partial file is still there.
+    #[test]
+    fn a_file_in_the_way_that_stays_held_fails_the_download_after_the_second_try() {
+        let scratch = scratch_dir();
+        let folder = scratch.path();
+        let partial = folder.join("file.bin.0a1b2c3d.dlmpart");
+        std::fs::write(&partial, b"downloaded").unwrap();
+        let in_the_way = folder.join("file.bin");
+        std::fs::write(&in_the_way, b"an older file").unwrap();
+        let held = platform_services::files::hold_open_as_another_program(&in_the_way).unwrap();
+        let refuses = held.keeps_the_file_from_being_replaced();
+        let outcome = move_into_place_announced(
+            &partial,
+            folder,
+            "file.bin",
+            "file.bin",
+            0,
+            ConflictPolicy::Overwrite,
+            &mut |_| Ok(()),
+        );
+        drop(held);
+        if refuses {
+            assert!(
+                matches!(&outcome, Err(Halt::Failed(failure)) if failure.code == ErrorCode::FsPermission),
+                "{outcome:?}"
+            );
+            assert_eq!(std::fs::read(&partial).unwrap(), b"downloaded");
+            assert_eq!(std::fs::read(&in_the_way).unwrap(), b"an older file");
+        } else {
+            // A held file is replaced at once there.
+            assert!(outcome.is_ok(), "{outcome:?}");
+        }
     }
 
     #[test]

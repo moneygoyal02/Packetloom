@@ -50,6 +50,7 @@ import {
   type Schedule,
   type ScheduleFired,
   type Settings,
+  type SnapshotEntry,
   type SettingsPatch,
   type StatsSample,
   type Thumbnail,
@@ -538,6 +539,8 @@ export class FakeEngine implements Transport {
       "tools",
       "media",
       "jobs",
+      // Phase 11, subphase 11D: the copies of the database, listed and put back.
+      "snapshots",
     ],
     schema_version: 1,
     paths: {
@@ -638,6 +641,27 @@ export class FakeEngine implements Transport {
   private nextCategory = BUILT_IN_CATEGORIES.length + 1;
   /** The first free place of each queue, by the number of the queue: behind its last row. */
   private readonly places = new Map<number, number>();
+  /**
+   * The copies of the database (Phase 11, subphase 11D), as `snapshots.list` says them: the
+   * newest first, those of the database in use before those of a database moved aside. A test
+   * puts its own here before the page asks.
+   */
+  snapshots: SnapshotEntry[] = [
+    {
+      name: "snapshot-1796644800.sqlite3",
+      made_at: 1_796_644_800_000,
+      bytes: 65_536,
+      of_the_database_moved_aside: false,
+    },
+    {
+      name: "snapshot-1796558400.sqlite3",
+      made_at: 1_796_558_400_000,
+      bytes: 61_440,
+      of_the_database_moved_aside: false,
+    },
+  ];
+  /** The copy that is to be put in the database's place at the next start, where one was asked for. */
+  restoreAsked: SnapshotEntry | null = null;
   private readonly held = new Map<MethodName, (() => void)[]>();
   /** While true, what happens to the record is told to nobody. */
   private quiet = false;
@@ -1087,6 +1111,36 @@ export class FakeEngine implements Transport {
       this.statsAsked += 1;
       return statsSample({ at: Date.now() });
     },
+    // The copies of the database (Phase 11, subphase 11D): listed, and one of them asked to be
+    // put in the database's place at the next start, or the word taken back. The engine refuses
+    // while a download is at work, as the real one does.
+    "snapshots.list": () => ({
+      snapshots: [...this.snapshots],
+      ...(this.restoreAsked === null ? {} : { restore_at_next_start: this.restoreAsked }),
+    }),
+    "snapshots.restore": (params) => {
+      if (params.name === undefined) {
+        this.restoreAsked = null;
+        return {};
+      }
+      const atWork = [...this.rows.values()].find((row) => AT_WORK.includes(row.state));
+      if (atWork !== undefined) {
+        throw new Refusal(
+          "conflict",
+          `download ${String(atWork.id)} is at work; a copy is put back only while no download is`,
+        );
+      }
+      const chosen = this.snapshots.find(
+        (entry) =>
+          entry.name === params.name &&
+          entry.of_the_database_moved_aside === params.of_the_database_moved_aside,
+      );
+      if (chosen === undefined) {
+        throw new Refusal("not_found", `no copy is named ${params.name}`);
+      }
+      this.restoreAsked = chosen;
+      return { restore_at_next_start: chosen };
+    },
   };
 
   /** How many one-shot samples were asked for. */
@@ -1253,11 +1307,26 @@ export class FakeEngine implements Transport {
    * The download of an item of a playlist has ended, as the engine records it: the item is
    * completed or failed, and whoever follows the media is told.
    */
-  playlistItemEnded(id: number, position: number, state: "completed" | "failed"): void {
+  playlistItemEnded(
+    id: number,
+    position: number,
+    state: "completed" | "failed",
+    failure?: { code: string; detail?: string },
+  ): void {
     const kept = this.playlistOnRecord(id);
     const item = kept.items.find((candidate) => candidate.position === position);
     if (item !== undefined) {
       item.state = state;
+      // Why it failed goes on record with the failure (Phase 11, subphase 11D), and is gone
+      // with any other state.
+      delete item.failure_code;
+      delete item.failure_detail;
+      if (state === "failed" && failure !== undefined) {
+        item.failure_code = failure.code;
+        if (failure.detail !== undefined) {
+          item.failure_detail = failure.detail;
+        }
+      }
       this.playlistChanged(kept);
     }
   }

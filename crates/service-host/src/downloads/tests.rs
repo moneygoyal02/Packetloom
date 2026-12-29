@@ -33,6 +33,7 @@ fn queued(id: i64, priority: Priority) -> storage::Queued {
         priority,
         queue_id: 1,
         queue_position: u64::try_from(id).unwrap(),
+        waiting_answer: None,
     }
 }
 
@@ -52,29 +53,33 @@ fn after_a_start_what_was_being_finished_goes_first_and_what_was_at_work_before_
             queued(5, Priority::High),
             queued(6, Priority::Low),
             queued(7, Priority::High),
-            queued(8, Priority::Normal),
+            // Waiting with an answer on record (Phase 11, subphase 11D), which goes with it.
+            storage::Queued {
+                waiting_answer: Some(storage::WaitingAnswer::StartOver),
+                ..queued(8, Priority::Normal)
+            },
         ],
     );
     assert_eq!(
         line,
         [
-            (4, 2, Rank::Finishing),
+            (4, 2, Rank::Finishing, None),
             // Being finished without a record that waits: the default queue.
-            (9, 1, Rank::Finishing),
+            (9, 1, Rank::Finishing, None),
             // At work when the run before ended, in the order of their numbers.
-            (3, 1, Rank::Normal),
-            (7, 1, Rank::High),
+            (3, 1, Rank::Normal, None),
+            (7, 1, Rank::High, None),
             // Only waiting then.
-            (2, 1, Rank::Normal),
-            (5, 1, Rank::High),
-            (6, 1, Rank::Low),
-            (8, 1, Rank::Normal),
+            (2, 1, Rank::Normal, None),
+            (5, 1, Rank::High, None),
+            (6, 1, Rank::Low, None),
+            (8, 1, Rank::Normal, Some(storage::WaitingAnswer::StartOver)),
         ]
     );
 
     // The turns that come of it in one line: by rank, and within a rank in the order above.
     let mut waiting = super::waiting::Waiting::default();
-    for (id, _, rank) in line {
+    for (id, _, rank, _) in line {
         waiting.push(id, rank, false);
     }
     let turns: Vec<u64> = std::iter::from_fn(|| waiting.pop(true).map(|next| next.id)).collect();

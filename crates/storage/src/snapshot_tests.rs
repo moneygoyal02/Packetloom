@@ -597,6 +597,23 @@ fn damage(path: &Path) {
     std::fs::write(path, bytes).unwrap();
 }
 
+/// Overwrites the last sixteen pages of a database file: pages of the rows that were added
+/// last, far behind the schema, which the first pages hold.
+fn damage_the_tail(path: &Path) {
+    const PAGES: usize = 16;
+    let mut bytes = std::fs::read(path).unwrap();
+    assert!(
+        bytes.len() > 40 * 4096,
+        "the database has many pages: {}",
+        bytes.len()
+    );
+    let from = bytes.len() - PAGES * 4096;
+    for byte in &mut bytes[from..] {
+        *byte = 0x5A;
+    }
+    std::fs::write(path, bytes).unwrap();
+}
+
 #[tokio::test]
 async fn the_snapshots_of_a_database_that_is_moved_aside_go_with_it() {
     let (folder, path) = home();
@@ -827,31 +844,216 @@ async fn a_file_that_is_no_database_is_moved_aside_with_a_log_beside_it_and_with
 }
 
 #[tokio::test]
-async fn a_database_that_was_closed_in_order_and_is_damaged_behind_its_beginning_is_not_moved_aside() {
-    // What is not looked for (docs/roadmap.md, section 2.1): a file that begins as a database
-    // does, was closed in order, and is damaged further in. It is asked whether it is a
-    // database at all, and by its beginning it is one.
+async fn a_database_that_was_closed_in_order_and_is_damaged_behind_its_beginning_is_moved_aside() {
+    // Phase 11, subphase 11D (docs/roadmap.md, section 2.1, the row of the damage that was not
+    // looked for): a file that begins as a database does, was closed in order, and is damaged
+    // further in. Every start reads its schema, which costs little, and the schema is what the
+    // damage hits here: the file is moved aside as one that failed its check, with its
+    // snapshots, and the listing of the snapshots names those that went aside, so that the
+    // user can go on from the newest.
     let (_folder, path) = home();
     let database = Database::open(&path).unwrap();
     fill(&database).await;
+    let (snapshot, bytes, _) = made(database.snapshot_if_due(at(NOON)).await.unwrap());
+    let of_that_moment = content_of(&snapshot);
     database.close();
-    let mut bytes = std::fs::read(&path).unwrap();
-    assert!(bytes.len() > 3 * 4096);
+    let mut damaged = std::fs::read(&path).unwrap();
+    assert!(damaged.len() > 3 * 4096);
     // The first hundred bytes say what the file is; everything behind them is overwritten.
-    for byte in &mut bytes[100..] {
+    for byte in &mut damaged[100..] {
         *byte = 0x5A;
     }
-    std::fs::write(&path, &bytes).unwrap();
+    std::fs::write(&path, &damaged).unwrap();
 
-    let opened = Database::open(&path);
+    let reopened = Database::open_at(&path, at(NOON + 3600)).unwrap();
+    let opened = reopened.opened().clone();
+    assert!(!opened.after_unclean_end);
+    let aside = opened.moved_aside.expect("the damaged database was moved aside");
+    let snapshots_aside = opened
+        .snapshots_moved_aside
+        .expect("its snapshots went aside with it");
+    assert_eq!(opened.restored, None);
+    assert_eq!(std::fs::read(&aside).unwrap(), damaged);
+    assert_eq!(names_in(&snapshots_aside), [name_at(NOON)]);
+    assert!(reopened.downloads().await.unwrap().is_empty());
+    // The listing: the snapshot that went aside, by its name, its moment and its length, and
+    // none of the new database's own, which has none yet.
+    let listed = reopened.list_snapshots().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].name, name_at(NOON));
+    assert_eq!(listed[0].path, snapshots_aside.join(name_at(NOON)));
+    assert_eq!(listed[0].made_at, NOON);
+    assert_eq!(listed[0].bytes, bytes);
+    assert!(!snapshot.exists(), "the snapshot went aside with the folder");
+    assert_eq!(content_of(&listed[0].path), of_that_moment);
+}
 
-    // Nothing was renamed, and the file is as it was left.
-    assert_eq!(names_in(path.parent().unwrap()), ["records.sqlite3"]);
-    assert_eq!(std::fs::read(&path).unwrap(), bytes);
-    let refused = opened
-        .err()
-        .expect("a database whose first page cannot be read is refused");
-    assert!(matches!(refused, StorageError::Sqlite(_)), "{refused}");
+#[tokio::test]
+async fn damage_behind_the_schema_is_found_on_the_first_start_of_a_day_and_not_before() {
+    // The cheap look of every start reads the schema and nothing behind it. A file that is
+    // damaged in the pages of its rows, far behind the schema, passes it; on the first start
+    // of a day, when a snapshot is due, the whole file is read, and the damage is found then
+    // (Phase 11, subphase 11D).
+    let (_folder, path) = home();
+    let database = Database::open(&path).unwrap();
+    fill(&database).await;
+    for index in 0..200 {
+        database
+            .add_download(plain(&format!(
+                "https://files.example/{index}/{}",
+                "p".repeat(400)
+            )))
+            .await
+            .unwrap();
+    }
+    made(database.snapshot_if_due(at(NOON)).await.unwrap());
+    database.close();
+    damage_the_tail(&path);
+    let damaged = std::fs::read(&path).unwrap();
+
+    // Within the day of the snapshot: the look is the cheap one, and finds nothing.
+    let looked = crate::health::examine(&path, at(NOON + 3600)).unwrap();
+    assert_eq!(looked, Opened::default());
+    assert_eq!(std::fs::read(&path).unwrap(), damaged);
+    assert_eq!(names_in(path.parent().unwrap()), ["records.sqlite3", "snapshots"]);
+
+    // A day later: every page is read, as the snapshot that follows reads it.
+    let reopened = Database::open_at(&path, at(NOON + 2 * DAY.as_secs())).unwrap();
+    let opened = reopened.opened().clone();
+    assert!(!opened.after_unclean_end);
+    assert!(opened.moved_aside.is_some(), "{opened:?}");
+    assert!(opened.snapshots_moved_aside.is_some(), "{opened:?}");
+    assert!(reopened.downloads().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_snapshot_asked_for_is_put_in_the_databases_place_at_the_next_start() {
+    // Phase 11, subphase 11D (docs/roadmap.md, D85 and D165): the user's word is kept beside
+    // the database and read at the next start; the database of now goes aside under a name
+    // with the time, the snapshot's copy takes its place, the snapshot and the folder of
+    // snapshots stay as they were, and the start says what it did.
+    let (_folder, path) = home();
+    let database = Database::open(&path).unwrap();
+    fill(&database).await;
+    let (snapshot, bytes, _) = made(database.snapshot_if_due(at(NOON)).await.unwrap());
+    let of_that_moment = content_of(&snapshot);
+    database
+        .add_download(plain("https://files.example/after-the-snapshot"))
+        .await
+        .unwrap();
+
+    // The listing, and the word: given, taken back, given again.
+    let listed = database.list_snapshots().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].path, snapshot);
+    assert_eq!((listed[0].made_at, listed[0].bytes), (NOON, bytes));
+    assert_eq!(database.restore_asked().unwrap(), None);
+    database.ask_restore(&snapshot).unwrap();
+    assert_eq!(database.restore_asked().unwrap(), Some(snapshot.clone()));
+    database.withdraw_restore().unwrap();
+    assert_eq!(database.restore_asked().unwrap(), None);
+    database.withdraw_restore().unwrap();
+    database.ask_restore(&snapshot).unwrap();
+    database.close();
+    let of_now = content_of(&path);
+    assert_ne!(of_now, of_that_moment);
+    assert_eq!(
+        names_in(path.parent().unwrap()),
+        ["records.sqlite3", "records.sqlite3.restore", "snapshots"]
+    );
+
+    let reopened = Database::open_at(&path, at(NOON + 7200)).unwrap();
+    let opened = reopened.opened().clone();
+    let (restored_from, replaced) = match opened.restored {
+        Some(crate::Restore::Done { snapshot, replaced }) => (snapshot, replaced),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(restored_from, snapshot);
+    assert_eq!(opened.moved_aside, None);
+    assert!(!opened.after_unclean_end);
+    assert_eq!(
+        replaced,
+        path.parent()
+            .unwrap()
+            .join(format!("records.sqlite3.replaced-{}", NOON + 7200))
+    );
+    // The word is gone; the database of before is beside the one put back, as it was; the
+    // snapshot is where it was; and what the database holds now is what it held then.
+    assert_eq!(reopened.restore_asked().unwrap(), None);
+    assert_eq!(content_of(&replaced), of_now);
+    assert_eq!(names_in(&reopened.snapshots_folder()), [name_at(NOON)]);
+    assert_eq!(content_of(&snapshot), of_that_moment);
+    let urls: Vec<String> = reopened
+        .downloads()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.url)
+        .collect();
+    assert_eq!(urls.len(), 3);
+    assert!(!urls.iter().any(|url| url.contains("after-the-snapshot")));
+    reopened.close();
+    assert_eq!(
+        names_in(path.parent().unwrap()),
+        [
+            "records.sqlite3",
+            format!("records.sqlite3.replaced-{}", NOON + 7200).as_str(),
+            "snapshots"
+        ]
+    );
+    // The next start, which knows nothing of it, says nothing.
+    assert_eq!(
+        *Database::open_at(&path, at(NOON + 7300)).unwrap().opened(),
+        Opened::default()
+    );
+}
+
+#[tokio::test]
+async fn a_snapshot_that_is_gone_or_lies_elsewhere_is_not_put_back_and_the_database_is_as_it_was() {
+    let (folder, path) = home();
+    let database = Database::open(&path).unwrap();
+    fill(&database).await;
+    made(database.snapshot_if_due(at(NOON)).await.unwrap());
+    database.close();
+    let before = std::fs::read(&path).unwrap();
+
+    // A file of a snapshot's name that lies outside the folders of snapshots; a snapshot of
+    // the folder that is not there; a file of the folder that is no snapshot by its name.
+    let elsewhere = folder.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    let outside = elsewhere.join(name_at(NOON));
+    std::fs::copy(database_snapshot(&path), &outside).unwrap();
+    let gone = snapshots_folder_of(&path).join(name_at(NOON - 1));
+    let no_snapshot = snapshots_folder_of(&path).join("notes.txt");
+    std::fs::write(&no_snapshot, b"not a snapshot").unwrap();
+    for (asked, said) in [
+        (outside, "not a snapshot of this database"),
+        (gone, "not there any more"),
+        (no_snapshot.clone(), "not a snapshot of this database"),
+    ] {
+        crate::snapshots::ask_restore(&path, &asked).unwrap();
+        let opened = Database::open_at(&path, at(NOON + 60)).unwrap();
+        match &opened.opened().restored {
+            Some(crate::Restore::NotDone { snapshot, why }) => {
+                assert_eq!(*snapshot, asked);
+                assert!(why.contains(said), "{why}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(opened.restore_asked().unwrap(), None);
+        opened.close();
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(names_in(path.parent().unwrap()), ["records.sqlite3", "snapshots"]);
+    }
+}
+
+/// The one snapshot of the database at `path`, by the name a test gives it.
+fn database_snapshot(path: &Path) -> PathBuf {
+    snapshots_folder_of(path).join(name_at(NOON))
+}
+
+fn snapshots_folder_of(path: &Path) -> PathBuf {
+    path.parent().unwrap().join("snapshots")
 }
 
 #[test]

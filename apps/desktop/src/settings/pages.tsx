@@ -3,6 +3,7 @@ import {
   MODE_CEILINGS,
   type ChangedSource,
   type CloseButton,
+  type EngineInfo,
   type EngineSettings,
   type ProxyChange,
   type ResourceMode,
@@ -19,6 +20,7 @@ import { strings } from "../strings";
 import { LimitInput, useLimitInput } from "./limitInput";
 import { Monitor } from "./Monitor";
 import type { PickFolder } from "./SettingsDialog";
+import { Snapshots } from "./Snapshots";
 
 const words = strings.settings;
 const THEMES: readonly Theme[] = ["system", "light", "dark"];
@@ -719,7 +721,20 @@ export function ResourcesPage({
   );
 }
 
-export function StoragePage({ engine, onChange, change }: EnginePageProps) {
+export function StoragePage({
+  engine,
+  onChange,
+  change,
+  connection,
+  servesSnapshots,
+  info,
+}: EnginePageProps & {
+  connection: EngineConnection;
+  /** Whether the engine lists the capability `snapshots`. */
+  servesSnapshots: boolean;
+  /** What the engine says of itself, or `null` while it has not said it. */
+  info: EngineInfo | null;
+}) {
   const [days, setDays] = useState(String(engine.history.days));
   const [entries, setEntries] = useState(String(engine.history.entries));
   const saving = useSaving(change);
@@ -789,6 +804,7 @@ export function StoragePage({ engine, onChange, change }: EnginePageProps) {
         </label>
         <p className="ml-6 text-xs text-content-muted">{words.snapshotsNote}</p>
       </div>
+      <Snapshots connection={connection} served={servesSnapshots} info={info} />
     </section>
   );
 }

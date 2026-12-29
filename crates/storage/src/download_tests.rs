@@ -894,9 +894,10 @@ async fn a_database_of_the_first_version_gains_the_tables_and_keeps_its_settings
     // version, numbers of downloads that are given once; and with the sixth, of Phase 5B, the
     // kinds of an entry of the history as a table of words, with the word for a note; the
     // seventh brought the queues, the schedules and the categories, the eighth the browser of
-    // a download, the ninth, of Phase 8, the three tables of the media manager, and the tenth,
-    // of Phase 9, the jobs of the media manager.
-    assert_eq!(LATEST_SCHEMA_VERSION, 10);
+    // a download, the ninth, of Phase 8, the three tables of the media manager, the tenth,
+    // of Phase 9, the jobs of the media manager, and the eleventh, of Phase 11, the reason an
+    // item of a playlist failed and the answer a download waits with.
+    assert_eq!(LATEST_SCHEMA_VERSION, 11);
     assert_eq!(database.load_settings().await.unwrap().general.theme, Theme::Dark);
     let id = database
         .add_download(plain("http://example.org/a"))

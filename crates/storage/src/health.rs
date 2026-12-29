@@ -13,12 +13,16 @@
 //! says nothing of what the file holds: it is an error, and nothing is renamed. A database that
 //! a newer build wrote passes the check, is refused where it is opened, and is never moved.
 //!
-//! A database that was closed in order is not checked: the check reads every page, and that is
-//! not paid at every start. Damage in such a file is met where the file is opened or read, as
-//! an error (docs/roadmap.md, section 2.1). One thing is asked of a file that has no log beside
-//! it all the same: whether it is a database at all. A file that SQLite says is none could be
-//! opened by no start, so it is moved aside like a database that failed its check, and the
-//! program starts (the owner's decision of 2026-12-08; docs/roadmap.md, D72).
+//! A database that was closed in order is looked at as well, since Phase 11, subphase 11D
+//! (docs/roadmap.md, section 2.1, the row of the damage that was not looked for): at every
+//! start its beginning and its schema are read, which costs little, and a file that SQLite says
+//! is no database, or whose schema it cannot read, is moved aside like a database that failed
+//! its check (the first since the owner's decision of 2026-12-08, D72; the second since 11D).
+//! On the first start of a day, the day a snapshot is made, the whole file is read with the
+//! same check as after a run that did not end in order, so that damage further in is found
+//! within a day, and the snapshots are offered then. Damage the daily check has not reached yet
+//! is met where the file is read, as before. Whatever else SQLite says of such a file, that it
+//! is in use, or cannot be opened or read, is left to whoever opens the file for use.
 //!
 //! The snapshots of a database that is moved aside go with it, under a name with the same time
 //! (`snapshots.rs`): they are what is left of its records. The database that takes its place
@@ -41,6 +45,10 @@ pub struct Opened {
     /// The folder of the snapshots of the database that was moved aside, where they are now.
     /// `None` if it had none, or if they could not be moved and are where they were.
     pub snapshots_moved_aside: Option<PathBuf>,
+    /// What this start made of the user's word that a snapshot was to be put in the
+    /// database's place (Phase 11, subphase 11D; `snapshots.rs`). `None` where no word was
+    /// given.
+    pub restored: Option<snapshots::Restore>,
 }
 
 /// What a look at a database came to.
@@ -105,16 +113,16 @@ fn quick_check(path: &Path) -> Result<Verdict, StorageError> {
     }
 }
 
-/// Whether the file at `path` is there and is no database at all: SQLite reads its beginning
-/// and says so. The file is opened as it is, and nothing is made where none is.
+/// The look a file without a log gets at every start, which costs little: SQLite reads its
+/// beginning, which says what the file is, and its schema, which is the first page and what
+/// hangs off it. The file is opened as it is, and nothing is made where none is.
 ///
-/// This is the one question a file without a log is asked. Whatever else SQLite says of it,
-/// that it is malformed further in, in use, or cannot be opened or read, is left to whoever
-/// opens the file for use, as before: such a file is not moved.
-fn is_no_database(path: &Path) -> bool {
-    if !path.is_file() {
-        return false;
-    }
+/// Damaged where SQLite says the file is no database at all (since D72) or that it is
+/// malformed (since Phase 11, subphase 11D), which its schema shows for damage behind the
+/// first hundred bytes. Whatever else SQLite says of it, that it is in use, or cannot be
+/// opened or read, is left to whoever opens the file for use, as before: such a file is not
+/// moved, and the look is sound.
+fn schema_check(path: &Path) -> Verdict {
     let as_it_is = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let read = Connection::open_with_flags(path, as_it_is).and_then(|connection| {
         connection.busy_timeout(connection::BUSY_TIMEOUT)?;
@@ -123,10 +131,15 @@ fn is_no_database(path: &Path) -> bool {
             row.get::<_, i64>(0)
         })
     });
-    matches!(
-        &read,
-        Err(error) if error.sqlite_error_code() == Some(rusqlite::ErrorCode::NotADatabase)
-    )
+    match read {
+        Err(error) if error.sqlite_error_code() == Some(rusqlite::ErrorCode::NotADatabase) => {
+            Verdict::Damaged("the file is no database".to_owned())
+        }
+        Err(error) if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseCorrupt) => {
+            Verdict::Damaged(format!("its schema cannot be read: {error}"))
+        }
+        _ => Verdict::Sound,
+    }
 }
 
 /// Renames the database and what lies beside it, so that nothing of it is lost and nothing of it
@@ -171,22 +184,58 @@ fn move_aside(path: &Path, now: SystemTime) -> Result<(PathBuf, Option<PathBuf>)
     Ok((aside, moved.then_some(snapshots_aside)))
 }
 
+/// Whether the whole file is to be read at this start, although the run before closed it in
+/// order: on the first start of a day, when a snapshot is due (Phase 11, subphase 11D). A
+/// folder of snapshots that cannot be read decides nothing: the look stays the cheap one.
+fn whole_file_is_due(path: &Path, now: SystemTime) -> bool {
+    let seconds = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    snapshots::is_due(&snapshots::folder_beside(path), seconds).unwrap_or(false)
+}
+
 /// Looks at the database at `path` before it is opened for use.
 pub(crate) fn examine(path: &Path, now: SystemTime) -> Result<Opened, StorageError> {
+    let restored = snapshots::restore_if_asked(path, now).map_err(StorageError::Snapshot)?;
+    match &restored {
+        Some(snapshots::Restore::Done { snapshot, replaced }) => tracing::warn!(
+            snapshot = %snapshot.display(),
+            replaced = %replaced.display(),
+            "a snapshot was put in the database's place, as asked; the database of before is beside it"
+        ),
+        Some(snapshots::Restore::NotDone { snapshot, why }) => tracing::warn!(
+            snapshot = %snapshot.display(),
+            why,
+            "the snapshot that was to be put in the database's place was not: the database is as it was"
+        ),
+        None => {}
+    }
     let after_unclean_end = has_a_log(path);
     let verdict = if after_unclean_end {
         quick_check(path)?
-    } else if is_no_database(path) {
-        Verdict::Damaged("the file is no database".to_owned())
+    } else if !path.is_file() {
+        // Not there yet, or no file: whoever opens it for use says what it is.
+        return Ok(Opened {
+            restored,
+            ..Opened::default()
+        });
+    } else if whole_file_is_due(path, now) {
+        // The first start of a day: every page is read, as the snapshot that follows reads it.
+        match quick_check(path) {
+            Ok(verdict) => verdict,
+            // In use, or cannot be read: nothing of what the file holds, which whoever opens
+            // it for use meets, as before.
+            Err(_) => Verdict::Sound,
+        }
     } else {
-        // Closed in order, or not there yet.
-        return Ok(Opened::default());
+        schema_check(path)
     };
     match verdict {
         Verdict::Sound => {
-            tracing::info!("the database was not closed by the run before; it passed its check");
+            if after_unclean_end {
+                tracing::info!("the database was not closed by the run before; it passed its check");
+            }
             Ok(Opened {
                 after_unclean_end,
+                restored,
                 ..Opened::default()
             })
         }
@@ -201,6 +250,7 @@ pub(crate) fn examine(path: &Path, now: SystemTime) -> Result<Opened, StorageErr
                 after_unclean_end,
                 moved_aside: Some(aside),
                 snapshots_moved_aside,
+                restored,
             })
         }
     }

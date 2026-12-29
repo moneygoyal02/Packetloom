@@ -27,10 +27,10 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use ipc_protocol::{
-    AddUrlsParams, AddUrlsResult, Capability, CaptureRefusal, Command, DatabaseMovedAside, EngineInfo,
-    ErrorBody, Event, EventEnvelope, EventsLost, HelloParams, HelloResult, MAX_SAFE_INTEGER, MediaOffered,
-    OfferMediaParams, PathsInfo, RequestEnvelope, ResponseEnvelope, Role, SUPPORTED_PROTOCOLS, Topic,
-    TopicsResult, UrlsOffered, method, negotiate, role_allows,
+    AddUrlsParams, AddUrlsResult, Capability, CaptureRefusal, Command, DatabaseMovedAside, DatabaseRestored,
+    EngineInfo, ErrorBody, Event, EventEnvelope, EventsLost, HelloParams, HelloResult, MAX_SAFE_INTEGER,
+    MediaOffered, OfferMediaParams, PathsInfo, RequestEnvelope, ResponseEnvelope, Role, SUPPORTED_PROTOCOLS,
+    Topic, TopicsResult, UrlsOffered, method, negotiate, role_allows,
 };
 use platform_services::AppPaths;
 use serde_json::Value;
@@ -207,6 +207,8 @@ const CAPABILITIES: &[Capability] = &[
     Capability::Jobs,
     // Phase 10, subphase 10A: the resource monitor, `stats.get` and the topic `stats`.
     Capability::Stats,
+    // Phase 11, subphase 11D: the snapshots of the database, listed and put back.
+    Capability::Snapshots,
 ];
 
 struct Session {
@@ -283,6 +285,9 @@ struct Router {
     /// as long as this engine runs, and a session is told when it begins to follow the
     /// downloads: at the start itself nobody is there to be told.
     database_moved_aside: Option<String>,
+    /// What this start made of a snapshot the user asked to have put in the database's place
+    /// (Phase 11, subphase 11D; `snapshots.restore`), for `engine.info`.
+    database_restored: Option<DatabaseRestored>,
     engine_version: String,
     paths: AppPaths,
     downloads_dir: Option<std::path::PathBuf>,
@@ -366,9 +371,27 @@ impl Router {
             .moved_aside
             .as_ref()
             .map(|aside| aside.to_string_lossy().into_owned());
+        let database_restored = context
+            .database
+            .opened()
+            .restored
+            .as_ref()
+            .map(|restore| match restore {
+                storage::Restore::Done { snapshot, replaced } => DatabaseRestored {
+                    snapshot: snapshot.to_string_lossy().into_owned(),
+                    replaced: Some(replaced.to_string_lossy().into_owned()),
+                    problem: None,
+                },
+                storage::Restore::NotDone { snapshot, why } => DatabaseRestored {
+                    snapshot: snapshot.to_string_lossy().into_owned(),
+                    replaced: None,
+                    problem: Some(why.clone()),
+                },
+            });
         Self {
             database: Some(context.database),
             database_moved_aside,
+            database_restored,
             engine_version: context.engine_version,
             paths: context.paths,
             downloads_dir: context.downloads_dir,
@@ -535,7 +558,11 @@ impl Router {
             | Command::MediaJobsList
             | Command::MediaJobCancel(_)
             // Phase 10, subphase 10A: one sample of the resource monitor, the service's.
-            | Command::StatsGet) => self.hand_over(of_the_service, role, respond),
+            | Command::StatsGet
+            // Phase 11, subphase 11D: the snapshots of the database, the service's, which
+            // knows whether downloads are at work.
+            | Command::SnapshotsList
+            | Command::SnapshotsRestore(_)) => self.hand_over(of_the_service, role, respond),
         }
     }
 
@@ -732,6 +759,7 @@ impl Router {
                 .credentials_kept()
                 .then(|| platform_services::keys::KeyFile::KEEPER.to_owned()),
             database_moved_aside: self.database_moved_aside.clone(),
+            database_restored: self.database_restored.clone(),
         })
     }
 
@@ -1688,7 +1716,8 @@ mod tests {
                     Capability::Tools,
                     Capability::Media,
                     Capability::Jobs,
-                    Capability::Stats
+                    Capability::Stats,
+                    Capability::Snapshots
                 ]
             );
 

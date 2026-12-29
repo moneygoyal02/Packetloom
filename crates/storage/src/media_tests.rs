@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use ipc_protocol::{ConflictPolicy, MediaKind, PlaylistItemState, Priority};
 
 use crate::{
-    Database, DownloadPatch, Durability, MediaMetadataRow, NewDownload, NewPlaylist, NewPlaylistItem,
-    PLAYLIST_ITEMS_LIMIT, PlaylistCounts, RequestedBy, SourceKind, StorageError,
+    Database, DownloadPatch, Durability, ItemFailure, MediaMetadataRow, NewDownload, NewPlaylist,
+    NewPlaylistItem, PLAYLIST_ITEMS_LIMIT, PlaylistCounts, RequestedBy, SourceKind, StorageError,
 };
 
 fn scratch_database() -> (test_support::TempDir, PathBuf) {
@@ -359,7 +359,7 @@ async fn the_items_are_selected_queued_and_counted_and_the_line_finds_the_next()
         .unwrap();
     assert!(
         database
-            .set_playlist_item_state(first.id, PlaylistItemState::Queued, Some(download_id))
+            .set_playlist_item_state(first.id, PlaylistItemState::Queued, Some(download_id), None)
             .await
             .unwrap()
     );
@@ -383,7 +383,7 @@ async fn the_items_are_selected_queued_and_counted_and_the_line_finds_the_next()
     );
     assert!(
         !database
-            .set_playlist_item_state(first.id + 1_000, PlaylistItemState::Failed, None)
+            .set_playlist_item_state(first.id + 1_000, PlaylistItemState::Failed, None, None)
             .await
             .unwrap()
     );
@@ -392,13 +392,19 @@ async fn the_items_are_selected_queued_and_counted_and_the_line_finds_the_next()
     // in its state.
     assert!(
         database
-            .set_playlist_item_state(first.id, PlaylistItemState::Completed, Some(download_id))
+            .set_playlist_item_state(first.id, PlaylistItemState::Completed, Some(download_id), None)
             .await
             .unwrap()
     );
+    // Why it failed goes on record with the state (Phase 11, subphase 11D), and goes with
+    // every other state.
+    let why = ItemFailure {
+        code: "media_unavailable".to_owned(),
+        detail: Some("the video is private".to_owned()),
+    };
     assert!(
         database
-            .set_playlist_item_state(second.id, PlaylistItemState::Failed, None)
+            .set_playlist_item_state(second.id, PlaylistItemState::Failed, None, Some(why.clone()))
             .await
             .unwrap()
     );
@@ -416,6 +422,32 @@ async fn the_items_are_selected_queued_and_counted_and_the_line_finds_the_next()
     let rows = database.playlist_items(recorded.id, 0, 500).await.unwrap();
     assert_eq!(rows[0].state, PlaylistItemState::Completed);
     assert_eq!(rows[0].download_id, None);
+    assert_eq!(rows[0].failure, None);
+    assert_eq!(rows[2].state, PlaylistItemState::Failed);
+    assert_eq!(rows[2].failure, Some(why.clone()));
+    // A reason with any other state is not written; one that is too long is refused.
+    database
+        .set_playlist_item_state(second.id, PlaylistItemState::New, None, Some(why.clone()))
+        .await
+        .unwrap();
+    let rows = database.playlist_items(recorded.id, 0, 500).await.unwrap();
+    assert_eq!(
+        (rows[2].state, rows[2].failure.clone()),
+        (PlaylistItemState::New, None)
+    );
+    let too_long = ItemFailure {
+        code: "x".repeat(65),
+        detail: None,
+    };
+    assert!(matches!(
+        database
+            .set_playlist_item_state(second.id, PlaylistItemState::Failed, None, Some(too_long))
+            .await,
+        Err(StorageError::TooLong {
+            column: "failure_code",
+            ..
+        })
+    ));
     // Every item selected again, in one word.
     assert_eq!(
         database
@@ -454,7 +486,7 @@ async fn a_refresh_keeps_what_was_there_adds_what_is_new_and_keeps_what_went_as_
         .await
         .unwrap();
     database
-        .set_playlist_item_state(rows[2].id, PlaylistItemState::Completed, Some(download_id))
+        .set_playlist_item_state(rows[2].id, PlaylistItemState::Completed, Some(download_id), None)
         .await
         .unwrap();
 

@@ -267,6 +267,7 @@ mod tests {
             speed_limit: None,
             browser: None,
             source_kind: SourceKind::Http,
+            waiting_answer: None,
         }
     }
 

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{Capability, ResourceMode};
+use crate::{Capability, DatabaseRestored, ResourceMode};
 
 /// What the diagnostics panel shows about the running engine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,6 +41,12 @@ pub struct EngineInfo {
     /// out by an engine whose database was in order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database_moved_aside: Option<String>,
+    /// What this start made of a snapshot the user asked to have put in the database's place
+    /// (Phase 11, subphase 11D; `snapshots.restore`): the snapshot, and where the database of
+    /// before is now, or why it was not put back. Said for as long as this engine runs, and
+    /// left out by an engine that was asked for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database_restored: Option<DatabaseRestored>,
 }
 
 /// Where the application keeps its own files. All of them are on this computer.

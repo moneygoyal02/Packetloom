@@ -20,7 +20,10 @@ use ipc_protocol::{
     RefusedId, RemoveParams, ResolveParams, UpdateClear, UpdateParams,
 };
 use serde_json::Value;
-use storage::{DownloadPatch, DownloadRow, Durability, ListOrder, ListQuery, ListSort, Occasion, SourceKind};
+use storage::{
+    DownloadPatch, DownloadRow, Durability, ListOrder, ListQuery, ListSort, Occasion, SourceKind,
+    WaitingAnswer,
+};
 
 use super::adding::{absolute_folder, digest_of, file_name_of, refusal};
 use super::secrets::to_be_stored;
@@ -494,6 +497,10 @@ impl Service {
         let mut rank = Rank::from(row.priority);
         let mut credentials = None;
         let mut goes_on = true;
+        // The answer waits with the download for its place, on record as well as here, so
+        // that it survives the engine's end (Phase 11, subphase 11D): what starts the file
+        // over, or keeps it; the rest is on record already, or is for this moment alone.
+        let mut on_record = None;
         match params.answer {
             Answer::TryAgain => {}
             Answer::Credentials(given) => {
@@ -515,10 +522,14 @@ impl Service {
                 patch = patch.conflict_policy(ConflictPolicy::Skip);
                 goes_on = false;
             }
-            Answer::StartOver => how.start_over = true,
+            Answer::StartOver => {
+                how.start_over = true;
+                on_record = Some(WaitingAnswer::StartOver);
+            }
             Answer::AllowPrivate => patch = patch.private_allowed(true),
             Answer::KeepAnyway => {
                 how.keep_despite_mismatch = true;
+                on_record = Some(WaitingAnswer::Keep);
                 // The file is on the disk and needs no connection: it goes before the others.
                 rank = Rank::Finishing;
             }
@@ -528,6 +539,9 @@ impl Service {
         } else {
             DownloadState::Stopped
         });
+        if goes_on && on_record.is_some() {
+            patch = patch.waiting_answer(on_record);
+        }
         // The user and the password that were given take the place of what was stored.
         if let Some(credentials) = &credentials
             && self.can_store_a_secret().await
@@ -619,6 +633,11 @@ impl Service {
         }
         if goes_on {
             patch = patch.status(DownloadState::Queued).error(None).attention(None);
+        }
+        // Asked once for each new address, after a start as well (Phase 11, subphase 11D):
+        // a download that waits in the line, or goes back into it, has the word on record.
+        if goes_on || matches!(standing, Standing::InLine) {
+            patch = patch.waiting_answer(Some(WaitingAnswer::AskFirst));
         }
         // What is stored of a user and a password follows the address, as what the engine
         // holds in memory does (`Engine::take_new_address`).
@@ -1400,6 +1419,7 @@ mod tests {
             speed_limit: None,
             browser: None,
             source_kind: SourceKind::Http,
+            waiting_answer: None,
         }
     }
 

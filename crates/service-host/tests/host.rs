@@ -189,6 +189,8 @@ fn capabilities() -> Vec<Capability> {
         Capability::Jobs,
         // Phase 10, subphase 10A: the resource monitor.
         Capability::Stats,
+        // Phase 11, subphase 11D: the snapshots of the database, listed and put back.
+        Capability::Snapshots,
     ]
 }
 

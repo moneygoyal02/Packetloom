@@ -73,6 +73,9 @@ import type { Settings } from "./generated/Settings";
 import type { SettingsPatch } from "./generated/SettingsPatch";
 import type { ShutdownParams } from "./generated/ShutdownParams";
 import type { ShutdownResult } from "./generated/ShutdownResult";
+import type { SnapshotsRestoreParams } from "./generated/SnapshotsRestoreParams";
+import type { SnapshotsRestoreResult } from "./generated/SnapshotsRestoreResult";
+import type { SnapshotsResult } from "./generated/SnapshotsResult";
 import type { StatsSample } from "./generated/StatsSample";
 import type { Thumbnail } from "./generated/Thumbnail";
 import type { ToolCheck } from "./generated/ToolCheck";
@@ -249,6 +252,8 @@ export interface MethodMap {
   "media.jobs.list": { params: null; result: MediaJobsResult };
   "media.job.cancel": { params: IdParams; result: MediaJob };
   "stats.get": { params: null; result: StatsSample };
+  "snapshots.list": { params: null; result: SnapshotsResult };
+  "snapshots.restore": { params: SnapshotsRestoreParams; result: SnapshotsRestoreResult };
 }
 
 /** Payload of every event the engine can send. */

@@ -8,8 +8,8 @@ use crate::{
     ListParams, MediaConvertParams, MediaEnqueueParams, MediaOperationsParams, MediaProbeParams,
     MediaThumbnailParams, OfferMediaParams, PlaylistImportParams, PlaylistItemsParams, PlaylistSelectParams,
     ProbeParams, RefreshUrlParams, RemoveParams, RemoveToolParams, ReorderQueueParams, ResolveParams, Role,
-    SetModeParams, SettingsPatch, ShutdownParams, TopicsParams, UpdateCategoryParams, UpdateParams,
-    UpdateQueueParams, UpdateScheduleParams, UseOwnToolParams,
+    SetModeParams, SettingsPatch, ShutdownParams, SnapshotsRestoreParams, TopicsParams, UpdateCategoryParams,
+    UpdateParams, UpdateQueueParams, UpdateScheduleParams, UseOwnToolParams,
 };
 
 /// Method names as they appear on the wire.
@@ -93,6 +93,10 @@ pub mod method {
     // Phase 10, subphase 10A (docs/phase-10-plan.md, section 4.1): one sample of the resource
     // monitor, which api.md reserved in Phase 5A (section 1.6).
     pub const STATS_GET: &str = "stats.get";
+    // Phase 11, subphase 11D (docs/phase-11-plan.md, section 4.6; D85): the snapshots of the
+    // database, listed, and one of them put in the database's place at the next start.
+    pub const SNAPSHOTS_LIST: &str = "snapshots.list";
+    pub const SNAPSHOTS_RESTORE: &str = "snapshots.restore";
 }
 
 /// One row of the method table: who may call a method, and the names of its parameter and result
@@ -273,6 +277,13 @@ pub const METHODS: &[MethodSpec] = &[
     full_control(method::MEDIA_JOB_CANCEL, Some("IdParams"), "MediaJob"),
     // Phase 10, subphase 10A: the resource monitor (docs/phase-10-plan.md, section 4.1).
     full_control(method::STATS_GET, None, "StatsSample"),
+    // Phase 11, subphase 11D: the snapshots of the database (docs/phase-11-plan.md, section 4.6).
+    full_control(method::SNAPSHOTS_LIST, None, "SnapshotsResult"),
+    full_control(
+        method::SNAPSHOTS_RESTORE,
+        Some("SnapshotsRestoreParams"),
+        "SnapshotsRestoreResult",
+    ),
 ];
 
 /// True when `role` may call `method_name`. Unknown methods are never allowed.
@@ -354,6 +365,8 @@ pub enum Command {
     MediaJobsList,
     MediaJobCancel(IdParams),
     StatsGet,
+    SnapshotsList,
+    SnapshotsRestore(SnapshotsRestoreParams),
 }
 
 impl Command {
@@ -461,6 +474,10 @@ impl Command {
             method::MEDIA_JOBS_LIST => no_parameters(params).map(|()| Self::MediaJobsList),
             method::MEDIA_JOB_CANCEL => checked(params, IdParams::validate).map(Self::MediaJobCancel),
             method::STATS_GET => no_parameters(params).map(|()| Self::StatsGet),
+            method::SNAPSHOTS_LIST => no_parameters(params).map(|()| Self::SnapshotsList),
+            method::SNAPSHOTS_RESTORE => {
+                checked(params, SnapshotsRestoreParams::validate).map(Self::SnapshotsRestore)
+            }
             other => Err(ErrorBody::unknown_method(other)),
         }
     }
@@ -533,6 +550,8 @@ impl Command {
             Self::MediaJobsList => method::MEDIA_JOBS_LIST,
             Self::MediaJobCancel(_) => method::MEDIA_JOB_CANCEL,
             Self::StatsGet => method::STATS_GET,
+            Self::SnapshotsList => method::SNAPSHOTS_LIST,
+            Self::SnapshotsRestore(_) => method::SNAPSHOTS_RESTORE,
         }
     }
 }

@@ -118,7 +118,7 @@ describe("App", () => {
     // session and the tools since Phase 8 (8B, 8C).
     expect(
       within(panel).getByText(
-        "settings, downloads, queues, limits, scheduler, categories, browser, session, tools, media, jobs",
+        "settings, downloads, queues, limits, scheduler, categories, browser, session, tools, media, jobs, snapshots",
       ),
     ).toBeInTheDocument();
     expect(within(panel).getByText("9.9.9")).toBeInTheDocument();
@@ -190,6 +190,36 @@ describe("App", () => {
     expect(valueOf(panel, "Earlier database, moved aside")).toBe(aside);
     expect(within(panel).getByRole("note")).toHaveTextContent(
       /could not read its database when it started.*Downloaded files are where they were/,
+    );
+  });
+
+  it("says which copy was put in the database's place at this start, and where the database of before is", async () => {
+    const engine = new FakeEngine();
+    const snapshot = "/data/snapshots/snapshot-1796644800.sqlite3";
+    const replaced = `${engine.info.paths.database_file}.replaced-1796731200`;
+    engine.info = { ...engine.info, database_restored: { snapshot, replaced } };
+    const panel = await openDiagnostics(engine);
+
+    expect(valueOf(panel, "Copy put in the database's place at this start")).toBe(snapshot);
+    expect(valueOf(panel, "Database of before, moved aside")).toBe(replaced);
+    expect(within(panel).getByRole("note")).toHaveTextContent(
+      /put a copy of the database in its place.*beside it, not deleted/,
+    );
+  });
+
+  it("says why a copy asked for was not put in the database's place", async () => {
+    const engine = new FakeEngine();
+    const snapshot = "/data/snapshots/snapshot-1796644800.sqlite3";
+    engine.info = {
+      ...engine.info,
+      database_restored: { snapshot, problem: "the snapshot is no longer there." },
+    };
+    const panel = await openDiagnostics(engine);
+
+    expect(valueOf(panel, "Copy that was not put in the database's place")).toBe(snapshot);
+    expect(valueOf(panel, "Copy put in the database's place at this start")).toBeNull();
+    expect(within(panel).getByRole("note")).toHaveTextContent(
+      "A copy was asked for at this start and was not put in the database's place: the snapshot is no longer there. The database is as it was.",
     );
   });
 

@@ -304,6 +304,19 @@ async fn status(session: &mut Session) -> Result<Answer, Failure> {
             "The database of the run before was moved aside: {moved}\n"
         ));
     }
+    if let Some(restored) = &info.database_restored {
+        match (&restored.replaced, &restored.problem) {
+            (Some(replaced), _) => text.push_str(&format!(
+                "The snapshot {} was put in the database's place; the database of before is at {replaced}\n",
+                restored.snapshot
+            )),
+            (None, problem) => text.push_str(&format!(
+                "The snapshot {} was not put in the database's place: {}\n",
+                restored.snapshot,
+                problem.as_deref().unwrap_or("no reason was given")
+            )),
+        }
+    }
     Ok(Answer::plain(
         text,
         json!({ "hello": encode(&hello)?, "info": result }),

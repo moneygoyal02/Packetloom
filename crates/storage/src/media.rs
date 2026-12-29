@@ -93,6 +93,17 @@ pub struct PlaylistItemRow {
     pub state: PlaylistItemState,
     /// The download that was made of it, while that is on record.
     pub download_id: Option<i64>,
+    /// Why it failed, where it did (Phase 11, subphase 11D): the code and the words of the
+    /// refusal or the failure, as the line wrote them to the log before. `None` for an item
+    /// that did not fail, and for one that failed before the reason went on record.
+    pub failure: Option<ItemFailure>,
+}
+
+/// Why an item of a playlist failed: the code of the protocol and the words that went with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemFailure {
+    pub code: String,
+    pub detail: Option<String>,
 }
 
 /// How the items of a playlist stand, counted.
@@ -136,6 +147,10 @@ pub const MEDIA_TEXT_LIMITS: &[(&str, usize)] = &[
     ("video_codec", 64),
     ("audio_codec", 64),
     ("chapters", 65536),
+    // Phase 11, subphase 11D: why an item of a playlist failed, as the protocol's code and the
+    // words of the refusal, which the line cuts to this length before it writes them.
+    ("failure_code", 64),
+    ("failure_detail", 1024),
 ];
 
 /// The most items a playlist holds, and the most one window of them gives.
@@ -401,8 +416,8 @@ fn playlist_mapped(row: &Row<'_>) -> rusqlite::Result<Result<PlaylistRow, Storag
     Ok(read_playlist(row))
 }
 
-const ITEM_COLUMNS: &str =
-    "id, playlist_id, position, source_url, title, creator, duration, selected, state, download_id";
+const ITEM_COLUMNS: &str = "id, playlist_id, position, source_url, title, creator, duration, selected, state, download_id, \
+     failure_code, failure_detail";
 
 fn read_item(row: &Row<'_>) -> Result<PlaylistItemRow, StorageError> {
     let position: i64 = row.get(2)?;
@@ -421,6 +436,10 @@ fn read_item(row: &Row<'_>) -> Result<PlaylistItemRow, StorageError> {
         selected: row.get::<_, i64>(7)? != 0,
         state: word("state", PlaylistItemState::ALL, PlaylistItemState::as_str, &state)?,
         download_id: row.get(9)?,
+        failure: row.get::<_, Option<String>>(10)?.map(|code| ItemFailure {
+            code,
+            detail: row.get(11).ok().flatten(),
+        }),
     })
 }
 
@@ -739,17 +758,33 @@ pub(crate) fn select_items(
     Ok(changed)
 }
 
-/// Writes where an item stands, and the download that was made of it. `false` for a number
-/// that names no item.
+/// Writes where an item stands, the download that was made of it, and why it failed where it
+/// did (Phase 11, subphase 11D): a reason is written with the state `failed` alone, and every
+/// other state clears what was written before. `false` for a number that names no item.
 pub(crate) fn set_item_state(
     connection: &Connection,
     item_id: i64,
     state: PlaylistItemState,
     download_id: Option<i64>,
+    failure: Option<&ItemFailure>,
 ) -> Result<bool, StorageError> {
+    let failure = failure.filter(|_| state == PlaylistItemState::Failed);
+    if let Some(failure) = failure {
+        check_text("failure_code", &failure.code)?;
+        check_optional("failure_detail", failure.detail.as_deref())?;
+    }
     let changed = connection
-        .prepare_cached("UPDATE playlist_items SET state = ?2, download_id = ?3 WHERE id = ?1")?
-        .execute(params![item_id, state.as_str(), download_id])?;
+        .prepare_cached(
+            "UPDATE playlist_items SET state = ?2, download_id = ?3, failure_code = ?4, failure_detail = ?5
+             WHERE id = ?1",
+        )?
+        .execute(params![
+            item_id,
+            state.as_str(),
+            download_id,
+            failure.map(|failure| failure.code.as_str()),
+            failure.and_then(|failure| failure.detail.as_deref()),
+        ])?;
     Ok(changed == 1)
 }
 

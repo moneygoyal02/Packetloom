@@ -65,6 +65,10 @@ pub enum Capability {
     /// method `stats.get` and the topic `stats` with the event `engine.stats`. An engine that
     /// does not list it answers the method with `unsupported` and sends no sample.
     Stats,
+    /// The snapshots of the database (Phase 11, subphase 11D; docs/phase-11-plan.md, section
+    /// 4.6): the methods `snapshots.list` and `snapshots.restore`, and `database_restored` in
+    /// `engine.info`. An engine that does not list it answers the methods with `unsupported`.
+    Snapshots,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

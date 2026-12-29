@@ -505,6 +505,7 @@ fn engine_info_has_the_documented_shape() {
         credentials_kept: None,
         credentials_keeper: None,
         database_moved_aside: None,
+        database_restored: None,
     };
     // An engine that runs no downloads has no mode to tell and keeps no credentials, and leaves
     // both fields out. One whose database was in order at its start says nothing of it.
@@ -561,6 +562,7 @@ fn engine_info_has_the_documented_shape() {
     // long as it runs; with the engine inside or without.
     let after_damage = EngineInfo {
         database_moved_aside: Some(r"D\records.sqlite3.damaged-1796672400".into()),
+        database_restored: None,
         ..in_memory_only
     };
     let written = to_json(&after_damage);
@@ -583,6 +585,7 @@ fn engine_info_has_the_documented_shape() {
             ..after_damage.paths.clone()
         },
         database_moved_aside: None,
+        database_restored: None,
         ..after_damage
     };
     let written = to_json(&with_the_folder);
@@ -602,6 +605,7 @@ fn engine_info_has_the_documented_shape() {
     let under_a_limit = EngineInfo {
         speed_limit: Some(1_048_576),
         database_moved_aside: None,
+        database_restored: None,
         ..with_the_folder
     };
     let written = to_json(&under_a_limit);
@@ -787,6 +791,8 @@ fn valid_parameters(name: &str) -> Value {
         method::MEDIA_OPERATIONS => json!({ "download": 17 }),
         method::MEDIA_CONVERT => json!({ "download": 17, "operation": "remux", "container": "mkv" }),
         method::MEDIA_JOB_CANCEL => json!({ "id": 12 }),
+        // Phase 11, subphase 11D: the snapshots put back (docs/phase-11-plan.md, §4.6).
+        method::SNAPSHOTS_RESTORE => json!({ "name": "snapshot-1796644800.sqlite3" }),
         _ => Value::Null,
     }
 }
@@ -901,7 +907,10 @@ fn the_tables_name_every_method_and_every_event_once() {
             "media.jobs.list",
             "media.job.cancel",
             // Phase 10, subphase 10A (docs/phase-10-plan.md, section 4.1).
-            "stats.get"
+            "stats.get",
+            // Phase 11, subphase 11D (docs/phase-11-plan.md, section 4.6).
+            "snapshots.list",
+            "snapshots.restore"
         ]
     );
     // Section 1.7, with the topic each event is sent under.

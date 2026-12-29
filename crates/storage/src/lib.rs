@@ -48,7 +48,7 @@ pub use categories::{CATEGORY_TEXT_LIMITS, CategoryPatch, CategoryRow, NewCatego
 pub use cipher::SecretKey;
 pub use downloads::{
     DownloadPatch, DownloadRecord, DownloadRow, Durability, NewDownload, Queued, Recovered, ReferenceDigest,
-    RequestedBy, SegmentRow, SourceKind, TEXT_LIMITS, text_limit,
+    RequestedBy, SegmentRow, SourceKind, TEXT_LIMITS, WaitingAnswer, text_limit,
 };
 pub use error::StorageError;
 pub use events::{EVENT_DETAILS_LIMIT, EventKind, EventRetention, EventRow, Occasion, Said, StateChange};
@@ -58,8 +58,8 @@ pub use lists::{
     LIST_TEXT_LIMIT, LIST_WINDOW_LIMIT, ListOrder, ListQuery, ListSort, ListWindow, StateCounts,
 };
 pub use media::{
-    MEDIA_TEXT_LIMITS, MediaMetadataRow, MediaRowRecord, NewPlaylist, NewPlaylistItem, PLAYLIST_ITEMS_LIMIT,
-    PlaylistCounts, PlaylistItemRow, PlaylistRow,
+    ItemFailure, MEDIA_TEXT_LIMITS, MediaMetadataRow, MediaRowRecord, NewPlaylist, NewPlaylistItem,
+    PLAYLIST_ITEMS_LIMIT, PlaylistCounts, PlaylistItemRow, PlaylistRow,
 };
 pub use migrations::LATEST_SCHEMA_VERSION;
 pub use queues::{
@@ -71,7 +71,9 @@ pub use secrets::{
     Credentials, EngineSecret, ForgottenSecrets, OpenedSecrets, SECRET_FIELD_LIMIT, Secret, Session,
     StoredKinds,
 };
-pub use snapshots::{SNAPSHOT_INTERVAL, SNAPSHOTS_KEPT, Snapshot};
+pub use snapshots::{
+    Restore, SNAPSHOT_INTERVAL, SNAPSHOTS_KEPT, Snapshot, SnapshotFile, is_a_snapshot_name, list_in,
+};
 use worker::Worker;
 
 /// Something that was written of a download, as whoever listens is told of it
@@ -109,9 +111,17 @@ impl Database {
     ///
     /// Fails without changing anything if the file was written by a newer build.
     pub fn open(path: &Path) -> Result<Self, StorageError> {
-        // A database that the run before did not close is checked before it is used, and moved
-        // aside if it fails the check (docs/database.md, section 8).
-        let opened = health::examine(path, SystemTime::now())?;
+        Self::open_at(path, SystemTime::now())
+    }
+
+    /// [`Database::open`] at the moment `now`, which the look before the opening counts from:
+    /// the first start of a day reads the whole file, and a snapshot put back and a database
+    /// moved aside are named after the moment.
+    pub(crate) fn open_at(path: &Path, now: SystemTime) -> Result<Self, StorageError> {
+        // A snapshot the user asked for is put in the database's place first (Phase 11,
+        // subphase 11D); then the database is looked at before it is used, and moved aside if
+        // it is damaged (docs/database.md, section 8).
+        let opened = health::examine(path, now)?;
         let writer = Worker::spawn(
             "dlm-db-writer",
             path.to_path_buf(),
@@ -199,6 +209,51 @@ impl Database {
     /// database. It is there once a snapshot has been made.
     pub fn snapshots_folder(&self) -> PathBuf {
         snapshots::folder_beside(&self.path)
+    }
+
+    /// The snapshots of this database, the newest first (Phase 11, subphase 11D): those in
+    /// its folder, and where this start moved a damaged database aside with its snapshots,
+    /// those as well, so that the user can go on from the newest of them. Each is a file the
+    /// listing read at this moment.
+    ///
+    /// # Errors
+    ///
+    /// [`StorageError::Snapshot`] if a folder that is there cannot be read.
+    pub fn list_snapshots(&self) -> Result<Vec<SnapshotFile>, StorageError> {
+        let mut found = snapshots::list_in(&self.snapshots_folder()).map_err(StorageError::Snapshot)?;
+        if let Some(aside) = &self.opened.snapshots_moved_aside {
+            found.extend(snapshots::list_in(aside).map_err(StorageError::Snapshot)?);
+        }
+        Ok(found)
+    }
+
+    /// Keeps the user's word that `snapshot`, one of [`Database::list_snapshots`], is to be
+    /// put in this database's place at the next start: the database of now is moved aside
+    /// then, beside it. A word given before is replaced.
+    ///
+    /// # Errors
+    ///
+    /// [`StorageError::Snapshot`] if the word cannot be written.
+    pub fn ask_restore(&self, snapshot: &Path) -> Result<(), StorageError> {
+        snapshots::ask_restore(&self.path, snapshot).map_err(StorageError::Snapshot)
+    }
+
+    /// The snapshot the user asked to have put back at the next start, if any.
+    ///
+    /// # Errors
+    ///
+    /// [`StorageError::Snapshot`] if the word is there and cannot be read.
+    pub fn restore_asked(&self) -> Result<Option<PathBuf>, StorageError> {
+        snapshots::restore_asked(&self.path).map_err(StorageError::Snapshot)
+    }
+
+    /// Takes the word back: nothing is put back at the next start.
+    ///
+    /// # Errors
+    ///
+    /// [`StorageError::Snapshot`] if the word is there and cannot be removed.
+    pub fn withdraw_restore(&self) -> Result<(), StorageError> {
+        snapshots::withdraw_restore(&self.path).map_err(StorageError::Snapshot)
     }
 
     /// Makes a snapshot of the database as it is at this moment, unless one was made within
@@ -804,16 +859,20 @@ impl Database {
             .await
     }
 
-    /// Writes where an item stands, and the download that was made of it. `false` for a
+    /// Writes where an item stands, the download that was made of it, and why it failed where
+    /// it did (Phase 11, subphase 11D; a reason goes with `failed` alone). `false` for a
     /// number that names no item.
     pub async fn set_playlist_item_state(
         &self,
         item_id: i64,
         state: PlaylistItemState,
         download_id: Option<i64>,
+        failure: Option<ItemFailure>,
     ) -> Result<bool, StorageError> {
         self.writer
-            .call(move |connection| media::set_item_state(connection, item_id, state, download_id))
+            .call(move |connection| {
+                media::set_item_state(connection, item_id, state, download_id, failure.as_ref())
+            })
             .await
     }
 

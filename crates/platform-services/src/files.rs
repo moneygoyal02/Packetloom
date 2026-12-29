@@ -412,6 +412,51 @@ pub fn same_content(one: &Path, other: &Path) -> io::Result<bool> {
     }
 }
 
+/// A file held open as another program holds one for a moment, a scanner or an indexer: for
+/// the tests of the crates above this one alone (the feature `testing`), which show what a
+/// download does with a file in its way that cannot be replaced at once (Phase 11, subphase
+/// 11D). The hold ends when this is dropped.
+#[cfg(feature = "testing")]
+#[derive(Debug)]
+pub struct HeldOpen {
+    _file: File,
+}
+
+#[cfg(feature = "testing")]
+impl HeldOpen {
+    /// Whether the system refuses to replace the file while it is held so: Windows does, with
+    /// "permission denied", and Linux and macOS replace the name while the program that holds
+    /// the file goes on reading what it had. A test asks this instead of asking which system
+    /// it runs on.
+    #[must_use]
+    pub const fn keeps_the_file_from_being_replaced(&self) -> bool {
+        cfg!(windows)
+    }
+}
+
+/// Opens the file at `path` as another program would that holds it for a moment. On Windows
+/// the file is opened without the sharing that lets it be renamed or replaced while it is
+/// open, which Rust's own open grants; on Linux and macOS the open is a plain one.
+///
+/// # Errors
+///
+/// If the file cannot be opened.
+#[cfg(feature = "testing")]
+pub fn hold_open_as_another_program(path: &Path) -> io::Result<HeldOpen> {
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 0x0000_0001;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(path)?
+    };
+    #[cfg(not(windows))]
+    let file = File::open(path)?;
+    Ok(HeldOpen { _file: file })
+}
+
 /// Puts the names in `folder` on the disk: after a file was created in it, renamed or removed.
 ///
 /// On Linux and macOS a file's data can be on the disk while its name is not, and the name is

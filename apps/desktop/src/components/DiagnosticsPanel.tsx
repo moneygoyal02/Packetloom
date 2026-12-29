@@ -109,6 +109,18 @@ function renderBody(engine: EngineStatus, interfaceVersion: string): ReactNode {
   if (info.database_moved_aside !== undefined) {
     rows.push([strings.diagnostics.databaseMovedAside, info.database_moved_aside]);
   }
+  // A copy put in the database's place at this start (Phase 11, subphase 11D), or not.
+  const restored = info.database_restored;
+  if (restored !== undefined) {
+    if (restored.replaced === undefined) {
+      rows.push([strings.diagnostics.databaseNotRestored, restored.snapshot]);
+    } else {
+      rows.push(
+        [strings.diagnostics.databaseRestored, restored.snapshot],
+        [strings.diagnostics.databaseReplaced, restored.replaced],
+      );
+    }
+  }
 
   return (
     <>
@@ -123,6 +135,15 @@ function renderBody(engine: EngineStatus, interfaceVersion: string): ReactNode {
       {info.database_moved_aside !== undefined && (
         <p role="note" className="mt-4">
           {strings.diagnostics.databaseMovedAsideNote}
+        </p>
+      )}
+      {restored !== undefined && (
+        <p role="note" className="mt-4">
+          {restored.replaced === undefined
+            ? strings.diagnostics.databaseNotRestoredNote(
+                restored.problem ?? strings.settings.restore.noReason,
+              )
+            : strings.diagnostics.databaseRestoredNote}
         </p>
       )}
       <p className="mt-4 text-content-muted">{strings.diagnostics.localOnly}</p>

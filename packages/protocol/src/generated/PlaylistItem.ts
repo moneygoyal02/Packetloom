@@ -16,4 +16,11 @@ duration?: number, selected: boolean, state: PlaylistItemState,
 /**
  * The download that was made of it, where one was.
  */
-download?: number, };
+download?: number,
+/**
+ * Why it failed, where it did (Phase 11, subphase 11D): the code of the refusal or the
+ * failure, one of section 1.8's, and the words that went with it, as the line wrote them
+ * to the log before. Left out for an item that did not fail, and for one that failed
+ * before the reason went on record.
+ */
+failure_code?: string, failure_detail?: string, };

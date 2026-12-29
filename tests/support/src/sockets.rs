@@ -35,11 +35,18 @@ impl LoopbackListener {
         Self::bind_at(IpAddr::V4(Ipv4Addr::LOCALHOST)).await
     }
 
-    /// Listens on a loopback address of the caller's choice, for example `::1`.
+    /// Listens on a loopback address of the caller's choice, for example `::1`, on a port the
+    /// system gives nobody (Phase 11, subphase 11D; docs/roadmap.md, section 2.1, the row of
+    /// the port a server of the tests can lose): one of the ports [`unused_port`] draws from,
+    /// which no system hands to a socket that asks for any port. A server or a proxy that stops
+    /// listening for a while and takes its port up again ([`LoopbackListener::bind_exactly`])
+    /// cannot find it given to a listener of another test meanwhile, since every listener of
+    /// the tests is given its port here, each a different one, and the system gives none of
+    /// them out by itself.
     ///
     /// # Errors
     ///
-    /// If the address is not a loopback address, or the socket cannot be bound.
+    /// If the address is not a loopback address, or none of the ports can be bound.
     pub async fn bind_at(address: IpAddr) -> io::Result<Self> {
         if !address.is_loopback() {
             return Err(io::Error::new(
@@ -47,9 +54,22 @@ impl LoopbackListener {
                 "the test server listens on the loopback interface only",
             ));
         }
-        let listener = TcpListener::bind(SocketAddr::new(address, 0)).await?;
-        let address = listener.local_addr()?;
-        Ok(Self { listener, address })
+        let mut refused = None;
+        for port in ports_nobody_is_given() {
+            match TcpListener::bind(SocketAddr::new(address, port)).await {
+                Ok(listener) => {
+                    let address = listener.local_addr()?;
+                    return Ok(Self { listener, address });
+                }
+                Err(error) => refused = Some(error),
+            }
+        }
+        Err(refused.unwrap_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::AddrInUse,
+                "every port that the system chooses for nobody is listened on",
+            )
+        }))
     }
 
     /// Listens on exactly that address and port: for a server that stopped listening for a while
@@ -110,29 +130,40 @@ const PORTS_NOBODY_IS_GIVEN: u16 = 10_000;
 /// How many ports this process has been handed as unused.
 static UNUSED_PORTS_HANDED_OUT: AtomicU32 = AtomicU32::new(0);
 
+/// The ports the system chooses for nobody, each handed out once before any is handed out
+/// twice: for a port that is to stay closed ([`unused_port`]) and, since Phase 11, subphase
+/// 11D, for every listener of the tests ([`LoopbackListener::bind_at`]), from one count, so
+/// that a port handed out as closed is not given to a listener until the count has gone round.
+/// Two test programs that run at the same time do not go through the ports from the same one.
+fn ports_nobody_is_given() -> impl Iterator<Item = u16> {
+    let ports = u32::from(PORTS_NOBODY_IS_GIVEN);
+    let begins_at = std::process::id().wrapping_mul(257) % ports;
+    (0..PORTS_NOBODY_IS_GIVEN).map(move |_| {
+        let handed_out = UNUSED_PORTS_HANDED_OUT.fetch_add(1, Ordering::Relaxed);
+        let place = (begins_at + handed_out % ports) % ports;
+        FIRST_PORT_NOBODY_IS_GIVEN + u16::try_from(place).unwrap_or_default()
+    })
+}
+
 /// A port on `127.0.0.1` on which nothing listens: connecting to it is refused.
 ///
 /// It is a port the system chooses for nobody, so that it stays closed for as long as a test
-/// counts on that. The listeners of the tests each ask for any port; this function once asked
-/// for any port too, let it go, and handed it out, and one day the system gave that port to the
-/// proxy of another test while the test that had asked was still connecting to it: one test was
-/// answered where it was to be refused, and the other counted a connection it had not made.
+/// counts on that. This function once asked for any port, let it go, and handed it out, and
+/// one day the system gave that port to the proxy of another test while the test that had
+/// asked was still connecting to it: one test was answered where it was to be refused, and the
+/// other counted a connection it had not made.
 ///
 /// Each call hands out another port, and one on which this process could listen for a moment,
 /// so that nobody else listened on it then. What is left is a program that asks for exactly this
-/// port before the test is done with it.
+/// port before the test is done with it. The listeners of the tests draw from the same ports
+/// and the same count ([`LoopbackListener::bind_at`]), so none of them is given a port that was
+/// handed out as closed.
 ///
 /// # Errors
 ///
 /// If none of the ports can be listened on.
 pub fn unused_port() -> io::Result<u16> {
-    let ports = u32::from(PORTS_NOBODY_IS_GIVEN);
-    // Two test programs that run at the same time do not go through the ports from the same one.
-    let begins_at = std::process::id().wrapping_mul(257) % ports;
-    for _ in 0..PORTS_NOBODY_IS_GIVEN {
-        let handed_out = UNUSED_PORTS_HANDED_OUT.fetch_add(1, Ordering::Relaxed);
-        let place = (begins_at + handed_out % ports) % ports;
-        let port = FIRST_PORT_NOBODY_IS_GIVEN + u16::try_from(place).unwrap_or_default();
+    for port in ports_nobody_is_given() {
         if std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok() {
             return Ok(port);
         }
@@ -610,6 +641,36 @@ mod tests {
             ports.iter().all(|port| the_system_chooses_it_for_nobody(*port)),
             "{ports:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_listener_of_the_tests_is_given_a_port_the_system_chooses_for_nobody_and_keeps_it_while_away() {
+        let first = LoopbackListener::bind().await.unwrap();
+        let second = LoopbackListener::bind().await.unwrap();
+        for listener in [&first, &second] {
+            assert!(
+                the_system_chooses_it_for_nobody(listener.address().port()),
+                "{}",
+                listener.address()
+            );
+        }
+        assert_ne!(first.address().port(), second.address().port());
+        // A port handed out as closed is not given to a listener next.
+        let closed = unused_port().unwrap();
+        let third = LoopbackListener::bind().await.unwrap();
+        assert_ne!(third.address().port(), closed);
+
+        // Let go and taken up again, as a server of the tests that is away for a while takes
+        // its port up: no listener that asked for a port meanwhile was given it.
+        let address = first.address();
+        drop(first);
+        let mut meanwhile = Vec::new();
+        for _ in 0..8 {
+            meanwhile.push(LoopbackListener::bind().await.unwrap());
+        }
+        assert!(meanwhile.iter().all(|listener| listener.address() != address));
+        let again = LoopbackListener::bind_exactly(address).await.unwrap();
+        assert_eq!(again.address(), address);
     }
 
     #[test]

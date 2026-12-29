@@ -16,8 +16,15 @@
 //!   is removed by the next.
 //! - **The snapshots of a database that is moved aside go with it** (`health.rs`).
 //!
-//! Nothing here puts a snapshot back in the place of a database: that is a decision, and it is
-//! the user's (docs/roadmap.md, section 2.1).
+//! **A snapshot is put back at the next start, on the user's word** (Phase 11, subphase 11D;
+//! docs/roadmap.md, D85 and D165): the word is kept as a small file beside the database, which
+//! names the snapshot; the next start finds it, moves the database of now aside under a name
+//! with the time (`<name>.replaced-<seconds>`, as a damaged one is moved with `damaged`), copies
+//! the snapshot into the database's place, and removes the word, whether or not the copy could
+//! be made. The snapshot itself stays where it is, and the folder of snapshots stays with the
+//! database: the one put back is an earlier moment of the same records. A snapshot that is
+//! gone, or is not in one of the two folders snapshots are kept in, is not put back, and the
+//! start says so. A listing says what snapshots there are, by name, moment and length.
 
 use std::cmp::Reverse;
 use std::fs::OpenOptions;
@@ -66,6 +73,253 @@ pub(crate) fn folder_beside(database: &Path) -> PathBuf {
     database
         .parent()
         .map_or_else(|| PathBuf::from(FOLDER), |folder| folder.join(FOLDER))
+}
+
+/// The file beside the database that holds the user's word that a snapshot is to be put back
+/// at the next start: `<database>.restore`, with the path of the snapshot as its text.
+pub(crate) fn restore_marker(database: &Path) -> PathBuf {
+    let mut name = database.as_os_str().to_owned();
+    name.push(".restore");
+    PathBuf::from(name)
+}
+
+/// One snapshot, as a listing says it (Phase 11, subphase 11D).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotFile {
+    /// Its name, which says the moment it was made at.
+    pub name: String,
+    pub path: PathBuf,
+    /// The moment its name says, in seconds since 1970.
+    pub made_at: u64,
+    pub bytes: u64,
+}
+
+/// The snapshots in `folder`, the newest first. A folder that is not there holds none; a file
+/// whose length cannot be read is left out.
+///
+/// # Errors
+///
+/// If the folder cannot be read.
+pub fn list_in(folder: &Path) -> io::Result<Vec<SnapshotFile>> {
+    let mut found: Vec<SnapshotFile> = snapshots_in(folder)?
+        .into_iter()
+        .filter_map(|(made_at, path)| {
+            let bytes = std::fs::metadata(&path).ok()?.len();
+            let name = path.file_name()?.to_str()?.to_owned();
+            Some(SnapshotFile {
+                name,
+                path,
+                made_at,
+                bytes,
+            })
+        })
+        .collect();
+    found.sort_by_key(|snapshot| Reverse(snapshot.made_at));
+    Ok(found)
+}
+
+/// Whether the name is one a snapshot has.
+pub fn is_a_snapshot_name(name: &str) -> bool {
+    moment_of(name).is_some()
+}
+
+/// Keeps the word that `snapshot` is to be put in the database's place at the next start.
+/// `snapshot` is a path this crate's listing gave: the caller has checked that it names a
+/// snapshot, and the start checks it again.
+///
+/// # Errors
+///
+/// If the word cannot be written.
+pub(crate) fn ask_restore(database: &Path, snapshot: &Path) -> io::Result<()> {
+    let text = snapshot.to_str().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the snapshot has a name that is no text",
+        )
+    })?;
+    std::fs::write(restore_marker(database), text)
+}
+
+/// The snapshot the user asked to have put back at the next start, if any.
+///
+/// # Errors
+///
+/// If the word is there and cannot be read.
+pub(crate) fn restore_asked(database: &Path) -> io::Result<Option<PathBuf>> {
+    match std::fs::read_to_string(restore_marker(database)) {
+        Ok(text) => Ok(Some(PathBuf::from(text.trim()))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Takes the word back: nothing is put back at the next start.
+///
+/// # Errors
+///
+/// If the word is there and cannot be removed.
+pub(crate) fn withdraw_restore(database: &Path) -> io::Result<()> {
+    match std::fs::remove_file(restore_marker(database)) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// What a start made of the word that a snapshot was to be put back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Restore {
+    /// The snapshot is in the database's place; the database that was there is at `replaced`.
+    Done { snapshot: PathBuf, replaced: PathBuf },
+    /// The snapshot was not put back, and the database is as it was. The words say why.
+    NotDone { snapshot: PathBuf, why: String },
+}
+
+/// Whether `snapshot` lies where snapshots of the database at `database` are kept: in the
+/// folder beside it, or in a folder of snapshots that was moved aside with a damaged
+/// database, beside it too. Nothing else is put in a database's place, whatever the word says.
+fn is_in_a_snapshots_folder(database: &Path, snapshot: &Path) -> bool {
+    let Some(data_folder) = database.parent() else {
+        return false;
+    };
+    let Some(folder) = snapshot.parent() else {
+        return false;
+    };
+    if folder.parent() != Some(data_folder) {
+        return false;
+    }
+    folder
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name == FOLDER || name.starts_with(&format!("{FOLDER}.damaged-")))
+}
+
+/// Copies the file at `from` to a new file at `to`, and puts it on the disk before returning:
+/// a read and a write at a time, through a buffer of this function's own, and not with the
+/// standard library's copy, which on each system asks the kernel to copy the file for it with
+/// a call that no program of this project imports yet (`copy_file_range` and `sendfile` on
+/// Linux, `fcopyfile` on macOS, `CopyFileExW` on Windows); the import audit of each program
+/// stays as it is, and a database of a few megabytes is copied in a moment either way.
+fn copy_whole(from: &Path, to: &Path) -> io::Result<()> {
+    use std::io::{Read, Write};
+    let mut source = std::fs::File::open(from)?;
+    // What a start that ended in the middle left under this name is written over.
+    let mut target = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(to)?;
+    let mut buffer = vec![0_u8; 64 * 1024];
+    loop {
+        let read = source.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        target.write_all(&buffer[..read])?;
+    }
+    target.sync_all()
+}
+
+/// Puts the snapshot the user asked for in the database's place, if the user asked for one:
+/// before the database is opened for use, at a start (Phase 11, subphase 11D). The word is
+/// removed first, so that a start that fails here is not repeated at the next.
+///
+/// # Errors
+///
+/// If the word cannot be read or removed. What the copy came to is said in the outcome, not
+/// as an error: a start goes on with the database it has.
+pub(crate) fn restore_if_asked(database: &Path, now: SystemTime) -> io::Result<Option<Restore>> {
+    let Some(snapshot) = restore_asked(database)? else {
+        return Ok(None);
+    };
+    withdraw_restore(database)?;
+    let not_done = |why: String| {
+        Some(Restore::NotDone {
+            snapshot: snapshot.clone(),
+            why,
+        })
+    };
+    let names_a_snapshot = snapshot
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(is_a_snapshot_name);
+    if !names_a_snapshot || !is_in_a_snapshots_folder(database, &snapshot) {
+        return Ok(not_done(
+            "it is not a snapshot of this database, by its name or by where it lies".to_owned(),
+        ));
+    }
+    if !snapshot.is_file() {
+        return Ok(not_done("it is not there any more".to_owned()));
+    }
+    // The copy is made beside the database's place first, and given the name only when it is
+    // whole and on the disk: a start that ends in the middle leaves the database it found.
+    let mut staging = database.as_os_str().to_owned();
+    staging.push(".restoring");
+    let staging = PathBuf::from(staging);
+    if let Err(error) = copy_whole(&snapshot, &staging) {
+        let _ = std::fs::remove_file(&staging);
+        return Ok(not_done(format!("it could not be copied: {error}")));
+    }
+    // The database of now goes aside under a name with the time, with what lies beside it;
+    // the snapshots stay, since they are earlier moments of the same records.
+    let replaced = match move_replaced(database, now) {
+        Ok(replaced) => replaced,
+        Err(error) => {
+            let _ = std::fs::remove_file(&staging);
+            return Ok(not_done(format!(
+                "the database of now could not be moved aside: {error}"
+            )));
+        }
+    };
+    if let Err(error) = std::fs::rename(&staging, database) {
+        // The database of now is at `replaced` and nothing is in its place: put it back.
+        let _ = std::fs::remove_file(&staging);
+        let _ = std::fs::rename(&replaced, database);
+        return Ok(not_done(format!(
+            "the copy could not be given the database's name: {error}"
+        )));
+    }
+    Ok(Some(Restore::Done { snapshot, replaced }))
+}
+
+/// Renames the database at `database`, and the log beside it, to a name with the time and
+/// `replaced` in it, where nothing has that name yet. Returns the new name.
+fn move_replaced(database: &Path, now: SystemTime) -> io::Result<PathBuf> {
+    let seconds = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    let beside = |suffix: &str| {
+        let mut name = database.as_os_str().to_owned();
+        name.push(suffix);
+        PathBuf::from(name)
+    };
+    let mut mark = format!(".replaced-{seconds}");
+    let mut attempt = 1;
+    while beside(&mark).exists() {
+        attempt += 1;
+        mark = format!(".replaced-{seconds}-{attempt}");
+    }
+    let aside = beside(&mark);
+    std::fs::rename(database, &aside)?;
+    for suffix in ["-wal", "-shm"] {
+        let side_file = beside(suffix);
+        if side_file.exists() {
+            let mut moved = aside.as_os_str().to_owned();
+            moved.push(suffix);
+            if std::fs::rename(&side_file, PathBuf::from(moved)).is_err() {
+                let _ = std::fs::remove_file(&side_file);
+            }
+        }
+    }
+    Ok(aside)
+}
+
+/// Whether a snapshot is due in `folder` at `now`, in seconds since 1970: there is none whose
+/// name says a moment within the last day. The first start of a day is one where it is, and
+/// the check of the database at a start reads the whole file then (`health.rs`).
+pub(crate) fn is_due(folder: &Path, now: u64) -> io::Result<bool> {
+    let existing = snapshots_in(folder)?;
+    Ok(!existing
+        .iter()
+        .any(|(at, _)| *at <= now && now - *at < SNAPSHOT_INTERVAL.as_secs()))
 }
 
 /// The moment the name of a file says a snapshot was made at. `None` for a name that is not

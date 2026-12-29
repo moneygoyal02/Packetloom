@@ -58,3 +58,28 @@ at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2026-12-28T18:44:46,11C,cargo fmt the format check clippy of the five crates touched then the Linux and macOS cross-target checks after the macOS fixes and the audit,0,66,29.3,145,136
 2026-12-28T18:46:11,11C,the tests of platform-services media-manager's library and wrapper program and xtask then check-architecture and prettier after the macOS fixes and the audit,101,62,308.6,491.6,102
 2026-12-28T18:50:38,11C,the format check clippy of xtask its tests check-architecture and prettier after the audit's sections of the keychain,0,66,78.4,193.1,114
+2026-12-28T22:24:14,11C,ci #119 on 4526a9b green on windows (the push) and ci #120 on 4526a9b green on linux 30 m 29 s and macOS 40 m 28 s (the fifth dispatch of the macOS job; the five baselines matching as reclassified; its one failure the isolation self-test's port on windows): the owner's reading and no run of this machine,0,0,0,0,0
+2026-12-28T22:44:40,11D,check of storage with its tests after migration 11 the snapshots put back and the look at every start,0,27,6.6,23.6,9
+2026-12-28T22:55:54,11D,check of ipc-protocol storage service-host download-engine test-support and platform-services with their tests after the words of the snapshots and the answer a download waits with,101,27,11.8,26.6,27
+2026-12-28T22:56:52,11D,second check of the six crates with their tests after the answer on record,0,18,4.7,12.2,15
+2026-12-28T22:57:53,11D,check of the workspace with every test after the cli's line on a database put back then gen-types,0,93,270.7,313.5,88
+2026-12-28T23:08:20,11D,check-types then the desktop's typecheck lint and the four test files touched after the Storage page's copies and the playlist's reasons,1,32,0.4,66.4,15
+2026-12-28T23:09:17,11D,the desktop's lint and the four test files touched again after the non-null assertions,1,36,1.4,74.9,12
+2026-12-28T23:10:23,11D,the desktop's whole test run with typecheck and lint after the two expectations,1,65,2.6,33.8,58
+2026-12-28T23:12:03,11D,the two desktop test files again after the capability list and the group's name,1,14,0.3,2.4,7
+2026-12-28T23:12:54,11D,the settings dialog's tests again with the queries scoped to the section of the copies,0,14,0.2,3.5,6
+2026-12-28T23:13:20,11D,the tests of storage ipc-protocol test-support and xtask after the words of the snapshots,101,30,321.2,216.8,34
+2026-12-28T23:14:40,11D,the wire tests of ipc-protocol again then the library tests of service-host,0,69,510.1,473.2,22
+2026-12-28T23:19:33,11D,the service's tests of the snapshots and the damaged database through the words,101,19,128.5,88.9,6
+2026-12-28T23:20:38,11D,the service's tests of the snapshots and the damaged database again after the capability,0,22,139.2,107,6
+2026-12-28T23:24:04,11D,the service's test of the answer that waits across the engine's end,0,19,131.5,85.9,6
+2026-12-28T23:32:39,11D,cargo fmt the format check then clippy of the eight crates touched with their tests,101,33,14.1,26.9,49
+2026-12-28T23:34:00,11D,clippy of the eight crates touched with their tests again after the boxed row,0,20,5.7,12,27
+2026-12-28T23:34:40,11D,the tests of download-engine's files test-support xtask and service-host's library after the boxed row then check-architecture and prettier,1,212,857,755.5,143
+2026-12-28T23:39:23,11D,download-engine's files tests clippy of the two crates check-architecture and prettier after the held file asks the system,1,93,144.4,143.3,123
+2026-12-28T23:41:48,11D,the Linux and macOS cross-target checks of the tree of 11D (prettier wrote fakeEngine.ts by hand before this, one file, not counted),0,85,33.9,101.6,118
+2026-12-28T23:43:29,11D,the isolation self-test in both forms on the release build of 15:44 after the port drawn at random,0,50,8.4,38.9,37
+2026-12-28T23:45:34,11D,the tests of storage with migration 11 the snapshots put back and the look at every start,101,31337,355.6,674.5,9
+2026-12-29T08:30:09,11D,the tests of storage again after the limits of the two columns the schema version and the two snapshot tests,0,55,333.6,511.8,9
+2026-12-29T08:32:53,11D,storage's snapshot tests clippy of storage and the service's restore test after the copy of the crate's own then fmt check-architecture,1,5,0.1,10,7
+2026-12-29T08:33:12,11D,cargo fmt then storage's snapshot tests clippy of storage the service's restore test and check-architecture after the copy of the crate's own,0,86,450.3,397.1,112

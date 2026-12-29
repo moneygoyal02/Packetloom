@@ -24,6 +24,7 @@ mod queues;
 mod records;
 mod schedules;
 mod settings;
+mod snapshots;
 mod stats;
 
 pub use adding::{
@@ -90,6 +91,9 @@ pub use settings::{
     EngineSettings, EngineSettingsPatch, GeneralSettings, GeneralSettingsPatch, HistoryRetention, InForce,
     InterfaceSettings, InterfaceSettingsPatch, MediaSettings, MediaSettingsPatch, NamedProxy, ProxyChange,
     ProxyChoice, Settings, SettingsClear, SettingsPatch, Theme,
+};
+pub use snapshots::{
+    DatabaseRestored, SnapshotEntry, SnapshotsRestoreParams, SnapshotsRestoreResult, SnapshotsResult,
 };
 pub use stats::{GpuUse, StatsSample};
 

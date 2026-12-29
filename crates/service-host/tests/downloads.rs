@@ -28,7 +28,8 @@ use ipc_protocol::{
     IntegrityLevel, InterfaceSettings, ListColumn, ListOrder, ListResult, ListSort, MediaSettings,
     ModeChanged, NoteKind, OnComplete, Priority, ProbeResult, ProgressData, ProxyChoice, Queue, QueueCounts,
     QueuesResult, RangeSupport, RequestEnvelope, ResourceMode, ResponseEnvelope, Schedule, ScheduleFired,
-    SchedulesResult, Settings, SettingsPatch, ShutdownMode, ShutdownResult, Theme, TopicsResult, method,
+    SchedulesResult, Settings, SettingsPatch, ShutdownMode, ShutdownResult, SnapshotsRestoreResult,
+    SnapshotsResult, Theme, TopicsResult, method,
 };
 use platform_services::keys::{KeptKey, KeyFile};
 use platform_services::{AppIdentity, AppPaths, LockError, paths};
@@ -428,7 +429,8 @@ impl Session {
                 Capability::Tools,
                 Capability::Media,
                 Capability::Jobs,
-                Capability::Stats
+                Capability::Stats,
+                Capability::Snapshots
             ]
         );
         if !topics.is_empty() {
@@ -1230,7 +1232,8 @@ fn a_change_of_mode_takes_no_place_away_and_gives_the_new_places_at_once() {
                 Capability::Tools,
                 Capability::Media,
                 Capability::Jobs,
-                Capability::Stats
+                Capability::Stats,
+                Capability::Snapshots
             ]
         );
         assert_eq!(info.speed_limit, None);
@@ -4523,6 +4526,128 @@ fn a_download_from_a_page_reaches_the_local_network_only_when_the_user_allows_it
         );
     });
     host.shutdown();
+}
+
+#[test]
+fn an_answer_that_waits_with_a_download_for_its_place_survives_the_engines_end() {
+    // Phase 11, subphase 11D (docs/roadmap.md, section 2.1, row 7; docs/database.md, section
+    // 3.10): what the user answered is on record with the download that waits for its place,
+    // and the start that takes the download up does as the answer says.
+    let wrong = Content::new(9208, 200 * KIB);
+    let right = Content::new(9209, 200 * KIB);
+    let published = Arc::new(AtomicBool::new(false));
+    let is_published = Arc::clone(&published);
+    let (first, second) = (FileResource::new(wrong), FileResource::new(right));
+    let server = TestServer::start(move |request| {
+        if is_published.load(Ordering::SeqCst) {
+            second.respond(request)
+        } else {
+            first.respond(request)
+        }
+    });
+    let lab = Lab::new();
+    let database = lab.paths().database_file();
+
+    let host = lab.start();
+    let (kept, over) = run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        let mut ids = Vec::new();
+        for name in ["kept.iso", "over.iso"] {
+            let id = session
+                .add(
+                    &lab,
+                    &server.url(&format!("/{name}")),
+                    json!({ "digest": digest_of(right) }),
+                )
+                .await
+                .id;
+            let heard = session.until_state(id, DownloadState::NeedsAttention).await;
+            assert_eq!(last_row(&heard).attention, Some(AttentionKind::DigestMismatch));
+            ids.push(id);
+        }
+        let [kept, over] = ids[..] else {
+            panic!("two downloads");
+        };
+        // The queue is idle: an answered download waits in its line for a place.
+        let _: IdsResult = session.ok(method::QUEUES_STOP, json!({ "ids": [1] })).await;
+        for (id, answer) in [(kept, "keep_anyway"), (over, "start_over")] {
+            let row: DownloadSummary = session
+                .ok(
+                    method::DOWNLOADS_RESOLVE,
+                    json!({ "id": id, "answer": { "kind": answer } }),
+                )
+                .await;
+            assert_eq!((row.state, row.attention), (DownloadState::Queued, None));
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(
+            session.states().await,
+            BTreeMap::from([(kept, DownloadState::Queued), (over, DownloadState::Queued)])
+        );
+        (kept, over)
+    });
+    // The engine ends with the two waiting. The answers are on record with them.
+    host.shutdown();
+    let answers = |held: &Held| -> Vec<(i64, Option<storage::WaitingAnswer>)> {
+        held.downloads
+            .iter()
+            .map(|(record, _)| (record.row.id, record.row.waiting_answer))
+            .collect()
+    };
+    assert_eq!(
+        answers(&held_by(&database)),
+        [
+            (i64::try_from(kept).unwrap(), Some(storage::WaitingAnswer::Keep)),
+            (
+                i64::try_from(over).unwrap(),
+                Some(storage::WaitingAnswer::StartOver)
+            ),
+        ]
+    );
+
+    // The next start finds them waiting still; the file the digest is of is published by now.
+    // Started, the queue takes them up as the answers say: the one is kept as it is, without a
+    // word to the server; the other is fetched again from its first byte, and matches.
+    published.store(true, Ordering::SeqCst);
+    let asked_before = server.requests().len();
+    let host = lab.start();
+    run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        assert_eq!(
+            session.states().await,
+            BTreeMap::from([(kept, DownloadState::Queued), (over, DownloadState::Queued)])
+        );
+        let _: IdsResult = session.ok(method::QUEUES_START, json!({ "ids": [1] })).await;
+        let done = last_row(&session.until_state(kept, DownloadState::Completed).await);
+        assert_eq!(
+            (done.integrity, done.error, done.attention),
+            (IntegrityLevel::Mismatch, None, None)
+        );
+        let done = last_row(&session.until_state(over, DownloadState::Completed).await);
+        assert_eq!(
+            (done.integrity, done.error, done.attention),
+            (IntegrityLevel::HashVerified, None, None)
+        );
+    });
+    host.shutdown();
+    assert_file_is(&lab.downloads().join("kept.iso"), wrong);
+    assert_file_is(&lab.downloads().join("over.iso"), right);
+    let asked_since: Vec<String> = server.requests()[asked_before..]
+        .iter()
+        .map(|request| request.path().to_owned())
+        .collect();
+    assert!(
+        !asked_since.is_empty() && asked_since.iter().all(|path| path == "/over.iso"),
+        "{asked_since:?}"
+    );
+    // Taken up, the answers are done with: nothing waits on record any more.
+    assert_eq!(
+        answers(&held_by(&database)),
+        [
+            (i64::try_from(kept).unwrap(), None),
+            (i64::try_from(over).unwrap(), None)
+        ]
+    );
 }
 
 #[test]
@@ -9513,6 +9638,263 @@ fn a_damaged_database_is_moved_aside_with_its_snapshots_and_the_engine_says_so()
     host.shutdown();
     assert!(aside.is_file());
     assert_eq!(names_in(&snapshots_aside), snapshots_of_the_old);
+}
+
+#[test]
+fn a_snapshot_the_user_asks_for_is_put_in_the_databases_place_at_the_next_start_and_the_database_of_now_goes_aside()
+ {
+    // Phase 11, subphase 11D (docs/phase-11-plan.md, section 4.6; docs/api.md, section 1.31).
+    let log = Log::of_this_program();
+    let content = Content::new(9411, 4 * SPAN);
+    let quick = server(content);
+    let slow = slow_server(content);
+    let lab = Lab::new();
+    let database = lab.paths().database_file();
+    let marker = PathBuf::from(format!("{}.restore", database.display()));
+    let snapshots = snapshots_folder(&lab);
+
+    // The first run: its start's snapshot holds nothing yet; a download completes, and the
+    // theme is set. It ends in order.
+    let before = now_in_seconds();
+    let host = lab.start();
+    run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        snapshot_made(&snapshots, before).await;
+        let done = session.add(&lab, &quick.url("/done.bin"), json!({})).await;
+        session.until_state(done.id, DownloadState::Completed).await;
+        let _: Settings = session
+            .ok(method::SETTINGS_SET, json!({ "general": { "theme": "dark" } }))
+            .await;
+    });
+    host.shutdown();
+    assert_file_is(&lab.downloads().join("done.bin"), content);
+
+    // A day later: the second start's snapshot holds that download and the theme.
+    a_day_passes(&lab);
+    let of_yesterday = snapshots_in(&snapshots)[0];
+    let before = now_in_seconds();
+    let host = lab.start();
+    let of_today = run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        let of_today = snapshot_made(&snapshots, before).await;
+
+        // The list: the two, the newest first, each as its name says it and with its size,
+        // neither of a database moved aside, and nothing to be put back.
+        let listed: SnapshotsResult = session.ok(method::SNAPSHOTS_LIST, Value::Null).await;
+        let names: Vec<&str> = listed.snapshots.iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(names, [snapshot_named(of_today), snapshot_named(of_yesterday)]);
+        for entry in &listed.snapshots {
+            assert!(!entry.of_the_database_moved_aside, "{entry:?}");
+            assert!(entry.bytes > 0, "{entry:?}");
+            let moment = if entry.name == snapshot_named(of_today) {
+                of_today
+            } else {
+                of_yesterday
+            };
+            assert_eq!(entry.made_at, moment * 1000, "{entry:?}");
+        }
+        assert_eq!(listed.restore_at_next_start, None);
+
+        // A download is at work: the word is refused, and nothing is kept of it.
+        let part = session.add(&lab, &slow.url("/part.bin"), json!({})).await;
+        session.until_state(part.id, DownloadState::Downloading).await;
+        let refused = session
+            .refused(
+                method::SNAPSHOTS_RESTORE,
+                json!({ "name": snapshot_named(of_today) }),
+            )
+            .await;
+        assert_eq!(refused.code, ErrorCode::Conflict, "{refused:?}");
+        assert!(refused.message.contains("at work"), "{refused:?}");
+        assert!(!marker.exists());
+        let listed: SnapshotsResult = session.ok(method::SNAPSHOTS_LIST, Value::Null).await;
+        assert_eq!(listed.restore_at_next_start, None);
+
+        // Paused, it is at rest; a name is a name of the list, and never a path.
+        let _: IdsResult = session
+            .ok(method::DOWNLOADS_PAUSE, json!({ "ids": [part.id] }))
+            .await;
+        session.until_state(part.id, DownloadState::Paused).await;
+        for not_there in [
+            json!({ "name": "snapshot-1.sqlite3" }),
+            json!({ "name": snapshot_named(of_today), "of_the_database_moved_aside": true }),
+        ] {
+            let refused = session
+                .refused(method::SNAPSHOTS_RESTORE, not_there.clone())
+                .await;
+            assert_eq!(refused.code, ErrorCode::NotFound, "{not_there}: {refused:?}");
+        }
+        for not_a_name in [
+            json!({ "name": "" }),
+            json!({ "name": "../dlm.sqlite3" }),
+            json!({ "name": format!("snapshots/{}", snapshot_named(of_today)) }),
+            json!({ "name": database.display().to_string() }),
+        ] {
+            let refused = session
+                .refused(method::SNAPSHOTS_RESTORE, not_a_name.clone())
+                .await;
+            assert_eq!(refused.code, ErrorCode::BadRequest, "{not_a_name}: {refused:?}");
+        }
+        assert!(!marker.exists());
+
+        // The word is given, said back, said by the list, taken back, and given again.
+        let asked: SnapshotsRestoreResult = session
+            .ok(
+                method::SNAPSHOTS_RESTORE,
+                json!({ "name": snapshot_named(of_yesterday) }),
+            )
+            .await;
+        assert_eq!(
+            asked
+                .restore_at_next_start
+                .as_ref()
+                .map(|entry| entry.name.as_str()),
+            Some(snapshot_named(of_yesterday).as_str())
+        );
+        assert_eq!(
+            std::fs::read_to_string(&marker).unwrap().trim(),
+            snapshots.join(snapshot_named(of_yesterday)).to_str().unwrap()
+        );
+        let listed: SnapshotsResult = session.ok(method::SNAPSHOTS_LIST, Value::Null).await;
+        assert_eq!(listed.restore_at_next_start, asked.restore_at_next_start);
+        let withdrawn: SnapshotsRestoreResult = session.ok(method::SNAPSHOTS_RESTORE, json!({})).await;
+        assert_eq!(withdrawn.restore_at_next_start, None);
+        assert!(!marker.exists());
+        let listed: SnapshotsResult = session.ok(method::SNAPSHOTS_LIST, Value::Null).await;
+        assert_eq!(listed.restore_at_next_start, None);
+        let asked: SnapshotsRestoreResult = session
+            .ok(
+                method::SNAPSHOTS_RESTORE,
+                json!({ "name": snapshot_named(of_today) }),
+            )
+            .await;
+        assert_eq!(
+            asked
+                .restore_at_next_start
+                .as_ref()
+                .map(|entry| entry.name.as_str()),
+            Some(snapshot_named(of_today).as_str())
+        );
+        // Nothing is moved while the engine runs, and the records go on: a third download.
+        let later = session
+            .add(&lab, &quick.url("/later.bin"), json!({ "start_paused": true }))
+            .await;
+        assert_eq!(later.id, 3);
+        of_today
+    });
+    host.shutdown();
+    assert!(marker.is_file());
+    assert_eq!(held_by(&database).downloads.len(), 3);
+
+    // The next start puts the snapshot of today in the database's place: the records are those
+    // of that morning, the database of now is beside it under a name with the time, nothing
+    // of the files was touched, and the engine says what it did.
+    let before = now_in_seconds();
+    let host = lab.start();
+    let replaced = run(async {
+        let mut session = Session::connect(&host, &["downloads", "settings"]).await;
+        let info: EngineInfo = session.ok(method::ENGINE_INFO, Value::Null).await;
+        let restored = info
+            .database_restored
+            .expect("the engine says that a snapshot was put in the database's place");
+        assert_eq!(
+            restored.snapshot,
+            snapshots.join(snapshot_named(of_today)).display().to_string()
+        );
+        assert_eq!(restored.problem, None);
+        let replaced = PathBuf::from(restored.replaced.expect("where the database of now is"));
+        assert_eq!(info.database_moved_aside, None);
+        assert_eq!(session.hear_for(Duration::from_millis(300)).await, []);
+        assert_eq!(
+            session.states().await,
+            BTreeMap::from([(1, DownloadState::Completed)])
+        );
+        assert_eq!(settings_of(&session).await.general.theme, Theme::Dark);
+        // The list is as it was, with nothing to be put back; no snapshot is made of the same
+        // day. The engine works on: a download gets the next number.
+        let listed: SnapshotsResult = session.ok(method::SNAPSHOTS_LIST, Value::Null).await;
+        let names: Vec<&str> = listed.snapshots.iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(names, [snapshot_named(of_today), snapshot_named(of_yesterday)]);
+        assert_eq!(listed.restore_at_next_start, None);
+        let new = session.add(&lab, &quick.url("/new.bin"), json!({})).await;
+        assert_eq!(new.id, 2);
+        session.until_state(new.id, DownloadState::Completed).await;
+        replaced
+    });
+    host.shutdown();
+    assert!(before <= now_in_seconds());
+    assert!(!marker.exists());
+    assert_eq!(replaced.parent(), database.parent());
+    let mark = replaced
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .strip_prefix(database.file_name().unwrap().to_str().unwrap())
+        .expect("the name of the database, with a mark behind it")
+        .to_owned();
+    assert!(mark.starts_with(".replaced-"), "{mark}");
+    // The database of before holds the three downloads it had; the one in use, the two of now.
+    assert_eq!(held_by(&replaced).downloads.len(), 3);
+    assert_eq!(held_by(&database).downloads.len(), 2);
+    assert_eq!(snapshots_in(&snapshots), [of_yesterday, of_today]);
+    let files = lab.files();
+    assert_eq!(files.len(), 3, "{files:?}");
+    assert!(files.contains(&"done.bin".to_owned()) && files.contains(&"new.bin".to_owned()));
+    assert!(files.iter().any(|name| name.ends_with(".dlmpart")), "{files:?}");
+    assert_file_is(&lab.downloads().join("done.bin"), content);
+    // The log says it, once, with the snapshot and where the database of before is.
+    let said: Vec<String> = log
+        .lines_with("a snapshot was put in the database's place")
+        .into_iter()
+        .filter(|line| line.contains(replaced.to_str().unwrap()))
+        .collect();
+    assert_eq!(said.len(), 1, "{said:#?}");
+
+    // The start after that one says nothing of it, and the one after a word for a snapshot
+    // that is gone by then says why nothing was done: the database is as it was.
+    let host = lab.start();
+    run(async {
+        let session = Session::connect(&host, &[]).await;
+        let info: EngineInfo = session.ok(method::ENGINE_INFO, Value::Null).await;
+        assert_eq!(info.database_restored, None);
+        let asked: SnapshotsRestoreResult = session
+            .ok(
+                method::SNAPSHOTS_RESTORE,
+                json!({ "name": snapshot_named(of_yesterday) }),
+            )
+            .await;
+        assert!(asked.restore_at_next_start.is_some());
+    });
+    host.shutdown();
+    std::fs::remove_file(snapshots.join(snapshot_named(of_yesterday))).unwrap();
+    let host = lab.start();
+    run(async {
+        let session = Session::connect(&host, &["downloads"]).await;
+        let info: EngineInfo = session.ok(method::ENGINE_INFO, Value::Null).await;
+        let restored = info
+            .database_restored
+            .expect("the engine says what became of the word");
+        assert_eq!(
+            restored.snapshot,
+            snapshots.join(snapshot_named(of_yesterday)).display().to_string()
+        );
+        assert_eq!(restored.replaced, None);
+        assert!(
+            restored
+                .problem
+                .as_deref()
+                .is_some_and(|why| why.contains("not there")),
+            "{restored:?}"
+        );
+        assert_eq!(
+            session.states().await,
+            BTreeMap::from([(1, DownloadState::Completed), (2, DownloadState::Completed)])
+        );
+    });
+    host.shutdown();
+    assert!(!marker.exists());
+    assert!(replaced.is_file());
 }
 
 // ---------------------------------------------------------------------------------------------

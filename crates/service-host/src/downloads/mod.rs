@@ -61,6 +61,7 @@ mod rows;
 mod schedule_commands;
 mod secrets;
 mod settings;
+mod snapshots;
 mod stats;
 mod tools;
 mod waiting;
@@ -80,7 +81,7 @@ use ipc_protocol::{
     ShutdownResult,
 };
 use serde_json::Value;
-use storage::{Database, DownloadChange, DownloadPatch, Durability, Snapshot, SourceKind};
+use storage::{Database, DownloadChange, DownloadPatch, Durability, Snapshot, SourceKind, WaitingAnswer};
 use tokio::sync::{mpsc, watch};
 use tokio::task::{AbortHandle, JoinSet};
 
@@ -91,7 +92,7 @@ use categories::Categories;
 use queues::Queues;
 use schedule_commands::Schedules;
 pub(crate) use secrets::Secrets;
-use waiting::{Next, Rank};
+use waiting::{How, Next, Rank};
 
 /// How long the end of the service waits for what it cannot go on without: the downloads to
 /// come to rest, and the database to be let go of by whoever still holds it.
@@ -758,10 +759,37 @@ impl Service {
         };
         let verifying: Vec<i64> = recovered.verifying.iter().map(|id| id.get()).collect();
         let interrupted: Vec<i64> = recovered.interrupted.iter().map(|id| id.get()).collect();
-        for (id, queue, rank) in line_of_a_start(&verifying, &interrupted, queued) {
+        for (id, queue, rank, answer) in line_of_a_start(&verifying, &interrupted, queued) {
             // None of them is started because the user asks for it now: a wait before its next
-            // attempt that is on record is waited out.
-            self.queues.push(queue, id, rank, false);
+            // attempt that is on record is waited out. An answer that waited with the download
+            // when the run before ended waits with it again (Phase 11, subphase 11D): the file
+            // starts over, or is kept and goes first as a file that is only to be finished; a
+            // download given a new address asks before it starts over.
+            match answer {
+                None => self.queues.push(queue, id, rank, false),
+                Some(WaitingAnswer::StartOver) => self.queues.push_answered(
+                    queue,
+                    id,
+                    rank,
+                    How {
+                        start_over: true,
+                        keep_despite_mismatch: false,
+                    },
+                ),
+                Some(WaitingAnswer::Keep) => self.queues.push_answered(
+                    queue,
+                    id,
+                    Rank::Finishing,
+                    How {
+                        start_over: false,
+                        keep_despite_mismatch: true,
+                    },
+                ),
+                Some(WaitingAnswer::AskFirst) => {
+                    self.new_addresses.insert(id);
+                    self.queues.push(queue, id, rank, false);
+                }
+            }
         }
         if !interrupted.is_empty() || !verifying.is_empty() {
             tracing::info!(
@@ -1442,6 +1470,10 @@ impl Service {
                 let readings = self.readings();
                 respond.answer(encode(stats::Sampler::one_shot(&readings, now_in_milliseconds())));
             }
+            // The snapshots of the database (Phase 11, subphase 11D): listed, and one of them
+            // put back at the next start, on the user's word, where no download is at work.
+            Command::SnapshotsList => respond.answer(self.snapshots_list()),
+            Command::SnapshotsRestore(params) => respond.answer(self.snapshots_restore(params)),
         }
     }
 
@@ -1588,16 +1620,16 @@ fn line_of_a_start(
     verifying: &[i64],
     interrupted: &[i64],
     queued: Vec<storage::Queued>,
-) -> Vec<(u64, i64, Rank)> {
+) -> Vec<(u64, i64, Rank, Option<WaitingAnswer>)> {
     let queue_of = |id: i64| {
         queued
             .iter()
             .find(|waiting| waiting.id == id)
             .map(|waiting| waiting.queue_id)
     };
-    let being_finished: Vec<(u64, i64, Rank)> = verifying
+    let being_finished: Vec<(u64, i64, Rank, Option<WaitingAnswer>)> = verifying
         .iter()
-        .map(|id| (unsigned(*id), queue_of(*id).unwrap_or(1), Rank::Finishing))
+        .map(|id| (unsigned(*id), queue_of(*id).unwrap_or(1), Rank::Finishing, None))
         .collect();
     let (were_at_work, were_waiting): (Vec<_>, Vec<_>) = queued
         .into_iter()
@@ -1610,6 +1642,7 @@ fn line_of_a_start(
                 unsigned(waiting.id),
                 waiting.queue_id,
                 Rank::from(waiting.priority),
+                waiting.waiting_answer,
             )
         }))
         .collect()

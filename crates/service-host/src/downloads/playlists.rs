@@ -34,7 +34,9 @@ use ipc_protocol::{
 use media_manager::media::{Probed, ProbedItem, ProbedPlaylist, import_run, probe_run};
 use media_manager::tools::Inventory;
 use serde_json::Value;
-use storage::{Database, NewPlaylist, NewPlaylistItem, PlaylistItemRow, PlaylistRow, StorageError};
+use storage::{
+    Database, ItemFailure, NewPlaylist, NewPlaylistItem, PlaylistItemRow, PlaylistRow, StorageError,
+};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::task::AbortHandle;
 
@@ -58,7 +60,9 @@ pub(super) enum Step {
     /// says when the line may go on; a line whose reply goes unanswered ends.
     Probed {
         playlist: i64,
-        item: PlaylistItemRow,
+        /// Boxed: the row carries its reason since Phase 11, subphase 11D, and the step is
+        /// sent over a channel beside the small ones.
+        item: Box<PlaylistItemRow>,
         found: Result<(String, Box<ProbedItem>), Refusal>,
         reply: oneshot::Sender<()>,
     },
@@ -195,7 +199,7 @@ async fn run_line(start: LineStart) {
         if steps
             .send(Step::Probed {
                 playlist,
-                item,
+                item: Box::new(item),
                 found,
                 reply,
             })
@@ -231,7 +235,7 @@ async fn take_the_next_item(
         return Ok(None);
     };
     database
-        .set_playlist_item_state(next.id, PlaylistItemState::Queued, None)
+        .set_playlist_item_state(next.id, PlaylistItemState::Queued, None, None)
         .await?;
     next.state = PlaylistItemState::Queued;
     Ok(Some(next))
@@ -347,6 +351,26 @@ fn item_of(row: &PlaylistItemRow) -> PlaylistItem {
         selected: row.selected,
         state: row.state,
         download: row.download_id.map(unsigned),
+        failure_code: row.failure.as_ref().map(|failure| failure.code.clone()),
+        failure_detail: row.failure.as_ref().and_then(|failure| failure.detail.clone()),
+    }
+}
+
+/// Why an item failed, as the record keeps it (Phase 11, subphase 11D): the code of the
+/// refusal or the failure, and its words cut to what the column holds.
+fn reason_of(code: ErrorCode, message: &str) -> ItemFailure {
+    const MOST: usize = 1024;
+    let mut detail = message.to_owned();
+    if detail.len() > MOST {
+        let mut end = MOST;
+        while !detail.is_char_boundary(end) {
+            end -= 1;
+        }
+        detail.truncate(end);
+    }
+    ItemFailure {
+        code: code.as_str().to_owned(),
+        detail: (!detail.is_empty()).then_some(detail),
     }
 }
 
@@ -700,7 +724,7 @@ impl Service {
                 item,
                 found,
                 reply,
-            } => self.item_probed(playlist, item, found, reply).await,
+            } => self.item_probed(playlist, *item, found, reply).await,
             Step::Ended { playlist } => {
                 if self.lines.running.remove(&playlist).is_some() {
                     tracing::info!(playlist, "the line of a playlist has ended");
@@ -766,7 +790,7 @@ impl Service {
                     .enqueue_probed(role, &probed, &address, &params, ConflictPolicy::Rename)
                     .await
                 {
-                    Ok(summary) => Some(summary.id),
+                    Ok(summary) => Ok(summary.id),
                     Err(error) => {
                         tracing::warn!(
                             playlist,
@@ -775,7 +799,7 @@ impl Service {
                             reason = %error.message,
                             "an item of a playlist was not queued"
                         );
-                        None
+                        Err(reason_of(error.code, &error.message))
                     }
                 }
             }
@@ -790,7 +814,7 @@ impl Service {
                 // Unanswered: the line ends, and the item is new again for the next line.
                 if let Err(error) = self
                     .database
-                    .set_playlist_item_state(now.id, PlaylistItemState::New, None)
+                    .set_playlist_item_state(now.id, PlaylistItemState::New, None, None)
                     .await
                 {
                     let _ = self
@@ -809,16 +833,19 @@ impl Service {
                     reason = %refusal.error.message,
                     "an item of a playlist could not be probed"
                 );
-                None
+                Err(reason_of(refusal.error.code, &refusal.error.message))
             }
         };
-        let (state, download) = match queued {
-            Some(id) => (PlaylistItemState::Queued, Some(number(id))),
-            None => (PlaylistItemState::Failed, None),
+        // Why an item failed goes on record with its state (Phase 11, subphase 11D), where
+        // until then the log alone had it.
+        let (state, download, why) = match &queued {
+            Ok(id) => (PlaylistItemState::Queued, Some(number(*id)), None),
+            Err(why) => (PlaylistItemState::Failed, None, Some(why.clone())),
         };
+        let queued = queued.ok();
         if let Err(error) = self
             .database
-            .set_playlist_item_state(now.id, state, download)
+            .set_playlist_item_state(now.id, state, download, why)
             .await
         {
             let _ = self
@@ -842,9 +869,12 @@ impl Service {
     /// A media download has ended: the item of a playlist it was made of, if any, stands as
     /// it ended.
     pub(super) async fn item_of_download_ended(&mut self, id: u64, outcome: &Outcome) {
-        let state = match outcome {
-            Outcome::Completed(_) => PlaylistItemState::Completed,
-            Outcome::Failed(_) => PlaylistItemState::Failed,
+        let (state, why) = match outcome {
+            Outcome::Completed(_) => (PlaylistItemState::Completed, None),
+            Outcome::Failed(failure) => (
+                PlaylistItemState::Failed,
+                Some(reason_of(failure.code, &failure.detail)),
+            ),
             _ => return,
         };
         let item = match self.database.playlist_item_of_download(number(id)).await {
@@ -861,7 +891,7 @@ impl Service {
         };
         if let Err(error) = self
             .database
-            .set_playlist_item_state(item.id, state, Some(number(id)))
+            .set_playlist_item_state(item.id, state, Some(number(id)), why)
             .await
         {
             let _ = self
@@ -910,7 +940,7 @@ impl Service {
     async fn item_left(&mut self, item: &PlaylistItemRow) {
         if let Err(error) = self
             .database
-            .set_playlist_item_state(item.id, PlaylistItemState::New, None)
+            .set_playlist_item_state(item.id, PlaylistItemState::New, None, None)
             .await
         {
             let _ = self
@@ -1041,23 +1071,30 @@ impl Service {
                     // The line had taken it and not probed it yet: new again, for the line to
                     // take again below.
                     self.database
-                        .set_playlist_item_state(item.id, PlaylistItemState::New, None)
+                        .set_playlist_item_state(item.id, PlaylistItemState::New, None, None)
                         .await?;
                     continue;
                 };
                 let row = self.database.download_rows(vec![download]).await?.pop().flatten();
-                let state = match row.map(|row| row.status) {
+                let (state, why) = match row.as_ref().map(|row| row.status) {
                     None => {
                         self.item_left(item).await;
                         continue;
                     }
-                    Some(DownloadState::Completed) => PlaylistItemState::Completed,
-                    Some(DownloadState::Failed) => PlaylistItemState::Failed,
+                    Some(DownloadState::Completed) => (PlaylistItemState::Completed, None),
+                    // Why the download failed, as its own record says it.
+                    Some(DownloadState::Failed) => (
+                        PlaylistItemState::Failed,
+                        row.as_ref().and_then(|row| {
+                            row.error_code
+                                .map(|code| reason_of(code, row.error_detail.as_deref().unwrap_or_default()))
+                        }),
+                    ),
                     // At work, or waiting: the queues' to resume.
                     Some(_) => continue,
                 };
                 self.database
-                    .set_playlist_item_state(item.id, state, Some(download))
+                    .set_playlist_item_state(item.id, state, Some(download), why)
                     .await?;
             }
         }

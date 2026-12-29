@@ -464,7 +464,7 @@ function Row({
 }) {
   const title = item.title ?? item.url;
   return (
-    <li className="flex items-center gap-3 py-1">
+    <li className="flex flex-wrap items-center gap-3 py-1">
       <input
         type="checkbox"
         aria-label={words.select(title)}
@@ -489,6 +489,14 @@ function Row({
         {words.states[item.state]}
         {item.download === undefined ? "" : ` (${words.download(formatCount(item.download))})`}
       </span>
+      {item.failure_code !== undefined && (
+        <span
+          className="basis-full truncate pl-14 text-xs text-danger"
+          title={words.failure(item.failure_code, item.failure_detail)}
+        >
+          {words.failure(item.failure_code, item.failure_detail)}
+        </span>
+      )}
     </li>
   );
 }

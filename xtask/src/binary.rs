@@ -514,7 +514,7 @@ fn section_of(library: &str, symbol: &str) -> Option<Section> {
         Some(Section::Network)
     } else if is_secrets_library(library) || is_secret_function(library, symbol) {
         Some(Section::Secrets)
-    } else if OF_NO_SECTION.contains(&symbol) {
+    } else if is_of_no_section(library, symbol) {
         None
     } else if is_certificate_library(library) || is_certificate_function(symbol) {
         Some(Section::Certificates)
@@ -774,11 +774,18 @@ fn is_certificate_function(symbol: &str) -> bool {
 /// Functions of the Security framework of macOS that are recorded in no section, since they
 /// open no store and seal nothing: the words of macOS for the status of a call that failed,
 /// which security-framework asks for in the message of any error, of the certificate stores
-/// and of the keychain alike. A list by name, so that an unknown function of the framework
-/// still lands in a section, to be reviewed there (Phase 11, subphase 11C; D164, point 9: the
+/// and of the keychain alike. A list by library and name, so that an unknown function of the
+/// framework still lands in a section, to be reviewed there, and a function of the same name in
+/// another library is judged as that library's (Phase 11, subphase 11C; D164, point 9: the
 /// tests of `platform-services` carry the keychain and its errors, and may have nothing of the
 /// certificate stores).
-const OF_NO_SECTION: &[&str] = &["SecCopyErrorMessageString"];
+const OF_NO_SECTION: &[(&str, &str)] = &[("Security.framework", "SecCopyErrorMessageString")];
+
+fn is_of_no_section(library: &str, symbol: &str) -> bool {
+    OF_NO_SECTION
+        .iter()
+        .any(|(part, name)| library.contains(part) && symbol == *name)
+}
 
 /// System libraries whose purpose is to keep secrets for the user: the credential dialogs and
 /// the vault of Windows, and the library through which its data protection is also reached.
@@ -1512,8 +1519,15 @@ mod tests {
         assert!(is_certificate_function("kSecPolicyAppleSSL"));
         assert!(is_certificate_function("kSecTrustResultValue"));
         assert!(!is_certificate_function("kSecClass"));
-        // The words of an error are of neither store: recorded in no section.
+        // The words of an error are of neither store: recorded in no section, in the framework
+        // and in it alone; a function of that name in a library of the certificates would be one.
         assert_eq!(section_of(SECURITY, "SecCopyErrorMessageString"), None);
+        assert!(is_of_no_section(SECURITY, "SecCopyErrorMessageString"));
+        assert!(!is_of_no_section("crypt32.dll", "SecCopyErrorMessageString"));
+        assert_eq!(
+            section_of("crypt32.dll", "SecCopyErrorMessageString"),
+            Some(Section::Certificates)
+        );
         // The library that fetches over the network is a networking library, and a refused one.
         assert!(is_network_library("cryptnet.dll"));
     }

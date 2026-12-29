@@ -309,7 +309,14 @@ function PageBody({ page, ...props }: SettingsDialogProps & { page: Page }) {
           visibility={props.visibility ?? ALWAYS_SEEN}
         />
       )}
-      {page === "storage" && <StoragePage {...shared} />}
+      {page === "storage" && (
+        <StoragePage
+          {...shared}
+          connection={connection}
+          servesSnapshots={serves("snapshots")}
+          info={engine.phase === "connected" ? engine.info : null}
+        />
+      )}
       {failure}
     </>
   );

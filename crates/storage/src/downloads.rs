@@ -295,6 +295,35 @@ pub struct DownloadRow {
     /// What kind of source the download is of (Phase 8, subphase 8E): who runs it, and whether
     /// the metadata of a media item stands beside it.
     pub source_kind: SourceKind,
+    /// The answer the download was given while it waits for a place (Phase 11, subphase 11D;
+    /// docs/phase-11-plan.md, section 4.7): read when it is taken up after a start, and gone
+    /// with every change of state but to `queued`. `None` for a download that was given none.
+    pub waiting_answer: Option<WaitingAnswer>,
+}
+
+/// The answer a download that waits for a place was given, which the service holds in memory
+/// while it runs and the record holds across the engine's end (Phase 11, subphase 11D).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitingAnswer {
+    /// What was fetched is given up, and the file starts from its first byte.
+    StartOver,
+    /// The file is kept although its digest is not the one it should have.
+    Keep,
+    /// The download was given a new address: it asks before it starts over, whatever the
+    /// settings say.
+    AskFirst,
+}
+
+impl WaitingAnswer {
+    pub const ALL: &[Self] = &[Self::StartOver, Self::Keep, Self::AskFirst];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::StartOver => "start_over",
+            Self::Keep => "keep",
+            Self::AskFirst => "ask_first",
+        }
+    }
 }
 
 /// A download as it is recorded, with the parts of its file.
@@ -432,7 +461,16 @@ impl DownloadPatch {
     #[must_use]
     pub fn status(mut self, status: DownloadState) -> Self {
         self.state = Some(status);
-        self.set("status", text(status.as_str()))
+        let patch = self.set("status", text(status.as_str()));
+        // The answer a download waits with for a place goes with the place (Phase 11, subphase
+        // 11D): a download that starts, is paused or stopped, fails or completes waits with it
+        // no more; one that is put in the line keeps what it was given, and a patch that names
+        // the answer sets it after this.
+        if status == DownloadState::Queued {
+            patch
+        } else {
+            patch.set("waiting_answer", Value::Null)
+        }
     }
 
     /// The name the file has, and the name it had before a number was added to it. The name
@@ -659,6 +697,17 @@ impl DownloadPatch {
     #[must_use]
     pub fn private_allowed(self, allowed: bool) -> Self {
         self.set("private_allowed", Value::Integer(i64::from(allowed)))
+    }
+
+    /// The answer the download waits with for a place, or that it waits with none (Phase 11,
+    /// subphase 11D). Written after the state where a patch names both: a state other than
+    /// `queued` clears the answer by itself ([`DownloadPatch::status`]).
+    #[must_use]
+    pub fn waiting_answer(self, answer: Option<WaitingAnswer>) -> Self {
+        self.set(
+            "waiting_answer",
+            answer.map_or(Value::Null, |answer| text(answer.as_str())),
+        )
     }
 
     /// What the patch says of the state, for the row of `events` that goes with it. `None` if
@@ -1125,7 +1174,7 @@ pub(crate) const COLUMNS: &str = "id, url, filename, base_name, destination, tot
      generation, max_connections, conflict_policy, expected_digest, digest_origin, actual_digest, \
      integrity, retry_count, next_retry_at, clean_stop, part_fingerprint, origin, size_cap, \
      volume_syncs, private_allowed, priority, queue_id, queue_position, category_id, speed_limit_bps, \
-     browser, source_kind";
+     browser, source_kind, waiting_answer";
 
 /// The place of a column in a row that was read with [`COLUMNS`]. It is worked out when the
 /// crate is built: a row is read by places, which costs nothing, where reading it by names
@@ -1206,6 +1255,7 @@ fn read_row(row: &Row<'_>) -> Result<DownloadRow, StorageError> {
     let max_connections: Option<i64> = row.get(const { place("max_connections") })?;
     let retry_count: i64 = row.get(const { place("retry_count") })?;
     let source_kind: String = row.get(const { place("source_kind") })?;
+    let waiting_answer: Option<String> = row.get(const { place("waiting_answer") })?;
 
     Ok(DownloadRow {
         id: row.get(const { place("id") })?,
@@ -1296,6 +1346,16 @@ fn read_row(row: &Row<'_>) -> Result<DownloadRow, StorageError> {
             .filter(|limit| *limit > 0),
         browser: row.get(const { place("browser") })?,
         source_kind: word("source_kind", &source_kind, SourceKind::ALL, SourceKind::as_str)?,
+        waiting_answer: waiting_answer
+            .map(|answer| {
+                word(
+                    "waiting_answer",
+                    &answer,
+                    WaitingAnswer::ALL,
+                    WaitingAnswer::as_str,
+                )
+            })
+            .transpose()?,
     })
 }
 
@@ -1378,20 +1438,22 @@ pub(crate) fn find_by_url(
         .collect()
 }
 
-/// A download that waits for a place: its number, its priority, and where it stands.
+/// A download that waits for a place: its number, its priority, where it stands, and the
+/// answer it waits with, if it was given one (Phase 11, subphase 11D).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Queued {
     pub id: i64,
     pub priority: Priority,
     pub queue_id: i64,
     pub queue_position: u64,
+    pub waiting_answer: Option<WaitingAnswer>,
 }
 
 /// The downloads that wait for a place, queue by queue and in the order of their places, each
 /// with its priority: read in the index of the queues, which has them in that order.
 pub(crate) fn queued(connection: &Connection) -> Result<Vec<Queued>, StorageError> {
     let mut statement = connection.prepare_cached(
-        "SELECT id, priority, queue_id, queue_position FROM downloads INDEXED BY idx_downloads_queue
+        "SELECT id, priority, queue_id, queue_position, waiting_answer FROM downloads INDEXED BY idx_downloads_queue
          WHERE status = 'queued' ORDER BY queue_id, queue_position, id",
     )?;
     let found = statement.query_map([], |row| {
@@ -1400,16 +1462,27 @@ pub(crate) fn queued(connection: &Connection) -> Result<Vec<Queued>, StorageErro
             row.get::<_, i64>(1)?,
             row.get::<_, i64>(2)?,
             row.get::<_, i64>(3)?,
+            row.get::<_, Option<String>>(4)?,
         ))
     })?;
     let mut waiting = Vec::new();
     for one in found {
-        let (id, priority, queue_id, queue_position) = one?;
+        let (id, priority, queue_id, queue_position, waiting_answer) = one?;
         waiting.push(Queued {
             id,
             priority: priority_of(priority),
             queue_id,
             queue_position: unsigned("queue_position", queue_position)?,
+            waiting_answer: waiting_answer
+                .map(|answer| {
+                    word(
+                        "waiting_answer",
+                        &answer,
+                        WaitingAnswer::ALL,
+                        WaitingAnswer::as_str,
+                    )
+                })
+                .transpose()?,
         });
     }
     Ok(waiting)
@@ -1419,7 +1492,7 @@ pub(crate) fn queued(connection: &Connection) -> Result<Vec<Queued>, StorageErro
 /// line of the queue follows after the places were changed.
 pub(crate) fn queued_in(connection: &Connection, queue: i64) -> Result<Vec<Queued>, StorageError> {
     let mut statement = connection.prepare_cached(
-        "SELECT id, priority, queue_id, queue_position FROM downloads INDEXED BY idx_downloads_queue
+        "SELECT id, priority, queue_id, queue_position, waiting_answer FROM downloads INDEXED BY idx_downloads_queue
          WHERE queue_id = ?1 AND status = 'queued' ORDER BY queue_position, id",
     )?;
     let found = statement.query_map(params![queue], |row| {
@@ -1428,16 +1501,27 @@ pub(crate) fn queued_in(connection: &Connection, queue: i64) -> Result<Vec<Queue
             row.get::<_, i64>(1)?,
             row.get::<_, i64>(2)?,
             row.get::<_, i64>(3)?,
+            row.get::<_, Option<String>>(4)?,
         ))
     })?;
     let mut waiting = Vec::new();
     for one in found {
-        let (id, priority, queue_id, queue_position) = one?;
+        let (id, priority, queue_id, queue_position, waiting_answer) = one?;
         waiting.push(Queued {
             id,
             priority: priority_of(priority),
             queue_id,
             queue_position: unsigned("queue_position", queue_position)?,
+            waiting_answer: waiting_answer
+                .map(|answer| {
+                    word(
+                        "waiting_answer",
+                        &answer,
+                        WaitingAnswer::ALL,
+                        WaitingAnswer::as_str,
+                    )
+                })
+                .transpose()?,
         });
     }
     Ok(waiting)

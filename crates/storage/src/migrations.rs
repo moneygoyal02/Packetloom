@@ -93,6 +93,14 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../migrations/0010_media_jobs.sql"),
         then: None,
     },
+    // Phase 11, subphase 11D (docs/phase-11-plan.md, section 4.7; docs/roadmap.md, D165): why
+    // an item of a playlist failed, and the answer a download waits with for a place; three
+    // columns, empty for every row that is there, and no row of any table changes.
+    Migration {
+        version: 11,
+        sql: include_str!("../migrations/0011_reliability.sql"),
+        then: None,
+    },
 ];
 
 /// The fourth migration writes every name a second time, in the form the lists compare
@@ -126,7 +134,7 @@ fn fold_the_names(transaction: &Transaction<'_>) -> Result<(), StorageError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: u32 = 10;
+pub const LATEST_SCHEMA_VERSION: u32 = 11;
 
 pub(crate) fn current_version(connection: &Connection) -> Result<u32, StorageError> {
     Ok(connection.pragma_query_value(None, "user_version", |row| row.get(0))?)
@@ -2033,7 +2041,6 @@ mod tests {
 
     #[test]
     fn the_tenth_migration_adds_the_jobs_of_the_media_manager_and_keeps_every_row_of_each_earlier_version() {
-        assert_eq!(LATEST_SCHEMA_VERSION, 10);
         for version in 1..=9 {
             let mut connection = database_of_an_earlier_build(version.min(6));
             // What the ninth version makes of it is what the tenth has to keep.
@@ -2071,7 +2078,7 @@ mod tests {
                 "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name",
             );
 
-            apply(&mut connection).unwrap();
+            apply_up_to(&mut connection, 10).unwrap();
             assert_eq!(
                 current_version(&connection).unwrap(),
                 10,
@@ -2126,6 +2133,159 @@ mod tests {
                     rows(&connection, "SELECT state, download_id FROM playlist_items"),
                     [["'completed'", "9"]]
                 );
+            }
+        }
+    }
+
+    /// Phase 11, subphase 11D: the eleventh migration adds three columns and changes no row.
+    /// From every version before it, with what a build of the tenth version recorded of the
+    /// media manager and its jobs; the columns take the words they are for and no other.
+    #[test]
+    fn the_eleventh_migration_adds_the_reasons_and_the_answer_and_keeps_every_row_of_each_earlier_version() {
+        assert_eq!(LATEST_SCHEMA_VERSION, 11);
+        for version in 1..=10 {
+            let mut connection = database_of_an_earlier_build(version.min(6));
+            // What the tenth version makes of it is what the eleventh has to keep.
+            apply_up_to(&mut connection, 10).unwrap();
+            if version >= 9 {
+                connection
+                    .execute_batch(
+                        "INSERT INTO media_metadata (download_id, title, duration, media_kind, chapters)
+                           VALUES (9, 'A film', 61, 'video', '[{\"title\":\"One\",\"start\":0,\"end\":30}]');
+                         INSERT INTO playlists (id, source_url, title, item_count, imported_at)
+                           VALUES (1, 'https://media.example/list', 'A list', 2, 1000);
+                         INSERT INTO playlist_items (playlist_id, position, source_url, title, state, download_id)
+                           VALUES (1, 0, 'https://media.example/a', 'Item a', 'completed', 9);
+                         INSERT INTO playlist_items (playlist_id, position, source_url, title, state)
+                           VALUES (1, 1, 'https://media.example/b', 'Item b', 'failed');",
+                    )
+                    .unwrap();
+            }
+            if version >= 10 {
+                connection
+                    .execute_batch(
+                        "INSERT INTO media_jobs (id, download_id, kind, input_paths, created_at)
+                           VALUES (1, 9, 'thumbnail', '[]', 1001)",
+                    )
+                    .unwrap();
+            }
+            let tables: Vec<String> = rows(
+                &connection,
+                "SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name",
+            )
+            .into_iter()
+            .map(|row| row[0].trim_matches('\'').to_owned())
+            .collect();
+            let everything = |connection: &Connection| -> Vec<Vec<Vec<String>>> {
+                tables
+                    .iter()
+                    .map(|table| rows(connection, &format!("SELECT * FROM {table} ORDER BY 1")))
+                    .collect()
+            };
+            let before = everything(&connection);
+            let indexes_before = rows(
+                &connection,
+                "SELECT name, tbl_name FROM sqlite_schema WHERE type = 'index' ORDER BY name",
+            );
+
+            apply(&mut connection).unwrap();
+            assert_eq!(
+                current_version(&connection).unwrap(),
+                11,
+                "from version {version}"
+            );
+
+            // Every row of every table is as it was, read without the new columns; no table and
+            // no index is new; the three columns are there and empty.
+            let after = everything(&connection);
+            assert_eq!(after.len(), before.len(), "from version {version}");
+            for (table, (was, is)) in tables.iter().zip(before.iter().zip(after.iter())) {
+                let added = match table.as_str() {
+                    "playlist_items" => 2,
+                    "downloads" => 1,
+                    _ => 0,
+                };
+                assert_eq!(was.len(), is.len(), "from version {version}: the rows of {table}");
+                for (row_was, row_is) in was.iter().zip(is.iter()) {
+                    assert_eq!(
+                        row_is.len(),
+                        row_was.len() + added,
+                        "from version {version}: {table}"
+                    );
+                    assert_eq!(
+                        &row_is[..row_was.len()],
+                        &row_was[..],
+                        "from version {version}: {table}"
+                    );
+                    assert!(
+                        row_is[row_was.len()..].iter().all(|value| value == "NULL"),
+                        "from version {version}: {table}: {row_is:?}"
+                    );
+                }
+            }
+            assert_eq!(
+                rows(
+                    &connection,
+                    "SELECT name, tbl_name FROM sqlite_schema WHERE type = 'index' ORDER BY name",
+                ),
+                indexes_before,
+                "from version {version}"
+            );
+            assert_eq!(
+                rows(
+                    &connection,
+                    "SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name"
+                )
+                .into_iter()
+                .map(|row| row[0].trim_matches('\'').to_owned())
+                .collect::<Vec<String>>(),
+                tables,
+                "from version {version}"
+            );
+            assert_eq!(rows(&connection, "PRAGMA integrity_check"), [["'ok'"]]);
+            assert!(rows(&connection, "PRAGMA foreign_key_check").is_empty());
+
+            // The columns take their words. The answer is one of three; a reason is any text.
+            if version >= 9 {
+                connection
+                    .execute_batch(
+                        "UPDATE playlist_items SET failure_code = 'media_unavailable', failure_detail = 'gone'
+                           WHERE position = 1",
+                    )
+                    .unwrap();
+                assert_eq!(
+                    rows(
+                        &connection,
+                        "SELECT state, failure_code, failure_detail FROM playlist_items ORDER BY position"
+                    ),
+                    [
+                        ["'completed'", "NULL", "NULL"],
+                        ["'failed'", "'media_unavailable'", "'gone'"]
+                    ]
+                );
+            }
+            // The first version has no download to say it of.
+            let has_a_download = rows(&connection, "SELECT count(*) FROM downloads") != [["0"]];
+            for (answer, taken) in [
+                ("start_over", true),
+                ("keep", true),
+                ("ask_first", true),
+                ("NULL", true),
+                ("overwrite", false),
+                ("", false),
+            ] {
+                if !has_a_download {
+                    break;
+                }
+                let value = if answer == "NULL" {
+                    "NULL".to_owned()
+                } else {
+                    format!("'{answer}'")
+                };
+                let written = connection.execute_batch(&format!(
+                    "UPDATE downloads SET waiting_answer = {value} WHERE id = (SELECT min(id) FROM downloads)"
+                ));
+                assert_eq!(written.is_ok(), taken, "from version {version}: {answer:?}");
             }
         }
     }

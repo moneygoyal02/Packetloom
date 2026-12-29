@@ -972,6 +972,38 @@ export const strings = {
     snapshots: "Make a copy of the database once a day, when the engine starts",
     snapshotsNote:
       "The three newest copies are kept beside the database. A change holds from the next start.",
+    // The copies put back (Phase 11, subphase 11D; docs/phase-11-plan.md, section 4.6): the
+    // question is asked first, and the engine moves nothing while it runs.
+    restore: {
+      heading: "Copies on record",
+      intro:
+        "A copy is the list of downloads and the settings as they were at a moment. One can be put in the database's place at the next start of the engine: the database of now is moved aside beside the copies, not deleted, and downloaded files stay where they are.",
+      notServed: "This engine keeps no copies to put back.",
+      reading: "Reading the copies…",
+      notRead: (reason: string) => `The copies could not be read. ${reason}`,
+      none: "No copy is on record. One is made once a day when the engine starts, while the box above is ticked.",
+      list: "Copies, newest first",
+      entry: (moment: string, size: string) => `${moment}, ${size}`,
+      ofTheMovedAside: "of the database that was moved aside",
+      putBack: (moment: string) => `Put back the copy of ${moment}`,
+      question: (moment: string) =>
+        `Put the copy of ${moment} in the database's place at the next start of the engine? The list of downloads and the settings go back to that moment; what was added since is in the database of now, which is moved aside beside the copies and not deleted. Downloaded files stay where they are. The engine refuses while a download is at work.`,
+      confirm: "Yes, at the next start",
+      cancel: "No, keep the database",
+      pending: (moment: string) =>
+        `At the next start of the engine, the copy of ${moment} is put in the database's place.`,
+      withdraw: "Keep the database as it is",
+      asked: (moment: string) => `The copy of ${moment} will be put back at the next start.`,
+      withdrawn: "The database stays as it is.",
+      refused: (reason: string) => `Not done. ${reason}`,
+      movedAsideOffer: (moment: string) =>
+        `The engine could not read its database when it started and moved it aside; the list and the settings it runs on are new and empty. The newest copy of the earlier database is of ${moment}: put back at the next start, the list of downloads and the settings go on from there.`,
+      restoredNote: (moment: string, replaced: string) =>
+        `At this start the copy of ${moment} was put in the database's place. The database of before is at ${replaced}.`,
+      notRestoredNote: (snapshot: string, problem: string) =>
+        `At this start the copy ${snapshot} was not put in the database's place: ${problem} The database is as it was.`,
+      noReason: "no reason was given.",
+    },
     // The limit for everything (Phase 6, subphase 6F; docs/phase-6-plan.md, section 4.4).
     limit: {
       heading: "Speed limit for everything",
@@ -1328,6 +1360,9 @@ export const strings = {
         unavailable: "No longer listed",
       },
       download: (id: string) => `download ${id}`,
+      // Why an item failed (Phase 11, subphase 11D): the code of the refusal and its words.
+      failure: (code: string, detail: string | undefined) =>
+        detail === undefined ? code : `${code}: ${detail}`,
       duration: (shown: string) => `Duration ${shown}`,
       queued: (title: string) => `The selection of ${title} is being queued.`,
       refreshing: "Refreshing…",
@@ -1365,7 +1400,14 @@ export const strings = {
     databaseFile: "Database file",
     databaseMovedAside: "Earlier database, moved aside",
     databaseMovedAsideNote:
-      "The engine could not read its database when it started. It moved the file aside and runs on a new, empty one: the earlier list of downloads and the earlier settings are not in use. Downloaded files are where they were.",
+      "The engine could not read its database when it started. It moved the file aside and runs on a new, empty one: the earlier list of downloads and the earlier settings are not in use. Downloaded files are where they were. The Storage page lists the copies of the earlier database, if there are any, to go on from.",
+    databaseRestored: "Copy put in the database's place at this start",
+    databaseReplaced: "Database of before, moved aside",
+    databaseNotRestored: "Copy that was not put in the database's place",
+    databaseRestoredNote:
+      "At this start the engine put a copy of the database in its place, as asked on the Storage page. The list of downloads and the settings are those of the copy's moment; the database of before is beside it, not deleted. Downloaded files are where they were.",
+    databaseNotRestoredNote: (problem: string) =>
+      `A copy was asked for at this start and was not put in the database's place: ${problem} The database is as it was.`,
     localOnly:
       "These are the application's own files. They stay on this computer. Downloaded files are separate and go to the folder you choose.",
     reloadHeading: "This window",

@@ -193,6 +193,21 @@ describe("the Playlists page", () => {
     await waitFor(() => {
       expect(page().getByText(/Completed \(download 1\)/)).toBeInTheDocument();
     });
+    // An item that failed says why, in the words the engine put on record (Phase 11,
+    // subphase 11D); a reason stands with a failure alone.
+    engine.playlistItemEnded(1, 0, "failed", {
+      code: "network",
+      detail: "the host could not be reached",
+    });
+    await waitFor(() => {
+      expect(page().getByText("network: the host could not be reached")).toBeInTheDocument();
+    });
+    expect(page().getByText(/Failed \(download 1\)/)).toBeInTheDocument();
+    engine.playlistItemEnded(1, 0, "completed");
+    await waitFor(() => {
+      expect(page().queryByText(/network: the host/)).not.toBeInTheDocument();
+    });
+    expect(page().getByText(/Completed \(download 1\)/)).toBeInTheDocument();
 
     // Refreshed from the source: an entry that went is no longer listed, a new one is new.
     engine.toolLists(LIST, {

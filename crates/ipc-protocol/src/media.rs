@@ -644,6 +644,14 @@ pub struct PlaylistItem {
     /// The download that was made of it, where one was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub download: Option<u64>,
+    /// Why it failed, where it did (Phase 11, subphase 11D): the code of the refusal or the
+    /// failure, one of section 1.8's, and the words that went with it, as the line wrote them
+    /// to the log before. Left out for an item that did not fail, and for one that failed
+    /// before the reason went on record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_detail: Option<String>,
 }
 
 /// The answer to `media.playlist.items`.

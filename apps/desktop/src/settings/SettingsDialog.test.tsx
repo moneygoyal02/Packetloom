@@ -424,6 +424,118 @@ describe("the settings", () => {
     expect(snapshots).not.toBeChecked();
   });
 
+  it("list the copies of the database on the Storage page, ask before one is put back, and take the word back", async () => {
+    const { engine, user } = await renderDialog();
+    await goTo(user, "Storage");
+    const section = () => within(page().getByRole("region", { name: "Copies on record" }));
+    const copies = within(await section().findByRole("list", { name: "Copies, newest first" }));
+    const entries = copies.getAllByRole("listitem").map((item) => item.textContent);
+    expect(entries).toHaveLength(2);
+    // The newest first, each with its moment by this computer's clock and its size.
+    expect(entries[0]).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}, 64\.0 KiB/);
+    expect(entries[1]).toMatch(/60\.0 KiB/);
+    expect(section().queryByRole("note")).not.toBeInTheDocument();
+
+    // The question comes first, and "no" sends nothing.
+    const putBack = copies.getAllByRole("button", { name: /Put back the copy of/ })[0];
+    if (putBack === undefined) {
+      throw new Error("the newest copy has no button");
+    }
+    await user.click(putBack);
+    const question = section().getByRole("group", {
+      name: /Put the copy of .* in the database's place/,
+    });
+    expect(question).toHaveTextContent(/moved aside beside the copies and not deleted/);
+    await user.click(within(question).getByRole("button", { name: "No, keep the database" }));
+    expect(section().queryByRole("group")).not.toBeInTheDocument();
+    expect(engine.requests.filter((request) => request.method === "snapshots.restore")).toEqual([]);
+    expect(engine.restoreAsked).toBeNull();
+
+    // "Yes" asks the engine, which says what is to be put back at the next start.
+    await user.click(putBack);
+    await user.click(section().getByRole("button", { name: "Yes, at the next start" }));
+    expect(await section().findByRole("status")).toHaveTextContent(
+      /The copy of .* will be put back at the next start\./,
+    );
+    expect(engine.restoreAsked?.name).toBe("snapshot-1796644800.sqlite3");
+    expect(engine.requests.filter((request) => request.method === "snapshots.restore")).toEqual([
+      {
+        method: "snapshots.restore",
+        params: { name: "snapshot-1796644800.sqlite3", of_the_database_moved_aside: false },
+      },
+    ]);
+    expect(section().getByRole("note")).toHaveTextContent(
+      /At the next start of the engine, the copy of .* is put in the database's place\./,
+    );
+    expect(putBack).toBeDisabled();
+
+    // The word is taken back with one button, and the page says the database stays.
+    await user.click(section().getByRole("button", { name: "Keep the database as it is" }));
+    expect(await section().findByRole("status")).toHaveTextContent("The database stays as it is.");
+    expect(engine.restoreAsked).toBeNull();
+    expect(section().queryByRole("note")).not.toBeInTheDocument();
+    expect(putBack).toBeEnabled();
+  });
+
+  it("say why the engine refuses to put a copy back, and offer the newest copy of a database moved aside", async () => {
+    const engine = new FakeEngine();
+    const aside = `${engine.info.paths.database_file}.damaged-1`;
+    engine.info = { ...engine.info, database_moved_aside: aside };
+    engine.snapshots = [
+      {
+        name: "snapshot-1796472000.sqlite3",
+        made_at: 1_796_472_000_000,
+        bytes: 70_000,
+        of_the_database_moved_aside: true,
+      },
+      {
+        name: "snapshot-1796385600.sqlite3",
+        made_at: 1_796_385_600_000,
+        bytes: 68_000,
+        of_the_database_moved_aside: true,
+      },
+    ];
+    // A download at work: the engine refuses until it has ended.
+    engine.seed(1, () => ({ state: "downloading" }));
+    const { user } = await renderDialog(engine);
+    await goTo(user, "Storage");
+    const section = () => within(page().getByRole("region", { name: "Copies on record" }));
+    const offer = await section().findByRole("note");
+    expect(offer).toHaveTextContent(
+      /could not read its database when it started and moved it aside.*The newest copy of the earlier database is of/,
+    );
+    const copies = within(section().getByRole("list", { name: "Copies, newest first" }));
+    expect(copies.getAllByRole("listitem")).toHaveLength(2);
+    expect(copies.getAllByRole("listitem")[0]).toHaveTextContent(
+      "(of the database that was moved aside)",
+    );
+
+    await user.click(within(offer).getByRole("button", { name: /Put back the copy of/ }));
+    await user.click(section().getByRole("button", { name: "Yes, at the next start" }));
+    expect(await section().findByRole("alert")).toHaveTextContent(
+      /Not done\. download \d+ is at work; a copy is put back only while no download is/,
+    );
+    expect(engine.restoreAsked).toBeNull();
+    expect(engine.requests.filter((request) => request.method === "snapshots.restore")).toEqual([
+      {
+        method: "snapshots.restore",
+        params: { name: "snapshot-1796472000.sqlite3", of_the_database_moved_aside: true },
+      },
+    ]);
+  });
+
+  it("say on the Storage page that an engine without the capability keeps no copies to put back", async () => {
+    const engine = new FakeEngine();
+    engine.info = {
+      ...engine.info,
+      capabilities: engine.info.capabilities.filter((capability) => capability !== "snapshots"),
+    };
+    const { user } = await renderDialog(engine);
+    await goTo(user, "Storage");
+    expect(page().getByText("This engine keeps no copies to put back.")).toBeInTheDocument();
+    expect(engine.requests.filter((request) => request.method === "snapshots.list")).toEqual([]);
+  });
+
   it("show the diagnostics and the way to load the interface again on the Advanced page", async () => {
     const { user } = await renderDialog();
     await goTo(user, "Advanced");
