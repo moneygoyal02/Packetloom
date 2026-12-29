@@ -169,8 +169,12 @@ pub(crate) fn withdraw_restore(database: &Path) -> io::Result<()> {
 /// What a start made of the word that a snapshot was to be put back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Restore {
-    /// The snapshot is in the database's place; the database that was there is at `replaced`.
-    Done { snapshot: PathBuf, replaced: PathBuf },
+    /// The snapshot is in the database's place; the database that was there is at `replaced`,
+    /// or there was none to move aside.
+    Done {
+        snapshot: PathBuf,
+        replaced: Option<PathBuf>,
+    },
     /// The snapshot was not put back, and the database is as it was. The words say why.
     NotDone { snapshot: PathBuf, why: String },
 }
@@ -220,71 +224,214 @@ fn copy_whole(from: &Path, to: &Path) -> io::Result<()> {
     target.sync_all()
 }
 
+/// The file beside the database that a start writes while it puts a snapshot in the database's
+/// place: `<database>.restoring-from`, with the path of the snapshot on its first line and,
+/// on its second, the name the database of now is given. It stands from the moment the copy
+/// is whole and checked until the copy has the database's name, so that a start which ends
+/// in between is finished by the next (`finish_what_a_start_left`).
+pub(crate) fn restore_note(database: &Path) -> PathBuf {
+    let mut name = database.as_os_str().to_owned();
+    name.push(".restoring-from");
+    PathBuf::from(name)
+}
+
+/// The file the copy of a snapshot is written to before it is given the database's name:
+/// `<database>.restoring`.
+pub(crate) fn restore_staging(database: &Path) -> PathBuf {
+    let mut name = database.as_os_str().to_owned();
+    name.push(".restoring");
+    PathBuf::from(name)
+}
+
 /// Puts the snapshot the user asked for in the database's place, if the user asked for one:
-/// before the database is opened for use, at a start (Phase 11, subphase 11D). The word is
-/// removed first, so that a start that fails here is not repeated at the next.
+/// before the database is opened for use, at a start (Phase 11, subphase 11D). First, what a
+/// start before this one left in the middle of the same is finished or cleared away
+/// (`finish_what_a_start_left`); then the word is read.
+///
+/// The order of the steps is what makes a start that ends anywhere in them safe: the snapshot
+/// is copied beside the database's place and the copy is checked as a database is checked
+/// (its schema, then every page) before anything is moved; the word is taken away, and a note
+/// of what is being done is written, before the database of now goes aside; and the copy is
+/// given the database's name last. A word that was taken away is never acted on twice, so a
+/// snapshot is never put over a database that has been written to since; a note is acted on
+/// by the next start, which finds the copy whole and checked.
 ///
 /// # Errors
 ///
-/// If the word cannot be read or removed. What the copy came to is said in the outcome, not
-/// as an error: a start goes on with the database it has.
+/// If the word or the note cannot be read or removed. What the copy came to is said in the
+/// outcome, not as an error: a start goes on with the database it has.
 pub(crate) fn restore_if_asked(database: &Path, now: SystemTime) -> io::Result<Option<Restore>> {
+    if let Some(finished) = finish_what_a_start_left(database, now)? {
+        // A word given since is read by the next start, so that one start does one thing.
+        return Ok(Some(finished));
+    }
     let Some(snapshot) = restore_asked(database)? else {
         return Ok(None);
     };
-    withdraw_restore(database)?;
-    let not_done = |why: String| {
-        Some(Restore::NotDone {
+    let staging = restore_staging(database);
+    let not_done = |why: String| -> io::Result<Option<Restore>> {
+        let _ = std::fs::remove_file(&staging);
+        withdraw_restore(database)?;
+        Ok(Some(Restore::NotDone {
             snapshot: snapshot.clone(),
             why,
-        })
+        }))
     };
     let names_a_snapshot = snapshot
         .file_name()
         .and_then(|name| name.to_str())
         .is_some_and(is_a_snapshot_name);
     if !names_a_snapshot || !is_in_a_snapshots_folder(database, &snapshot) {
-        return Ok(not_done(
-            "it is not a snapshot of this database, by its name or by where it lies".to_owned(),
-        ));
+        return not_done("it is not a snapshot of this database, by its name or by where it lies".to_owned());
     }
     if !snapshot.is_file() {
-        return Ok(not_done("it is not there any more".to_owned()));
+        return not_done("it is not there any more".to_owned());
     }
-    // The copy is made beside the database's place first, and given the name only when it is
-    // whole and on the disk: a start that ends in the middle leaves the database it found.
-    let mut staging = database.as_os_str().to_owned();
-    staging.push(".restoring");
-    let staging = PathBuf::from(staging);
+    // 1. The copy, made beside the database's place and put on the disk.
     if let Err(error) = copy_whole(&snapshot, &staging) {
-        let _ = std::fs::remove_file(&staging);
-        return Ok(not_done(format!("it could not be copied: {error}")));
+        return not_done(format!("it could not be copied: {error}"));
     }
-    // The database of now goes aside under a name with the time, with what lies beside it;
-    // the snapshots stay, since they are earlier moments of the same records.
-    let replaced = match move_replaced(database, now) {
-        Ok(replaced) => replaced,
-        Err(error) => {
-            let _ = std::fs::remove_file(&staging);
-            return Ok(not_done(format!(
-                "the database of now could not be moved aside: {error}"
-            )));
-        }
-    };
-    if let Err(error) = std::fs::rename(&staging, database) {
-        // The database of now is at `replaced` and nothing is in its place: put it back.
-        let _ = std::fs::remove_file(&staging);
-        let _ = std::fs::rename(&replaced, database);
-        return Ok(not_done(format!(
-            "the copy could not be given the database's name: {error}"
-        )));
+    // 2. The copy is looked at as a database is looked at before it is used: a snapshot that
+    //    is damaged, or is no database, is not put in the place of one that works.
+    if let Err(why) = crate::health::soundness_of(&staging) {
+        return not_done(format!("the snapshot is damaged: {why}"));
     }
-    Ok(Some(Restore::Done { snapshot, replaced }))
+    // 3. The word is taken away and the note written, before anything is moved.
+    let replaced = database.exists().then(|| replaced_name(database, now));
+    let note = format!(
+        "{}\n{}\n",
+        snapshot.display(),
+        replaced
+            .as_ref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_default()
+    );
+    if let Err(error) = std::fs::write(restore_note(database), note) {
+        return not_done(format!("the note of the restore could not be written: {error}"));
+    }
+    if let Err(error) = withdraw_restore(database) {
+        let _ = std::fs::remove_file(&staging);
+        let _ = std::fs::remove_file(restore_note(database));
+        return Err(error);
+    }
+    // 4. The database of now goes aside under a name with the time, with what lies beside it;
+    //    the snapshots stay, since they are earlier moments of the same records. 5. The copy
+    //    takes its name.
+    Ok(Some(put_in_place(database, &snapshot, replaced)))
 }
 
-/// Renames the database at `database`, and the log beside it, to a name with the time and
-/// `replaced` in it, where nothing has that name yet. Returns the new name.
-fn move_replaced(database: &Path, now: SystemTime) -> io::Result<PathBuf> {
+/// Finishes a restore that a start before this one began and did not end: the note says what
+/// was being done, and the copy, where it is still there, is whole and checked. A copy without
+/// a note is one a start left before it took the word, and is removed; the word, if it is
+/// still there, has the next start copy anew.
+///
+/// # Errors
+///
+/// If the note cannot be read or removed.
+fn finish_what_a_start_left(database: &Path, now: SystemTime) -> io::Result<Option<Restore>> {
+    let note = restore_note(database);
+    let staging = restore_staging(database);
+    let text = match std::fs::read_to_string(&note) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if staging.is_file() {
+                tracing::warn!(
+                    copy = %staging.display(),
+                    "a copy of a snapshot that an earlier start left before it took the word is removed"
+                );
+                std::fs::remove_file(&staging)?;
+            }
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
+    let mut lines = text.lines();
+    let snapshot = PathBuf::from(lines.next().unwrap_or_default().trim());
+    let replaced = lines
+        .next()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(PathBuf::from);
+    tracing::warn!(
+        snapshot = %snapshot.display(),
+        "a start before this one ended while it put a snapshot in the database's place; it is finished now"
+    );
+    if staging.is_file() {
+        // The copy had not been given the database's name. The database of now is in its
+        // place still, and goes aside under the name the note says, or a fresh one where that
+        // name was taken meanwhile; or it is aside already, where the note says.
+        let replaced = if database.exists() {
+            Some(match replaced {
+                Some(aside) if !aside.exists() => aside,
+                _ => replaced_name(database, now),
+            })
+        } else {
+            replaced.filter(|aside| aside.exists())
+        };
+        return Ok(Some(put_in_place(database, &snapshot, replaced)));
+    }
+    std::fs::remove_file(&note)?;
+    if database.exists() {
+        // The copy has the database's name; only the note was left.
+        return Ok(Some(Restore::Done {
+            snapshot,
+            replaced: replaced.filter(|aside| aside.exists()),
+        }));
+    }
+    Ok(Some(Restore::NotDone {
+        snapshot,
+        why:
+            "a start before this one ended in the middle, and neither the copy nor the database is there now"
+                .to_owned(),
+    }))
+}
+
+/// Steps 4 and 5: the database of now goes aside under `replaced`, where there is one to
+/// move, and the copy is given the database's name; the note goes last. A step that fails
+/// puts back what it can and says why.
+fn put_in_place(database: &Path, snapshot: &Path, replaced: Option<PathBuf>) -> Restore {
+    let staging = restore_staging(database);
+    let note = restore_note(database);
+    let not_done = |why: String| {
+        let _ = std::fs::remove_file(&staging);
+        let _ = std::fs::remove_file(&note);
+        Restore::NotDone {
+            snapshot: snapshot.to_path_buf(),
+            why,
+        }
+    };
+    let mut moved = None;
+    if let Some(aside) = &replaced
+        && database.exists()
+    {
+        if let Err(error) = move_replaced(database, aside) {
+            return not_done(format!("the database of now could not be moved aside: {error}"));
+        }
+        moved = Some(aside.clone());
+    }
+    if let Err(error) = std::fs::rename(&staging, database) {
+        // The database of now is at `replaced` and nothing is in its place: put it back.
+        if let Some(aside) = &moved {
+            let _ = std::fs::rename(aside, database);
+        }
+        return not_done(format!(
+            "the copy could not be given the database's name: {error}"
+        ));
+    }
+    if let Err(error) = std::fs::remove_file(&note) {
+        // The next start finds the note without the copy and takes it away, saying what was
+        // done once more.
+        tracing::warn!(%error, "the note of a restore that is done could not be removed");
+    }
+    Restore::Done {
+        snapshot: snapshot.to_path_buf(),
+        replaced: replaced.filter(|aside| aside.exists()),
+    }
+}
+
+/// The name the database of now is given when a snapshot takes its place: the database's name
+/// with the time and `replaced` behind it, where nothing has that name yet.
+fn replaced_name(database: &Path, now: SystemTime) -> PathBuf {
     let seconds = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
     let beside = |suffix: &str| {
         let mut name = database.as_os_str().to_owned();
@@ -297,10 +444,16 @@ fn move_replaced(database: &Path, now: SystemTime) -> io::Result<PathBuf> {
         attempt += 1;
         mark = format!(".replaced-{seconds}-{attempt}");
     }
-    let aside = beside(&mark);
-    std::fs::rename(database, &aside)?;
+    beside(&mark)
+}
+
+/// Renames the database at `database` to `aside`, with the log and the shared memory beside it.
+fn move_replaced(database: &Path, aside: &Path) -> io::Result<()> {
+    std::fs::rename(database, aside)?;
     for suffix in ["-wal", "-shm"] {
-        let side_file = beside(suffix);
+        let mut side_file = database.as_os_str().to_owned();
+        side_file.push(suffix);
+        let side_file = PathBuf::from(side_file);
         if side_file.exists() {
             let mut moved = aside.as_os_str().to_owned();
             moved.push(suffix);
@@ -309,7 +462,7 @@ fn move_replaced(database: &Path, now: SystemTime) -> io::Result<PathBuf> {
             }
         }
     }
-    Ok(aside)
+    Ok(())
 }
 
 /// Whether a snapshot is due in `folder` at `now`, in seconds since 1970: there is none whose

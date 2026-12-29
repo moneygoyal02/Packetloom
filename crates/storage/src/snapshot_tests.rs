@@ -965,7 +965,10 @@ async fn a_snapshot_asked_for_is_put_in_the_databases_place_at_the_next_start() 
     let reopened = Database::open_at(&path, at(NOON + 7200)).unwrap();
     let opened = reopened.opened().clone();
     let (restored_from, replaced) = match opened.restored {
-        Some(crate::Restore::Done { snapshot, replaced }) => (snapshot, replaced),
+        Some(crate::Restore::Done {
+            snapshot,
+            replaced: Some(replaced),
+        }) => (snapshot, replaced),
         other => panic!("{other:?}"),
     };
     assert_eq!(restored_from, snapshot);
@@ -1045,6 +1048,208 @@ async fn a_snapshot_that_is_gone_or_lies_elsewhere_is_not_put_back_and_the_datab
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert_eq!(names_in(path.parent().unwrap()), ["records.sqlite3", "snapshots"]);
     }
+}
+
+#[tokio::test]
+async fn a_snapshot_that_is_damaged_is_not_put_back_and_the_database_is_as_it_was() {
+    // The audit of 11D (docs/roadmap.md, D165, M-2): the copy of a snapshot is looked at as a
+    // database is looked at before it is used, and one that is damaged, or is no database at
+    // all, is not put in the place of a database that works.
+    let (_folder, path) = home();
+    let database = Database::open(&path).unwrap();
+    fill(&database).await;
+    let (snapshot, _, _) = made(database.snapshot_if_due(at(NOON)).await.unwrap());
+    database.close();
+    let before = std::fs::read(&path).unwrap();
+    let as_made = std::fs::read(&snapshot).unwrap();
+
+    // Damaged behind its first page; damaged in its schema; no database at all.
+    let mut behind = as_made.clone();
+    for byte in &mut behind[4096..] {
+        *byte = 0x5A;
+    }
+    let mut in_the_schema = as_made.clone();
+    for byte in &mut in_the_schema[100..] {
+        *byte = 0x5A;
+    }
+    let no_database = b"not a database at all, and long enough to be read".to_vec();
+    for (damaged, said) in [
+        (behind, "the snapshot is damaged"),
+        (in_the_schema, "the snapshot is damaged"),
+        (no_database, "the snapshot is damaged"),
+    ] {
+        std::fs::write(&snapshot, &damaged).unwrap();
+        crate::snapshots::ask_restore(&path, &snapshot).unwrap();
+        let opened = Database::open_at(&path, at(NOON + 60)).unwrap();
+        match &opened.opened().restored {
+            Some(crate::Restore::NotDone { snapshot: asked, why }) => {
+                assert_eq!(*asked, snapshot);
+                assert!(why.starts_with(said), "{why}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(opened.restore_asked().unwrap(), None);
+        assert_eq!(opened.downloads().await.unwrap().len(), 3);
+        opened.close();
+        // The database is as it was, nothing was moved aside, and nothing of the attempt is
+        // left beside it: no copy, no note.
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(names_in(path.parent().unwrap()), ["records.sqlite3", "snapshots"]);
+        assert_eq!(std::fs::read(&snapshot).unwrap(), damaged);
+    }
+}
+
+#[tokio::test]
+async fn a_restore_that_a_start_ended_in_the_middle_of_is_finished_or_cleared_away_by_the_next() {
+    // The audit of 11D (docs/roadmap.md, D165, M-1): what a start that ends between the steps
+    // of a restore leaves, and what the next start makes of it. The steps are played by hand:
+    // the copy and the note are written as the start writes them, and the start that ends
+    // before each step is the one that never ran.
+    let (_folder, path) = home();
+    let home = path.parent().unwrap().to_path_buf();
+    let database = Database::open(&path).unwrap();
+    fill(&database).await;
+    let (snapshot, _, _) = made(database.snapshot_if_due(at(NOON)).await.unwrap());
+    let of_that_moment = content_of(&snapshot);
+    database
+        .add_download(plain("https://files.example/after-the-snapshot"))
+        .await
+        .unwrap();
+    database.close();
+    let of_now = std::fs::read(&path).unwrap();
+    let staging = crate::snapshots::restore_staging(&path);
+    let note = crate::snapshots::restore_note(&path);
+    let planned = home.join(format!("records.sqlite3.replaced-{}", NOON + 100));
+    let write_the_note = || {
+        std::fs::write(&note, format!("{}\n{}\n", snapshot.display(), planned.display())).unwrap();
+    };
+    let done = |opened: &Opened| -> (PathBuf, Option<PathBuf>) {
+        match &opened.restored {
+            Some(crate::Restore::Done {
+                snapshot: from,
+                replaced,
+            }) => (from.clone(), replaced.clone()),
+            other => panic!("{other:?}"),
+        }
+    };
+
+    // (a) The copy is there without a note: the start ended before it took the word. The
+    // copy is removed, the database is as it was, and nothing is said of a restore.
+    std::fs::copy(&snapshot, &staging).unwrap();
+    let opened = Database::open_at(&path, at(NOON + 200)).unwrap();
+    assert_eq!(*opened.opened(), Opened::default());
+    opened.close();
+    assert_eq!(std::fs::read(&path).unwrap(), of_now);
+    assert_eq!(names_in(&home), ["records.sqlite3", "snapshots"]);
+
+    // (b) The copy and the note, the database of now in its place still: the start ended
+    // after it took the word and before it moved the database aside. The next start moves it
+    // under the name the note says, gives the copy the database's name, and says so.
+    std::fs::copy(&snapshot, &staging).unwrap();
+    write_the_note();
+    let opened = Database::open_at(&path, at(NOON + 200)).unwrap();
+    assert_eq!(done(opened.opened()), (snapshot.clone(), Some(planned.clone())));
+    assert_eq!(opened.downloads().await.unwrap().len(), 3);
+    opened.close();
+    assert_eq!(content_of(&path), of_that_moment);
+    assert_eq!(std::fs::read(&planned).unwrap(), of_now);
+    assert_eq!(
+        names_in(&home),
+        [
+            "records.sqlite3",
+            format!("records.sqlite3.replaced-{}", NOON + 100).as_str(),
+            "snapshots"
+        ]
+    );
+    // The next start says nothing of it.
+    assert_eq!(
+        *Database::open_at(&path, at(NOON + 300)).unwrap().opened(),
+        Opened::default()
+    );
+    std::fs::remove_file(&planned).unwrap();
+
+    // (c) The copy and the note, the database moved aside already: the start ended before it
+    // gave the copy the database's name. The next start gives it the name.
+    std::fs::rename(&path, &planned).unwrap();
+    std::fs::copy(&snapshot, &staging).unwrap();
+    write_the_note();
+    let opened = Database::open_at(&path, at(NOON + 200)).unwrap();
+    assert_eq!(done(opened.opened()), (snapshot.clone(), Some(planned.clone())));
+    assert_eq!(opened.downloads().await.unwrap().len(), 3);
+    opened.close();
+    assert_eq!(content_of(&path), of_that_moment);
+    assert_eq!(content_of(&planned), of_that_moment);
+    assert_eq!(
+        names_in(&home),
+        [
+            "records.sqlite3",
+            format!("records.sqlite3.replaced-{}", NOON + 100).as_str(),
+            "snapshots"
+        ]
+    );
+
+    // (d) The note alone, the copy with the database's name already: the start ended before
+    // it took the note away. The next start takes it away and says what was done.
+    write_the_note();
+    let opened = Database::open_at(&path, at(NOON + 200)).unwrap();
+    assert_eq!(done(opened.opened()), (snapshot.clone(), Some(planned.clone())));
+    opened.close();
+    assert_eq!(
+        names_in(&home),
+        [
+            "records.sqlite3",
+            format!("records.sqlite3.replaced-{}", NOON + 100).as_str(),
+            "snapshots"
+        ]
+    );
+    std::fs::remove_file(&planned).unwrap();
+
+    // (e) The copy and the note, and the name the note says taken meanwhile: a fresh name.
+    std::fs::write(&planned, b"something else under that name").unwrap();
+    std::fs::copy(&snapshot, &staging).unwrap();
+    write_the_note();
+    let opened = Database::open_at(&path, at(NOON + 200)).unwrap();
+    let (from, replaced) = done(opened.opened());
+    assert_eq!(from, snapshot);
+    let replaced = replaced.expect("the database of now went aside");
+    assert_ne!(replaced, planned);
+    assert_eq!(
+        replaced,
+        home.join(format!("records.sqlite3.replaced-{}", NOON + 200))
+    );
+    opened.close();
+    assert_eq!(content_of(&path), of_that_moment);
+    assert_eq!(content_of(&replaced), of_that_moment);
+    assert_eq!(
+        std::fs::read(&planned).unwrap(),
+        b"something else under that name"
+    );
+
+    // (f) A note and a word at the same start: the note is finished first, and the word waits
+    // for the next start, so that one start does one thing and a word is never acted on in
+    // the middle of what a start before it left.
+    std::fs::copy(&snapshot, &staging).unwrap();
+    write_the_note();
+    crate::snapshots::ask_restore(&path, &snapshot).unwrap();
+    let opened = Database::open_at(&path, at(NOON + 400)).unwrap();
+    let (from, replaced) = done(opened.opened());
+    assert_eq!(from, snapshot);
+    assert_eq!(
+        replaced,
+        Some(home.join(format!("records.sqlite3.replaced-{}", NOON + 400)))
+    );
+    assert_eq!(opened.restore_asked().unwrap(), Some(snapshot.clone()));
+    opened.close();
+    let opened = Database::open_at(&path, at(NOON + 500)).unwrap();
+    let (from, replaced) = done(opened.opened());
+    assert_eq!(from, snapshot);
+    assert_eq!(
+        replaced,
+        Some(home.join(format!("records.sqlite3.replaced-{}", NOON + 500)))
+    );
+    assert_eq!(opened.restore_asked().unwrap(), None);
+    opened.close();
+    assert!(!staging.exists() && !note.exists());
 }
 
 /// The one snapshot of the database at `path`, by the name a test gives it.

@@ -90,10 +90,12 @@ pub struct SnapshotsRestoreResult {
 pub struct DatabaseRestored {
     /// The path of the snapshot.
     pub snapshot: String,
-    /// Where the database of before is now. Left out where the snapshot was not put back.
+    /// Where the database of before is now. Left out where the snapshot was not put back, and
+    /// where there was no database to move aside.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaced: Option<String>,
-    /// Why the snapshot was not put back. Left out where it was.
+    /// Why the snapshot was not put back. Left out where it was: `problem` says which of the
+    /// two happened.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
 }

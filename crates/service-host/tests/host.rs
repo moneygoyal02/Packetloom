@@ -375,6 +375,9 @@ fn parameters_of(method_name: &str) -> Value {
         method::MEDIA_CONVERT => json!({ "download": 1, "operation": "remux", "container": "mkv" }),
         method::MEDIA_JOBS_LIST => Value::Null,
         method::MEDIA_JOB_CANCEL => json!({ "id": 12 }),
+        // The snapshots of Phase 11 (docs/phase-11-plan.md, section 4.6).
+        method::SNAPSHOTS_LIST => Value::Null,
+        method::SNAPSHOTS_RESTORE => json!({ "name": "snapshot-1796644800.sqlite3" }),
         other => panic!("{other} is not a method this test knows parameters for"),
     }
 }
@@ -587,9 +590,11 @@ fn a_method_of_the_downloads_is_held_to_the_handshake_its_parameters_and_the_rol
         .map(|spec| spec.name)
         .filter(|name| !BEFORE_THE_DOWNLOADS.contains(name))
         .collect();
-    // Thirty-three methods: fifteen of the downloads, the counts of Phase 5B among them, two
-    // of the engine, and the sixteen of Phase 6 (docs/phase-6-plan.md, section 4.7).
-    assert_eq!(of_the_downloads.len(), 33, "{of_the_downloads:?}");
+    // Thirty-five methods: fifteen of the downloads, the counts of Phase 5B among them, two
+    // of the engine, the sixteen of Phase 6 (docs/phase-6-plan.md, section 4.7), and the two
+    // of the snapshots of Phase 11 (subphase 11D; docs/phase-11-plan.md, section 4.6), which
+    // the download service answers since it knows what is at work.
+    assert_eq!(of_the_downloads.len(), 35, "{of_the_downloads:?}");
 
     run(async {
         // Before the handshake the answer is the one every request gets.
@@ -1181,9 +1186,10 @@ fn the_words_of_phase_6_are_all_served_and_judged_for_their_parameters_first() {
         let hello: HelloResult = result_of(hello_as(&client, "ui").await);
         assert_eq!(hello.capabilities, capabilities());
         // Every capability of Phase 6 and Phase 7 is listed, the session (subphase 8B), the
-        // tools (8C) and the media manager (8D) of Phase 8, the jobs (9B) of Phase 9, and the
-        // resource monitor (10A) of Phase 10; twelve in all.
-        assert_eq!(hello.capabilities.len(), 12);
+        // tools (8C) and the media manager (8D) of Phase 8, the jobs (9B) of Phase 9, the
+        // resource monitor (10A) of Phase 10, and the snapshots (11D) of Phase 11; thirteen
+        // in all.
+        assert_eq!(hello.capabilities.len(), 13);
         // The checksum file is served (subphase 6G): a request that is wrong learns of its own
         // mistake, and an address the rules refuse is refused before anything is connected to.
         // No address of a server is given here: the one that is served is the test's own

@@ -3,8 +3,8 @@
 //! 1.31): `snapshots.list` and `snapshots.restore`, answered by the download service, which
 //! knows whether downloads are at work. A snapshot is put in the database's place at the next
 //! start of the engine and never while it runs (`storage`, `snapshots.rs`); the word is refused
-//! while a download is at work, since what such a download writes to the records would go
-//! with the database that is moved aside.
+//! while a download, or a job of the media manager, is at work (D165, point 1), since what
+//! either writes to the records would go with the database that is moved aside.
 
 use std::path::Path;
 
@@ -36,8 +36,8 @@ impl Service {
 
     /// `snapshots.restore`: the word that the snapshot named is to be put in the database's
     /// place at the next start, kept beside the database; or the word taken back, where no
-    /// name is given. Refused with `conflict` while a download is at work, and with
-    /// `not_found` for a name the list does not have.
+    /// name is given. Refused with `conflict` while a download or a job of the media manager
+    /// is at work, and with `not_found` for a name the list does not have.
     pub(super) fn snapshots_restore(&self, params: SnapshotsRestoreParams) -> Result<Value, ErrorBody> {
         let Some(name) = params.name else {
             self.database
@@ -47,10 +47,17 @@ impl Service {
                 restore_at_next_start: None,
             });
         };
-        if !self.active.is_empty() {
+        let at_work = match (self.active.len(), self.jobs_at_work) {
+            (0, 0) => None,
+            (downloads, 0) => Some(format!("{downloads} download(s) are at work")),
+            (0, jobs) => Some(format!("{jobs} job(s) of the media manager are at work")),
+            (downloads, jobs) => Some(format!(
+                "{downloads} download(s) and {jobs} job(s) of the media manager are at work"
+            )),
+        };
+        if let Some(at_work) = at_work {
             return Err(ErrorBody::conflict(format!(
-                "{} download(s) are at work; a snapshot is put back once nothing writes to the records",
-                self.active.len()
+                "{at_work}; a snapshot is put back once nothing writes to the records"
             )));
         }
         let (snapshots, _) = self.snapshots_and_the_word()?;

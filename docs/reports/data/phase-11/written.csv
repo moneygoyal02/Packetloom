@@ -77,9 +77,15 @@ at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2026-12-28T23:34:00,11D,clippy of the eight crates touched with their tests again after the boxed row,0,20,5.7,12,27
 2026-12-28T23:34:40,11D,the tests of download-engine's files test-support xtask and service-host's library after the boxed row then check-architecture and prettier,1,212,857,755.5,143
 2026-12-28T23:39:23,11D,download-engine's files tests clippy of the two crates check-architecture and prettier after the held file asks the system,1,93,144.4,143.3,123
-2026-12-28T23:41:48,11D,the Linux and macOS cross-target checks of the tree of 11D (prettier wrote fakeEngine.ts by hand before this, one file, not counted),0,85,33.9,101.6,118
+2026-12-28T23:41:48,11D,"the Linux and macOS cross-target checks of the tree of 11D (prettier wrote fakeEngine.ts by hand before this, one file, not counted)",0,85,33.9,101.6,118
 2026-12-28T23:43:29,11D,the isolation self-test in both forms on the release build of 15:44 after the port drawn at random,0,50,8.4,38.9,37
 2026-12-28T23:45:34,11D,the tests of storage with migration 11 the snapshots put back and the look at every start,101,31337,355.6,674.5,9
 2026-12-29T08:30:09,11D,the tests of storage again after the limits of the two columns the schema version and the two snapshot tests,0,55,333.6,511.8,9
 2026-12-29T08:32:53,11D,storage's snapshot tests clippy of storage and the service's restore test after the copy of the crate's own then fmt check-architecture,1,5,0.1,10,7
 2026-12-29T08:33:12,11D,cargo fmt then storage's snapshot tests clippy of storage the service's restore test and check-architecture after the copy of the crate's own,0,86,450.3,397.1,112
+2026-12-29T09:37:34,11D,cargo fmt then the storage snapshot tests after the audit's note of a restore and the check of the copy,0,58,159.1,417,14
+2026-12-29T09:38:54,11D,the two host tests the renamed test of the answers and the restore tests of downloads and the jobs program with the refusal while a job is at work,101,59,462.8,344.8,20
+2026-12-29T09:40:59,11D,the restore test of downloads again after the log line and the jobs program with the refusal while a job is at work,101,47,389.4,499.3,28
+2026-12-29T09:44:01,11D,cargo fmt then the operations program with the refusal while a remux is at work and the jobs program as it was,0,82,516.9,901.4,197
+2026-12-29T09:45:50,11D,cargo fmt the format check clippy of the four crates touched the host tests whole check-architecture the desktop's typecheck lint and tests and prettier after the fix commit's changes,101,50,16.6,147.8,43
+2026-12-29T09:47:06,11D,clippy of the four crates touched the host tests whole check-architecture the desktop's typecheck lint and tests and prettier again after the mut,0,210,209.2,601.6,122

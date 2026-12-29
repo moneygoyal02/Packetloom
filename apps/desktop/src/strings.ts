@@ -998,11 +998,13 @@ export const strings = {
       refused: (reason: string) => `Not done. ${reason}`,
       movedAsideOffer: (moment: string) =>
         `The engine could not read its database when it started and moved it aside; the list and the settings it runs on are new and empty. The newest copy of the earlier database is of ${moment}: put back at the next start, the list of downloads and the settings go on from there.`,
-      restoredNote: (moment: string, replaced: string) =>
-        `At this start the copy of ${moment} was put in the database's place. The database of before is at ${replaced}.`,
+      restoredNote: (moment: string, replaced: string | undefined) =>
+        replaced === undefined
+          ? `At this start the copy of ${moment} was put in the database's place; there was no database to move aside.`
+          : `At this start the copy of ${moment} was put in the database's place. The database of before is at ${replaced}.`,
       notRestoredNote: (snapshot: string, problem: string) =>
         `At this start the copy ${snapshot} was not put in the database's place: ${problem} The database is as it was.`,
-      noReason: "no reason was given.",
+      noDatabaseReplaced: "none was there to move aside",
     },
     // The limit for everything (Phase 6, subphase 6F; docs/phase-6-plan.md, section 4.4).
     limit: {

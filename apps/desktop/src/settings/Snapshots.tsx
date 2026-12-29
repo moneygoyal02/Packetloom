@@ -243,9 +243,9 @@ function noteOf(info: EngineInfo | null) {
   }
   return (
     <p role="note" className="text-sm">
-      {restored.replaced === undefined
-        ? words.notRestoredNote(restored.snapshot, restored.problem ?? words.noReason)
-        : words.restoredNote(momentOfName(restored.snapshot), restored.replaced)}
+      {restored.problem === undefined
+        ? words.restoredNote(momentOfName(restored.snapshot), restored.replaced)
+        : words.notRestoredNote(restored.snapshot, restored.problem)}
     </p>
   );
 }

@@ -142,6 +142,25 @@ fn schema_check(path: &Path) -> Verdict {
     }
 }
 
+/// Whether the file at `path` is a sound database, by the two looks a start gives its own: the
+/// schema first, then every page (`PRAGMA quick_check`). For the copy of a snapshot before it
+/// is put in the database's place (Phase 11, subphase 11D; `snapshots.rs`): a copy that is no
+/// database, or is damaged, or cannot be read, is not put in the place of a database that works.
+///
+/// # Errors
+///
+/// The words that say what is wrong with it.
+pub(crate) fn soundness_of(path: &Path) -> Result<(), String> {
+    if let Verdict::Damaged(why) = schema_check(path) {
+        return Err(why);
+    }
+    match quick_check(path) {
+        Ok(Verdict::Sound) => Ok(()),
+        Ok(Verdict::Damaged(why)) => Err(why),
+        Err(error) => Err(format!("it could not be checked: {error}")),
+    }
+}
+
 /// Renames the database and what lies beside it, so that nothing of it is lost and nothing of it
 /// is used. Returns where the database is now, and where its snapshots are if it had any.
 fn move_aside(path: &Path, now: SystemTime) -> Result<(PathBuf, Option<PathBuf>), StorageError> {
@@ -196,11 +215,16 @@ fn whole_file_is_due(path: &Path, now: SystemTime) -> bool {
 pub(crate) fn examine(path: &Path, now: SystemTime) -> Result<Opened, StorageError> {
     let restored = snapshots::restore_if_asked(path, now).map_err(StorageError::Snapshot)?;
     match &restored {
-        Some(snapshots::Restore::Done { snapshot, replaced }) => tracing::warn!(
-            snapshot = %snapshot.display(),
-            replaced = %replaced.display(),
-            "a snapshot was put in the database's place, as asked; the database of before is beside it"
-        ),
+        Some(snapshots::Restore::Done { snapshot, replaced }) => {
+            let replaced = replaced
+                .as_ref()
+                .map_or_else(|| "none was there".to_owned(), |path| path.display().to_string());
+            tracing::warn!(
+                snapshot = %snapshot.display(),
+                replaced = %replaced,
+                "a snapshot was put in the database's place, as asked; the database of before is beside it"
+            );
+        }
         Some(snapshots::Restore::NotDone { snapshot, why }) => tracing::warn!(
             snapshot = %snapshot.display(),
             why,

@@ -379,7 +379,7 @@ impl Router {
             .map(|restore| match restore {
                 storage::Restore::Done { snapshot, replaced } => DatabaseRestored {
                     snapshot: snapshot.to_string_lossy().into_owned(),
-                    replaced: Some(replaced.to_string_lossy().into_owned()),
+                    replaced: replaced.as_ref().map(|path| path.to_string_lossy().into_owned()),
                     problem: None,
                 },
                 storage::Restore::NotDone { snapshot, why } => DatabaseRestored {

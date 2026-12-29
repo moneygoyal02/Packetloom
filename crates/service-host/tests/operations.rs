@@ -18,7 +18,8 @@ use std::time::{Duration, Instant};
 
 use ipc_protocol::{
     DownloadState, DownloadSummary, ErrorCode, JobKind, JobState, MediaJob, MediaJobsResult, MediaOperations,
-    MediaProbeResult, RequestEnvelope, ResponseEnvelope, Thumbnail, ThumbnailKind, event, method,
+    MediaProbeResult, RequestEnvelope, ResponseEnvelope, SnapshotsRestoreResult, SnapshotsResult, Thumbnail,
+    ThumbnailKind, event, method,
 };
 use media_manager::tools::{FetchError, FetchFuture, Fetched, Fetcher, OnProgress};
 use platform_services::{AppIdentity, AppPaths, paths};
@@ -57,6 +58,10 @@ fn main() {
         (
             "a_cancelled_conversion_leaves_no_temporary_file_and_the_source_as_it_was",
             a_cancelled_conversion_leaves_no_temporary_file_and_the_source_as_it_was,
+        ),
+        (
+            "a_snapshot_is_not_put_back_while_a_job_is_at_work_and_the_word_taken_back_is_never_refused",
+            a_snapshot_is_not_put_back_while_a_job_is_at_work_and_the_word_taken_back_is_never_refused,
         ),
     ]);
 }
@@ -1135,6 +1140,112 @@ fn two_conversions_asked_at_once_for_one_download_queue_one_and_refuse_the_other
 /// job of one run cancelled, only of a split and of a merge): the job is `cancelled`, the
 /// temporary file is gone, no output is there, and the source is as it was; a conversion
 /// asked for after it runs to its end under the same name.
+/// A snapshot is not put back while a job of the media manager is at work (Phase 11, subphase
+/// 11D; docs/roadmap.md, D165, point 1, the owner's call): a remux of a completed download,
+/// which has no place in the engine, is a job alone, and the word is refused naming the job;
+/// taking the word back is never refused; and once the job is cancelled the word is taken.
+fn a_snapshot_is_not_put_back_while_a_job_is_at_work_and_the_word_taken_back_is_never_refused() {
+    let folder = test_support::scratch_dir();
+    let bin = folder.path().join("bin");
+    // A job of ten seconds, a step a quarter second.
+    tools_in(&bin, "steps=40\nms=250\n", false);
+    let downloads = folder.path().join("downloads");
+    std::fs::create_dir_all(&downloads).unwrap();
+    let host = start_in(folder.path(), &[&bin]);
+    let client = host.connect();
+    let mut numbers = Numbers(100);
+    let page = "https://media.example/watch?v=op-9&bytes=200000&step=50000&ms=5";
+    run(async {
+        hello(&client).await;
+        acknowledge(&client).await;
+        // The start makes a snapshot a moment after it: the one the word names.
+        let began = Instant::now();
+        let snapshot = loop {
+            let listed: SnapshotsResult =
+                result_of(call(&client, numbers.next(), method::SNAPSHOTS_LIST, Value::Null).await);
+            if let Some(first) = listed.snapshots.first() {
+                break first.clone();
+            }
+            assert!(began.elapsed() < Duration::from_secs(20), "no snapshot was made");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        let word = json!({ "name": snapshot.name, "of_the_database_moved_aside": false });
+        let withdrawal = json!({ "of_the_database_moved_aside": false });
+
+        let film = a_completed_download(&client, &mut numbers, page, &downloads, "film.mp4").await;
+        let remux: MediaJob = result_of(
+            convert(
+                &client,
+                &mut numbers,
+                json!({ "download": film.id, "operation": "remux", "container": "mkv" }),
+            )
+            .await,
+        );
+        job_until(&client, &mut numbers, remux.id, JobState::Running).await;
+        // The download is complete and has no place in the engine: the job alone is at work.
+        assert_eq!(
+            row_of(&client, &mut numbers, film.id).await.state,
+            DownloadState::Completed
+        );
+        let refused = call(&client, numbers.next(), method::SNAPSHOTS_RESTORE, word.clone()).await;
+        let (code, message) = error_of(&refused);
+        assert_eq!(code, ErrorCode::Conflict, "{message}");
+        assert!(
+            message.starts_with("1 job(s) of the media manager are at work"),
+            "{message}"
+        );
+        let listed: SnapshotsResult =
+            result_of(call(&client, numbers.next(), method::SNAPSHOTS_LIST, Value::Null).await);
+        assert_eq!(listed.restore_at_next_start, None);
+        // Taking the word back is never refused, at work or not.
+        let withdrawn: SnapshotsRestoreResult = result_of(
+            call(
+                &client,
+                numbers.next(),
+                method::SNAPSHOTS_RESTORE,
+                withdrawal.clone(),
+            )
+            .await,
+        );
+        assert_eq!(withdrawn.restore_at_next_start, None);
+
+        // Cancelled, the job is at work no more, and the word is taken.
+        let _: MediaJob = result_of(
+            call(
+                &client,
+                numbers.next(),
+                method::MEDIA_JOB_CANCEL,
+                json!({ "id": remux.id }),
+            )
+            .await,
+        );
+        job_until(&client, &mut numbers, remux.id, JobState::Cancelled).await;
+        let began = Instant::now();
+        let asked = loop {
+            let answer = call(&client, numbers.next(), method::SNAPSHOTS_RESTORE, word.clone()).await;
+            if answer.ok {
+                break result_of::<SnapshotsRestoreResult>(answer);
+            }
+            // The job's end is told the service a moment after the list says it.
+            let (code, message) = error_of(&answer);
+            assert_eq!(code, ErrorCode::Conflict, "{message}");
+            assert!(
+                began.elapsed() < Duration::from_secs(10),
+                "the word was still refused after the job's end: {message}"
+            );
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        };
+        assert_eq!(
+            asked.restore_at_next_start.map(|entry| entry.name),
+            Some(snapshot.name.clone())
+        );
+        let withdrawn: SnapshotsRestoreResult =
+            result_of(call(&client, numbers.next(), method::SNAPSHOTS_RESTORE, withdrawal).await);
+        assert_eq!(withdrawn.restore_at_next_start, None);
+    });
+    host.shutdown();
+}
+
 fn a_cancelled_conversion_leaves_no_temporary_file_and_the_source_as_it_was() {
     let folder = test_support::scratch_dir();
     let bin = folder.path().join("bin");

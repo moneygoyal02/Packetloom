@@ -5199,8 +5199,15 @@ fn a_user_and_a_password_stay_with_the_party_they_were_given_for() {
     }
 }
 
+/// Until Phase 11, subphase 11D, this test was named
+/// `an_answer_the_record_holds_outlasts_the_engine_and_one_it_does_not_is_asked_for_again`,
+/// and showed that the answer "start over" was kept in memory alone and lost with the engine's
+/// end, so that the download was asked again (docs/roadmap.md, section 2.1, row 7). Since 11D
+/// the answer is on record (`downloads.waiting_answer`, migration 11; docs/database.md,
+/// section 3.10): both answers outlast the engine, and neither download is asked again.
 #[test]
-fn an_answer_the_record_holds_outlasts_the_engine_and_one_it_does_not_is_asked_for_again() {
+fn an_answer_given_while_a_download_waits_for_its_place_outlasts_the_engine_whether_the_record_held_it_before_or_holds_it_since()
+ {
     let content = Content::new(9214, 100 * KIB);
     let quick = server(content);
     let piece_by_piece = Content::new(9215, 8 * SPAN);
@@ -5255,15 +5262,45 @@ fn an_answer_the_record_holds_outlasts_the_engine_and_one_it_does_not_is_asked_f
     });
     host.shutdown();
 
-    // The second run takes up what waited, with what is on record of it.
+    // The two answers are on record with the downloads that wait: the policy for a file of
+    // the same name as the conflict policy, as since Phase 5A, and that the file is to start
+    // over as the answer the download waits with, since 11D.
+    let database = lab.paths().database_file();
+    let answers_on_record: Vec<(i64, ConflictPolicy, Option<storage::WaitingAnswer>)> = held_by(&database)
+        .downloads
+        .iter()
+        .map(|(record, _)| {
+            (
+                record.row.id,
+                record.row.conflict_policy,
+                record.row.waiting_answer,
+            )
+        })
+        .collect();
+    assert_eq!(
+        answers_on_record,
+        [
+            (i64::try_from(taken).unwrap(), ConflictPolicy::Rename, None),
+            (
+                i64::try_from(gone).unwrap(),
+                ConflictPolicy::Ask,
+                Some(storage::WaitingAnswer::StartOver)
+            ),
+            (i64::try_from(occupying).unwrap(), ConflictPolicy::Ask, None),
+        ]
+    );
+    let asked_of_the_slow_server = slow.requests().len();
+
+    // The second run takes up what waited, with what is on record of it: both complete, and
+    // neither is asked again.
     let host = lab.start();
     run(async {
-        let mut session = Session::connect(&host, &["downloads"]).await;
+        let session = Session::connect(&host, &["downloads"]).await;
         let deadline = Instant::now() + PATIENCE;
         let states = loop {
             let states = session.states().await;
             if states.get(&taken) == Some(&DownloadState::Completed)
-                && states.get(&gone) == Some(&DownloadState::NeedsAttention)
+                && states.get(&gone) == Some(&DownloadState::Completed)
             {
                 break states;
             }
@@ -5291,27 +5328,18 @@ fn an_answer_the_record_holds_outlasts_the_engine_and_one_it_does_not_is_asked_f
             [(AttentionKind::FileExists, AnswerKind::Rename)]
         );
 
-        // That a file is to start over is in no record: it waits with the download for its
-        // turn, in the engine that was asked. This engine took the download up as any other,
-        // found what the first had found, and asks again. Nothing is given up that the user is
-        // not asked about, and nothing was asked of the server meanwhile.
+        // That a file is to start over was on record with the download, and this engine took
+        // it up as answered: the file was fetched from its first byte, and the user was not
+        // asked again. Until 11D the answer was in no record, the engine found what the first
+        // had found, and asked again; the history then held the answer twice.
         let detail = session.get(gone).await;
-        assert_eq!(
-            (detail.download.error, detail.download.attention),
-            (Some(ErrorCode::PartMissing), Some(AttentionKind::CannotContinue))
-        );
-        let _: DownloadSummary = session
-            .ok(
-                method::DOWNLOADS_RESOLVE,
-                json!({ "id": gone, "answer": { "kind": "start_over" } }),
-            )
-            .await;
-        session.until_state(gone, DownloadState::Completed).await;
+        assert_eq!((detail.download.error, detail.download.attention), (None, None));
         assert_file_is(&lab.downloads().join("gone.bin"), piece_by_piece);
         assert_eq!(
-            answers_in(&session.get(gone).await),
-            [(AttentionKind::CannotContinue, AnswerKind::StartOver); 2]
+            answers_in(&detail),
+            [(AttentionKind::CannotContinue, AnswerKind::StartOver)]
         );
+        assert!(slow.requests().len() > asked_of_the_slow_server);
 
         let _: IdsResult = session
             .ok(
@@ -5321,6 +5349,13 @@ fn an_answer_the_record_holds_outlasts_the_engine_and_one_it_does_not_is_asked_f
             .await;
     });
     host.shutdown();
+    // Taken up, the answer is done with: nothing waits on record any more.
+    assert!(
+        held_by(&database)
+            .downloads
+            .iter()
+            .all(|(record, _)| record.row.waiting_answer.is_none())
+    );
 }
 
 // ---------------------------------------------------------------------------------------------

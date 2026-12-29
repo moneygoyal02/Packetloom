@@ -305,15 +305,18 @@ async fn status(session: &mut Session) -> Result<Answer, Failure> {
         ));
     }
     if let Some(restored) = &info.database_restored {
-        match (&restored.replaced, &restored.problem) {
-            (Some(replaced), _) => text.push_str(&format!(
+        match (&restored.problem, &restored.replaced) {
+            (Some(problem), _) => text.push_str(&format!(
+                "The snapshot {} was not put in the database's place: {problem}\n",
+                restored.snapshot
+            )),
+            (None, Some(replaced)) => text.push_str(&format!(
                 "The snapshot {} was put in the database's place; the database of before is at {replaced}\n",
                 restored.snapshot
             )),
-            (None, problem) => text.push_str(&format!(
-                "The snapshot {} was not put in the database's place: {}\n",
-                restored.snapshot,
-                problem.as_deref().unwrap_or("no reason was given")
+            (None, None) => text.push_str(&format!(
+                "The snapshot {} was put in the database's place; there was no database to move aside\n",
+                restored.snapshot
             )),
         }
     }
