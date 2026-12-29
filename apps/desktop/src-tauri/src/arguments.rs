@@ -9,6 +9,14 @@ use crate::environment;
 /// exist for the test and measurement scripts, and an ordinary launch cannot switch them on.
 pub const DIAGNOSTICS_SWITCH: &str = "DLM_DIAGNOSTICS";
 
+/// The variable through which a WebDriver says that it drives the program: `tauri-driver` sets it
+/// to `true` in the environment of the system's driver, which starts the program with it
+/// (`tauri-driver` 2.2.0, `src/webdriver.rs`), and Tauri reads it to let the driver control the
+/// WebView (`tauri-runtime-wry`, `create_webview`). The program reads it too, with the
+/// diagnostics switch alone (`Launch::driven_where`): the window then asks for no private mode
+/// (`window`), without which no driver reaches the WebView on WebKitGTK.
+pub const AUTOMATION_SWITCH: &str = "TAURI_WEBVIEW_AUTOMATION";
+
 /// The exit code of a launch that was refused (see [`Refusal`]).
 pub const REFUSED_EXIT_CODE: u8 = 2;
 
@@ -74,6 +82,10 @@ pub struct Launch {
     /// each named in so many words (`environment`). A test that sets one on purpose names it;
     /// one that is set and not named refuses the launch.
     pub webview_environment: Vec<String>,
+    /// Diagnostic: a WebDriver drives this launch ([`AUTOMATION_SWITCH`] set to `true` in the
+    /// environment, with the diagnostics switch). The window lets the driver control its WebView
+    /// where the run keeps to a folder of its own as well (`webview_is_driven`).
+    pub driven: bool,
     /// Set when this launch must do nothing: whoever runs the program looks here first.
     pub refused: Option<Refusal>,
 }
@@ -140,6 +152,21 @@ impl Launch {
             }
         }
         launch
+    }
+
+    /// Notes whether a WebDriver drives this launch: the environment says so (`automation`, the
+    /// value of [`AUTOMATION_SWITCH`]) and the diagnostics are allowed. An ordinary launch is
+    /// driven by nobody, whatever its environment says, as it honours no diagnostic argument.
+    pub fn driven_where(&mut self, automation: Option<&str>, diagnostics_allowed: bool) {
+        self.driven = diagnostics_allowed && automation == Some("true");
+    }
+
+    /// Whether the window lets a driver control its WebView: this launch is driven, and keeps to
+    /// a folder of its own. A WebView a driver controls keeps its session on the disk rather than
+    /// in memory (`window`), and that session is to lie in the folder of the run and never in the
+    /// folders of the user.
+    pub fn webview_is_driven(&self) -> bool {
+        self.driven && self.folders.is_some()
     }
 
     /// Judges the environment of the program, whose variables are given by name: a variable of
@@ -279,6 +306,39 @@ mod tests {
         for arguments in [vec!["--folders"], vec!["--folders", "runs"]] {
             assert_eq!(parse(&arguments, false), Launch::default(), "{arguments:?}");
         }
+    }
+
+    #[test]
+    fn a_driver_is_let_in_with_the_switch_and_the_word_on_a_folder_of_the_runs_own() {
+        let folder = whole_path();
+        let folder_as_text = folder.to_str().unwrap();
+
+        // The word in the environment, the diagnostics allowed, and a folder of the run's own.
+        let mut launch = parse(&["--folders", folder_as_text], true);
+        launch.driven_where(Some("true"), true);
+        assert!(launch.driven);
+        assert!(launch.webview_is_driven());
+
+        // Without the diagnostics the word is not read: an ordinary launch is driven by nobody.
+        let mut ordinary = parse(&[], false);
+        ordinary.driven_where(Some("true"), false);
+        assert_eq!(ordinary, Launch::default());
+        assert!(!ordinary.webview_is_driven());
+
+        // The word is `true`, as tauri-driver sets it, and nothing else; and no word at all.
+        for word in [Some("1"), Some("TRUE"), Some(""), None] {
+            let mut launch = parse(&["--folders", folder_as_text], true);
+            launch.driven_where(word, true);
+            assert!(!launch.driven, "{word:?}");
+            assert!(!launch.webview_is_driven(), "{word:?}");
+        }
+
+        // Driven, but not on a folder of its own: the driver is not let in, so that the session
+        // the WebView would keep on the disk never lies in the folders of the user.
+        let mut on_the_users_folders = parse(&[], true);
+        on_the_users_folders.driven_where(Some("true"), true);
+        assert!(on_the_users_folders.driven);
+        assert!(!on_the_users_folders.webview_is_driven());
     }
 
     #[test]

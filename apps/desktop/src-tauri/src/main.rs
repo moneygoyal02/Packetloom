@@ -30,6 +30,10 @@ fn main() -> ExitCode {
     let diagnostics_allowed =
         std::env::var_os(arguments::DIAGNOSTICS_SWITCH).is_some_and(|value| value == "1");
     let mut launch = arguments::Launch::parse(std::env::args().skip(1), diagnostics_allowed);
+    // A WebDriver that drives this launch says so in the environment (`tauri-driver` sets the
+    // word through the system's driver), and is read with the diagnostics switch alone.
+    let automation = std::env::var(arguments::AUTOMATION_SWITCH).ok();
+    launch.driven_where(automation.as_deref(), diagnostics_allowed);
     // The environment is judged before anything starts: a variable the WebView would read, which
     // this launch did not name, refuses the launch (`environment`). The names alone are kept, for
     // the log; no value is read.

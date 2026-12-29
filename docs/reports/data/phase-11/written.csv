@@ -100,3 +100,8 @@ at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2026-12-29T15:51:27,11E,the two self-driven scripts on windows after the shared file server and the folders file by file then check-architecture and prettier,1,178,547.6,848.2,102
 2026-12-29T15:55:00,11E,prettier writing isolation.ts then the two self-driven scripts on windows with the home folder hidden and prettier's check,0,38,0,39.1,7
 2026-12-29T15:56:15,11E,the tests of xtask after the baseline's reason and check-architecture after the WebDriver script,0,37,27.2,50.6,65
+2026-12-29T17:16:26,11E,fmt check and clippy of the shell and xtask after the driven launch,101,6,0.1,4.5,14
+2026-12-29T17:16:50,11E,clippy of the shell and xtask after the driven launch,0,9,0.1,33.9,10
+2026-12-29T17:17:14,11E,shell unit tests of arguments window and shell and the xtask tests of the shell rule,101,1,0,0.4,6
+2026-12-29T17:17:28,11E,shell unit tests of arguments window and shell and the xtask tests of the shell rule,0,96,447.1,720.9,87
+2026-12-29T17:29:04,11E,smoke self-test and isolation self-test on Windows after the own-places change,0,30,0,48.8,1

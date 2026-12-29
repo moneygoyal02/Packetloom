@@ -445,13 +445,16 @@ jobs:
         run: dbus-run-session -- xvfb-run -a -- pwsh -NoProfile -File scripts/isolation-self-test.ps1 -Patience 8
       # The end-to-end run on Linux through WebDriver, its first piece (Phase 11, subphase 11E;
       # docs/phase-11-plan.md, section 4.8; docs/roadmap.md, D79): `tauri-driver` built on the
-      # runner and WebKitWebDriver installed, the program started by the driver on a folder of
-      # its own and read through the session, a download added through the client and seen on
-      # the page. A first reading: the step says what it found on the summary page and does
-      # not fail the job until it has passed once (`continue-on-error`), since which variable
-      # WebKitWebDriver sets in the program's environment, and whether the driver reaches a
-      # release build at all, are read from this run; D79 stays as it is until it passes.
-      - name: End to end through WebDriver, first reading
+      # runner, at the one version named here so that the runs are alike (2.2.0, the stable
+      # release of 2026-11-28, whose published lockfile `--locked` holds the build to), and
+      # WebKitWebDriver installed; the program started by the driver on a folder of its own and
+      # read through the session, a download added through the client and seen on the page. The
+      # first reading (the hundred-and-twenty-fifth run) found the variable the driver sets
+      # (`WEBKIT_INSPECTOR_SERVER`) and the private mode in the way of the driver (D166): this is
+      # the second. The step says what it found on the summary page and does not fail the job
+      # until it has passed once (`continue-on-error`); once it has, it becomes a gate of this
+      # job (D166, point 5), and D79 stays as it is until then.
+      - name: End to end through WebDriver, second reading
         if: ${{ !cancelled() }}
         continue-on-error: true
         env:
@@ -459,7 +462,7 @@ jobs:
           WEBKIT_DISABLE_DMABUF_RENDERER: "1"
         run: |
           sudo apt-get install --yes --no-install-recommends webkit2gtk-driver
-          cargo install tauri-driver
+          cargo install tauri-driver --version 2.2.0 --locked
           dbus-run-session -- xvfb-run -a -- pwsh -NoProfile -File scripts/desktop-e2e-webdriver.ps1 -Patience 8
       # The engine's tests talk to servers on the loopback interface and to nothing else. Here they
       # run once more in a network namespace that has only that interface: no route to the outside

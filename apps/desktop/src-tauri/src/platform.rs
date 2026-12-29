@@ -99,7 +99,8 @@ pub const NOWHERE: &str = "http://0.0.0.0:1";
 /// What this system's WebView was given to cut it off from the network, by name, for the report
 /// of the isolation self-test (`diagnostics::IsolationTest`): the self-driven run of 11E reads
 /// it beside what the page found, so that a system whose measures are fewer is judged for what
-/// it has.
+/// it has. A run a WebDriver drives has no ephemeral session (`window.rs`); no such run writes
+/// this report.
 pub fn isolation_measures() -> &'static [&'static str] {
     if cfg!(windows) {
         &[
@@ -167,7 +168,8 @@ pub fn isolate<'a, R: Runtime, M: Manager<R>>(
 /// WebKitGTK: every request of the WebView's network session goes to a proxy address at which
 /// nothing listens ([`NOWHERE`]), with no exception, which wry sets on the session's data manager
 /// before the WebView exists; the session is ephemeral, since the window asks for the private mode
-/// (`window.rs`), so nothing of it is on the disk; and once the WebView exists it is told the
+/// (`window.rs`; a run a WebDriver drives is the one exception, and keeps the session in the
+/// folder named below), so nothing of it is on the disk; and once the WebView exists it is told the
 /// rest, which its settings hold ([`after_start`]): no name looked up ahead of a link, no
 /// hyperlink audited, no peer connection and no media stream, and no inspector. The bundled
 /// interface and the bridge are served by WebKit's own scheme handlers inside the program, and

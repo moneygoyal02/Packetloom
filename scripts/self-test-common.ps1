@@ -104,7 +104,13 @@ function Remove-RunFolders {
 #
 # Where a run keeps its files that was not given a folder, on this system (platform-services,
 # paths.rs: `layout_windows`, `layout_macos`, `layout_xdg`). No script starts such a run; the
-# folders are looked at from outside, before and after, to show that none did.
+# folders are looked at from outside, before and after, to show that none did. On macOS the
+# places the system itself keeps for a program by its identifier are looked at as well, whether
+# or not the program asked for them: the preferences file AppKit writes for a program that sets a
+# default, the saved state of its windows, the two folders WebKit keeps for a WKWebView with a
+# persistent data store (`WebKit`, `HTTPStorages`) and the cookie file the system's own HTTP
+# library keeps beside the latter; a window of the program opened on the runner says there what
+# it leaves behind (Phase 11, subphase 11E; D166).
 
 function Get-OwnFolders {
     $userHome = [Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
@@ -116,7 +122,12 @@ function Get-OwnFolders {
         return @(
             (Join-Path $library "Application Support" $script:Identifier),
             (Join-Path $library "Logs" $script:Identifier),
-            (Join-Path $library "Caches" $script:Identifier)
+            (Join-Path $library "Caches" $script:Identifier),
+            (Join-Path $library "Preferences" "$($script:Identifier).plist"),
+            (Join-Path $library "Saved Application State" "$($script:Identifier).savedState"),
+            (Join-Path $library "WebKit" $script:Identifier),
+            (Join-Path $library "HTTPStorages" $script:Identifier),
+            (Join-Path $library "HTTPStorages" "$($script:Identifier).binarycookies")
         )
     }
     $dataHome = if ($env:XDG_DATA_HOME) { $env:XDG_DATA_HOME } else { Join-Path $userHome ".local" "share" }
@@ -130,19 +141,24 @@ function Get-OwnFolders {
 }
 
 # What the application's own folders look like: for each, whether it is there and, by the path
-# of each file below it, its length and when it was last written.
+# of each file below it, its length and when it was last written. A place that is a file and not
+# a folder (the preferences file on macOS) is one entry, by its own name.
 function Get-OwnFolderState {
     $state = @{}
     foreach ($folder in Get-OwnFolders) {
         $files = @{}
-        if (Test-Path -LiteralPath $folder) {
+        if (Test-Path -LiteralPath $folder -PathType Leaf) {
+            $file = Get-Item -LiteralPath $folder -Force
+            $files[$file.Name] = "$($file.Length) bytes, written $($file.LastWriteTimeUtc.ToString('o'))"
+            $state[$folder] = [pscustomobject]@{ There = $true; IsFile = $true; Files = $files }
+        } elseif (Test-Path -LiteralPath $folder) {
             foreach ($file in @(Get-ChildItem -LiteralPath $folder -Recurse -File -Force -ErrorAction SilentlyContinue)) {
                 $relative = $file.FullName.Substring($folder.Length).TrimStart([char]'\', [char]'/')
                 $files[$relative] = "$($file.Length) bytes, written $($file.LastWriteTimeUtc.ToString('o'))"
             }
-            $state[$folder] = [pscustomobject]@{ There = $true; Files = $files }
+            $state[$folder] = [pscustomobject]@{ There = $true; IsFile = $false; Files = $files }
         } else {
-            $state[$folder] = [pscustomobject]@{ There = $false; Files = $files }
+            $state[$folder] = [pscustomobject]@{ There = $false; IsFile = $false; Files = $files }
         }
     }
     return $state
@@ -159,10 +175,16 @@ function Add-OwnFolderCheck {
     foreach ($folder in @($Before.Keys | Sort-Object)) {
         $was = $Before[$folder]
         $is = $after[$folder]
-        $said += "$folder (" + $(if ($was.There) { "there, $($was.Files.Count) files" } else { "not there" }) + ")"
+        $kind = if ($was.IsFile -or $is.IsFile) { "file" } else { "folder" }
+        $said += "$folder (" + $(if (-not $was.There) { "not there" } elseif ($was.IsFile) { "there" } else { "there, $($was.Files.Count) files" }) + ")"
         $differences = @()
         if ($was.There -ne $is.There) {
-            $differences += $(if ($is.There) { "the folder was made" } else { "the folder is gone" })
+            $differences += $(if ($is.There) { "the $kind was made" } else { "the $kind is gone" })
+            if ($kind -eq "file") {
+                # A file made or gone is said once, above.
+                $changed += "$folder`: $($differences -join '; ')"
+                continue
+            }
         }
         foreach ($path in @($is.Files.Keys | Sort-Object)) {
             if (-not $was.Files.ContainsKey($path)) {

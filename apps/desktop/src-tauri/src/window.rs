@@ -51,6 +51,9 @@ fn create<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         None
     };
     let navigable_server = development_server.clone();
+    // A WebDriver drives this run (`ShellState::webview_is_driven`): the one case in which the
+    // WebView is not started in the private mode, below.
+    let driven = state.webview_is_driven();
 
     let builder = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
         .title(product_name(app))
@@ -91,7 +94,18 @@ fn create<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         // WebView keeps things of its own accord: measured in step 6 of Phase 5B, it wrote
         // the folder in which the user had picked a text file into its settings, for its
         // next file chooser (docs/roadmap.md, D91).
-        .incognito(true)
+        //
+        // The one exception is a run a WebDriver drives, with the diagnostics on and on a folder
+        // of its own (`arguments::Launch::webview_is_driven`; Phase 11, subphase 11E). On
+        // WebKitGTK, wry gives a WebView that asks for the private mode an ephemeral session of
+        // its own, in place of the one Tauri made automation-capable for the driver, and such a
+        // WebView is not controlled by automation: WebKit's driver then starts the program and
+        // cannot make a browsing context in it (the end-to-end run through WebDriver of the
+        // hundred-and-twenty-fifth run of the workflow; D166). The driven run keeps the session
+        // in the WebView's folder of the run instead, which goes with the run, and the log says so
+        // below. The rule of `cargo xtask check-architecture` that holds this call to `(true)`
+        // names this one other word.
+        .incognito(!driven)
         // Downloads belong to the engine. The WebView never fetches a file itself.
         .on_download(|_webview, _event| false)
         .on_permission_request(|_webview, _kind| PermissionResponse::Deny)
@@ -115,6 +129,11 @@ fn create<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         });
     let let_go = state.webview_let_go();
     let (builder, started_in) = platform::isolate(builder, folder, development_server.as_ref(), &let_go)?;
+    if driven {
+        tracing::warn!(
+            "a WebDriver drives this run: the WebView is started without the private mode, so that the driver can control it, and keeps its session in the folder of the run"
+        );
+    }
     let window = builder.build()?;
     // The log says which folder the window took and, where a window had taken it before in this
     // run, how long ago that window closed (docs/roadmap.md, section 2.1, row 24): on a machine

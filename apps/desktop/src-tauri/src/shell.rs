@@ -50,6 +50,9 @@ pub struct ShellState {
     deliveries: Arc<Deliveries>,
     /// The folder the system WebView keeps its own files in.
     webview_folder: Option<PathBuf>,
+    /// Whether a WebDriver drives this run, on a folder of its own (`Launch::webview_is_driven`):
+    /// the window then lets the driver control its WebView (`window::create`).
+    webview_driven: bool,
     /// Which of the WebView's folders the window that is open started in, and when the window
     /// of each was last closed: a window that is opened while both are held starts in the one
     /// let go of longer ago (`platform::isolate`; docs/roadmap.md, D93 and section 2.1, row 24).
@@ -89,6 +92,7 @@ impl ShellState {
             folder_dialog: OneDialog::default(),
             deliveries,
             webview_folder,
+            webview_driven: launch.webview_is_driven(),
             webview_folders: Mutex::default(),
             preferences: Mutex::new(GeneralSettings::default()),
             background: AtomicBool::new(false),
@@ -105,6 +109,12 @@ impl ShellState {
 
     pub fn webview_folder(&self) -> Option<&Path> {
         self.webview_folder.as_deref()
+    }
+
+    /// Whether the window lets a WebDriver control its WebView: a run the driver started, with
+    /// the diagnostics on, that keeps to a folder of its own (`Launch::webview_is_driven`).
+    pub fn webview_is_driven(&self) -> bool {
+        self.webview_driven
     }
 
     /// When the window of each of the WebView's folders was last closed, as far as this run

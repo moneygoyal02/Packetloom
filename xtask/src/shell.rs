@@ -63,22 +63,32 @@ const WEBVIEW_ARGUMENTS: &str = "additional_browser_args";
 const WEBVIEW_PROXY: &str = "proxy_url";
 
 /// The calls that tell the WebView to keep nothing of what happens in its page, each with the
-/// word it is made with and with what the WebView would do without it (docs/phase-5b-plan.md,
-/// section 8, check 3; docs/roadmap.md, D91). An address, a name and a user are typed into the
-/// dialogs that add a download, and a text file is picked in the WebView's file chooser; a
-/// WebView that is left to itself writes some of that into files of its own.
-const KEEPS_NOTHING: &[(&str, &str, &str)] = &[
+/// words it may be made with and with what the WebView would do without it
+/// (docs/phase-5b-plan.md, section 8, check 3; docs/roadmap.md, D91). An address, a name and a
+/// user are typed into the dialogs that add a download, and a text file is picked in the
+/// WebView's file chooser; a WebView that is left to itself writes some of that into files of
+/// its own.
+///
+/// The private mode has one other word, `(!driven)`: the run a WebDriver drives, with the
+/// diagnostics on and on a folder of its own, in which the WebView keeps its session in the folder
+/// of the run so that the driver can control it on WebKitGTK (Phase 11, subphase 11E;
+/// docs/roadmap.md, D166). The name is bound from the one place that says whether a run is driven
+/// ([`DRIVEN_BINDING`]), and nothing else may stand in the word.
+const KEEPS_NOTHING: &[(&str, &[&str], &str)] = &[
     (
         "general_autofill_enabled",
-        "(false)",
+        &["(false)"],
         "keep what is typed into the fields of the page for another day",
     ),
     (
         "incognito",
-        "(true)",
+        &["(true)", "(!driven)"],
         "write what it remembers of a session into its own files, such as the folder a file was picked in",
     ),
 ];
+
+/// Where `window.rs` binds the name of the private mode's other word (see [`KEEPS_NOTHING`]).
+const DRIVEN_BINDING: &str = "let driven = state.webview_is_driven();";
 
 /// Names through which a program asks the system where its user keeps things: the two functions
 /// of `platform-services`, the types of the crate behind them, and Tauri's own answers. Only
@@ -242,8 +252,13 @@ pub fn webview(workspace: &Workspace) -> Check {
             isolated = true;
         }
         if path == WINDOW {
-            for (told, (call, word, _)) in told_to_keep_nothing.iter_mut().zip(KEEPS_NOTHING) {
-                *told = says(&code, call, word);
+            for (told, (call, words, _)) in told_to_keep_nothing.iter_mut().zip(KEEPS_NOTHING) {
+                *told = says(&code, call, words);
+            }
+            if code.contains("(!driven)") && !code.contains(DRIVEN_BINDING) {
+                check.problem(format!(
+                    "{WINDOW} makes a call with `(!driven)` without binding `driven` as `{DRIVEN_BINDING}`; the word of the run a WebDriver drives must come from there"
+                ));
             }
         }
     }
@@ -268,11 +283,12 @@ pub fn webview(workspace: &Workspace) -> Check {
             "{PLATFORM} no longer sets `{WEBVIEW_PROXY}`; the WebView would start with a route to the network on Linux"
         ));
     }
-    for (told, (call, word, otherwise)) in told_to_keep_nothing.iter().zip(KEEPS_NOTHING) {
+    for (told, (call, words, otherwise)) in told_to_keep_nothing.iter().zip(KEEPS_NOTHING) {
         if !told {
             check.problem(format!(
-                "{WINDOW} does not call `.{call}{word}`, or calls it with another word as well; the \
-                 WebView would {otherwise}"
+                "{WINDOW} does not call `.{call}{}`, or calls it with another word as well; the \
+                 WebView would {otherwise}",
+                words.join("` or `")
             ));
         }
     }
@@ -380,16 +396,18 @@ pub fn dialogs(workspace: &Workspace) -> Check {
     check
 }
 
-/// Whether `code` makes the call `call`, and with `word` every time it makes it: `(false)`
-/// for a setting that is switched off, `(true)` for one that is switched on.
+/// Whether `code` makes the call `call`, and with one of `words` every time it makes it:
+/// `(false)` for a setting that is switched off, `(true)` for one that is switched on, and the
+/// one other word a setting may have.
 ///
 /// `code` must already be free of comments, literals and test modules.
-fn says(code: &str, call: &str, word: &str) -> bool {
+fn says(code: &str, call: &str, words: &[&str]) -> bool {
     let calls = own_names(code, call);
     !calls.is_empty()
-        && calls
-            .iter()
-            .all(|position| code[position + call.len()..].trim_start().starts_with(word))
+        && calls.iter().all(|position| {
+            let after = code[position + call.len()..].trim_start();
+            words.iter().any(|word| after.starts_with(word))
+        })
 }
 
 /// Where `name` stands in `code` as a name of its own: not as a part of a longer one.
@@ -1010,14 +1028,19 @@ mod tests {
     #[test]
     fn the_webview_is_told_to_keep_nothing_only_by_the_calls_that_say_so_every_time() {
         let told = "builder.disable_drag_drop_handler().general_autofill_enabled(false).incognito(true).on_download(f)";
-        for (call, word, _) in KEEPS_NOTHING {
-            assert!(says(told, call, word), "{call}");
+        for (call, words, _) in KEEPS_NOTHING {
+            assert!(says(told, call, words), "{call}");
+        }
+        // The one other word of the private mode: the run a WebDriver drives.
+        let driven = "let driven = state.webview_is_driven();\nbuilder.general_autofill_enabled(false).incognito(!driven).on_download(f)";
+        for (call, words, _) in KEEPS_NOTHING {
+            assert!(says(driven, call, words), "{call}");
         }
         // Over two lines, as the formatter may lay it out.
         assert!(says(
             "builder\n    .general_autofill_enabled (false)",
             "general_autofill_enabled",
-            "(false)"
+            &["(false)"]
         ));
 
         for not_told in [
@@ -1029,7 +1052,7 @@ mod tests {
             "builder.my_general_autofill_enabled_later(false)",
         ] {
             assert!(
-                !says(not_told, "general_autofill_enabled", "(false)"),
+                !says(not_told, "general_autofill_enabled", &["(false)"]),
                 "{not_told}"
             );
         }
@@ -1038,13 +1061,18 @@ mod tests {
             "builder.incognito(false)",
             "builder.incognito(private)",
             "builder.incognito(true).incognito(false)",
+            "builder.incognito(!private)",
+            "builder.incognito(!driven || other)",
             "builder.not_incognito(true)",
         ] {
-            assert!(!says(not_told, "incognito", "(true)"), "{not_told}");
+            assert!(
+                !says(not_told, "incognito", &["(true)", "(!driven)"]),
+                "{not_told}"
+            );
         }
         // A comment that names a call is no call.
         let commented = rust_code_only("// .incognito(true)\nfn create() {}\n");
-        assert!(!says(&commented, "incognito", "(true)"));
+        assert!(!says(&commented, "incognito", &["(true)"]));
     }
 
     #[test]

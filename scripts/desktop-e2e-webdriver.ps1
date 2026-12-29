@@ -9,14 +9,22 @@
     arguments of a run that keeps to a folder of its own, and this script reads the page through
     the session, as a user would see it, and drives the engine through the command-line client.
 
-    This first piece: the program starts under the driver; the launch names the variable of the
+    This first piece: the program starts under the driver; the launch names the variables of the
     WebView's own that WebKitWebDriver sets in the program's environment (the program refuses a
-    launch that finds one it was not told to keep, D163, point 4: the refusal in the log of the
-    run says which, and the launch is made again naming it with --webview-environment, and
-    nothing else); the window has the program's title; the page says that the engine is
-    connected; the run keeps to its folder; a download added through the client appears on the
-    page's list and completes; the session's end ends the program and its engine; and the
-    application's own folders of the user are as they were.
+    launch that finds one it was not told to keep, D163, point 4: the newest refusal in the log
+    of the run says which, and the launch is made again naming every one found so far with
+    --webview-environment, and nothing else, up to -MostLaunches times); the window has the
+    program's title; the page says that the engine is connected; the run keeps to its folder; a
+    download added through the client appears on the page's list and completes; the session's
+    end ends the program and its engine; and the application's own folders of the user are as
+    they were.
+
+    The driver's word in the program's environment (TAURI_WEBVIEW_AUTOMATION, which tauri-driver
+    sets through the native driver) has the program start its WebView without the private mode,
+    on the folder of the run, since a WebView in the private mode is one no driver can control on
+    WebKitGTK (window.rs; D166). A launch that gives no session is written up for the summary
+    page of the run: the driver's words, the newest lines of the run's log, whether a program of
+    the run is still running, and what the drivers wrote to their standard error.
 
     What it needs on the machine: `tauri-driver` (cargo install tauri-driver) and WebKitWebDriver
     (the package webkit2gtk-driver), a display (xvfb-run) and a session bus (dbus-run-session).
@@ -33,6 +41,9 @@ param(
     # The port tauri-driver listens on, and the one it starts the native driver on.
     [int]$Port = 4444,
     [int]$NativePort = 4445,
+    # How many launches under the driver are made at most, each naming the variables the
+    # refusals before it found.
+    [ValidateRange(1, 10)][int]$MostLaunches = 5,
     # How many times as long as on a developer's machine every wait may last.
     [ValidateRange(1, 60)][double]$Patience = 1
 )
@@ -91,10 +102,19 @@ function Invoke-WebDriver {
     }
 }
 
+# The programs of this run that are running: started by the driver with the run's folder named.
+function Get-RunningPrograms {
+    return @(Get-NamedProcesses -Name $script:ProgramName | Where-Object { $_.CommandLine.Contains($folders) })
+}
+
 # Starts a session on the built program with `Arguments`: the session's id, or the driver's
-# words where none could be started.
+# words where none could be started. `RefusalsBefore` is how many refusals the log of the run
+# held before this launch: a launch the program refuses ends before the driver can connect to
+# it, and WebKitWebDriver then answers nothing at all (its attempts to connect stop without a
+# word once the program is gone), so the request is given up here as soon as the log holds a
+# refusal more and no program of this run is running, rather than at the request's timeout.
 function New-ProgramSession {
-    param([string[]]$Arguments)
+    param([string[]]$Arguments, [int]$RefusalsBefore = 0)
     $capabilities = @{
         capabilities = @{
             alwaysMatch = @{
@@ -105,11 +125,54 @@ function New-ProgramSession {
             }
         }
     }
+    $client = [System.Net.Http.HttpClient]::new()
+    $cancel = [System.Threading.CancellationTokenSource]::new()
     try {
-        $value = Invoke-WebDriver -Method Post -Path "/session" -Body $capabilities
-        return [pscustomobject]@{ Id = "$($value.sessionId)"; Error = $null }
+        $client.Timeout = [TimeSpan]::FromMilliseconds((Get-Patient 30000))
+        $content = [System.Net.Http.StringContent]::new(
+            ($capabilities | ConvertTo-Json -Depth 12 -Compress), [System.Text.Encoding]::UTF8, "application/json")
+        $request = $client.PostAsync("$base/session", $content, $cancel.Token)
+        $refused = $null
+        while (-not $request.IsCompleted) {
+            $refusals = @(Get-RefusedVariables)
+            if ($refusals.Count -gt $RefusalsBefore -and @(Get-RunningPrograms).Count -eq 0) {
+                # Refused, and the program gone: a moment for an answer, then the request is given up.
+                try { $null = $request.Wait((Get-Patient 2000)) } catch { }
+                if (-not $request.IsCompleted) {
+                    $cancel.Cancel()
+                    $refused = $refusals[-1]
+                    break
+                }
+            }
+            Start-Sleep -Milliseconds 250
+        }
+        if ($null -ne $refused) {
+            return [pscustomobject]@{ Id = $null; Error = "the launch was refused for $refused, and the driver answered nothing" }
+        }
+        if ($request.IsFaulted -or $request.IsCanceled) {
+            $reason = if ($request.Exception) { $request.Exception.GetBaseException().Message } else { "no answer" }
+            return [pscustomobject]@{ Id = $null; Error = "WebDriver POST /session failed: $reason" }
+        }
+        $answer = $request.Result
+        $body = $answer.Content.ReadAsStringAsync().Result
+        # The answer's `value`: a session's id, or the error and the message of the protocol.
+        $value = $null
+        try { $value = ($body | ConvertFrom-Json).value } catch { }
+        $sessionId = if ($null -ne $value -and $value.PSObject.Properties['sessionId']) { "$($value.sessionId)" } else { "" }
+        if ($answer.IsSuccessStatusCode -and $sessionId) {
+            return [pscustomobject]@{ Id = $sessionId; Error = $null }
+        }
+        $said = "HTTP $([int]$answer.StatusCode): $body"
+        if ($null -ne $value -and $value.PSObject.Properties['error']) {
+            $message = if ($value.PSObject.Properties['message']) { "$($value.message)" } else { "" }
+            $said = "$($value.error): $message"
+        }
+        return [pscustomobject]@{ Id = $null; Error = "WebDriver POST /session failed: $said" }
     } catch {
-        return [pscustomobject]@{ Id = $null; Error = "$_" }
+        return [pscustomobject]@{ Id = $null; Error = "WebDriver POST /session failed: $_" }
+    } finally {
+        $cancel.Dispose()
+        $client.Dispose()
     }
 }
 
@@ -118,18 +181,60 @@ function Get-PageText {
     return "$(Invoke-WebDriver -Method Post -Path "/session/$SessionId/execute/sync" -Body @{ script = "return document.body.innerText;"; args = @() })"
 }
 
-# The variable of the WebView's own that a refused launch named, from the log of the run.
-function Get-RefusedVariable {
+# The variables of the WebView's own that the refused launches of this run named, from the log of
+# the run, the oldest first: every launch writes to the same log, so the newest is the last.
+function Get-RefusedVariables {
     $log = Join-Path $folders "logs" "dlm.log"
     if (-not (Test-Path -LiteralPath $log)) {
-        return $null
+        return @()
     }
-    foreach ($line in @(Get-Content -LiteralPath $log -Encoding UTF8)) {
+    $found = @()
+    foreach ($line in @(Get-Content -LiteralPath $log -Encoding UTF8 -ErrorAction SilentlyContinue)) {
         if ($line -match 'refusal=([A-Za-z0-9_]+) is set in the environment') {
-            return $Matches[1]
+            $found += $Matches[1]
         }
     }
-    return $null
+    return $found
+}
+
+# What a launch that gave no session leaves to read, printed and put on the summary page of the
+# run: the driver's words, whether a program of this run is still running, the newest lines of
+# the run's log, and what tauri-driver and WebKitWebDriver wrote to their standard error (the
+# native driver inherits tauri-driver's, and the program the native driver's, so the one file
+# holds all three; the native driver's standard output is closed by tauri-driver).
+function Write-LaunchDiagnostics {
+    param([Parameter(Mandatory)][string]$Said)
+    $lines = New-Object System.Collections.Generic.List[string]
+    $lines.Add("the driver said: $Said")
+    $running = @(Get-RunningPrograms)
+    if ($running.Count -gt 0) {
+        $lines.Add("the program of this run is still running: process " + (@($running | ForEach-Object { $_.Id }) -join ", "))
+    } else {
+        $lines.Add("no program of this run is running: it ended, or never started (it is the native driver's child, whose exit code no driver reports; a launch the program refuses ends with exit code 2 and says why in the log)")
+    }
+    $log = Join-Path $folders "logs" "dlm.log"
+    if (Test-Path -LiteralPath $log) {
+        $tail = @(Get-Content -LiteralPath $log -Tail 40 -Encoding UTF8 -ErrorAction SilentlyContinue)
+        $lines.Add("---- logs/dlm.log (last $($tail.Count) lines)")
+        foreach ($line in $tail) {
+            $lines.Add("    $line")
+        }
+    } else {
+        $lines.Add("---- logs/dlm.log: not written")
+    }
+    foreach ($name in @("tauri-driver.err", "tauri-driver.out")) {
+        $file = Join-Path $folders $name
+        $tail = @(if (Test-Path -LiteralPath $file) { Get-Content -LiteralPath $file -Tail 40 -Encoding UTF8 -ErrorAction SilentlyContinue })
+        $lines.Add("---- $name (last $($tail.Count) lines)")
+        foreach ($line in $tail) {
+            $lines.Add("    $line")
+        }
+    }
+    $hidden = @($lines | ForEach-Object { Hide-UserFolder $_ })
+    foreach ($line in $hidden) {
+        Write-Host "      $line"
+    }
+    Write-StepSummary -Lines (@("#### A launch under the driver that gave no session, on $system", "", '```text') + $hidden + @('```', ""))
 }
 
 $exitCode = 1
@@ -144,10 +249,13 @@ try {
 
     # The driver, with the switch that makes the program honour its diagnostic arguments in its
     # environment, which the driver hands down to the program; the word of automation that
-    # tauri-driver gives the native driver is given here too, for a driver that leaves it out.
+    # tauri-driver gives the native driver (TAURI_WEBVIEW_AUTOMATION, the name Tauri 2 reads, and
+    # TAURI_AUTOMATION of Tauri 1 beside it; tauri-driver 2.2.0, src/webdriver.rs) is given here
+    # too, for a driver that leaves it out: the program reads it with the switch, and lets the
+    # driver control its WebView.
     $driver = Start-Native -Path $driverPath -Arguments @("--port", "$Port", "--native-port", "$NativePort") `
         -StandardOutput (Join-Path $folders "tauri-driver.out") -StandardError (Join-Path $folders "tauri-driver.err") `
-        -Environment @{ DLM_DIAGNOSTICS = "1"; TAURI_AUTOMATION = "true" }
+        -Environment @{ DLM_DIAGNOSTICS = "1"; TAURI_WEBVIEW_AUTOMATION = "true" }
     $ready = Wait-Until -TimeoutMilliseconds (Get-Patient 20000) -IntervalMilliseconds 250 -Condition {
         if ($driver.HasExited) {
             return $false
@@ -169,36 +277,59 @@ try {
     foreach ($name in $KeepWebViewEnvironment) {
         $keptVariables += @("--webview-environment", $name)
     }
-    $arguments = @("--folders", $folders) + $keptVariables
 
-    # The first launch under the driver: refused where the driver sets a variable of the
-    # WebView's own in the program's environment, which the log of the run then names; the
-    # launch is made again naming that one, and nothing else.
-    $first = New-ProgramSession -Arguments $arguments
-    $named = $null
-    if ($null -eq $first.Id) {
-        $named = Get-RefusedVariable
-        Add-Check $checks "a launch the driver refuses names the variable of the WebView's own the driver sets" (
-            $null -ne $named) $(if ($null -ne $named) { $named } else { "no refusal in the log; the driver said: $($first.Error)" })
-        if ($null -ne $named) {
-            $summary.Add("WebKitWebDriver sets $named in the program's environment; the launch keeps it by naming it (--webview-environment $named).")
-            Write-Host "env   the driver sets $named; the launch is made again naming it"
-            $arguments += @("--webview-environment", $named)
-            $session = New-ProgramSession -Arguments $arguments
-        } else {
-            $session = $first
+    # The launches under the driver, up to $MostLaunches: a launch is refused where the driver
+    # sets a variable of the WebView's own in the program's environment that the launch did not
+    # name, and the newest refusal in the log of the run names it; the next launch names every
+    # variable found so far, and nothing else. A launch that gives no session and no new refusal
+    # is the last, whatever the count: what it left is written up for the summary page.
+    $named = @()
+    $launches = 0
+    $attempt = $null
+    while ($launches -lt $MostLaunches) {
+        $launches += 1
+        $arguments = @("--folders", $folders) + $keptVariables
+        foreach ($name in $named) {
+            $arguments += @("--webview-environment", $name)
         }
+        $refusalsBefore = @(Get-RefusedVariables).Count
+        $attempt = New-ProgramSession -Arguments $arguments -RefusalsBefore $refusalsBefore
+        if ($null -ne $attempt.Id) {
+            break
+        }
+        $refusals = @(Get-RefusedVariables)
+        $newest = if ($refusals.Count -gt $refusalsBefore) { $refusals[-1] } else { $null }
+        if ($null -eq $newest -or $named -contains $newest) {
+            break
+        }
+        $named += $newest
+        if ($launches -lt $MostLaunches) {
+            $summary.Add("Launch $launches was refused: WebKitWebDriver sets $newest in the program's environment; the next launch names it (--webview-environment $newest).")
+            Write-Host "env   launch $launches was refused for $newest; the next launch names it"
+        } else {
+            $summary.Add("Launch $launches was refused: WebKitWebDriver sets $newest in the program's environment; no launch is left to name it (-MostLaunches $MostLaunches).")
+            Write-Host "env   launch $launches was refused for $newest; no launch is left to name it"
+        }
+    }
+    $session = $attempt
+    if ($named.Count -gt 0) {
+        Add-Check $checks "a launch the driver refuses names the variable of the WebView's own the driver sets" $true (
+            "$($named -join ', '); $launches launch(es)")
     } else {
-        $session = $first
-        Add-Check $checks "the driver sets no variable of the WebView's own that the launch had to name" $true "the first launch was taken"
-        $summary.Add("WebKitWebDriver set no variable of the WebView's own that the launch had to name.")
+        Add-Check $checks "the driver sets no variable of the WebView's own that the launch had to name" ($null -ne $session.Id) $(
+            if ($null -ne $session.Id) { "the first launch was taken" } else { "no refusal in the log; the driver said: $($session.Error)" })
+        if ($null -ne $session.Id) {
+            $summary.Add("WebKitWebDriver set no variable of the WebView's own that the launch had to name.")
+        }
     }
     Add-Check $checks "the program starts under the driver, on the folder of this run" ($null -ne $session.Id) $(
-        if ($null -ne $session.Id) { "session $($session.Id)" } else { $session.Error })
+        if ($null -ne $session.Id) { "session $($session.Id), launch $launches" } else { $session.Error })
     if ($null -eq $session.Id) {
-        throw "no session could be started"
+        Write-LaunchDiagnostics -Said "$($session.Error)"
+        throw "no session could be started in $launches launch(es)"
     }
     $id = $session.Id
+    $summary.Add("The program started under the driver at launch $launches (session $id).")
 
     $title = "$(Invoke-WebDriver -Method Get -Path "/session/$id/title")"
     Add-Check $checks "the window has the program's title" ($title -like "*Packetloom*") "title: $title"
@@ -258,7 +389,7 @@ try {
     $null = Invoke-WebDriver -Method Delete -Path "/session/$id"
     $session = $null
     $programsGone = Wait-Until -TimeoutMilliseconds (Get-Patient 15000) -Condition {
-        @(Get-NamedProcesses -Name "packetloom" | Where-Object { $_.CommandLine.Contains($folders) }).Count -eq 0
+        @(Get-RunningPrograms).Count -eq 0
     }
     $enginesGone = Wait-Until -TimeoutMilliseconds (Get-Patient 15000) -Condition { @(Get-RunningEngines).Count -eq 0 }
     Add-Check $checks "the session's end ended the program and its engine" ([bool]$programsGone -and [bool]$enginesGone)
@@ -268,7 +399,7 @@ try {
     if ($null -ne $session -and $null -ne $session.Id) {
         try { $null = Invoke-WebDriver -Method Delete -Path "/session/$($session.Id)" } catch { }
     }
-    foreach ($left in @(Get-NamedProcesses -Name "packetloom" | Where-Object { $_.CommandLine.Contains($folders) })) {
+    foreach ($left in @(Get-RunningPrograms)) {
         Write-Warning "the program of this run ($($left.Id)) is still running and is ended"
         Stop-ProcessGently -Id $left.Id
     }
