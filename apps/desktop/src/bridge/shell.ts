@@ -74,6 +74,12 @@ export interface ShellBridge {
 export interface ShellDiagnostics {
   /** Loopback port of the test harness's listener, when an isolation self-test was requested. */
   isolation_test_port: number | null;
+  /**
+   * An address of the machine's own beyond the loopback at which the harness listens on the same
+   * port, when it named one: two of the attempts are made against it as well, since a WebView's
+   * proxy may treat a destination on the loopback and one beyond it differently (D167).
+   */
+  isolation_test_outward: string | null;
 }
 
 export function createTauriShell(): ShellBridge {

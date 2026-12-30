@@ -364,7 +364,7 @@ try {
         $downloadId = [int]$added.Json.id
     }
     Add-Check $checks "a download is added through the client" ($null -ne $downloadId) $(
-        if ($null -ne $downloadId) { "download $downloadId" } else { "exit code $($added.ExitCode): $(($added.Errors + $added.Lines) -join ' ')" })
+        if ($null -ne $downloadId) { "download $downloadId" } else { "exit code $($added.ExitCode); $($added.Said)" })
     $listed = Wait-WhileServing -Server $server -TimeoutMilliseconds (Get-Patient 60000) -Condition {
         $script:pageText = Get-PageText -SessionId $id
         $script:pageText -like "*file.bin*"

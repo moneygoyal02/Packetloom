@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::io;
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -160,6 +161,11 @@ pub enum ProbeOutcome {
 #[derive(Debug, Serialize)]
 struct IsolationReport<'results> {
     port: u16,
+    /// The address of the machine's own beyond the loopback at which the script's listener waited
+    /// as well, and against which the page made the attempts a proxy may treat differently by
+    /// their destination (`arguments::Launch::isolation_test_outward`); `None` where the script
+    /// named none.
+    outward: Option<Ipv4Addr>,
     /// The system the WebView is of, as Rust names it (`windows`, `linux`, `macos`), and what
     /// that system's WebView was given to cut it off from the network, by name
     /// (`platform::isolation_measures`): for the self-driven run of 11E, which judges each
@@ -176,17 +182,28 @@ struct IsolationReport<'results> {
 /// The page isolation self-test, when a test script asked for one.
 pub struct IsolationTest {
     port: Option<u16>,
+    outward: Option<Ipv4Addr>,
     report: Option<PathBuf>,
 }
 
 impl IsolationTest {
-    pub fn new(port: Option<u16>, report: Option<PathBuf>) -> Self {
-        Self { port, report }
+    pub fn new(port: Option<u16>, outward: Option<Ipv4Addr>, report: Option<PathBuf>) -> Self {
+        Self {
+            port,
+            outward,
+            report,
+        }
     }
 
     /// The loopback port of the test script's listener, or `None` when no test was asked for.
     pub fn port(&self) -> Option<u16> {
         self.port
+    }
+
+    /// The address of the machine's own beyond the loopback at which the script listens on the
+    /// same port, where the script named one and a test was asked for.
+    pub fn outward(&self) -> Option<Ipv4Addr> {
+        self.port.and(self.outward)
     }
 
     /// Writes what the page reported to the file the test script named.
@@ -214,6 +231,7 @@ impl IsolationTest {
             path,
             &IsolationReport {
                 port,
+                outward: self.outward,
                 system: std::env::consts::OS,
                 measures: crate::platform::isolation_measures(),
                 bridge_reached,
@@ -483,16 +501,20 @@ mod tests {
             result("beacon", ProbeOutcome::NoSignal),
         ];
 
-        let not_requested = IsolationTest::new(None, None);
+        let not_requested = IsolationTest::new(None, Some(Ipv4Addr::new(10, 1, 0, 5)), None);
         assert_eq!(not_requested.port(), None);
+        // An address without a test is no address.
+        assert_eq!(not_requested.outward(), None);
         assert!(not_requested.record(&results, Some(true)).is_err());
 
-        let requested = IsolationTest::new(Some(49152), Some(path.clone()));
+        let requested = IsolationTest::new(Some(49152), Some(Ipv4Addr::new(10, 1, 0, 5)), Some(path.clone()));
         assert_eq!(requested.port(), Some(49152));
+        assert_eq!(requested.outward(), Some(Ipv4Addr::new(10, 1, 0, 5)));
         requested.record(&results, Some(true)).unwrap();
 
         let report: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(report["port"], 49152);
+        assert_eq!(report["outward"], "10.1.0.5");
         assert_eq!(report["system"], std::env::consts::OS);
         assert_eq!(report["bridge_reached"], true);
         // The measures of this system, by name, the page's policy and the refusal of
@@ -513,7 +535,7 @@ mod tests {
     #[test]
     fn oversized_results_are_refused() {
         let folder = test_support::scratch_dir();
-        let test = IsolationTest::new(Some(49152), Some(folder.path().join("isolation.json")));
+        let test = IsolationTest::new(Some(49152), None, Some(folder.path().join("isolation.json")));
 
         let too_many = vec![result("fetch", ProbeOutcome::Refused); MAX_RESULTS + 1];
         assert!(test.record(&too_many, None).is_err());

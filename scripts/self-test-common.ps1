@@ -327,6 +327,16 @@ function Invoke-Cli {
         $null = $process.WaitForExit((Get-Patient 30000))
         if (-not $process.HasExited) {
             Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+            $null = $process.WaitForExit(5000)
+        }
+        # On Linux and macOS PowerShell copies what the client writes into the two files from a
+        # thread of its own, line by line (System.Diagnostics.Process, OutputDataReceived), and a
+        # wait with a limit does not wait for that thread: the seventh dispatch of the macOS job
+        # read the client's answer empty, with exit code 0 (ci #129). The wait without a limit
+        # waits for the thread's end, once the process has ended; on Windows the client writes
+        # the files itself, and the wait returns at once.
+        if ($process.HasExited) {
+            $process.WaitForExit()
         }
         $out = @(Get-Content -LiteralPath $outFile -Encoding UTF8)
         $err = @(Get-Content -LiteralPath $errFile -Encoding UTF8)
@@ -338,11 +348,24 @@ function Invoke-Cli {
                 $json = $null
             }
         }
+        # What the client said, for the detail of a check that failed: both streams, or the word
+        # that it wrote nothing, which is never blank.
+        $said = @()
+        if ($out.Count -gt 0) {
+            $said += "stdout: " + ($out -join " ")
+        }
+        if ($err.Count -gt 0) {
+            $said += "stderr: " + ($err -join " ")
+        }
+        if ($said.Count -eq 0) {
+            $said += "the client wrote nothing to its standard output or error"
+        }
         return [pscustomobject]@{
             ExitCode = $process.ExitCode
             Lines    = $out
             Errors   = $err
             Json     = $json
+            Said     = ($said -join "; ")
         }
     } finally {
         Remove-Item -LiteralPath $outFile, $errFile -ErrorAction SilentlyContinue

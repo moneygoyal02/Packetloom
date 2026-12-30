@@ -96,7 +96,7 @@ try {
     }
     Add-Check $checks "the engine of the run answers the command-line client and serves downloads" (
         $status.ExitCode -eq 0 -and $capabilities -contains "downloads") $(
-        if ($status.ExitCode -eq 0 -and $null -ne $status.Json) { "engine $($status.Json.hello.engine_version), capabilities: $($capabilities -join ', ')" } else { "exit code $($status.ExitCode): $(($status.Errors + $status.Lines) -join ' ')" })
+        if ($status.ExitCode -eq 0 -and $null -ne $status.Json) { "engine $($status.Json.hello.engine_version), capabilities: $($capabilities -join ', ')" } else { "exit code $($status.ExitCode); $($status.Said)" })
 
     # A download from the server of this script, added through the client, completes with the
     # bytes the server holds.
@@ -106,7 +106,7 @@ try {
         $id = [int]$added.Json.id
     }
     Add-Check $checks "a download from a server on the loopback interface is added through the client" ($null -ne $id) $(
-        if ($null -ne $id) { "download $id" } else { "exit code $($added.ExitCode): $(($added.Errors + $added.Lines) -join ' ')" })
+        if ($null -ne $id) { "download $id" } else { "exit code $($added.ExitCode); $($added.Said)" })
     $state = "(not added)"
     if ($null -ne $id) {
         $completed = Wait-WhileServing -Server $server -TimeoutMilliseconds (Get-Patient 60000) -Condition {

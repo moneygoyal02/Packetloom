@@ -42,13 +42,14 @@ void runIsolationSelfTestIfRequested(shell);
 /** Runs only when the test harness started the application with a listener port to probe. */
 async function runIsolationSelfTestIfRequested(bridge: ShellBridge): Promise<void> {
   try {
-    const { isolation_test_port: port } = await bridge.diagnostics();
+    const { isolation_test_port: port, isolation_test_outward: outward } =
+      await bridge.diagnostics();
     if (port === null) {
       return;
     }
     // Let the interface connect and render first, so the test runs against the page as it is used.
     await store.getState().start();
-    const results = await runIsolationProbes(port);
+    const results = await runIsolationProbes(port, outward ?? null);
     // The attempts must not have broken the page's own way to the shell: asked once more, and
     // said in the report, which goes over that same way.
     const bridgeReached = await bridge.diagnostics().then(

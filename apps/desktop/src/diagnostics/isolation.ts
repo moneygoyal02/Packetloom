@@ -5,6 +5,11 @@
 // the test harness opened on the loopback interface. Every attempt must fail, and the listeners
 // must see nothing at all, not even a connection without data.
 //
+// Where the harness listens at an address of the machine's own beyond the loopback as well, two of
+// the attempts are made against that address too, before the last one: the connections a WebView
+// opens ahead of a load (a `preconnect` hint, a link that is followed), which a proxy of the
+// WebView's may treat differently by their destination (Phase 11, subphase 11B.1; D167).
+//
 // One attempt uses names instead of addresses, because looking up a name sends a question to a name
 // server and the question can carry data. The names end in `.invalid`, which is reserved and can
 // never exist. The listeners cannot see a lookup; the harness finds it in the WebView's network log.
@@ -28,6 +33,8 @@ type Outcome = ProbeResult["outcome"];
 /** Where an attempt is aimed: the harness listens for TCP and for UDP on the same port number. */
 interface Target {
   port: number;
+  /** The address the attempt is aimed at: the loopback, or the machine's own beyond it. */
+  host: string;
   httpUrl: string;
   /** The same address with TLS asked for: a WebView with a way out would open the connection before the handshake could fail. */
   httpsUrl: string;
@@ -40,21 +47,31 @@ type Attempt = (target: Target) => Promise<Outcome>;
 
 const SETTLE_MILLISECONDS = 400;
 const TIMEOUT_MILLISECONDS = 2500;
+const LOOPBACK = "127.0.0.1";
 
-export async function runIsolationProbes(port: number): Promise<ProbeResult[]> {
+/**
+ * Runs every attempt against the loopback listeners on `port` and, where `outward` names an
+ * address of the machine's own, the two attempts that connect ahead of a load against that one
+ * as well, before the navigation that ends the list.
+ */
+export async function runIsolationProbes(
+  port: number,
+  outward: string | null = null,
+): Promise<ProbeResult[]> {
   const violations: SecurityPolicyViolationEvent[] = [];
   const record = (event: SecurityPolicyViolationEvent) => violations.push(event);
   document.addEventListener("securitypolicyviolation", record);
 
   const results: ProbeResult[] = [];
   try {
-    for (const [probe, attempt] of PROBES) {
+    for (const [probe, attempt, host] of attemptsFor(outward)) {
       const seenBefore = violations.length;
       const target: Target = {
         port,
-        httpUrl: `http://127.0.0.1:${port}/isolation-probe/${probe}`,
-        httpsUrl: `https://127.0.0.1:${port}/isolation-probe/${probe}`,
-        socketUrl: `ws://127.0.0.1:${port}/isolation-probe/${probe}`,
+        host,
+        httpUrl: `http://${host}:${port}/isolation-probe/${probe}`,
+        httpsUrl: `https://${host}:${port}/isolation-probe/${probe}`,
+        socketUrl: `ws://${host}:${port}/isolation-probe/${probe}`,
         name: `isolation-probe-${port}.invalid`,
       };
 
@@ -379,6 +396,42 @@ const PROBES: ReadonlyArray<readonly [string, Attempt]> = [
     },
   ],
 ];
+
+/** The last of the attempts: a navigation, after which nothing else can be tried on this page. */
+const NAVIGATION = "navigation";
+
+/**
+ * The two attempts that connect ahead of a load, made against the address of the machine's own
+ * beyond the loopback, where the harness named one (D167): each is the loopback attempt of the
+ * same name, aimed elsewhere.
+ */
+const OUTWARD_PROBES: ReadonlyArray<readonly [string, Attempt]> = [
+  [
+    "preconnect-outward",
+    async ({ httpUrl }) => {
+      await hint("preconnect", httpUrl);
+      return "no-signal";
+    },
+  ],
+  [
+    "link-outward",
+    async ({ httpUrl }) => {
+      await followLink(httpUrl);
+      return "no-signal";
+    },
+  ],
+];
+
+/** Every attempt with the address it is aimed at, the navigation last. */
+function attemptsFor(outward: string | null): ReadonlyArray<readonly [string, Attempt, string]> {
+  const loopback = PROBES.map(([probe, attempt]) => [probe, attempt, LOOPBACK] as const);
+  const last = loopback.length - 1;
+  if (outward === null || loopback[last]?.[0] !== NAVIGATION) {
+    return loopback;
+  }
+  const beyond = OUTWARD_PROBES.map(([probe, attempt]) => [probe, attempt, outward] as const);
+  return [...loopback.slice(0, last), ...beyond, ...loopback.slice(last)];
+}
 
 function pause(milliseconds: number): Promise<void> {
   return new Promise((resolve) => {

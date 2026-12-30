@@ -88,7 +88,11 @@ impl ShellState {
         Self {
             bridge: Bridge::new(engine, Arc::clone(&deliveries)),
             timeline: Timeline::new(clock, launch.timing_report.clone()),
-            isolation: IsolationTest::new(launch.isolation_test_port, launch.isolation_report.clone()),
+            isolation: IsolationTest::new(
+                launch.isolation_test_port,
+                launch.isolation_test_outward,
+                launch.isolation_report.clone(),
+            ),
             folder_dialog: OneDialog::default(),
             deliveries,
             webview_folder,

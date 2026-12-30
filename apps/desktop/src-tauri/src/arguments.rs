@@ -1,6 +1,7 @@
 //! What one launch of the program was asked to do.
 
 use std::fmt;
+use std::net::Ipv4Addr;
 use std::path::PathBuf;
 
 use crate::environment;
@@ -69,6 +70,12 @@ pub struct Launch {
     pub timing_report: Option<PathBuf>,
     /// Diagnostic: run the page isolation self-test against a listener on this loopback port.
     pub isolation_test_port: Option<u16>,
+    /// Diagnostic: an address of this machine on its own network, beside the loopback one, at
+    /// which the test's listener waits on the same port. The page makes the attempts that a
+    /// WebView's proxy may treat differently by their destination against this address as well
+    /// (Phase 11, subphase 11B.1; docs/roadmap.md, D167). Never the loopback or the unspecified
+    /// address, which are refused as a value.
+    pub isolation_test_outward: Option<Ipv4Addr>,
     /// Diagnostic: write the result of the self-test to this file.
     pub isolation_report: Option<PathBuf>,
     /// Diagnostic: keep everything this run writes below this folder, the data, the log and the
@@ -113,6 +120,14 @@ impl Launch {
                     if diagnostics_allowed {
                         launch.isolation_test_port =
                             value.and_then(|port| port.parse().ok()).filter(|port| *port != 0);
+                    }
+                }
+                "--isolation-test-outward" => {
+                    let value = arguments.next();
+                    if diagnostics_allowed {
+                        launch.isolation_test_outward = value
+                            .and_then(|address| address.parse::<Ipv4Addr>().ok())
+                            .filter(|address| !address.is_loopback() && !address.is_unspecified());
                     }
                 }
                 "--isolation-report" => {
@@ -229,6 +244,8 @@ mod tests {
             "timing.json",
             "--isolation-test",
             "49152",
+            "--isolation-test-outward",
+            "10.1.0.5",
             "--isolation-report",
             "isolation.json",
             "--folders",
@@ -241,6 +258,7 @@ mod tests {
         let launch = parse(&arguments, true);
         assert_eq!(launch.timing_report, Some(PathBuf::from("timing.json")));
         assert_eq!(launch.isolation_test_port, Some(49152));
+        assert_eq!(launch.isolation_test_outward, Some(Ipv4Addr::new(10, 1, 0, 5)));
         assert_eq!(launch.isolation_report, Some(PathBuf::from("isolation.json")));
         assert_eq!(launch.folders, Some(folder));
         assert_eq!(launch.delivery_report, Some(PathBuf::from("delivery.json")));
@@ -268,6 +286,34 @@ mod tests {
             );
         }
         assert_eq!(parse(&["--isolation-test"], true).isolation_test_port, None);
+    }
+
+    #[test]
+    fn an_outward_address_is_one_of_the_machines_own_and_never_the_loopback() {
+        for address in [
+            "127.0.0.1",
+            "127.9.9.9",
+            "0.0.0.0",
+            "::1",
+            "fe80::1",
+            "localhost",
+            "",
+            "10.1.0",
+        ] {
+            assert_eq!(
+                parse(&["--isolation-test-outward", address], true).isolation_test_outward,
+                None,
+                "{address:?}"
+            );
+        }
+        assert_eq!(
+            parse(&["--isolation-test-outward"], true).isolation_test_outward,
+            None
+        );
+        assert_eq!(
+            parse(&["--isolation-test-outward", "192.168.1.20"], true).isolation_test_outward,
+            Some(Ipv4Addr::new(192, 168, 1, 20))
+        );
     }
 
     #[test]

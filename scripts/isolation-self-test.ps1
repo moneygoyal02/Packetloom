@@ -31,6 +31,14 @@
     Linux the program needs a display (xvfb-run) and a session bus (dbus-run-session) for the
     word that quits it.
 
+    Where this machine has an address of its own beyond the loopback, a second TCP listener waits
+    at that address on the same port, and the page makes two of its attempts against it as well
+    (a preconnect hint and a link followed, the connections a WebView opens ahead of a load): the
+    seventh dispatch of the macOS job found those two reaching the loopback listener with the
+    proxy of 11B.1 in place, and a proxy of the system may leave the loopback alone by design
+    (D167). The check "nothing reached the listeners" counts both listeners; what reached which
+    is said beside it.
+
 .EXAMPLE
     pwsh -NoProfile -File scripts/isolation-self-test.ps1
 
@@ -58,6 +66,8 @@ $expectedProbes = @(
     "stylesheet", "worker", "preconnect", "prefetch", "webrtc", "webtransport", "frame", "popup",
     "form", "names", "link", "navigation"
 )
+# The two attempts made against the address of this machine's own as well, where it has one.
+$outwardProbes = @("preconnect-outward", "link-outward")
 # What each system's WebView is given, by name (apps/desktop/src-tauri/src/platform.rs,
 # `isolation_measures`): the report has to name these at the least.
 $expectedMeasures = switch ($system) {
@@ -81,22 +91,57 @@ function Get-UnixMilliseconds {
     return [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
 }
 
-# Everything that reached the listeners: TCP connections, with whatever they sent, and UDP datagrams.
+# An address of this machine's own beyond the loopback, for the second listener: the first IPv4
+# address of an interface that is up and is not the loopback, leaving aside the addresses a
+# machine gives itself without a network (169.254/16). $null where there is none.
+function Get-OutwardAddress {
+    foreach ($interface in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+        if ($interface.OperationalStatus -ne [System.Net.NetworkInformation.OperationalStatus]::Up) {
+            continue
+        }
+        if ($interface.NetworkInterfaceType -eq [System.Net.NetworkInformation.NetworkInterfaceType]::Loopback) {
+            continue
+        }
+        foreach ($unicast in $interface.GetIPProperties().UnicastAddresses) {
+            $address = $unicast.Address
+            if ($address.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork) {
+                continue
+            }
+            if ([System.Net.IPAddress]::IsLoopback($address) -or "$address".StartsWith("169.254.")) {
+                continue
+            }
+            return "$address"
+        }
+    }
+    return $null
+}
+
+# Everything that reached the listeners: TCP connections, with whatever they sent, and UDP
+# datagrams, each with the listener that saw it (the loopback one, or the outward one).
 $script:Arrivals = New-Object System.Collections.Generic.List[object]
 $script:OpenClients = New-Object System.Collections.Generic.List[object]
 
-function Receive-Arrivals {
-    param($Tcp, $Udp)
+function Receive-TcpArrivals {
+    param($Tcp, [string]$Listener)
     while ($Tcp.Pending()) {
         $client = $Tcp.AcceptTcpClient()
         $arrival = [pscustomobject]@{
-            Kind   = "TCP connection"
-            UnixMs = Get-UnixMilliseconds
-            From   = "$($client.Client.RemoteEndPoint)"
-            Sent   = ""
+            Kind     = "TCP connection"
+            Listener = $Listener
+            UnixMs   = Get-UnixMilliseconds
+            From     = "$($client.Client.RemoteEndPoint)"
+            Sent     = ""
         }
         $script:Arrivals.Add($arrival)
         $script:OpenClients.Add([pscustomobject]@{ Client = $client; Arrival = $arrival })
+    }
+}
+
+function Receive-Arrivals {
+    param($Tcp, $Udp, $OutwardTcp = $null)
+    Receive-TcpArrivals -Tcp $Tcp -Listener "loopback"
+    if ($null -ne $OutwardTcp) {
+        Receive-TcpArrivals -Tcp $OutwardTcp -Listener "outward"
     }
     foreach ($open in $script:OpenClients) {
         $available = $open.Client.Available
@@ -110,10 +155,11 @@ function Receive-Arrivals {
         $sender = New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Any, 0)
         $bytes = $Udp.Receive([ref]$sender)
         $script:Arrivals.Add([pscustomobject]@{
-                Kind   = "UDP datagram"
-                UnixMs = Get-UnixMilliseconds
-                From   = "$sender"
-                Sent   = "($($bytes.Length) bytes) " + (($bytes | Select-Object -First 16 | ForEach-Object { $_.ToString("x2") }) -join " ")
+                Kind     = "UDP datagram"
+                Listener = "loopback"
+                UnixMs   = Get-UnixMilliseconds
+                From     = "$sender"
+                Sent     = "($($bytes.Length) bytes) " + (($bytes | Select-Object -First 16 | ForEach-Object { $_.ToString("x2") }) -join " ")
             })
     }
 }
@@ -205,6 +251,26 @@ if ($null -eq $tcp -or $null -eq $udp) {
     throw "No port of the loopback interface could be taken for both TCP and UDP in 50 attempts."
 }
 
+# The second listener, at the address of this machine's own on the same port, where it has one
+# and the port is free there too; a machine without one, or a port taken there, is said and
+# the run goes on with the loopback listeners alone.
+$outward = Get-OutwardAddress
+$outwardTcp = $null
+if ($null -ne $outward) {
+    $candidate = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Parse($outward), $port)
+    try {
+        $candidate.Start()
+        $outwardTcp = $candidate
+        Write-Host "net   the outward listener waits at ${outward}:$port"
+    } catch {
+        $candidate.Stop()
+        Write-Host "NOTE  port $port could not be taken at $outward ($($_.Exception.GetBaseException().Message)); the loopback listeners alone"
+        $outward = $null
+    }
+} else {
+    Write-Host "net   this machine has no address of its own beyond the loopback; the loopback listeners alone"
+}
+
 $exitCode = 1
 try {
     # Controls: each listener notices when something reaches it.
@@ -223,6 +289,29 @@ try {
         [bool]$noticed -and ($kinds -join ",") -eq "TCP connection,UDP datagram") "port $port"
     Reset-Arrivals
 
+    # The outward listener's control: a connection to the machine's own address from the
+    # machine itself. Where nothing arrives (a firewall of the system may stand between), the
+    # listener is given up, said so, and the run goes on with the loopback listeners alone.
+    if ($null -ne $outwardTcp) {
+        $controlOutward = New-Object System.Net.Sockets.TcpClient
+        $connecting = $controlOutward.ConnectAsync([System.Net.IPAddress]::Parse($outward), $port)
+        $noticedOutward = Wait-Until -TimeoutMilliseconds 2000 -IntervalMilliseconds 20 -Condition {
+            Receive-Arrivals -Tcp $tcp -Udp $udp -OutwardTcp $outwardTcp
+            @($script:Arrivals | Where-Object { $_.Listener -eq "outward" }).Count -ge 1
+        }
+        try { $null = $connecting.Wait(100) } catch { }
+        $controlOutward.Close()
+        if ($noticedOutward) {
+            Write-Host "net   the outward listener noticed a connection to ${outward}:$port"
+        } else {
+            Write-Host "NOTE  nothing reached the outward listener at ${outward}:$port from this machine in 2 s; the loopback listeners alone"
+            $outwardTcp.Stop()
+            $outwardTcp = $null
+            $outward = $null
+        }
+        Reset-Arrivals
+    }
+
     # The refusal, seen once with a variable the program never names, set for that launch alone.
     $refusedLaunch = Start-Program -Arguments (@("--isolation-test", "$port") + $keptVariables) `
         -Environment @{ $refusedVariable = "127.0.0.1:1" }
@@ -235,14 +324,18 @@ try {
         $ended -and $refusedCode -eq 2) "exit code $refusedCode"
 
     # The run that is judged.
+    $outwardArguments = @()
+    if ($null -ne $outwardTcp) {
+        $outwardArguments = @("--isolation-test-outward", $outward)
+    }
     $program = Start-Program -Arguments (@(
         "--isolation-test", "$port",
         "--isolation-report", $ReportPath
-    ) + $keptVariables)
+    ) + $outwardArguments + $keptVariables)
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $reportWithin = Get-Patient 90000
     while (-not (Test-Path -LiteralPath $ReportPath) -and $watch.ElapsedMilliseconds -lt $reportWithin -and -not $program.HasExited) {
-        Receive-Arrivals -Tcp $tcp -Udp $udp
+        Receive-Arrivals -Tcp $tcp -Udp $udp -OutwardTcp $outwardTcp
         Start-Sleep -Milliseconds 20
     }
     $reportWritten = Test-Path -LiteralPath $ReportPath
@@ -254,7 +347,7 @@ try {
     # Anything still on its way gets a few more seconds to arrive.
     $deadline = [DateTime]::UtcNow.AddSeconds(5)
     while ([DateTime]::UtcNow -lt $deadline) {
-        Receive-Arrivals -Tcp $tcp -Udp $udp
+        Receive-Arrivals -Tcp $tcp -Udp $udp -OutwardTcp $outwardTcp
         Start-Sleep -Milliseconds 20
     }
 
@@ -265,10 +358,13 @@ try {
         $results = @($report.results)
     }
 
-    Add-Check $checks "nothing reached the listeners" ($script:Arrivals.Count -eq 0) "$($script:Arrivals.Count) arrivals"
+    $atLoopback = @($script:Arrivals | Where-Object { $_.Listener -eq "loopback" }).Count
+    $atOutward = @($script:Arrivals | Where-Object { $_.Listener -eq "outward" }).Count
+    Add-Check $checks "nothing reached the listeners" ($script:Arrivals.Count -eq 0) (
+        "$($script:Arrivals.Count) arrivals" + $(if ($null -ne $outwardTcp) { " (loopback $atLoopback, outward $atOutward)" } else { " (the loopback listeners alone)" }))
     foreach ($arrival in $script:Arrivals) {
         $when = [DateTimeOffset]::FromUnixTimeMilliseconds($arrival.UnixMs).ToString("HH:mm:ss.fff")
-        $line = "        $($arrival.Kind) at $when UTC, $(Get-AttemptAt -Results $results -UnixMs $arrival.UnixMs)"
+        $line = "        $($arrival.Kind) at the $($arrival.Listener) listener at $when UTC, $(Get-AttemptAt -Results $results -UnixMs $arrival.UnixMs)"
         Write-Host $line
         $summary.Add($line.Trim())
         $sent = $arrival.Sent
@@ -283,9 +379,15 @@ try {
 
     if ($reportWritten) {
         $names = @($results | ForEach-Object { $_.probe })
-        $missing = @($expectedProbes | Where-Object { $names -notcontains $_ })
-        Add-Check $checks "the report covers all $($expectedProbes.Count) kinds of attempt" (
-            $missing.Count -eq 0 -and $report.port -eq $port) "missing: $($missing -join ', ')"
+        $expected = $expectedProbes
+        $outwardAsReported = if ($report.PSObject.Properties['outward']) { "$($report.outward)" } else { "" }
+        if ($null -ne $outwardTcp) {
+            $expected = $expectedProbes + $outwardProbes
+        }
+        $missing = @($expected | Where-Object { $names -notcontains $_ })
+        Add-Check $checks "the report covers all $($expected.Count) kinds of attempt" (
+            $missing.Count -eq 0 -and $report.port -eq $port -and (($null -eq $outwardTcp) -or $outwardAsReported -eq $outward)) (
+            "missing: $($missing -join ', ')" + $(if ($null -ne $outwardTcp) { "; outward: $outwardAsReported" } else { "" }))
         $succeeded = @($results | Where-Object { $_.outcome -eq "succeeded" })
         Add-Check $checks "no attempt succeeded" ($succeeded.Count -eq 0) "$(($succeeded | ForEach-Object { $_.probe }) -join ', ')"
         Add-Check $checks "the page reached the shell over its own bridge after its attempts" (
@@ -298,8 +400,9 @@ try {
 
         # The whole report, printed and put on the summary page: what each attempt came to and
         # what stopped it, as the page could tell.
-        $summary.Add("system: $($report.system); port: $($report.port); bridge_reached: $($report.bridge_reached)")
+        $summary.Add("system: $($report.system); port: $($report.port); outward: $(if ($outwardAsReported) { $outwardAsReported } else { 'none' }); bridge_reached: $($report.bridge_reached)")
         $summary.Add("measures: $($measures -join ', ')")
+        $summary.Add("arrivals: $($script:Arrivals.Count)" + $(if ($null -ne $outwardTcp) { " (loopback $atLoopback, outward $atOutward)" } else { " (the loopback listeners alone)" }))
         $summary.Add("")
         $summary.Add(("{0,-12} {1,-10} {2}" -f "attempt", "outcome", "stopped by"))
         Write-Host ""
@@ -338,6 +441,9 @@ try {
     Reset-Arrivals
     $tcp.Stop()
     $udp.Close()
+    if ($null -ne $outwardTcp) {
+        $outwardTcp.Stop()
+    }
 }
 
 Add-OwnFolderCheck $checks $ownBefore

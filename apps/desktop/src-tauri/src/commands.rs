@@ -84,13 +84,19 @@ pub fn shell_frontend_ready<R: Runtime>(window: WebviewWindow<R>) {
 pub struct ShellDiagnostics {
     /// The loopback port of a test script's listener, when this run is an isolation self-test.
     isolation_test_port: Option<u16>,
+    /// An address of the machine's own beyond the loopback at which the script listens on the
+    /// same port, when it named one: the page makes two of its attempts against it as well
+    /// (Phase 11, subphase 11B.1; docs/roadmap.md, D167).
+    isolation_test_outward: Option<std::net::Ipv4Addr>,
 }
 
 /// What this run was asked to do for diagnostics. In an ordinary run: nothing.
 #[tauri::command]
 pub fn shell_diagnostics<R: Runtime>(window: WebviewWindow<R>) -> ShellDiagnostics {
+    let state = window.state::<ShellState>();
     ShellDiagnostics {
-        isolation_test_port: window.state::<ShellState>().isolation.port(),
+        isolation_test_port: state.isolation.port(),
+        isolation_test_outward: state.isolation.outward(),
     }
 }
 
@@ -513,7 +519,10 @@ mod tests {
         let main = program.window(MAIN);
 
         let diagnostics = call(&main, BUNDLED_INTERFACE, "shell_diagnostics", json!({})).unwrap();
-        assert_eq!(diagnostics, json!({ "isolation_test_port": null }));
+        assert_eq!(
+            diagnostics,
+            json!({ "isolation_test_port": null, "isolation_test_outward": null })
+        );
 
         let results = json!({ "results": [
             { "probe": "fetch", "outcome": "refused", "directive": "connect-src", "detail": "", "started_unix_ms": 1 },
@@ -531,6 +540,7 @@ mod tests {
         let report = folder.path().join("isolation.json");
         let launch = Launch {
             isolation_test_port: Some(49152),
+            isolation_test_outward: Some(std::net::Ipv4Addr::new(10, 1, 0, 5)),
             isolation_report: Some(PathBuf::from(&report)),
             ..Launch::default()
         };
@@ -538,7 +548,10 @@ mod tests {
         let main = program.window(MAIN);
 
         let diagnostics = call(&main, BUNDLED_INTERFACE, "shell_diagnostics", json!({})).unwrap();
-        assert_eq!(diagnostics, json!({ "isolation_test_port": 49152 }));
+        assert_eq!(
+            diagnostics,
+            json!({ "isolation_test_port": 49152, "isolation_test_outward": "10.1.0.5" })
+        );
 
         let results = json!({ "results": [
             { "probe": "fetch", "outcome": "refused", "directive": "connect-src", "detail": "", "started_unix_ms": 1 },
@@ -548,6 +561,7 @@ mod tests {
 
         let written: Value = serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
         assert_eq!(written["port"], 49152);
+        assert_eq!(written["outward"], "10.1.0.5");
         assert_eq!(written["results"].as_array().unwrap().len(), 2);
         assert_eq!(written["bridge_reached"], true);
         assert_eq!(written["system"], std::env::consts::OS);
