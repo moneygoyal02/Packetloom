@@ -16,7 +16,9 @@
     The report says which system the WebView is of and what that WebView was given to cut it off
     (docs/roadmap.md, D163): every line of it is printed, and put on the summary page of a run of
     the workflow, so that a system whose measures are fewer is judged for what it has. Linux
-    (WebKitGTK) is read for D58 and D79; macOS (WKWebView) for D163, point 2 (c).
+    (WebKitGTK) is read for D58 and D79; macOS (WKWebView) for D163, point 2 (c), which the sixth
+    dispatch answered (six arrivals with the page's own measures alone), and since then for the
+    measures of 11B.1 (D167).
 
     A launch that finds a variable of the WebView's own in its environment, which it was not told
     to keep, is refused: the script shows the refusal once, with a variable the program never
@@ -61,7 +63,9 @@ $expectedProbes = @(
 $expectedMeasures = switch ($system) {
     "windows" { @("proxy-to-nowhere", "no-name-resolution", "peer-connections-through-the-proxy", "private-session", "page-policy", "navigation-refused") }
     "linux" { @("proxy-to-nowhere", "no-dns-prefetching", "no-hyperlink-auditing", "no-peer-connections", "no-media-streams", "ephemeral-session", "page-policy", "navigation-refused") }
-    default { @("ephemeral-session", "page-policy", "navigation-refused") }
+    # macOS: the proxy is one of macOS 14 and later, which the runner is (Phase 11, subphase 11B.1;
+    # docs/roadmap.md, D167); the two page measures are the script the WebView runs before the page.
+    default { @("proxy-to-nowhere", "no-peer-connections-in-the-page", "no-webtransport-in-the-page", "ephemeral-session", "page-policy", "navigation-refused") }
 }
 # A variable of the WebView's own that the program never names, set once to see the refusal.
 $refusedVariable = if ($system -eq "windows") { "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER" } else { "WEBKIT_INSPECTOR_SERVER" }

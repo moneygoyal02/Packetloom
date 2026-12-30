@@ -38,6 +38,14 @@ tracing = { workspace = true }
 [target.'cfg(target_os = "linux")'.dependencies]
 webkit2gtk = { workspace = true }
 
+# macOS: the proxy of the WebView's session through the Network framework, which Tauri builds in
+# with this feature alone (wry's `mac-proxy`: `WKWebsiteDataStore.proxyConfigurations`, macOS 14
+# and later; src/platform.rs, `isolate`; Phase 11, subphase 11B.1, docs/roadmap.md, D167), and the
+# bindings of Foundation for the version of the system the shell reads before it gives the proxy.
+[target.'cfg(target_os = "macos")'.dependencies]
+tauri = { workspace = true, features = ["macos-proxy"] }
+objc2-foundation = { workspace = true }
+
 [dev-dependencies]
 tauri = { workspace = true, features = ["test"] }
 test-support = { workspace = true }

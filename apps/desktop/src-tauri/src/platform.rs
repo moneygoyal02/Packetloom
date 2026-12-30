@@ -101,6 +101,7 @@ pub const NOWHERE: &str = "http://0.0.0.0:1";
 /// it beside what the page found, so that a system whose measures are fewer is judged for what
 /// it has. A run a WebDriver drives has no ephemeral session (`window.rs`); no such run writes
 /// this report.
+#[cfg(not(target_os = "macos"))]
 pub fn isolation_measures() -> &'static [&'static str] {
     if cfg!(windows) {
         &[
@@ -111,7 +112,7 @@ pub fn isolation_measures() -> &'static [&'static str] {
             "page-policy",
             "navigation-refused",
         ]
-    } else if cfg!(target_os = "linux") {
+    } else {
         &[
             "proxy-to-nowhere",
             "no-dns-prefetching",
@@ -122,9 +123,16 @@ pub fn isolation_measures() -> &'static [&'static str] {
             "page-policy",
             "navigation-refused",
         ]
-    } else {
-        &["ephemeral-session", "page-policy", "navigation-refused"]
     }
+}
+
+/// What this system's WebView was given to cut it off from the network, by name, for the report
+/// of the isolation self-test (`diagnostics::IsolationTest`; see the other form of this function).
+/// On macOS the proxy is named where it was given ([`isolate`]): on macOS 14 and later, in a
+/// build without a development server.
+#[cfg(target_os = "macos")]
+pub fn isolation_measures() -> &'static [&'static str] {
+    wkwebview::measures()
 }
 
 /// Starts the system WebView without a route to the network, in a folder of its own.
@@ -203,30 +211,63 @@ pub fn isolate<'a, R: Runtime, M: Manager<R>>(
     ))
 }
 
-/// Starts the system WebView.
+/// Starts the system WebView without a route to the network (Phase 11, subphase 11B.1;
+/// docs/roadmap.md, D167, built against the sixth dispatch's reading of what the page's own
+/// measures leave open on WKWebView, D166).
 ///
-/// macOS: the page's policy, the refusal of navigations and the non-persistent data store hold
-/// here as everywhere (`window.rs`). The WebView's own measures, a proxy that leads nowhere through
-/// the Network framework (macOS 14 and later) or a content rule list that refuses every load
-/// beyond the interface's own scheme, each take a call that the project's rules put to the owner
-/// first: the one links a framework the audit refuses, the other needs `unsafe` calls outside
-/// the one file that may make them (docs/roadmap.md, D163). Until that word the page is held by
-/// its own measures alone, and the log says so; the isolation self-test of 11E measures what
-/// they leave open on the runner. No folder is named here: Tauri names the user's local data
-/// folder for a WebView without one on Linux and Windows alone, and a non-persistent data
-/// store of WKWebView holds no folder; the self-driven smoke test of 11E checks the user's
-/// folders of this system untouched all the same.
+/// WKWebView: every request of the WebView's data store goes to the proxy at which nothing
+/// listens ([`NOWHERE`]), an HTTP CONNECT proxy that wry sets on the store before the WebView
+/// exists, through the Network framework (`proxyConfigurations`; macOS 14 and later, which wry
+/// does not guard, so the system's version is read here first, and an older macOS keeps the
+/// page's own measures and says so in the log); the session is ephemeral, since the window asks
+/// for the private mode (`window.rs`), and a non-persistent data store holds no folder; and the
+/// page's world is given no peer connection and no WebTransport, which send datagrams that no
+/// proxy of the session carries (`wkwebview::NO_DATAGRAMS_FROM_THE_PAGE`, run in every frame
+/// before any script of the page: a measure of the page and not of the system, named as one in
+/// the report of the isolation self-test). The bundled interface and the bridge are served by
+/// WebKit's scheme handlers inside the program and never reach the store. While developing, the
+/// development server on this machine cannot be let past the proxy here, since wry's proxy takes
+/// no exception on this system: a development build with a development server is given no
+/// proxy, the log says so, and such a build is not measured for isolation. No folder is named:
+/// Tauri names the user's local data folder for a WebView without one on Linux and Windows
+/// alone; the self-driven smoke test of 11E checks the user's places of this system untouched
+/// all the same.
 #[cfg(target_os = "macos")]
 pub fn isolate<'a, R: Runtime, M: Manager<R>>(
     builder: WebviewWindowBuilder<'a, R, M>,
     folder: &Path,
-    _development_server: Option<&Url>,
+    development_server: Option<&Url>,
     _let_go: &LetGo,
 ) -> io::Result<(WebviewWindowBuilder<'a, R, M>, PathBuf)> {
-    tracing::warn!(
-        proxy_elsewhere = NOWHERE,
-        "on this system the page is held by its own policy, the refusal of navigations and the ephemeral session: the proxy that leads nowhere on the other systems, and the WebView's other measures, wait for the owner's word (D163)"
-    );
+    let nowhere: Url = NOWHERE
+        .parse()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, format!("{error}")))?;
+    let builder = builder.initialization_script_for_all_frames(wkwebview::NO_DATAGRAMS_FROM_THE_PAGE);
+    let builder = match (wkwebview::takes_a_proxy(), development_server) {
+        (true, None) => {
+            wkwebview::proxy_given();
+            tracing::info!(
+                proxy = NOWHERE,
+                "the WebView's session is sent to the proxy at which nothing listens, and its page has no peer connection and no WebTransport"
+            );
+            builder.proxy_url(nowhere)
+        }
+        (true, Some(server)) => {
+            tracing::warn!(
+                host = server.host_str(),
+                port = server.port_or_known_default(),
+                "while developing, the WebView is given no proxy on this system, whose proxy takes no exception, so that the page reaches the development server: this build is not measured for isolation"
+            );
+            builder
+        }
+        (false, _) => {
+            tracing::warn!(
+                proxy_elsewhere = NOWHERE,
+                "this macOS is older than 14, whose WebView is the first to take a proxy: the page is held by its own policy, the refusal of navigations, the ephemeral session and the absence of peer connections in its world (D167)"
+            );
+            builder
+        }
+    };
     Ok((builder, folder.to_path_buf()))
 }
 
@@ -256,6 +297,132 @@ pub fn after_start<R: Runtime>(window: &WebviewWindow<R>, development_server: Op
 /// What the WebView is told once it exists: nothing on this system (see [`isolate`]).
 #[cfg(not(target_os = "linux"))]
 pub fn after_start<R: Runtime>(_window: &WebviewWindow<R>, _development_server: Option<&Url>) {}
+
+#[cfg(target_os = "macos")]
+mod wkwebview {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use objc2_foundation::{NSOperatingSystemVersion, NSProcessInfo};
+
+    /// The script the WebView runs in every frame before any script of the page (Phase 11,
+    /// subphase 11B.1; docs/roadmap.md, D167, point 3): the page's world is left without a peer
+    /// connection and without WebTransport, each of which sends datagrams that no proxy of the
+    /// WebView's session carries (the sixth dispatch of the macOS job found WebKit's STUN
+    /// requests at the self-test's listeners, by UDP and by TCP, with the page's policy, the
+    /// refusal of navigations and the ephemeral session in place). WKWebView has no public
+    /// setting for peer connections: `WKPreferences` carries none, WebKit does not implement the
+    /// `webrtc` directive of a content security policy, and the one public switch that reaches
+    /// the setting, Lockdown Mode, takes the JavaScript JIT and much else with it. So the three
+    /// constructors are taken from the page's world, as properties that cannot be written or
+    /// configured again: the page uses none of them, and whatever runs in the page finds none
+    /// (`typeof RTCPeerConnection === "undefined"`, which the self-test reports as it does on
+    /// WebKitGTK). A measure of the page, not a wall of the system, and named as one in the
+    /// report (`no-peer-connections-in-the-page`, `no-webtransport-in-the-page`).
+    pub const NO_DATAGRAMS_FROM_THE_PAGE: &str = r#"
+// Packetloom: the page's world has no peer connection and no WebTransport on this system
+// (docs/security.md, section 10; docs/roadmap.md, D167). Nothing of the page uses either.
+(() => {
+  for (const name of ["RTCPeerConnection", "webkitRTCPeerConnection", "WebTransport"]) {
+    try {
+      Object.defineProperty(globalThis, name, {
+        value: undefined,
+        writable: false,
+        configurable: false,
+        enumerable: false,
+      });
+    } catch {
+      // A property that cannot be redefined was taken already.
+    }
+  }
+})();
+"#;
+
+    /// macOS 14, the first whose WebView takes a proxy for its data store
+    /// (`WKWebsiteDataStore.proxyConfigurations`, through the Network framework).
+    const FIRST_WITH_A_PROXY: NSOperatingSystemVersion = NSOperatingSystemVersion {
+        majorVersion: 14,
+        minorVersion: 0,
+        patchVersion: 0,
+    };
+
+    /// Whether the WebView of this run was given the proxy that leads nowhere ([`super::isolate`]):
+    /// the report of the isolation self-test names the proxy only where it was.
+    static PROXY_GIVEN: AtomicBool = AtomicBool::new(false);
+
+    const WITH_THE_PROXY: &[&str] = &[
+        "proxy-to-nowhere",
+        "no-peer-connections-in-the-page",
+        "no-webtransport-in-the-page",
+        "ephemeral-session",
+        "page-policy",
+        "navigation-refused",
+    ];
+
+    const WITHOUT_THE_PROXY: &[&str] = &[
+        "no-peer-connections-in-the-page",
+        "no-webtransport-in-the-page",
+        "ephemeral-session",
+        "page-policy",
+        "navigation-refused",
+    ];
+
+    /// Whether this macOS's WebView takes a proxy for its data store: macOS 14 and later. Read
+    /// here because wry does not read it, and a build whose feature is on would set the
+    /// configuration on any version; a program built with the feature imports three functions
+    /// of the Network framework that macOS 14 was the first to have, and may not start on an
+    /// older macOS at all (D167, point 2).
+    pub fn takes_a_proxy() -> bool {
+        NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(FIRST_WITH_A_PROXY)
+    }
+
+    /// The WebView of this run was given the proxy.
+    pub fn proxy_given() {
+        PROXY_GIVEN.store(true, Ordering::SeqCst);
+    }
+
+    /// The measures of this system, with the proxy where it was given.
+    pub fn measures() -> &'static [&'static str] {
+        if PROXY_GIVEN.load(Ordering::SeqCst) {
+            WITH_THE_PROXY
+        } else {
+            WITHOUT_THE_PROXY
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_page_is_left_without_the_three_constructors_that_send_datagrams() {
+            for name in ["RTCPeerConnection", "webkitRTCPeerConnection", "WebTransport"] {
+                assert!(
+                    NO_DATAGRAMS_FROM_THE_PAGE.contains(&format!("\"{name}\"")),
+                    "{name}"
+                );
+            }
+            assert!(NO_DATAGRAMS_FROM_THE_PAGE.contains("configurable: false"));
+            assert!(NO_DATAGRAMS_FROM_THE_PAGE.contains("writable: false"));
+        }
+
+        #[test]
+        fn the_measures_name_the_proxy_only_where_it_was_given() {
+            assert!(!WITHOUT_THE_PROXY.contains(&"proxy-to-nowhere"));
+            assert!(WITH_THE_PROXY.contains(&"proxy-to-nowhere"));
+            for measures in [WITH_THE_PROXY, WITHOUT_THE_PROXY] {
+                for named in [
+                    "no-peer-connections-in-the-page",
+                    "no-webtransport-in-the-page",
+                    "ephemeral-session",
+                    "page-policy",
+                    "navigation-refused",
+                ] {
+                    assert!(measures.contains(&named), "{named}");
+                }
+            }
+        }
+    }
+}
 
 #[cfg(target_os = "linux")]
 mod webkitgtk {

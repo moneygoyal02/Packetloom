@@ -106,6 +106,12 @@ tauri-plugin-single-instance = "=2.5.5"
 # WebKitGTK release the settings need (2.38, for `enable-webrtc`; the proxy's needs 2.32), which
 # wry asks for as well.
 webkit2gtk = { version = "=3.0.0", features = ["v2_38"] }
+# The bindings of Foundation that wry and tao are built on, for the one question the shell asks
+# the system on macOS before it gives the WebView its proxy (apps/desktop/src-tauri/src/platform.rs;
+# Phase 11, subphase 11B.1): which version of macOS this is, through `NSProcessInfo`, a safe call
+# of the crate; the version wry 0.58 names, so that the two are one crate in the build, and the
+# one feature the question needs.
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSProcessInfo"] }
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 # Reads the extended attributes of a file, for the tests of the marks a finished file gets on

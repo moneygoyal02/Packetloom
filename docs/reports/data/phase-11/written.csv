@@ -105,3 +105,8 @@ at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2026-12-29T17:17:14,11E,shell unit tests of arguments window and shell and the xtask tests of the shell rule,101,1,0,0.4,6
 2026-12-29T17:17:28,11E,shell unit tests of arguments window and shell and the xtask tests of the shell rule,0,96,447.1,720.9,87
 2026-12-29T17:29:04,11E,smoke self-test and isolation self-test on Windows after the own-places change,0,30,0,48.8,1
+2026-12-30T09:44:31,11E,fmt check then clippy of the shell and xtask after 11B.1 then the shell's tests the xtask tests and check-architecture,1,13,0.1,6.1,7
+2026-12-30T09:45:08,11E,clippy of the shell and xtask after 11B.1 then the shell's tests the xtask tests and check-architecture,101,52,153.6,397.6,41
+2026-12-30T09:47:06,11E,the xtask tests and check-architecture after the baseline of macOS was written in the tool's form (one run of the baseline test before this was outside the counter),0,32,3.7,69.9,66
+2026-12-30T09:48:18,11E,the macOS cross-target check and clippy of the whole workspace with the stand-in C compiler after 11B.1,0,42,118.2,230.8,122
+2026-12-30T09:50:00,11E,ci #126 on 0b7f7a2 green (windows 52 m 53 s; linux 27 m 9 s; the WebDriver step 11 of 12 under continue-on-error) and ci #127 on 0b7f7a2 (the sixth dispatch of the macOS job: windows 51 m 33 s and linux 26 m 51 s green; macOS 40 m 55 s with the smoke test 8 of 8 and the isolation self-test 11 of 12; six arrivals): the owner's reading and no run of this machine,0,0,0,0,0

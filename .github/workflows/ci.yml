@@ -450,13 +450,12 @@ jobs:
       # WebKitWebDriver installed; the program started by the driver on a folder of its own and
       # read through the session, a download added through the client and seen on the page. The
       # first reading (the hundred-and-twenty-fifth run) found the variable the driver sets
-      # (`WEBKIT_INSPECTOR_SERVER`) and the private mode in the way of the driver (D166): this is
-      # the second. The step says what it found on the summary page and does not fail the job
-      # until it has passed once (`continue-on-error`); once it has, it becomes a gate of this
-      # job (D166, point 5), and D79 stays as it is until then.
-      - name: End to end through WebDriver, second reading
+      # (`WEBKIT_INSPECTOR_SERVER`) and the private mode in the way of the driver; the second
+      # (the hundred-and-twenty-sixth) reached the page, added the download and saw it complete,
+      # and failed one check alone, which read the document's title as the window's. Since then
+      # a gate of this job, as the owner decided (D166, point 5): the step fails the job.
+      - name: End to end through WebDriver
         if: ${{ !cancelled() }}
-        continue-on-error: true
         env:
           WEBKIT_DISABLE_COMPOSITING_MODE: "1"
           WEBKIT_DISABLE_DMABUF_RENDERER: "1"

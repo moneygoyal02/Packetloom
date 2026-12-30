@@ -888,6 +888,7 @@ name = "dlm-desktop"
 version = "0.1.0"
 dependencies = [
  "ipc-protocol",
+ "objc2-foundation",
  "platform-services",
  "rfd",
  "serde",

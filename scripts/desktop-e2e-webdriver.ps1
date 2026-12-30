@@ -13,8 +13,8 @@
     WebView's own that WebKitWebDriver sets in the program's environment (the program refuses a
     launch that finds one it was not told to keep, D163, point 4: the newest refusal in the log
     of the run says which, and the launch is made again naming every one found so far with
-    --webview-environment, and nothing else, up to -MostLaunches times); the window has the
-    program's title; the page says that the engine is connected; the run keeps to its folder; a
+    --webview-environment, and nothing else, up to -MostLaunches times); the page carries the
+    title of the bundled document; the page says that the engine is connected; the run keeps to its folder; a
     download added through the client appears on the page's list and completes; the session's
     end ends the program and its engine; and the application's own folders of the user are as
     they were.
@@ -181,6 +181,19 @@ function Get-PageText {
     return "$(Invoke-WebDriver -Method Post -Path "/session/$SessionId/execute/sync" -Body @{ script = "return document.body.innerText;"; args = @() })"
 }
 
+# The title the bundled document gives the page (apps/desktop/index.html). What WebDriver reads
+# as the title is the document's (`document.title`), not the window's: the window is named after
+# the product by the program (window.rs, `product_name`), which no WebDriver reads; the second
+# reading of the Linux job (ci #126) compared the one with the other.
+function Get-DocumentTitle {
+    $index = Join-Path (Get-RepositoryRoot) "apps" "desktop" "index.html"
+    $html = Get-Content -LiteralPath $index -Raw -Encoding UTF8
+    if ($html -match '<title>([^<]*)</title>') {
+        return $Matches[1].Trim()
+    }
+    throw "no <title> in $index"
+}
+
 # The variables of the WebView's own that the refused launches of this run named, from the log of
 # the run, the oldest first: every launch writes to the same log, so the newest is the last.
 function Get-RefusedVariables {
@@ -331,8 +344,9 @@ try {
     $id = $session.Id
     $summary.Add("The program started under the driver at launch $launches (session $id).")
 
+    $expectedTitle = Get-DocumentTitle
     $title = "$(Invoke-WebDriver -Method Get -Path "/session/$id/title")"
-    Add-Check $checks "the window has the program's title" ($title -like "*Packetloom*") "title: $title"
+    Add-Check $checks "the page carries the title of the bundled document" ($title -eq $expectedTitle) "title: $title; index.html: $expectedTitle"
     $script:pageText = ""
     $connected = Wait-WhileServing -Server $server -TimeoutMilliseconds (Get-Patient 60000) -Condition {
         $script:pageText = Get-PageText -SessionId $id
