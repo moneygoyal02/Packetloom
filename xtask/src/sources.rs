@@ -148,7 +148,12 @@ const EXCEPTIONS: &[Exception] = &[
     Exception {
         path: UNSAFE_FILE_UNIX,
         lint: "unsafe_code",
-        reason: "the one file of Linux and macOS with `unsafe` code: four calls to the C library that have no safe form, each behind a safe function, the one entry into Tokio that runs the floor of a tool's sandbox in the tool's process, and the one call on a type of the Core Foundation bindings that gives the list of hosts that need no proxy its type on macOS (Phase 11, subphase 11C; docs/roadmap.md, D161, point E, and D164, points 1 and 7)",
+        reason: "the one file of Linux and macOS with `unsafe` code: nine calls to the C library and the system library that have no safe form, each behind a safe function, the one entry into Tokio that runs the floor of a tool's sandbox in the tool's process, and the one call on a type of the Core Foundation bindings that gives the list of hosts that need no proxy its type on macOS (Phase 11, subphases 11C and 11G; docs/roadmap.md, D161, points E and J, D164, points 1 and 7, and D170)",
+    },
+    Exception {
+        path: UNSAFE_FILE_UNIX,
+        lint: "deprecated",
+        reason: "the one call of Mach the readings of macOS need, the port of the host for `host_statistics64`, which the bindings mark deprecated in favour of a crate of their own (`mach2`); made once for the life of the process, so that no crate is added to the product for one number (Phase 11, subphase 11G; docs/roadmap.md, D170)",
     },
     Exception {
         path: "crates/platform-services/src/processes.rs",
@@ -440,9 +445,24 @@ pub const UNSAFE_CALLS: &[&str] = &[
 /// extended attribute that marks a finished file (Decision G), which is one call of the C
 /// library on Linux, the one that follows no link (`lsetxattr`; `setxattr` until the audit of
 /// `a707d38`), and, under the second name here, the same call on macOS, where it takes a
-/// position and is told to follow none. A further call needs a decision of the owner, and
-/// then a line here.
-pub const UNSAFE_CALLS_UNIX: &[&str] = &["kill", "setpriority", "lsetxattr", "setxattr_with_position"];
+/// position and is told to follow none; and the five of subphase 11G (Decision J of Phase 11;
+/// D170), for the readings of the controller's veto and the resource monitor: the processor
+/// time of this process (`getrusage`, on both systems), and on macOS what the system keeps of
+/// this process's own cost (`proc_pid_rusage`), the port of the host (`mach_host_self`, asked
+/// once), the counts of the machine's pages (`host_statistics64`) and a number of the system
+/// by its name (`sysctlbyname`). A further call needs a decision of the owner, and then a
+/// line here.
+pub const UNSAFE_CALLS_UNIX: &[&str] = &[
+    "kill",
+    "setpriority",
+    "lsetxattr",
+    "setxattr_with_position",
+    "getrusage",
+    "proc_pid_rusage",
+    "mach_host_self",
+    "host_statistics64",
+    "sysctlbyname",
+];
 
 /// The one block of the Windows file that is not a call to Windows (docs/roadmap.md, D65): the
 /// read of what the two data-protection calls hand out, an address and a length, as a slice of
@@ -512,7 +532,7 @@ enum Approved {
 
 pub fn unsafe_code(workspace: &Workspace) -> Check {
     let mut check = Check::new(
-        "`unsafe` code is in two files: the one of Windows makes the twenty-four approved calls, the one approved read and the one approved entry into Tokio, the one of Linux and macOS the four approved calls, the one approved entry and the one approved call on a type, and neither anything else",
+        "`unsafe` code is in two files: the one of Windows makes the twenty-four approved calls, the one approved read and the one approved entry into Tokio, the one of Linux and macOS the nine approved calls, the one approved entry and the one approved call on a type, and neither anything else",
     );
     let mut sources: Vec<(&str, String)> = Vec::new();
     for path in workspace.files_ending_with(&[".rs"]) {
@@ -2070,7 +2090,7 @@ mod tests {
     const THE_WRAP: &str =
         "fn wrap() {\n    let values = unsafe { CFArray::wrap_under_get_rule(reference) };\n}\n";
 
-    /// The Unix file as the rule wants it: its four calls, each once, its entry, and its call
+    /// The Unix file as the rule wants it: its nine calls, each once, its entry, and its call
     /// on a type.
     fn the_unix_file() -> String {
         let mut text: String = UNSAFE_CALLS_UNIX
@@ -2120,7 +2140,7 @@ mod tests {
     }
 
     #[test]
-    fn the_unix_file_makes_its_four_calls_its_entry_and_its_call_on_a_type_once_each_and_nothing_else() {
+    fn the_unix_file_makes_its_nine_calls_its_entry_and_its_call_on_a_type_once_each_and_nothing_else() {
         let windows: String = UNSAFE_CALLS
             .iter()
             .map(|call| format!("fn f() {{ unsafe {{ {call}(handle, &raw mut output) }}; }}\n"))
@@ -2128,7 +2148,7 @@ mod tests {
             .collect();
         let problems_of =
             |unix: &str| unsafe_code_problems([(UNSAFE_FILE, windows.as_str()), (UNSAFE_FILE_UNIX, unix)]);
-        assert_eq!(UNSAFE_CALLS_UNIX.len(), 4);
+        assert_eq!(UNSAFE_CALLS_UNIX.len(), 9);
         assert_eq!(UNSAFE_ON_A_TYPE, "CFArray::wrap_under_get_rule");
         assert_eq!(problems_of(&the_unix_file()), Vec::<String>::new());
 

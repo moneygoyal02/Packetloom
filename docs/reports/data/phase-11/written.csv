@@ -141,3 +141,10 @@ at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2026-12-30T18:03:24,11F,the cross-target checks again with the stub compiler for both targets,0,56,129.3,161,185
 2026-12-30T18:11:15,11F,"ci #132 on 1198312 (push; windows 44 m 37 s and linux 32 m 5 s green, with the dependency audit, the forty addresses and segmented.rs:205; macOS and stress skipped): the owner's reading and no run of this machine",0,0,0,0,0
 2026-12-30T18:11:28,11F,prettier on the documents the workflow and the comparison of the endings then cargo fmt --check,0,7,0.1,53,10
+2026-12-30T22:20:52,11G,the readings of 11G on Windows: clippy of platform-services download-engine and xtask then the tests of system naming and xtask and check-architecture,101,39,41.6,126.6,30
+2026-12-30T22:22:10,11G,the tests of system again with the file synced for writing then naming xtask and check-architecture,0,130,223.3,363.2,108
+2026-12-30T22:24:51,11G,clippy of platform-services resource-manager and service-host with their tests for Linux and for macOS through the stub compiler,101,45,23.5,94,42
+2026-12-30T22:26:20,11G,clippy for Linux and for macOS again after the buffer's type and the import's allowance,0,50,23.5,99.5,51
+2026-12-30T22:29:56,11F,"ci #133 on 33642b1 (push; windows 44 m 49 s and linux 28 m 55 s green, the second user at the endpoint 8 of 8 at its first run): the owner's reading and no run of this machine",0,0,0,0,0
+2026-12-30T22:29:56,11F,"ci #134 on 33642b1 (the ninth dispatch of the macOS job: windows 51 m 41 s, linux 33 m 12 s and macOS 42 m 12 s green; the isolation self-test 13 of 13 on each with the blob worker refused in each WebView's words, the smoke tests 8 of 8, the second user 8 of 8 on Linux, the WebDriver gate 12 of 12, macOS at the known residual of 4 dataless TCP; 11F closed): the owner's reading and no run of this machine",0,0,0,0,0
+2026-12-30T22:30:07,11G,cargo fmt --check prettier and check-architecture on the final tree of 11G,0,40,3.8,212.7,75

@@ -104,5 +104,12 @@ four kinds:
    `mht`, `mhtml`, `iqy`, `slk`, `xnk`, `cdr`, `chi`, `dart`, `as`, `asx`, `vbscript`, `swf`,
    `spl`, `its`, `tmp`).
 
-Nothing of row 4 is amended by this comparison; D169 puts kind 1 to the owner, with kind 2 as
-a question, and the list follows the owner's word.
+Nothing of row 4 was amended by this comparison itself; D169 put kind 1 to the owner, with
+kind 2 as a question, and the list followed the owner's word.
+
+## The owner's word (D169, 2026-12-30)
+
+Kind 1, the fifty-one, added to `RUNS_WHEN_OPENED` (the list is 125 endings); kinds 2, 3 and 4
+kept out by Decision M's rule; the seven of row 4 that no published list carries kept. With the
+fifty-one in, every ending of the three lists that is not in row 4 is a document that can hold
+macros, an archive or the image of a disk, or a kind that does not run when it is opened.

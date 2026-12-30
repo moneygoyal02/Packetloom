@@ -6,12 +6,23 @@
 //! readings come from here. They are two numbers each, read when the controller asks, a few times
 //! a minute: nothing here measures in the background.
 //!
-//! On Windows the readings come from the system (`windows.rs`). On Linux and macOS they are not
-//! taken yet, and the controller then has no veto of this kind.
+//! On Windows the readings come from the system (`windows.rs`); on Linux and macOS, since
+//! Phase 11, subphase 11G (Decision J; docs/phase-11-plan.md, section 4.10), from the C library
+//! and the system's own files and calls (`unix.rs` for what has no safe form), so that the
+//! controller has its veto on every system.
 //!
 //! Since Phase 10 (subphase 10A; docs/phase-10-plan.md, section 4.1) two readings more are
 //! here for the resource monitor, taken once a second while a session follows it and never
 //! otherwise: the private memory of this process, and the bytes it has read and written.
+//!
+//! Where each reading comes from (docs/api.md, section 1.30):
+//!
+//! | Reading | Windows | Linux | macOS |
+//! |---|---|---|---|
+//! | The processor time of this process | `GetProcessTimes` | `getrusage(RUSAGE_SELF)` | `getrusage(RUSAGE_SELF)` |
+//! | The memory of the machine, and what is available | `GlobalMemoryStatusEx` | `/proc/meminfo`, `MemTotal` and `MemAvailable` | `hw.memsize`, and the free, inactive and speculative pages of `host_statistics64` at `hw.pagesize` |
+//! | The private memory of this process, and the most | `PrivateUsage`, `PeakPagefileUsage` | `RssAnon` of `/proc/self/status`, the most this process read of it | the physical footprint of `proc_pid_rusage`, and the most the system kept |
+//! | The bytes read and written | `GetProcessIoCounters`, every I/O | `rchar` and `wchar` of `/proc/self/io`, every I/O | `proc_pid_rusage`, the disk's traffic alone |
 
 use std::io;
 use std::time::Duration;
@@ -56,7 +67,13 @@ fn processor_time_now() -> io::Result<Option<ProcessorTime>> {
     Ok(Some(ProcessorTime { user, kernel }))
 }
 
-#[cfg(not(windows))]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn processor_time_now() -> io::Result<Option<ProcessorTime>> {
+    let (user, kernel) = crate::unix::own_processor_time()?;
+    Ok(Some(ProcessorTime { user, kernel }))
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn processor_time_now() -> io::Result<Option<ProcessorTime>> {
     Ok(None)
 }
@@ -94,9 +111,60 @@ fn system_memory_now() -> io::Result<Option<SystemMemory>> {
     Ok(Some(SystemMemory { total, available }))
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn system_memory_now() -> io::Result<Option<SystemMemory>> {
+    let text = std::fs::read_to_string("/proc/meminfo")?;
+    let total = kibibytes_of(&text, "MemTotal:")?;
+    let available = kibibytes_of(&text, "MemAvailable:")?;
+    Ok(Some(SystemMemory { total, available }))
+}
+
+#[cfg(target_os = "macos")]
+fn system_memory_now() -> io::Result<Option<SystemMemory>> {
+    let total = crate::unix::system_number("hw.memsize")?;
+    let page = crate::unix::system_number("hw.pagesize")?;
+    let pages = crate::unix::host_pages()?;
+    // What can be given to a program now without anything being written out to make room:
+    // the pages that are free, the inactive ones, which the system takes back first, and the
+    // speculative ones, which it read ahead and gives up as readily.
+    let available = (pages.free + pages.inactive + pages.speculative).saturating_mul(page);
+    Ok(Some(SystemMemory {
+        total,
+        available: available.min(total),
+    }))
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn system_memory_now() -> io::Result<Option<SystemMemory>> {
     Ok(None)
+}
+
+/// The number of a line `<name> <n> kB` of a file of `/proc`, in bytes.
+#[cfg(target_os = "linux")]
+fn kibibytes_of(text: &str, name: &str) -> io::Result<u64> {
+    let line = text
+        .lines()
+        .find(|line| line.starts_with(name))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("no line {name}")))?;
+    let number = line[name.len()..]
+        .split_whitespace()
+        .next()
+        .and_then(|digits| digits.parse::<u64>().ok())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("no number in {line}")))?;
+    Ok(number.saturating_mul(1024))
+}
+
+/// The number of a line `<name>: <n>` of a file of `/proc`.
+#[cfg(target_os = "linux")]
+fn count_of(text: &str, name: &str) -> io::Result<u64> {
+    let line = text
+        .lines()
+        .find(|line| line.starts_with(name))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("no line {name}")))?;
+    line[name.len()..]
+        .trim()
+        .parse::<u64>()
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, format!("no number in {line}")))
 }
 
 /// The memory of this process, in bytes (Phase 10, subphase 10A): what it holds privately,
@@ -126,7 +194,33 @@ fn process_memory_now() -> io::Result<Option<ProcessMemory>> {
     }))
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn process_memory_now() -> io::Result<Option<ProcessMemory>> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    // Linux keeps no peak of the private part of the resident set (`VmHWM` is the peak of the
+    // whole of it, shared pages included): the most this process has read of it stands for
+    // the peak, as the plan has it (docs/phase-11-plan.md, section 4.10).
+    static MOST: AtomicU64 = AtomicU64::new(0);
+    let text = std::fs::read_to_string("/proc/self/status")?;
+    let private = kibibytes_of(&text, "RssAnon:")?;
+    let private_peak = MOST.fetch_max(private, Ordering::Relaxed).max(private);
+    Ok(Some(ProcessMemory {
+        private,
+        private_peak,
+    }))
+}
+
+#[cfg(target_os = "macos")]
+fn process_memory_now() -> io::Result<Option<ProcessMemory>> {
+    let usage = crate::unix::own_usage()?;
+    Ok(Some(ProcessMemory {
+        private: usage.footprint,
+        private_peak: usage.footprint_most.max(usage.footprint),
+    }))
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn process_memory_now() -> io::Result<Option<ProcessMemory>> {
     Ok(None)
 }
@@ -155,7 +249,25 @@ fn process_io_now() -> io::Result<Option<ProcessIo>> {
     Ok(Some(ProcessIo { read, written }))
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn process_io_now() -> io::Result<Option<ProcessIo>> {
+    let text = std::fs::read_to_string("/proc/self/io")?;
+    Ok(Some(ProcessIo {
+        read: count_of(&text, "rchar:")?,
+        written: count_of(&text, "wchar:")?,
+    }))
+}
+
+#[cfg(target_os = "macos")]
+fn process_io_now() -> io::Result<Option<ProcessIo>> {
+    let usage = crate::unix::own_usage()?;
+    Ok(Some(ProcessIo {
+        read: usage.disk_read,
+        written: usage.disk_written,
+    }))
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn process_io_now() -> io::Result<Option<ProcessIo>> {
     Ok(None)
 }
@@ -203,8 +315,24 @@ mod tests {
         assert_eq!(more_than_all.available_share(), 1.0);
     }
 
-    #[cfg(windows)]
-    mod on_windows {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_lines_of_proc_are_read_as_numbers_and_a_line_that_is_not_there_is_an_error() {
+        let meminfo = "MemTotal:       16318296 kB\nMemFree:         1234 kB\nMemAvailable:   9876543 kB\n";
+        assert_eq!(kibibytes_of(meminfo, "MemTotal:").unwrap(), 16_318_296 * 1024);
+        assert_eq!(kibibytes_of(meminfo, "MemAvailable:").unwrap(), 9_876_543 * 1024);
+        assert!(kibibytes_of(meminfo, "MemNothing:").is_err());
+        assert!(kibibytes_of("MemTotal: many kB\n", "MemTotal:").is_err());
+        let io = "rchar: 123456\nwchar: 7890\nsyscr: 1\n";
+        assert_eq!(count_of(io, "rchar:").unwrap(), 123_456);
+        assert_eq!(count_of(io, "wchar:").unwrap(), 7_890);
+        assert!(count_of(io, "read_bytes:").is_err());
+    }
+
+    /// The readings as the system gives them, on the three systems the program runs on
+    /// (Windows since Phases 4B and 10A; Linux and macOS since Phase 11, subphase 11G).
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    mod where_the_system_is_asked {
         use std::time::Instant;
 
         use super::*;
@@ -279,7 +407,11 @@ mod tests {
         }
 
         /// The bytes read and written grow with a write and a read, and not with a wait, in the
-        /// form of `processor_time_grows_with_work_and_not_with_waiting`.
+        /// form of `processor_time_grows_with_work_and_not_with_waiting`. On Windows and Linux
+        /// the counters are of every I/O the process asks for, so both grow by the file; on
+        /// macOS they are the disk's own traffic (Phase 11, subphase 11G): the write reaches
+        /// the disk when the file is synced, and the read is answered from the cache, so the
+        /// bytes written grow and the bytes read do not fall.
         #[test]
         fn the_bytes_read_and_written_grow_with_a_write_and_a_read_and_not_with_a_wait() {
             let before = process_io().unwrap().unwrap();
@@ -292,17 +424,28 @@ mod tests {
             let file = folder.path().join("counted.bin");
             let bytes = vec![7u8; 8 * 1024 * 1024];
             std::fs::write(&file, &bytes).unwrap();
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .sync_all()
+                .unwrap();
             let read_back = std::fs::read(&file).unwrap();
             assert_eq!(read_back.len(), bytes.len());
             let after = process_io().unwrap().unwrap();
-            assert!(
-                after.written >= waited.written + bytes.len() as u64,
-                "{waited:?} then {after:?}"
-            );
-            assert!(
-                after.read >= waited.read + bytes.len() as u64,
-                "{waited:?} then {after:?}"
-            );
+            if cfg!(target_os = "macos") {
+                assert!(after.written > waited.written, "{waited:?} then {after:?}");
+                assert!(after.read >= waited.read, "{waited:?} then {after:?}");
+            } else {
+                assert!(
+                    after.written >= waited.written + bytes.len() as u64,
+                    "{waited:?} then {after:?}"
+                );
+                assert!(
+                    after.read >= waited.read + bytes.len() as u64,
+                    "{waited:?} then {after:?}"
+                );
+            }
             assert!(waited.read >= before.read && waited.written >= before.written);
         }
     }

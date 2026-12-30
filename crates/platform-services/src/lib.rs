@@ -9,10 +9,12 @@
 //! `windows.rs`, with twenty-four calls to Windows that have no safe form, one read of what two
 //! of them hand out, and one entry into Tokio that takes raw security attributes (rule 10;
 //! docs/roadmap.md, D26, D41, D50, D65, D81, D116, D128, D154 and D157); and since Phase 11,
-//! subphase 11C, `unix.rs`, with three calls to Linux and macOS that have none (a signal to a
-//! tool's group, the group's priority, an extended attribute of a file) and the entry into
-//! Tokio that runs the floor of a tool's sandbox in the tool's own process (D161, point E;
-//! D164). Everything else here, and everything outside, reaches those calls through the safe
+//! subphase 11C, `unix.rs`, with the calls to Linux and macOS that have none (a signal to a
+//! tool's group, the group's priority, an extended attribute of a file, and since subphase 11G
+//! the readings of the processor time, the memory and the I/O of this process and the memory
+//! of the machine) and the entry into Tokio that runs the floor of a tool's sandbox in the
+//! tool's own process (D161, points E and J; D164; D170). Everything else here, and everything
+//! outside, reaches those calls through the safe
 //! functions of [`volume`], [`system`], [`proxy`], [`keys`], [`opening`], [`origin`],
 //! [`theme`], [`endpoint`], [`browsers`], [`processes`] and [`sandbox`].
 //!

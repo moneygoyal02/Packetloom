@@ -213,10 +213,14 @@ pub fn extension_for(media_type: &str) -> Option<&'static str> {
 /// It is a list of endings and judges a file by its name, never by what the file holds. It was
 /// gone through in step 8 of Phase 5B, before the desktop program opened a file by it
 /// (docs/roadmap.md, D93), against the kinds of file that Windows and the browsers treat with
-/// care for the same reason. What is in it starts a program, is run by a program the system
-/// or the user has installed for it, installs something, or sends whoever opens it somewhere
-/// else. A document that can hold macros is not in it, nor an archive or the image of a
-/// disk: opening one of those shows what it holds and runs nothing by itself.
+/// care for the same reason, and compared line by line with their published lists in Phase 11,
+/// subphase 11F (Decision M of the phase; `docs/reports/data/phase-11/endings-compared.md`,
+/// D169), after which the owner had the fifty-one kinds added that the rule below covers and
+/// the list lacked. What is in it starts a program, is run by a program the system or the user
+/// has installed for it, installs something, or sends whoever opens it somewhere else. A
+/// document that can hold macros is not in it (the Access and Visio families among them,
+/// which the published lists carry and the owner left out by this rule), nor an archive or the
+/// image of a disk: opening one of those shows what it holds and runs nothing by itself.
 const RUNS_WHEN_OPENED: &[&str] = &[
     // Programs of Windows, and what it runs as one.
     "exe",
@@ -300,6 +304,69 @@ const RUNS_WHEN_OPENED: &[&str] = &[
     "zsh",
     "csh",
     "ksh",
+    // What the comparison with the published lists added (Phase 11, subphase 11F; Decision M
+    // of the phase, the owner's word of 2026-12-30, D169: `docs/reports/data/phase-11/
+    // endings-compared.md`): the kinds those lists carry that the rule above covers, and the
+    // list lacked. Of Windows: help with macros of its own, the shell's scrap objects, compiled
+    // scripts and programs of old tools, settings that are applied when opened, the transform
+    // of an installer, a macro project, certificates (opening one starts the system's import),
+    // a licence, a content package, the first names of PowerShell and its other files,
+    // installers of AIR and of the firmware, and packages that install after a prompt.
+    "hlp",
+    "shb",
+    "shs",
+    "pcd",
+    "prg",
+    "fxp",
+    "ins",
+    "isp",
+    "mst",
+    "ops",
+    "vsmacros",
+    "cer",
+    "crt",
+    "der",
+    "xrm-ms",
+    "appcontent-ms",
+    "msh1",
+    "msh2",
+    "mshxml",
+    "msh1xml",
+    "msh2xml",
+    "ps1xml",
+    "ps2",
+    "ps2xml",
+    "psc1",
+    "psc2",
+    "air",
+    "efi",
+    "crx",
+    "oxt",
+    "apk",
+    // Of macOS: the other location files beside `webloc` and `inetloc`, AppleScript and
+    // Automator, and profiles, which are installed when opened.
+    "fileloc",
+    "ftploc",
+    "afploc",
+    "atloc",
+    "scpt",
+    "scptd",
+    "applescript",
+    "workflow",
+    "wflow",
+    "action",
+    "caction",
+    "mobileconfig",
+    "configprofile",
+    // Of Linux and the interpreters: a zipped Python application for a window, another shell,
+    // and the packages of distributions and of portable programs beside `deb`, `rpm` and `run`.
+    "pyzw",
+    "tcsh",
+    "pet",
+    "pup",
+    "slp",
+    "paf",
+    "u3p",
 ];
 
 /// File types a user expects to be harmless to open.
@@ -685,6 +752,24 @@ mod tests {
             "tool.rpm",
             "start.bash",
             "start.zsh",
+            // And of the comparison with the published lists (Phase 11, subphase 11F, D169):
+            // one of each kind that was added.
+            "manual.hlp",
+            "object.shs",
+            "root.cer",
+            "licence.xrm-ms",
+            "profile.psc1",
+            "setup.air",
+            "boot.efi",
+            "extension.crx",
+            "app.apk",
+            "site.fileloc",
+            "script.scpt",
+            "flow.workflow",
+            "settings.mobileconfig",
+            "app.pyzw",
+            "start.tcsh",
+            "package.pet",
         ] {
             assert!(runs_when_opened(name), "{name:?}");
         }
@@ -700,6 +785,15 @@ mod tests {
             "backup.zip",
             "disk.vhdx",
             "disk.dmg",
+            // The documents with macros the published lists carry, and the libraries, the
+            // data and the images of disks they carry: left out by the rule (D169).
+            "data.mdb",
+            "data.accdb",
+            "drawing.vsdm",
+            "library.dll",
+            "settings.ini",
+            "page.mhtml",
+            "image.sparseimage",
             "notes.exe.txt",
             "exe",
             "plain",
@@ -738,8 +832,10 @@ mod tests {
             assert!(!LOOKS_HARMLESS.contains(ending), "{ending}");
         }
         // The documents say how many there are (docs/security.md, section 10): an ending that
-        // is added or taken away changes this number, and that text with it.
-        assert_eq!(seen.len(), 74);
+        // is added or taken away changes this number, and that text with it. Seventy-four
+        // from step 8 of Phase 5B, and fifty-one more from the comparison of Phase 11,
+        // subphase 11F (D169).
+        assert_eq!(seen.len(), 125);
     }
 
     #[test]
