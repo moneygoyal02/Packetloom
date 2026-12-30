@@ -15,11 +15,13 @@
 //! What stands beside the program decides what it says: a file `says.txt` beside it is printed
 //! for `--version` instead of the tool's usual line, and `exit.txt` holds the code it ends
 //! with, so that a copy that is too old, or one that is broken, can be made without another
-//! program. A file `probe.json` beside it is what it prints for `--dump-single-json` (the
-//! probe of subphase 8D), and `playlist.json`, where there is one, for the import of a playlist
-//! (`--playlist-items`, subphase 8F); without one it says, as the tool says of an address it
-//! does not know, that the address is unsupported, and ends with code 1; `probe_ms=<ms>` in
-//! the query of the address makes the probe take that long. Asked for a transfer (`-o`,
+//! program; `args.txt` beside it has it print every argument it was given, one a line,
+//! whatever it was asked (Phase 11, subphase 11F). A file `probe.json` beside it is what it
+//! prints for `--dump-single-json` (the probe of subphase 8D), and `playlist.json`, where
+//! there is one, for the import of a playlist (`--playlist-items`, subphase 8F); without one
+//! it says, as the tool says of an address it does not know, that the address is unsupported,
+//! and ends with code 1; `probe_ms=<ms>` in the query of the address makes the probe take
+//! that long. Asked for a transfer (`-o`,
 //! subphase 8E), it writes a file of bytes it makes up, step by step, with a line of progress
 //! for each, as [`transfer`] says. Asked for its encoders as FFmpeg is (`-encoders`, Phase 9,
 //! subphase 9A), it prints `encoders.txt` beside it, or the usual list of an LGPL build.
@@ -126,6 +128,17 @@ pub fn act(arguments: &[String]) -> Option<i32> {
     if arguments.iter().any(|argument| argument == "-encoders") {
         let list = beside("encoders.txt").unwrap_or_else(|| USUAL_ENCODERS.to_owned());
         let _ = stdout.write_all(list.as_bytes());
+        let _ = stdout.flush();
+        return Some(exit_code);
+    }
+    // Every argument, one a line, whatever the address and whatever is asked, where a file
+    // `args.txt` stands beside the program: for the table of addresses and names that look
+    // like options, run through the whole wrapper (Phase 11, subphase 11F). `fake:args`, below,
+    // does the same for that one address.
+    if beside("args.txt").is_some() {
+        for argument in arguments {
+            let _ = writeln!(stdout, "{argument}");
+        }
         let _ = stdout.flush();
         return Some(exit_code);
     }

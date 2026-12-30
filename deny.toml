@@ -14,11 +14,14 @@ all-features = false
 feature-depth = 1
 
 [advisories]
-# Every advisory of the RustSec database fails the check, whatever its severity; the list of
-# allowances is here and reviewed (D168). Yanked crates fail as well.
+# Every vulnerability of the RustSec database fails the check, whatever its severity, and so does
+# a yanked crate; the list of allowances is here and reviewed (D168). The crates the database
+# calls unmaintained are not judged here: they are tracked, and allowed by name with their
+# reasons, in .cargo/audit.toml, so that the two tools say one thing (D168, point 4).
 db-path = "~/.cargo/advisory-db"
 db-urls = ["https://github.com/rustsec/advisory-db"]
 yanked = "deny"
+unmaintained = "none"
 ignore = []
 
 [licenses]

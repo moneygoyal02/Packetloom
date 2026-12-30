@@ -12200,6 +12200,311 @@ fn a_capture_with_the_browsers_session_asks_with_it_through_a_restart_and_lets_g
     assert_they_are_nowhere(&lab, &[said_in_the_second_run], &secrets, &[key]);
 }
 
+/// Row "Paths" of `security.md` §14 (Phase 11, subphase 11F): traversal through a destination
+/// the interface hands over, and a path beyond the system's limit, on the system the test runs
+/// on. A folder is taken as an absolute path and as nothing else: one that is relative, one
+/// that would climb, one of a drive without a root, one rooted without a drive, one with a
+/// component beyond the 255 bytes every system allows, and paths beyond the limit of the
+/// system (five thousand characters, beyond the 4,096 of Linux and the 1,024 of macOS; thirty-
+/// two thousand, at the 32,767 of Windows) are refused as paths before anything is on record,
+/// since the folder has to be there and the system cannot read it; one beyond the protocol's
+/// own limit of 32 KiB, and an empty one, are refused by the protocol before the path is
+/// looked at. The engine answers as before. A name is taken as its last component and nothing
+/// more: every way of writing a folder into it, a drive, a share, a name Windows reserves, and
+/// a name of the 255 bytes a file may have, ends as one file inside the folder; one of which no
+/// name is left, and one beyond 255 bytes, are refused; and nothing is written above or beside
+/// the folder. A link planted under the name, as a hard link on every system since a symbolic
+/// one needs a right most Windows accounts lack, keeps the download off its target, whether
+/// the policy renames the download or writes the name over.
+#[test]
+fn a_destination_the_interface_hands_over_is_an_absolute_folder_and_a_name_of_one_component_and_nothing_climbs()
+ {
+    let content = Content::new(9717, 3 * KIB);
+    let server = server(content);
+    let lab = Lab::new();
+    let elsewhere = lab.other_folder().join("elsewhere.txt");
+    std::fs::write(&elsewhere, b"must stay as it is").unwrap();
+    let host = lab.start();
+    // What lies around the downloads folder before anything is added: the lab's own folder,
+    // and the folder above it, where a name that climbed twice would land. The latter is
+    // shared with other tests, so only the names of this test are looked for there.
+    let names_in = |folder: &Path| -> BTreeSet<String> {
+        std::fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect()
+    };
+    let around = lab.folder.path().to_path_buf();
+    let above = around.parent().unwrap().to_path_buf();
+    let around_before = names_in(&around);
+    let expected = run(async {
+        let mut ui = Session::connect(&host, &["downloads"]).await;
+
+        // Folders that are no absolute path, and paths beyond the system's limit: refused as
+        // paths. The protocol's own limits come first: an empty folder, and one beyond 32 KiB.
+        let piece = "abcdefghijklmnopqrstuvwxyz0123456789-abcdefghijklmnopqrstuvwxyz0123456789";
+        let folder_of = |characters: usize| -> String {
+            let mut folder = lab.downloads();
+            while folder.as_os_str().len() + piece.len() < characters {
+                folder.push(piece);
+            }
+            folder.to_str().unwrap().to_owned()
+        };
+        let long_component = lab.downloads().join("x".repeat(300));
+        let folders: Vec<(String, ErrorCode, &str)> = vec![
+            ("../elsewhere".to_owned(), ErrorCode::PathInvalid, "absolute path"),
+            (
+                "downloads/../../elsewhere".to_owned(),
+                ErrorCode::PathInvalid,
+                "absolute path",
+            ),
+            ("elsewhere".to_owned(), ErrorCode::PathInvalid, "absolute path"),
+            ("C:elsewhere".to_owned(), ErrorCode::PathInvalid, "absolute path"),
+            (r"\elsewhere".to_owned(), ErrorCode::PathInvalid, "absolute path"),
+            ("~/elsewhere".to_owned(), ErrorCode::PathInvalid, "absolute path"),
+            (
+                long_component.to_str().unwrap().to_owned(),
+                ErrorCode::PathInvalid,
+                "the destination folder",
+            ),
+            (folder_of(5_000), ErrorCode::PathInvalid, "the destination folder"),
+            (
+                folder_of(32_000),
+                ErrorCode::PathInvalid,
+                "the destination folder",
+            ),
+            (String::new(), ErrorCode::BadRequest, "must not be empty"),
+            (
+                folder_of(40_000),
+                ErrorCode::BadRequest,
+                "must not be longer than 32768 bytes",
+            ),
+        ];
+        for (folder, code, says) in &folders {
+            let refused = ui
+                .refused(
+                    method::DOWNLOADS_ADD,
+                    json!({ "url": server.url("/climb.bin"), "options": { "folder": folder, "file_name": "climb.bin" } }),
+                )
+                .await;
+            assert_eq!(refused.code, *code, "{} characters: {refused:?}", folder.len());
+            assert!(
+                refused.message.contains(says),
+                "{} characters: {}",
+                folder.len(),
+                refused.message
+            );
+        }
+        assert!(ui.list().await.is_empty());
+        assert!(requests_for(&server, "/climb.bin").is_empty());
+
+        // Names that would climb, name a drive or a share, or are a system's own: taken as
+        // their last component, as one file inside the folder.
+        let longest_name = format!("{}.bin", "n".repeat(251));
+        assert_eq!(longest_name.len(), 255);
+        let climbing = [
+            ("../../climb-a.bin", "climb-a.bin"),
+            (r"..\..\climb-b.bin", "climb-b.bin"),
+            ("/etc/climb-c.bin", "climb-c.bin"),
+            (r"C:\climb-d.bin", "climb-d.bin"),
+            (r"\\server\share\climb-e.bin", "climb-e.bin"),
+            ("sub/dir/climb-f.bin", "climb-f.bin"),
+            ("C:climb-g.bin", "climb-g.bin"),
+            ("CON", "_CON"),
+            ("nul.txt", "_nul.txt"),
+            ("COM1.tar.gz", "_COM1.tar.gz"),
+            ("climb-i.bin.", "climb-i.bin"),
+            (" climb-j.bin ", "climb-j.bin"),
+            (longest_name.as_str(), longest_name.as_str()),
+        ];
+        let mut expected: BTreeSet<String> = BTreeSet::new();
+        for (index, (written, becomes)) in climbing.into_iter().enumerate() {
+            let added = ui
+                .add(
+                    &lab,
+                    &server.url(&format!("/climbing-{index}.bin")),
+                    json!({ "file_name": written }),
+                )
+                .await;
+            ui.until_state(added.id, DownloadState::Completed).await;
+            let row = ui.get(added.id).await;
+            assert_eq!(row.download.file_name.as_deref(), Some(becomes), "{written:?}");
+            assert_file_is(&lab.downloads().join(becomes), content);
+            expected.insert(becomes.to_owned());
+        }
+        // Names of which nothing is left are refused as paths; one beyond the 255 bytes a
+        // file may have, by the protocol.
+        let beyond = format!("{}.bin", "n".repeat(296));
+        for (index, (nothing_left, code)) in [
+            ("..", ErrorCode::PathInvalid),
+            ("...", ErrorCode::PathInvalid),
+            (" . ", ErrorCode::PathInvalid),
+            ("/", ErrorCode::PathInvalid),
+            (r"\", ErrorCode::PathInvalid),
+            ("C:", ErrorCode::PathInvalid),
+            ("climb-h.bin/..", ErrorCode::PathInvalid),
+            ("   ", ErrorCode::PathInvalid),
+            (beyond.as_str(), ErrorCode::BadRequest),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let refused = ui
+                .refused(
+                    method::DOWNLOADS_ADD,
+                    json!({ "url": server.url(&format!("/nothing-{index}.bin")), "options": { "folder": lab.folder(), "file_name": nothing_left } }),
+                )
+                .await;
+            assert_eq!(refused.code, code, "{nothing_left:?}: {refused:?}");
+        }
+
+        // A link planted under the name: what it points to is left as it is, whether the
+        // policy renames the download or writes the name over.
+        for (planted, policy, becomes) in [
+            ("planted-rename.bin", "rename", "planted-rename (1).bin"),
+            ("planted-overwrite.bin", "overwrite", "planted-overwrite.bin"),
+        ] {
+            let link = lab.downloads().join(planted);
+            std::fs::hard_link(&elsewhere, &link).unwrap();
+            let added = ui
+                .add(
+                    &lab,
+                    &server.url(&format!("/{planted}")),
+                    json!({ "file_name": format!("../{planted}"), "conflict_policy": policy }),
+                )
+                .await;
+            ui.until_state(added.id, DownloadState::Completed).await;
+            assert_eq!(
+                ui.get(added.id).await.download.file_name.as_deref(),
+                Some(becomes),
+                "{policy}"
+            );
+            assert_file_is(&lab.downloads().join(becomes), content);
+            assert_eq!(
+                std::fs::read(&elsewhere).unwrap(),
+                b"must stay as it is",
+                "{policy}"
+            );
+            expected.insert(becomes.to_owned());
+            if policy == "rename" {
+                // The planted link is untouched, and still the other name of the file.
+                assert_eq!(std::fs::read(&link).unwrap(), b"must stay as it is");
+                expected.insert(planted.to_owned());
+            }
+        }
+        let files: BTreeSet<String> = lab.files().into_iter().collect();
+        assert_eq!(files, expected);
+        expected
+    });
+    host.shutdown();
+    // Nothing was written above or beside the downloads folder.
+    assert_eq!(names_in(&around), around_before);
+    let mut looked_for: Vec<String> = expected.into_iter().collect();
+    looked_for.extend(["climb.bin", "elsewhere"].map(str::to_owned));
+    for name in &looked_for {
+        assert!(!above.join(name).exists(), "{name} is above the folder");
+    }
+}
+
+/// Row "Secrets" of `security.md` §14, in so many words (Phase 11, subphase 11F): the database
+/// inspected for the cookies of a captured download. A capture that goes with the browser's
+/// session completes in one run; while the engine runs, the database and its write-ahead log
+/// hold no cookie and no user agent of the session; once it has ended, no sealed row is left
+/// for the download, and nothing of the session is anywhere in the application's folders (the
+/// database, its log, its snapshots, the lock, what else the engine wrote), in the program's
+/// log or in anything the sessions were told, in the plain, in capitals, percent-encoded or in
+/// base64; the key under which the session was sealed is nowhere either.
+#[test]
+fn the_cookies_of_a_captured_download_are_in_no_table_no_log_and_no_snapshot_once_it_has_completed() {
+    Log::of_this_program();
+    let content = Content::new(9713, 8 * SPAN);
+    let server = signed_in_server(content, SESSION_COOKIE, SESSION_AGENT);
+    let lab = Lab::new();
+    let keeper = Arc::new(MemoryKeeper::default());
+    let mut forms = Vec::new();
+    for secret in [SESSION_COOKIE, OTHER_COOKIE, SESSION_AGENT] {
+        forms.push(secret.to_owned());
+        forms.push(secret.to_ascii_uppercase());
+        forms.push(base64(secret.as_bytes()));
+        let encoded = percent_encoded(secret);
+        if encoded != secret {
+            forms.push(encoded);
+        }
+    }
+    let host = lab.start_with_captures(keeper.clone());
+    let (id, said) = run(async {
+        let ui = Session::connect(&host, &["downloads"]).await;
+        let _: Settings = ui
+            .ok(
+                method::SETTINGS_SET,
+                json!({ "engine": { "download_folder": lab.folder() } }),
+            )
+            .await;
+        assert_eq!(credentials_kept(&ui).await, Some(true));
+        let bridge = Bridge::connect(&host).await;
+        let url = server.url("/private/archive.zip");
+        let mut item = an_archive(&url, content.len());
+        the_browsers_session(&mut item);
+        let (taken, _) = bridge.capture(item).await;
+        assert!(taken.accepted, "{taken:?}");
+        let id = taken.download_id.unwrap();
+        assert_eq!(keeper.taken(), 1);
+        comes_to(&ui, id, DownloadState::Completed).await;
+        assert_file_is(&lab.downloads().join("archive.zip"), content);
+        // The server was asked with the one cookie the file needs: the session was used, and
+        // so is there to be found if it were anywhere.
+        let requests = requests_for(&server, "/private/archive.zip");
+        assert!(!requests.is_empty());
+        for request in &requests {
+            assert_eq!(
+                request.header("cookie"),
+                Some(format!("sid={SESSION_COOKIE}").as_str())
+            );
+        }
+        // While the engine runs, with the database open and its log beside it: the address of
+        // the download is in the records, and nothing of the session is, in any form.
+        assert!(lab.the_database_or_its_log_holds("/private/archive.zip"));
+        for form in &forms {
+            assert!(
+                !lab.the_database_or_its_log_holds(form),
+                "{form} is in the database or its log while the engine runs"
+            );
+        }
+        let detail = ui.get(id).await;
+        assert!(!detail.credentials_stored);
+        assert_eq!(
+            detail.download.origin,
+            Some(DownloadOrigin::Browser {
+                browser: Some(BrowserName::Edge),
+                session: None,
+            })
+        );
+        (id, ui.given())
+    });
+    host.shutdown();
+    // After the run: no sealed row is left for the download in the table of the secrets, and
+    // every file of the application's folders, the program's log and what was told are free
+    // of every form of the session, and of the key.
+    assert_eq!(sealed_secrets_left(&lab), Vec::<i64>::new());
+    let key = keeper.key().unwrap();
+    assert!(id > 0);
+    assert_they_are_nowhere(&lab, &[said], &forms, &[key]);
+}
+
+/// `text` with every byte that is not a letter, a digit or one of `-._~` written as `%XX`, as
+/// an address carries it.
+fn percent_encoded(text: &str) -> String {
+    let mut encoded = String::new();
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            encoded.push(char::from(byte));
+        } else {
+            let _ = write!(encoded, "%{byte:02X}");
+        }
+    }
+    encoded
+}
+
 /// A session that does not fit the file: cookies for another host go to the download's host as
 /// little as a password would, so the server turns the engine away and the browser keeps the
 /// download, with nothing on record, on the disk or sealed; and a session larger than a sealed

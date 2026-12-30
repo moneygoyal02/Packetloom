@@ -1,17 +1,22 @@
 //! The endpoint of the engine process, exercised with a host in a temporary folder: the two
 //! doors, the sessions over them, the rate of the browser's door, and the engine's lifetime
-//! (Phase 7, subphase 7B; docs/phase-7-plan.md, sections 4.2 and 4.3).
+//! (Phase 7, subphase 7B; docs/phase-7-plan.md, sections 4.2 and 4.3); and the doors under
+//! what a process of the user's own could do to them (Phase 11, subphase 11F;
+//! docs/security.md, section 14): a flood of requests, with and without reading the answers,
+//! a flood of connections, peers that go before or inside their first frame, and a body at the
+//! frame's limit with the deepest nesting.
 
 // Test helpers outside `#[test]` functions may unwrap: a failure there should fail the test.
 #![allow(clippy::unwrap_used)]
 
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::mpsc as std_mpsc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use ipc_protocol::{ErrorCode, EventEnvelope, RequestEnvelope, ResponseEnvelope, event, method};
-use platform_services::endpoint::{EndpointNames, endpoint_names, run_suffix};
+use platform_services::endpoint::{Connection, EndpointNames, MAX_FRAME_BYTES, endpoint_names, run_suffix};
 use platform_services::{AppIdentity, AppPaths, paths};
 use serde_json::{Value, json};
 use service_host::endpoint::{self, Doors, Ended, Policy, RemoteClient};
@@ -149,6 +154,67 @@ async fn connect_to(name: &str) -> RemoteClient {
     }
 }
 
+/// A connection to a door as frames, with the same patience, for a test that writes what no
+/// client of the product writes.
+async fn frames_to(name: &str) -> Connection {
+    let patience = Instant::now() + Duration::from_secs(10);
+    loop {
+        match platform_services::endpoint::connect(name).await {
+            Ok(connection) => return connection,
+            Err(error) => {
+                assert!(Instant::now() < patience, "{name}: {error}");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    }
+}
+
+/// Connects and shakes hands as `ui`, trying again for `patience` where the door closed the
+/// connection as it came, which it does while it holds as many clients without a handshake as
+/// it takes: a test that has just sent it many peers that went gives their sessions a moment
+/// to end.
+async fn served_within(name: &str, patience: Duration) -> RemoteClient {
+    let deadline = Instant::now() + patience;
+    loop {
+        let client = connect_to(name).await;
+        let greeted = hello_as(&client, "ui").await;
+        if greeted.ok {
+            return client;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no handshake went through within {patience:?}: {greeted:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// The handshake of a client of the role `cli`, as a frame.
+const HELLO_AS_CLI: &[u8] = br#"{"v":1,"id":1,"method":"engine.hello","params":{"protocols":[1],"client":{"role":"cli","name":"t","version":"0"}}}"#;
+
+/// The next frame of a connection, read as JSON.
+async fn next_frame_of(connection: &Connection) -> Value {
+    let frame = connection
+        .read_frame()
+        .await
+        .unwrap()
+        .expect("the connection ended");
+    serde_json::from_slice(&frame).unwrap()
+}
+
+/// Waits for the serving to end by itself, for `patience` at most, and says how it ended.
+fn ended_within(served: &mut Served, patience: Duration) -> Ended {
+    let deadline = Instant::now() + patience;
+    while served.is_serving() {
+        assert!(
+            Instant::now() < deadline,
+            "the engine still serves after {patience:?}: a session of the flood is held"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    served.ended()
+}
+
 #[test]
 fn the_main_door_serves_sessions_with_the_role_they_ask_for_and_events_between_them() {
     let folder = test_support::scratch_dir();
@@ -202,10 +268,10 @@ fn the_main_door_serves_sessions_with_the_role_they_ask_for_and_events_between_t
         assert_eq!(announced.data["general"]["theme"], "dark");
 
         // Many requests at once come back each with its own number.
-        let second = std::sync::Arc::new(second);
+        let second = Arc::new(second);
         let mut asked = tokio::task::JoinSet::new();
         for id in 10..60 {
-            let client = std::sync::Arc::clone(&second);
+            let client = Arc::clone(&second);
             asked.spawn(async move { call(&client, id, method::SETTINGS_GET, Value::Null).await });
         }
         let mut answered = Vec::new();
@@ -608,4 +674,361 @@ fn a_second_engine_on_the_same_names_is_refused_at_the_door() {
         let doors = Doors::bind(&names);
         assert!(doors.is_ok());
     });
+}
+
+// --- The doors under what a process of the user's own could do to them (11F) -----------------
+
+#[test]
+fn a_flood_of_requests_on_one_connection_is_answered_in_full_and_another_client_is_served_meanwhile() {
+    /// Many times what one session holds in flight (`MAX_IN_FLIGHT`) and reads ahead.
+    const FLOOD: u64 = 2000;
+    let folder = test_support::scratch_dir();
+    let mut served = Served::start(folder.path(), Policy::default());
+    let names = served.names.clone();
+    let runtime = client_runtime();
+    runtime.block_on(async {
+        let flooder = Arc::new(connect_to(&names.main).await);
+        assert!(hello_as(&flooder, "ui").await.ok);
+        let began = Instant::now();
+        let mut asked = tokio::task::JoinSet::new();
+        for id in 0..FLOOD {
+            let client = Arc::clone(&flooder);
+            asked.spawn(async move { call(&client, 100 + id, method::ENGINE_INFO, Value::Null).await });
+        }
+        // Another client, while the flood is on, is served within a moment: the session of the
+        // flooder holds no more than its share, and the engine answers the others between.
+        let other = connect_to(&names.main).await;
+        let greeted = tokio::time::timeout(Duration::from_secs(10), hello_as(&other, "cli"))
+            .await
+            .expect("the handshake of another client did not come back while the flood was on");
+        assert!(greeted.ok, "{greeted:?}");
+        let info = tokio::time::timeout(
+            Duration::from_secs(10),
+            call(&other, 2, method::ENGINE_INFO, Value::Null),
+        )
+        .await
+        .expect("the request of another client did not come back while the flood was on");
+        assert!(info.ok, "{info:?}");
+        // Every request of the flood is answered, each with its own number.
+        let mut answered = Vec::with_capacity(FLOOD as usize);
+        while let Some(answer) = asked.join_next().await {
+            let answer = answer.unwrap();
+            assert!(answer.ok, "{answer:?}");
+            answered.push(answer.id);
+        }
+        answered.sort_unstable();
+        assert_eq!(answered, (100..100 + FLOOD).collect::<Vec<u64>>());
+        let took = began.elapsed();
+        assert!(took < Duration::from_secs(60), "{FLOOD} requests took {took:?}");
+        // The flooder is served still, after it.
+        assert!(call(&flooder, 5, method::ENGINE_INFO, Value::Null).await.ok);
+        drop(other);
+    });
+    drop(runtime);
+    served.signal();
+    assert_eq!(served.ended(), Ended::Signalled);
+}
+
+#[test]
+fn a_client_that_floods_the_door_and_reads_nothing_is_read_no_further_than_its_session_holds_and_another_is_served()
+ {
+    /// Far more frames than the session holds ahead, than it has in flight, and than the
+    /// buffers of the system take in either direction: a flooder that got this far would be
+    /// read without bound.
+    const MOST_FRAMES: usize = 200_000;
+    let folder = test_support::scratch_dir();
+    let mut served = Served::start(folder.path(), Policy::default());
+    let names = served.names.clone();
+    let runtime = client_runtime();
+    runtime.block_on(async {
+        let flooder = frames_to(&names.main).await;
+        flooder.write_frame(HELLO_AS_CLI).await.unwrap();
+        // The answer to the handshake is the one frame the flooder reads: from here on it
+        // writes and reads nothing.
+        let greeted = next_frame_of(&flooder).await;
+        assert_eq!(greeted["ok"], true, "{greeted}");
+        let request = br#"{"v":1,"id":2,"method":"engine.info"}"#;
+        let mut written = 0;
+        let blocked = loop {
+            if written == MOST_FRAMES {
+                break false;
+            }
+            match tokio::time::timeout(Duration::from_secs(2), flooder.write_frame(request)).await {
+                Ok(Ok(())) => written += 1,
+                Ok(Err(error)) => {
+                    panic!("the door closed the flooder's connection after {written} frames: {error}")
+                }
+                // The write does not go through: the session reads nothing further of a client
+                // that takes nothing, and the system's buffers are full.
+                Err(_) => break true,
+            }
+        };
+        assert!(
+            blocked,
+            "the engine read {written} frames of a client that read nothing: it is to stop at the frames its session holds and what the system's buffers take"
+        );
+        // Meanwhile another client is served as if the flooder were not there.
+        let other = connect_to(&names.main).await;
+        let greeted = tokio::time::timeout(Duration::from_secs(10), hello_as(&other, "ui"))
+            .await
+            .expect("the handshake of another client did not come back while the flooder was held");
+        assert!(greeted.ok, "{greeted:?}");
+        let info = tokio::time::timeout(
+            Duration::from_secs(10),
+            call(&other, 2, method::ENGINE_INFO, Value::Null),
+        )
+        .await
+        .expect("the request of another client did not come back while the flooder was held");
+        assert!(info.ok, "{info:?}");
+        // The flooder goes, with what it wrote unread, and the other is served still.
+        drop(flooder);
+        assert!(call(&other, 3, method::ENGINE_INFO, Value::Null).await.ok);
+        drop(other);
+    });
+    drop(runtime);
+    served.signal();
+    assert_eq!(served.ended(), Ended::Signalled);
+}
+
+#[test]
+fn a_flood_of_connections_that_shake_hands_and_go_is_served_one_by_one_and_leaves_nothing_behind() {
+    /// Held open at once, more than the door holds without a handshake: clients that shook
+    /// hands are not counted against that, and every one is served.
+    const AT_ONCE: usize = 48;
+    /// Connected, shaken hands and gone, one after another, as fast as they come.
+    const ONE_AFTER_ANOTHER: usize = 200;
+    let folder = test_support::scratch_dir();
+    let policy = Policy {
+        grace: Duration::from_millis(500),
+        ends_when_idle: true,
+        ..Policy::default()
+    };
+    let mut served = Served::start(folder.path(), policy);
+    let names = served.names.clone();
+    let runtime = client_runtime();
+    runtime.block_on(async {
+        let mut kept = Vec::with_capacity(AT_ONCE);
+        for _ in 0..AT_ONCE {
+            let client = connect_to(&names.main).await;
+            assert!(hello_as(&client, "ui").await.ok);
+            kept.push(client);
+        }
+        for (index, client) in kept.iter().enumerate() {
+            let info = call(client, 2, method::ENGINE_INFO, Value::Null).await;
+            assert!(info.ok, "client {index}: {info:?}");
+        }
+        drop(kept);
+        let began = Instant::now();
+        for _ in 0..ONE_AFTER_ANOTHER {
+            let client = connect_to(&names.main).await;
+            assert!(hello_as(&client, "cli").await.ok);
+            drop(client);
+        }
+        // Were a connection that came refused, the door would wait a tenth of a second before
+        // the next (`accept_at`): that many would take twenty seconds and more.
+        let took = began.elapsed();
+        assert!(
+            took < Duration::from_secs(20),
+            "{ONE_AFTER_ANOTHER} connections one after another took {took:?}"
+        );
+        // After the flood a client is served as before it.
+        let after = connect_to(&names.main).await;
+        assert!(hello_as(&after, "ui").await.ok);
+        assert!(call(&after, 2, method::ENGINE_INFO, Value::Null).await.ok);
+        drop(after);
+    });
+    drop(runtime);
+    // Nothing of the flood is left behind: every session ended with its client, nobody is
+    // connected, and the engine ends by itself after the grace.
+    assert_eq!(ended_within(&mut served, Duration::from_secs(30)), Ended::Idle);
+}
+
+#[test]
+fn a_peer_that_goes_before_the_door_looks_at_it_or_inside_its_first_frame_is_let_go_of_and_the_door_takes_the_next()
+ {
+    /// Peers that connect and go at once, more than the door holds without a handshake.
+    const GONE_AT_ONCE: usize = 100;
+    /// Peers that go inside their first frame, more than the door holds without a handshake.
+    const GONE_INSIDE_A_FRAME: usize = endpoint::WITHOUT_A_HANDSHAKE_MOST + 8;
+    let folder = test_support::scratch_dir();
+    // The patience of the handshake is long: the session of a peer that went ends by the
+    // peer's going, and not by the patience.
+    let policy = Policy {
+        grace: Duration::from_secs(60),
+        ends_when_idle: false,
+        handshake: Duration::from_secs(60),
+    };
+    let mut served = Served::start(folder.path(), policy);
+    let names = served.names.clone();
+    let runtime = client_runtime();
+    runtime.block_on(async {
+        // Peers that connect and go at once (11A, the owner's note N-2): on macOS the door
+        // cannot read whose process such a peer was, which is no refusal, and it waits for the
+        // next without the pause of a refusal; elsewhere its session reads an end before a
+        // frame and ends with it. Either way the door takes the next at once.
+        let began = Instant::now();
+        for _ in 0..GONE_AT_ONCE {
+            let gone = frames_to(&names.main).await;
+            drop(gone);
+        }
+        let took = began.elapsed();
+        assert!(
+            took < Duration::from_secs(5),
+            "{GONE_AT_ONCE} peers that went at once took {took:?}"
+        );
+        let client = served_within(&names.main, Duration::from_secs(5)).await;
+        assert!(call(&client, 2, method::ENGINE_INFO, Value::Null).await.ok);
+        drop(client);
+
+        // Peers that go inside their first frame: the length of a frame, a part of it, and the
+        // end. The session reads an end inside a frame and ends with it.
+        for _ in 0..GONE_INSIDE_A_FRAME {
+            let gone = frames_to(&names.main).await;
+            let mut part = 100_u32.to_le_bytes().to_vec();
+            part.extend_from_slice(br#"{"v":1,"#);
+            gone.write_bytes(&part).await.unwrap();
+            drop(gone);
+        }
+        // More than the door holds without a handshake went that way: were their sessions
+        // still held, the next client would be closed as it came. It is served.
+        let client = served_within(&names.main, Duration::from_secs(5)).await;
+        assert!(call(&client, 2, method::ENGINE_INFO, Value::Null).await.ok);
+        drop(client);
+    });
+    drop(runtime);
+    served.signal();
+    assert_eq!(served.ended(), Ended::Signalled);
+}
+
+#[test]
+fn a_body_at_the_frames_limit_with_the_deepest_nesting_is_refused_in_order_and_the_session_goes_on() {
+    /// What the reader of JSON takes before it refuses to go deeper: `serde_json` refuses the
+    /// hundred-and-twenty-eighth level, and the envelope is the first.
+    const DEEPEST_PARAMETERS: usize = 126;
+    let folder = test_support::scratch_dir();
+    let mut served = Served::start(folder.path(), Policy::default());
+    let names = served.names.clone();
+    let runtime = client_runtime();
+    runtime.block_on(async {
+        let connection = frames_to(&names.main).await;
+        connection.write_frame(HELLO_AS_CLI).await.unwrap();
+        assert_eq!(next_frame_of(&connection).await["ok"], true);
+
+        // Three bodies of exactly the frame's limit, nested as deep as their bytes allow:
+        // arrays, two mebibytes of `[` and as many of `]`; objects, `{"a":` to the depth the
+        // bytes take, `1`, as many `}`, and spaces to the limit, which JSON allows after a
+        // value; and a request whose parameters are the arrays, inside an envelope.
+        let half = MAX_FRAME_BYTES / 2;
+        let mut arrays = vec![b'['; half];
+        arrays.extend(std::iter::repeat_n(b']', half));
+        let depth = (MAX_FRAME_BYTES - 1) / 6;
+        let mut objects = Vec::with_capacity(MAX_FRAME_BYTES);
+        for _ in 0..depth {
+            objects.extend_from_slice(br#"{"a":"#);
+        }
+        objects.push(b'1');
+        objects.extend(std::iter::repeat_n(b'}', depth));
+        objects.resize(MAX_FRAME_BYTES, b' ');
+        let head = br#"{"v":1,"id":9,"method":"engine.info","params":"#;
+        let inner = (MAX_FRAME_BYTES - head.len() - 1) / 2;
+        let mut nested = head.to_vec();
+        nested.extend(std::iter::repeat_n(b'[', inner));
+        nested.extend(std::iter::repeat_n(b']', inner));
+        nested.push(b'}');
+        nested.resize(MAX_FRAME_BYTES, b' ');
+        for (what, frame) in [
+            ("arrays", &arrays),
+            ("objects", &objects),
+            ("nested parameters", &nested),
+        ] {
+            assert_eq!(frame.len(), MAX_FRAME_BYTES, "{what}");
+            let began = Instant::now();
+            connection.write_frame(frame).await.unwrap();
+            let answer = tokio::time::timeout(Duration::from_secs(30), next_frame_of(&connection))
+                .await
+                .unwrap_or_else(|_| panic!("{what}: no answer within 30 s"));
+            // Refused by the reader of JSON at its depth, with nothing of the rest read into a
+            // value: a frame that is no JSON echoes no number.
+            assert_eq!(answer["id"], 0, "{what}: {answer}");
+            assert_eq!(answer["error"]["code"], "bad_request", "{what}: {answer}");
+            let message = answer["error"]["message"].as_str().unwrap();
+            assert!(
+                message.starts_with("a frame is not JSON: recursion limit exceeded"),
+                "{what}: {message}"
+            );
+            let took = began.elapsed();
+            assert!(
+                took < Duration::from_secs(10),
+                "{what}: the refusal took {took:?}"
+            );
+        }
+
+        // The deepest parameters the reader takes are read whole, and refused by the method,
+        // which takes none, with the number echoed; one level deeper is no JSON to the reader.
+        for (levels, id, expected_id, expected_message) in [
+            (
+                DEEPEST_PARAMETERS,
+                11_u64,
+                11_u64,
+                "this method takes no parameters",
+            ),
+            (
+                DEEPEST_PARAMETERS + 1,
+                12,
+                0,
+                "a frame is not JSON: recursion limit exceeded",
+            ),
+        ] {
+            let mut deep = format!(r#"{{"v":1,"id":{id},"method":"engine.info","params":"#).into_bytes();
+            deep.extend(std::iter::repeat_n(b'[', levels));
+            deep.extend(std::iter::repeat_n(b']', levels));
+            deep.push(b'}');
+            connection.write_frame(&deep).await.unwrap();
+            let answer = next_frame_of(&connection).await;
+            assert_eq!(answer["id"], expected_id, "{levels} levels: {answer}");
+            assert_eq!(
+                answer["error"]["code"], "bad_request",
+                "{levels} levels: {answer}"
+            );
+            let message = answer["error"]["message"].as_str().unwrap();
+            assert!(
+                message.starts_with(expected_message),
+                "{levels} levels: {message}"
+            );
+        }
+
+        // A body of the limit that is one request, read whole: a string of nearly four
+        // mebibytes as the parameters, which the method refuses with the number echoed.
+        let head = br#"{"v":1,"id":13,"method":"engine.info","params":{"pad":""#;
+        let tail = br#""}}"#;
+        let mut whole = head.to_vec();
+        whole.extend(std::iter::repeat_n(
+            b'x',
+            MAX_FRAME_BYTES - head.len() - tail.len(),
+        ));
+        whole.extend_from_slice(tail);
+        assert_eq!(whole.len(), MAX_FRAME_BYTES);
+        connection.write_frame(&whole).await.unwrap();
+        let answer = tokio::time::timeout(Duration::from_secs(30), next_frame_of(&connection))
+            .await
+            .expect("the body of the limit was not answered within 30 s");
+        assert_eq!(answer["id"], 13, "{answer}");
+        assert_eq!(answer["error"]["code"], "bad_request", "{answer}");
+        assert_eq!(answer["error"]["message"], "this method takes no parameters");
+
+        // The session is served after all of it, and the engine with it.
+        connection
+            .write_frame(br#"{"v":1,"id":14,"method":"engine.info"}"#)
+            .await
+            .unwrap();
+        let answer = next_frame_of(&connection).await;
+        assert_eq!(answer["id"], 14);
+        assert_eq!(answer["ok"], true, "{answer}");
+        let other = connect_to(&names.main).await;
+        assert!(hello_as(&other, "ui").await.ok);
+        drop(other);
+    });
+    drop(runtime);
+    served.signal();
+    assert_eq!(served.ended(), Ended::Signalled);
 }

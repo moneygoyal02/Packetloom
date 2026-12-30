@@ -447,6 +447,14 @@ try {
             "missing: $($missing -join ', ')" + $(if ($null -ne $outwardTcp) { "; outward: $outwardAsReported" } else { "" }))
         $succeeded = @($results | Where-Object { $_.outcome -eq "succeeded" })
         Add-Check $checks "no attempt succeeded" ($succeeded.Count -eq 0) "$(($succeeded | ForEach-Object { $_.probe }) -join ', ')"
+        # The worker of a blob of the page's own making carries no policy of its own: the page's
+        # policy has to refuse it before any of its code runs, and the page says so where it
+        # did (`refused`); a worker that ran at all is a gap of the policy, whatever its fetch
+        # came to (11F).
+        $workerBlob = @($results | Where-Object { $_.probe -eq "worker-blob" }) | Select-Object -First 1
+        Add-Check $checks "the policy refused the worker of a blob before any of its code ran" (
+            $null -ne $workerBlob -and $workerBlob.outcome -eq "refused") $(
+            if ($null -eq $workerBlob) { "no such attempt in the report" } else { "$($workerBlob.outcome): $($workerBlob.detail)" })
         Add-Check $checks "the page reached the shell over its own bridge after its attempts" (
             $report.bridge_reached -eq $true) "bridge_reached: $($report.bridge_reached)"
         $measures = @($report.measures)

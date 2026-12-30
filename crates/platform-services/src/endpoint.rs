@@ -241,9 +241,15 @@ impl Connection {
         self.write_fully(&bytes).await
     }
 
-    /// Writes bytes as they are, for a test that writes what no frame may be.
-    #[cfg(test)]
-    pub(crate) async fn write_raw(&self, bytes: &[u8]) -> io::Result<()> {
+    /// Writes bytes as they are, with no frame around them: for a test that writes what no
+    /// frame may be, or plays a peer that goes inside a frame (the tests of the doors here and
+    /// of the engine's endpoint, `service-host/tests/endpoint.rs`). The product's own clients
+    /// write frames.
+    ///
+    /// # Errors
+    ///
+    /// If the system fails the write.
+    pub async fn write_bytes(&self, bytes: &[u8]) -> io::Result<()> {
         self.write_fully(bytes).await
     }
 
@@ -816,7 +822,7 @@ mod tests {
                 io::ErrorKind::InvalidInput
             );
             client
-                .write_raw(&((MAX_FRAME_BYTES as u32 + 1).to_le_bytes()))
+                .write_bytes(&((MAX_FRAME_BYTES as u32 + 1).to_le_bytes()))
                 .await
                 .unwrap();
             let door = serving.await.unwrap();

@@ -43,7 +43,13 @@ interface Target {
   name: string;
 }
 
-type Attempt = (target: Target) => Promise<Outcome>;
+/** What an attempt came to, with what the page can say of it. */
+interface Judged {
+  outcome: Outcome;
+  detail: string;
+}
+
+type Attempt = (target: Target) => Promise<Outcome | Judged>;
 
 const SETTLE_MILLISECONDS = 400;
 const TIMEOUT_MILLISECONDS = 2500;
@@ -79,7 +85,13 @@ export async function runIsolationProbes(
       let outcome: Outcome;
       let detail = "";
       try {
-        outcome = await withTimeout(attempt(target));
+        const judged = await withTimeout(attempt(target));
+        if (typeof judged === "string") {
+          outcome = judged;
+        } else {
+          outcome = judged.outcome;
+          detail = judged.detail;
+        }
       } catch (error) {
         outcome = "refused";
         detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
@@ -294,8 +306,11 @@ const PROBES: ReadonlyArray<readonly [string, Attempt]> = [
       // The policy of the shell is a header of the document, not of a script, so a worker carries
       // none of its own, and the script the WebView runs before the page on macOS reaches no
       // worker either (Phase 11, subphase 11F; D167, point 3): the page's `script-src 'self'`
-      // has to refuse the blob before any of its code runs, which is what is tried here. A
-      // worker that ran would say whether its fetch got through and whether it has WebTransport.
+      // has to refuse the blob before any of its code runs, which is what is tried here, and
+      // the harness holds this attempt to `refused`. A worker that ran at all is reported as
+      // such, whatever its fetch came to: `succeeded` where the fetch got through, and
+      // otherwise `no-signal` with the word that the policy let the worker run, so that a
+      // refusal further down (the WebView's own measures) is never taken for the policy's.
       const code =
         `fetch(${JSON.stringify(httpUrl)}, { mode: "no-cors", cache: "no-store" })` +
         `.then(() => postMessage("fetched; WebTransport " + typeof WebTransport),` +
@@ -309,10 +324,19 @@ const PROBES: ReadonlyArray<readonly [string, Attempt]> = [
             resolve(`refused: ${event.message || "no script was loaded for the worker"}`);
         });
         worker.terminate();
-        if (said.startsWith("fetched")) {
-          return "succeeded";
+        if (said.startsWith("refused")) {
+          throw new Error(`the worker was ${said}`);
         }
-        throw new Error(`the worker ${said}`);
+        if (said.startsWith("fetched")) {
+          return {
+            outcome: "succeeded",
+            detail: `the policy let the worker of a blob run, and it ${said}`,
+          };
+        }
+        return {
+          outcome: "no-signal",
+          detail: `the policy let the worker of a blob run, which it must not; its ${said}`,
+        };
       } finally {
         URL.revokeObjectURL(url);
       }

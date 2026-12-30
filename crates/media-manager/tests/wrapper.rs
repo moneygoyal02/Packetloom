@@ -39,6 +39,10 @@ fn main() {
             the_fixed_flags_come_first_and_the_address_last,
         ),
         (
+            "addresses_and_names_that_look_like_options_reach_the_tool_as_values_and_never_as_options",
+            addresses_and_names_that_look_like_options_reach_the_tool_as_values_and_never_as_options,
+        ),
+        (
             "a_tool_that_goes_silent_is_ended_and_waited_for",
             a_tool_that_goes_silent_is_ended_and_waited_for,
         ),
@@ -283,6 +287,189 @@ fn the_fixed_flags_come_first_and_the_address_last() {
         assert_eq!(printed[printed.len() - 2], "--");
         assert_eq!(printed[printed.len() - 1], "fake:args");
         assert_eq!(printed.iter().filter(|word| **word == "--").count(), 1);
+    });
+}
+
+/// The options the pinned release lists in its `--help` (`tests/fixtures/yt-dlp-2026.12.12-
+/// options.txt`), as the unit test of the wrapper reads them: each spelling that begins an
+/// option line.
+fn options_of_the_pinned_release() -> Vec<String> {
+    let help = include_str!("fixtures/yt-dlp-2026.12.12-options.txt");
+    let mut known = Vec::new();
+    for line in help.lines() {
+        let Some(rest) = line.strip_prefix("    ") else {
+            continue;
+        };
+        if !rest.starts_with('-') {
+            continue;
+        }
+        let spellings = rest.split("  ").next().unwrap_or(rest);
+        for spelling in spellings.split(", ") {
+            let flag = spelling.split(' ').next().unwrap_or(spelling).trim();
+            if flag.starts_with('-') {
+                known.push(flag.to_owned());
+            }
+        }
+    }
+    known
+}
+
+/// Row "Tools" of `security.md` §14 (Phase 11, subphase 11F): addresses and names that look
+/// like options of the tool, through the whole run of a tool, a real process started by the
+/// product's starter. Whatever the address is, it is the one argument after `--`; whatever the
+/// name of the file is, it is a value of `-o`, an absolute path under the folder of the
+/// download, with its `%` doubled; and no argument of the run is one of the flags the wrapper
+/// refuses, or any flag the pinned release does not list. The same for a job of FFmpeg: the
+/// inputs are values of `-i` and the output the last argument, every one an absolute path.
+fn addresses_and_names_that_look_like_options_reach_the_tool_as_values_and_never_as_options() {
+    let stage = stage();
+    let yt_dlp = fake_tool::copy_as(&stage.tools.join("mine"), "yt-dlp");
+    let ffmpeg = fake_tool::copy_as(&stage.tools.join("mine"), "ffmpeg");
+    std::fs::write(stage.tools.join("mine").join("args.txt"), "").unwrap();
+    let known = options_of_the_pinned_release();
+    assert!(known.len() > 200, "{}", known.len());
+    let refused = media_manager::tools::refused_flags();
+    // The addresses the engine's rules let through name a host and a scheme, so none of them
+    // begins with a dash; the wrapper holds all the same for a text that does, in case a rule
+    // above it ever let one through.
+    let addresses = [
+        "https://media.example/watch?v=--exec",
+        "https://media.example/--exec?x=1",
+        "https://media.example/-o",
+        "https://media.example/watch?v=--config-location%3D/etc/passwd",
+        "https://media.example/watch?v=-a%20list.txt",
+        "--exec",
+        "--exec=calc",
+        "-o",
+        "-a",
+        "--batch-file",
+        "--config-location=/etc/passwd",
+        "-",
+        "--",
+        " --exec",
+    ];
+    let names = [
+        "--exec",
+        "--exec=calc.mp4",
+        "-o.mp4",
+        "-a",
+        "--batch-file.mp4",
+        "--config-location=x.mp4",
+        "-.mp4",
+        "%(title)s.mp4",
+        "%(exec)s-%%.mp4",
+    ];
+    runtime().block_on(async {
+        for (address, name) in addresses.iter().zip(names.iter().cycle()) {
+            let output = stage.work.join(name);
+            let run = a_run(&stage, Tool::YtDlp, &yt_dlp)
+                .with(Argument::Format("best".to_owned()))
+                .with(Argument::Output(output.clone()))
+                .with(Argument::NoContinue)
+                .for_address(address);
+            let outcome = execute(&SystemStarter, &run).await.unwrap();
+            assert_eq!(outcome.code, Some(0), "{address}");
+            let printed: Vec<String> = String::from_utf8_lossy(&outcome.stdout)
+                .lines()
+                .map(str::to_owned)
+                .collect();
+            // The address is the last argument, and the one after `--`.
+            let at = printed
+                .iter()
+                .position(|word| word == "--")
+                .unwrap_or_else(|| panic!("{address}: no `--` in {printed:?}"));
+            assert_eq!(
+                &printed[at + 1..],
+                [address.to_string()],
+                "{address}: {printed:?}"
+            );
+            // Before `--`: the fixed flags and the three options of this run, word for word;
+            // the name is the value of `-o`, the absolute path under the folder with its `%`
+            // doubled, and neither the name nor the address stands anywhere by itself.
+            let before = &printed[..at];
+            let expected_output = output.display().to_string().replace('%', "%%");
+            let mut expected: Vec<String> = media_manager::tools::FIXED_FLAGS
+                .iter()
+                .map(|flag| (*flag).to_owned())
+                .collect();
+            expected.extend(
+                ["-f", "best", "-o", expected_output.as_str(), "--no-continue"]
+                    .iter()
+                    .map(|word| (*word).to_owned()),
+            );
+            assert_eq!(before, expected.as_slice(), "{address} as {name}");
+            assert!(
+                std::path::Path::new(&before[before.len() - 2]).is_absolute(),
+                "{name}"
+            );
+            // Every flag of the run is one the pinned release lists, and none is refused.
+            let mut takes_a_value = false;
+            for word in before {
+                if takes_a_value {
+                    takes_a_value = false;
+                    continue;
+                }
+                assert!(known.contains(word), "{word} is no flag of the pinned release");
+                assert!(!refused.contains(&word.as_str()), "{word}");
+                takes_a_value = matches!(
+                    word.as_str(),
+                    "-f" | "-o" | "--color" | "--encoding" | "--socket-timeout" | "--retries"
+                );
+            }
+        }
+
+        // A job of FFmpeg on files whose names look like options: inputs after `-i`, the
+        // output last, every one an absolute path.
+        let input = stage.work.join("--exec.mp4");
+        let second = stage.work.join("-i.m4a");
+        let output = stage.work.join("-o.mp4.part");
+        std::fs::write(&input, b"").unwrap();
+        std::fs::write(&second, b"").unwrap();
+        let run = a_run(&stage, Tool::Ffmpeg, &ffmpeg)
+            .with(Argument::Ffmpeg(media_manager::tools::FfmpegArgument::Input(
+                input.clone(),
+            )))
+            .with(Argument::Ffmpeg(media_manager::tools::FfmpegArgument::Input(
+                second.clone(),
+            )))
+            .with(Argument::Ffmpeg(media_manager::tools::FfmpegArgument::CopyAll))
+            .with(Argument::Ffmpeg(media_manager::tools::FfmpegArgument::Muxer(
+                "mp4".to_owned(),
+            )))
+            .with(Argument::Ffmpeg(media_manager::tools::FfmpegArgument::Output(
+                output.clone(),
+            )));
+        let outcome = execute(&SystemStarter, &run).await.unwrap();
+        assert_eq!(outcome.code, Some(0));
+        let printed: Vec<String> = String::from_utf8_lossy(&outcome.stdout)
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(printed.last(), Some(&output.display().to_string()), "{printed:?}");
+        let inputs: Vec<&String> = printed
+            .windows(2)
+            .filter(|pair| pair[0] == "-i")
+            .map(|pair| &pair[1])
+            .collect();
+        assert_eq!(
+            inputs,
+            [&input.display().to_string(), &second.display().to_string()],
+            "{printed:?}"
+        );
+        for word in &printed {
+            assert!(
+                !matches!(word.as_str(), "--exec.mp4" | "-i.m4a" | "-o.mp4.part"),
+                "a name by itself: {word} in {printed:?}"
+            );
+            if word.starts_with('-') && word.len() > 1 {
+                assert!(
+                    std::path::Path::new(word).is_absolute()
+                        || media_manager::tools::FFMPEG_FIXED_FLAGS.contains(&word.as_str())
+                        || matches!(word.as_str(), "-i" | "-c" | "-f"),
+                    "{word} in {printed:?}"
+                );
+            }
+        }
     });
 }
 

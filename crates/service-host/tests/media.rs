@@ -48,6 +48,10 @@ fn main() {
             an_address_is_probed_through_the_tool_and_what_it_says_is_answered_or_refused_with_why,
         ),
         (
+            "a_local_input_that_looks_like_a_playlist_is_refused_as_an_address_and_no_tool_is_started",
+            a_local_input_that_looks_like_a_playlist_is_refused_as_an_address_and_no_tool_is_started,
+        ),
+        (
             "the_rows_say_what_is_on_record_of_the_media_and_a_thumbnail_is_fetched_once_into_the_cache",
             the_rows_say_what_is_on_record_of_the_media_and_a_thumbnail_is_fetched_once_into_the_cache,
         ),
@@ -361,6 +365,96 @@ fn an_address_is_probed_through_the_tool_and_what_it_says_is_answered_or_refused
         let tools = paths_in(folder.path()).tools_dir();
         assert!(tools.join("tmp").is_dir());
         assert!(program.is_file());
+    });
+    host.shutdown();
+}
+
+/// Row "Tools" of `security.md` §14 (Phase 11, subphase 11F): a local input that looks like a
+/// playlist, through `media.probe`. A file of the user's own disk in the form of a playlist,
+/// named by its path in every way of writing one, as a `file:` address, as a `data:` address
+/// that holds one, and by its name alone, is no address the engine takes: refused before the
+/// tool is looked for, with nothing of the path or the file said back, and the tool is not
+/// started for any of them, so that no tool ever reads a file of the disk as a list of
+/// addresses. An address of the web whose path names such a file is an address, and is probed
+/// as any is.
+fn a_local_input_that_looks_like_a_playlist_is_refused_as_an_address_and_no_tool_is_started() {
+    let folder = test_support::scratch_dir();
+    let bin = folder.path().join("bin");
+    fake_tool::copy_as(&bin, "yt-dlp");
+    std::fs::write(bin.join("probe.json"), PLAYLIST).unwrap();
+    let playlist = folder.path().join("own.m3u8");
+    std::fs::write(
+        &playlist,
+        "#EXTM3U\n#EXTINF:-1,Secret item\nhttps://media.example/secret-item.mp4\n",
+    )
+    .unwrap();
+    let host = start_in(folder.path(), Arc::new(FakeSource::default()), &[&bin]);
+    let client = host.connect();
+    let log = paths_in(folder.path()).tools_dir().join("tmp").join("starts.log");
+    run(async {
+        hello(&client).await;
+        acknowledge(&client).await;
+        // The sweep of the tools' temporary folder at the start is waited out before the log
+        // of the starts is made (as `tests/tools.rs` does it).
+        let _: ipc_protocol::DownloadCounts =
+            result_of(call(&client, 100, method::DOWNLOADS_COUNTS, Value::Null).await);
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        std::fs::write(&log, "").unwrap();
+        let path = playlist.display().to_string();
+        let forward = path.replace('\\', "/");
+        let inputs = [
+            path.clone(),
+            forward.clone(),
+            format!("file:///{}", forward.trim_start_matches('/')),
+            format!("file://{forward}"),
+            "own.m3u8".to_owned(),
+            "./own.m3u8".to_owned(),
+            "../own.m3u8".to_owned(),
+            "~/own.m3u8".to_owned(),
+            r"\\server\share\own.m3u8".to_owned(),
+            "//server/share/own.m3u8".to_owned(),
+            r"C:\own.m3u8".to_owned(),
+            "data:audio/x-mpegurl,%23EXTM3U%0Ahttps://media.example/secret-item.mp4".to_owned(),
+        ];
+        for (index, input) in inputs.iter().enumerate() {
+            let id = 10 + u64::try_from(index).unwrap();
+            let refused = call(&client, id, method::MEDIA_PROBE, probe(input)).await;
+            let (code, message) = error_of(&refused);
+            assert!(
+                matches!(code, ErrorCode::BadRequest | ErrorCode::UrlInvalid),
+                "{input}: {code:?} {message}"
+            );
+            assert!(
+                !message.contains("own.m3u8") && !message.contains("secret-item"),
+                "{input}: {message}"
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            "",
+            "a tool was started for a local input"
+        );
+        // An address of the web whose path looks like a playlist file is an address: probed
+        // through the tool, once.
+        let listed: MediaProbeResult = result_of(
+            call(
+                &client,
+                50,
+                method::MEDIA_PROBE,
+                probe("https://media.example/lists/remote.m3u8"),
+            )
+            .await,
+        );
+        assert_eq!(listed.kind, ProbeKind::Playlist);
+        // The tool was started for that one probe (and once before it, for its version, as
+        // every copy is asked once a run), and for nothing of the disk.
+        let starts = std::fs::read_to_string(&log).unwrap();
+        let probes = starts
+            .lines()
+            .filter(|line| line.contains("--dump-single-json"))
+            .count();
+        assert_eq!(probes, 1, "{starts}");
+        assert!(!starts.contains("own.m3u8"), "{starts}");
     });
     host.shutdown();
 }

@@ -129,3 +129,15 @@ at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2026-12-30T16:05:30,11F,the interface's typecheck lint and tests then the release build of the four programs then the isolation self-test on Windows with the worker's attempt,0,409,1153.4,1150.3,279
 2026-12-30T16:12:58,11F,the interface's typecheck lint and tests again after the words of the worker's refusal,0,28,2,7,58
 2026-12-30T16:14:09,11F,ci #130 on 2cf4cb9 (windows green 52 m 52 s; linux red on the engine's segmented.rs:205 alone) and ci #131 on 2cf4cb9 (the eighth dispatch of the macOS job: windows 40 m 42 s and linux 27 m 16 s green with the WebDriver gate 12 of 12 and the outward listeners at zero; macOS 45 m 20 s: the smoke test 8 of 8 and the isolation self-test 11 of 12 with the two preconnects at both listeners): the owner's reading and no run of this machine,0,0,0,0,0
+2026-12-30T17:17:50,11F,the notices regenerated and checked after the lock's edges were put back by hand then cargo audit cargo deny check and pnpm audit,0,73,39.3,204.4,64
+2026-12-30T17:55:20,11F,the new tests of 11F commit 2: the endpoint under floods deepest bodies and peers that go then the local playlist probe the paths table the cookie scan and the table of names that look like options,101,51,417.9,268.7,28
+2026-12-30T17:56:35,11F,the deepest body again at 126 levels then the local playlist probe the paths table the cookie scan and the table of names that look like options,101,12,185.3,116.7,16
+2026-12-30T17:57:20,11F,the local playlist probe again then the paths table the cookie scan and the table of names that look like options,101,18,182.7,114.1,38
+2026-12-30T17:58:28,11F,the table of names that look like options again word for word then the paths table and the cookie scan,101,18,149.3,111.7,42
+2026-12-30T17:59:20,11F,the paths table again with an address a case,0,13,131.3,78.9,7
+2026-12-30T17:59:57,11F,clippy of platform-services service-host media-manager and test-support then the xtask tests check-architecture and the licence check then the interface's typecheck lint and tests,101,14,11.8,15.2,36
+2026-12-30T18:00:30,11F,clippy of the four crates again then the xtask tests check-architecture and the licence check then the interface's typecheck lint and tests,0,101,99.5,131.5,197
+2026-12-30T18:02:55,11F,the cross-target checks of platform-services service-host media-manager and test-support with their tests for Linux and for macOS,101,8,28.2,38.7,19
+2026-12-30T18:03:24,11F,the cross-target checks again with the stub compiler for both targets,0,56,129.3,161,185
+2026-12-30T18:11:15,11F,"ci #132 on 1198312 (push; windows 44 m 37 s and linux 32 m 5 s green, with the dependency audit, the forty addresses and segmented.rs:205; macOS and stress skipped): the owner's reading and no run of this machine",0,0,0,0,0
+2026-12-30T18:11:28,11F,prettier on the documents the workflow and the comparison of the endings then cargo fmt --check,0,7,0.1,53,10

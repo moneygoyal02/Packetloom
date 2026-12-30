@@ -270,11 +270,18 @@ function Start-Native {
         # Start-Process hands a child a copy of the environment that keeps a variable this
         # script removed, with an empty value (PowerShell 7.7), and an empty value still counts
         # as set to the program.
-        [hashtable]$Environment = @{}
+        [hashtable]$Environment = @{},
+        # The folder the process starts in; without it, this script's own. A process that runs
+        # as another user (scripts/endpoint-second-user-test.ps1) is started in one that user
+        # may enter.
+        [string]$WorkingDirectory = ""
     )
     $start = @{ FilePath = $Path; PassThru = $true }
     if ($Environment.Count -gt 0) {
         $start.Environment = $Environment
+    }
+    if ($WorkingDirectory) {
+        $start.WorkingDirectory = $WorkingDirectory
     }
     if ($Arguments.Count -gt 0) {
         if ($script:OnWindows) {

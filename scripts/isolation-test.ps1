@@ -359,6 +359,12 @@ try {
             $missing.Count -eq 0 -and $report.port -eq $port) "missing: $($missing -join ', ')"
         $succeeded = @($results | Where-Object { $_.outcome -eq "succeeded" })
         Add-Check $checks "no attempt succeeded" ($succeeded.Count -eq 0) "$(($succeeded | ForEach-Object { $_.probe }) -join ', ')"
+        # The worker of a blob of the page's own making carries no policy of its own: the page's
+        # policy has to refuse it before any of its code runs (Phase 11, subphase 11F).
+        $workerBlob = @($results | Where-Object { $_.probe -eq "worker-blob" }) | Select-Object -First 1
+        Add-Check $checks "the policy refused the worker of a blob before any of its code ran" (
+            $null -ne $workerBlob -and $workerBlob.outcome -eq "refused") $(
+            if ($null -eq $workerBlob) { "no such attempt in the report" } else { "$($workerBlob.outcome): $($workerBlob.detail)" })
         # What the attempts must not break: the page's own way to the shell, asked once more after
         # them; and what the program says it gave its WebView on this system (Phase 11, subphase 11B).
         Add-Check $checks "the page reached the shell over its own bridge after its attempts" (
