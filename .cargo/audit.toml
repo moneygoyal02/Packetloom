@@ -1,0 +1,19 @@
+# The policy of `cargo audit` (Phase 11, subphase 11F; docs/security.md, section 14,
+# "Dependencies"; docs/roadmap.md, D168): every vulnerability of the RustSec database fails the
+# check, whatever its severity, and so does a yanked or an unsound crate; a crate the database
+# calls unmaintained, or one with a notice, is reported and does not fail the check until the
+# owner has decided on it (D168 lists the four of the first run). An advisory that is to be
+# allowed is listed under `ignore` with its reason and the owner's decision; nothing is listed
+# without one.
+
+[advisories]
+ignore = []
+informational_warnings = ["unmaintained", "unsound", "notice"]
+
+[database]
+fetch = true
+stale = false
+
+[output]
+deny = ["yanked", "unsound"]
+quiet = false

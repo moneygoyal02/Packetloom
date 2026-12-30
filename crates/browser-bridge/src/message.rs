@@ -190,9 +190,16 @@ fn without_the_value(error: &serde_json::Error) -> String {
 /// more than a thousand links, or more than a hundred addresses of media.
 pub fn parse(bytes: &[u8]) -> Result<Message, Refusal> {
     // The id first, so that it is echoed even where the rest of the message is refused: an
-    // object with an `id` that is one, whatever else it holds.
-    let id = serde_json::from_slice::<Head>(bytes)
-        .ok()
+    // object with an `id` that is one, whatever else it holds. An object alone: serde reads a
+    // struct from a sequence as well, by the position of its fields, and the first element of
+    // an array is no id of a message (found by the property tests of Phase 11, subphase 11F).
+    let is_an_object = bytes
+        .iter()
+        .find(|byte| !byte.is_ascii_whitespace())
+        .is_some_and(|byte| *byte == b'{');
+    let id = is_an_object
+        .then(|| serde_json::from_slice::<Head>(bytes).ok())
+        .flatten()
         .and_then(|head| head.id)
         .filter(|id| is_an_id(id));
     let wire: Wire = serde_json::from_slice(bytes).map_err(|error| Refusal {
@@ -766,5 +773,139 @@ mod tests {
             reason_of(media("chrome-extension://abc/popup.html", vec![])),
             "url_invalid"
         );
+    }
+
+    mod fuzzed {
+        //! The frames and the messages under property tests (Phase 11, subphase 11F; the table of
+        //! docs/security.md, section 14, "Bridge: fuzzed frames"): whatever bytes a browser
+        //! sends, the bridge reads a frame or says what was wrong with it, and reads a message or
+        //! refuses it with one of its reasons, and never panics. The sizes are bounded well below
+        //! the frame's limit, which the test above holds; what is drawn here is the shape.
+
+        use proptest::prelude::*;
+
+        use super::*;
+
+        /// JSON of every shape, a few levels deep, with the words of the protocol among the keys
+        /// and the values, so that the draws reach the fields the bridge reads.
+        fn json_values() -> impl Strategy<Value = Value> {
+            let word = prop_oneof![
+                Just("v".to_owned()),
+                Just("id".to_owned()),
+                Just("type".to_owned()),
+                Just("ping".to_owned()),
+                Just("status".to_owned()),
+                Just("capture".to_owned()),
+                Just("add_urls".to_owned()),
+                Just("offer_media".to_owned()),
+                Just("item".to_owned()),
+                Just("url".to_owned()),
+                Just("urls".to_owned()),
+                Just("browser".to_owned()),
+                Just("page".to_owned()),
+                Just("filename".to_owned()),
+                Just("incognito".to_owned()),
+                Just("https://a.example/f".to_owned()),
+                Just("javascript:alert(1)".to_owned()),
+                "[ -~]{0,24}",
+                "\\PC{0,8}",
+            ];
+            let leaf = prop_oneof![
+                Just(Value::Null),
+                any::<bool>().prop_map(Value::Bool),
+                any::<i64>().prop_map(Value::from),
+                any::<f64>()
+                    .prop_filter("finite", |number| number.is_finite())
+                    .prop_map(Value::from),
+                word.clone().prop_map(Value::String),
+            ];
+            leaf.prop_recursive(4, 48, 6, move |inner| {
+                prop_oneof![
+                    prop::collection::vec(inner.clone(), 0..6).prop_map(Value::Array),
+                    prop::collection::hash_map(word.clone(), inner, 0..6)
+                        .prop_map(|map| { Value::Object(map.into_iter().collect()) }),
+                ]
+            })
+        }
+
+        /// What the property tests found first: an array whose first element is a text was
+        /// echoed as the id of the message, since serde reads a struct from a sequence by the
+        /// position of its fields. An id is read from an object alone.
+        #[test]
+        fn the_first_element_of_an_array_is_no_id() {
+            for bytes in [&b"[\"v\"]"[..], b"  [\"a1\", 1]", b"[]", b"\"a1\"", b"1", b"null"] {
+                let refusal = parse(bytes).unwrap_err();
+                assert_eq!(refusal.id, None, "{}", String::from_utf8_lossy(bytes));
+                assert_eq!(refusal.reason, "message_invalid");
+            }
+            // An object's id is echoed, whatever else the object holds.
+            let refusal = parse(b" {\"id\": \"a1\", \"type\": \"nothing\"}").unwrap_err();
+            assert_eq!(refusal.id.as_deref(), Some("a1"));
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(256))]
+
+            #[test]
+            fn any_bytes_are_read_as_a_frame_or_refused_and_nothing_panics(
+                bytes in prop::collection::vec(any::<u8>(), 0..64)
+            ) {
+                let mut input: &[u8] = &bytes;
+                match read(&mut input) {
+                    Ok(body) => {
+                        let length = u32::from_ne_bytes(bytes[..4].try_into().unwrap());
+                        prop_assert_eq!(body.len(), usize::try_from(length).unwrap());
+                        prop_assert_eq!(&body[..], &bytes[4..4 + body.len()]);
+                    }
+                    Err(Framing::Ended) => prop_assert!(bytes.len() < 4),
+                    Err(Framing::TooLarge(length)) => {
+                        prop_assert_eq!(length, u32::from_ne_bytes(bytes[..4].try_into().unwrap()));
+                        prop_assert!(usize::try_from(length).map_or(true, |count| count > MOST_BYTES));
+                    }
+                    Err(Framing::Short) => {
+                        let length = u32::from_ne_bytes(bytes[..4].try_into().unwrap());
+                        prop_assert!(usize::try_from(length).unwrap() > bytes.len() - 4);
+                    }
+                }
+            }
+
+            #[test]
+            fn any_bytes_are_a_message_or_a_refusal_with_one_of_the_reasons(
+                bytes in prop::collection::vec(any::<u8>(), 0..96)
+            ) {
+                if let Err(refusal) = parse(&bytes) {
+                    prop_assert!(
+                        ["message_invalid", "url_invalid", "name_invalid", "too_many_urls"].contains(&refusal.reason),
+                        "{}", refusal.reason
+                    );
+                    prop_assert!(refusal.id.as_ref().is_none_or(|id| is_an_id(id)));
+                    prop_assert!(!refusal.message.is_empty());
+                }
+            }
+
+            #[test]
+            fn any_json_is_a_message_or_a_refusal_that_echoes_an_id_that_is_one(value in json_values()) {
+                let bytes = serde_json::to_vec(&value).unwrap();
+                let id_given = value
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|id| is_an_id(id))
+                    .map(str::to_owned);
+                match parse(&bytes) {
+                    Ok(message) => {
+                        prop_assert_eq!(Some(&message.id), id_given.as_ref());
+                        prop_assert_eq!(value.get("v").and_then(Value::as_u64), Some(u64::from(VERSION)));
+                    }
+                    Err(refusal) => {
+                        prop_assert!(
+                            ["message_invalid", "url_invalid", "name_invalid", "too_many_urls"].contains(&refusal.reason),
+                            "{}", refusal.reason
+                        );
+                        // An id is echoed only where the message carried one that is one.
+                        prop_assert!(refusal.id.is_none() || refusal.id == id_given);
+                    }
+                }
+            }
+        }
     }
 }

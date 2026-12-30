@@ -94,7 +94,7 @@ not listed.
 - **fallible-streaming-iterator 0.1.9** (Rust): licence `MIT/Apache-2.0`; source <https://crates.io/crates/fallible-streaming-iterator/0.1.9>; text [37] [65]
 - **fastrand 2.5.0** (Rust): licence `Apache-2.0 OR MIT`; source <https://crates.io/crates/fastrand/2.5.0>; text [12] [3]
 - **fdeflate 0.3.7** (Rust): licence `MIT OR Apache-2.0`; source <https://crates.io/crates/fdeflate/0.3.7>; text [66] [67]
-- **field-offset 0.3.6** (Rust): licence `MIT OR Apache-2.0`; source <https://crates.io/crates/field-offset/0.3.6>; text [66] [68]
+- **field-offset 0.3.8** (Rust): licence `MIT OR Apache-2.0`; source <https://crates.io/crates/field-offset/0.3.8>; text [66] [68]
 - **flate2 1.1.11** (Rust): licence `MIT OR Apache-2.0`; source <https://crates.io/crates/flate2/1.1.11>; text [12] [69]
 - **fnv 1.0.7** (Rust): licence `Apache-2.0 / MIT`; source <https://crates.io/crates/fnv/1.0.7>; text [12] [70]
 - **foldhash 0.2.0** (Rust): licence `Zlib`; source <https://crates.io/crates/foldhash/0.2.0>; text [71]
@@ -217,7 +217,7 @@ not listed.
 - **percent-encoding 2.3.2** (Rust): licence `MIT OR Apache-2.0`; source <https://crates.io/crates/percent-encoding/2.3.2>; text [12] [97]
 - **phf 0.14.0** (Rust): licence `MIT`; source <https://crates.io/crates/phf/0.14.0>; text [133]
 - **phf_shared 0.14.0** (Rust): licence `MIT`; source <https://crates.io/crates/phf_shared/0.14.0>; text [133]
-- **pin-project-lite 0.2.18** (Rust): licence `Apache-2.0 OR MIT`; source <https://crates.io/crates/pin-project-lite/0.2.18>; text [66] [3]
+- **pin-project-lite 0.2.19** (Rust): licence `Apache-2.0 OR MIT`; source <https://crates.io/crates/pin-project-lite/0.2.19>; text [66] [3]
 - **piper 0.2.5** (Rust): licence `MIT OR Apache-2.0`; source <https://crates.io/crates/piper/0.2.5>; text [12] [3]
 - **plist 1.10.5** (Rust): licence `MIT`; source <https://crates.io/crates/plist/1.10.5>; text [134]
 - **png 0.18.1** (Rust): licence `MIT OR Apache-2.0`; source <https://crates.io/crates/png/0.18.1>; text [12] [135]
@@ -255,10 +255,10 @@ not listed.
 - **selectors 0.41.0** (Rust): licence `MPL-2.0`; source <https://crates.io/crates/selectors/0.41.0>; the standard text [42]
   - Mozilla Public License 2.0: used without modification; the source form of this version is at the address above, as the licence asks
 - **semver 1.0.28** (Rust): licence `MIT OR Apache-2.0`; source <https://crates.io/crates/semver/1.0.28>; text [9] [3]
-- **serde 1.0.229** (Rust): licence `MIT OR Apache-2.0`; source <https://crates.io/crates/serde/1.0.229>; text [9] [3]
+- **serde 1.0.230** (Rust): licence `MIT OR Apache-2.0`; source <https://crates.io/crates/serde/1.0.230>; text [9] [3]
 - **serde-untagged 0.1.9** (Rust): licence `MIT OR Apache-2.0`; source <https://crates.io/crates/serde-untagged/0.1.9>; text [9] [3]
-- **serde_core 1.0.229** (Rust): licence `MIT OR Apache-2.0`; source <https://crates.io/crates/serde_core/1.0.229>; text [9] [3]
-- **serde_json 1.0.154** (Rust): licence `MIT OR Apache-2.0`; source <https://crates.io/crates/serde_json/1.0.154>; text [9] [3]
+- **serde_core 1.0.230** (Rust): licence `MIT OR Apache-2.0`; source <https://crates.io/crates/serde_core/1.0.230>; text [9] [3]
+- **serde_json 1.0.157** (Rust): licence `MIT OR Apache-2.0`; source <https://crates.io/crates/serde_json/1.0.157>; text [9] [3]
 - **serde_spanned 1.1.3** (Rust): licence `MIT OR Apache-2.0`; source <https://crates.io/crates/serde_spanned/1.1.3>; text [162] [163]
 - **serde_with 3.25.0** (Rust): licence `MIT OR Apache-2.0`; source <https://crates.io/crates/serde_with/3.25.0>; text [12] [164]
 - **serialize-to-javascript 0.1.2** (Rust): licence `MIT OR Apache-2.0`; source <https://crates.io/crates/serialize-to-javascript/0.1.2>; text [58] [165]
@@ -341,9 +341,12 @@ not listed.
 - **windows-result 0.4.1** (Rust): licence `MIT OR Apache-2.0`; source <https://crates.io/crates/windows-result/0.4.1>; text [214] [215]
 - **windows-strings 0.5.1** (Rust): licence `MIT OR Apache-2.0`; source <https://crates.io/crates/windows-strings/0.5.1>; text [214] [215]
 - **windows-sys 0.101.0** (Rust): licence `MIT OR Apache-2.0`; source <https://crates.io/crates/windows-sys/0.101.0>; text [214] [215]
+- **windows-sys 0.52.0** (Rust): licence `MIT OR Apache-2.0`; source <https://crates.io/crates/windows-sys/0.52.0>; text [214] [215]
 - **windows-sys 0.61.2** (Rust): licence `MIT OR Apache-2.0`; source <https://crates.io/crates/windows-sys/0.61.2>; text [214] [215]
+- **windows-targets 0.52.6** (Rust): licence `MIT OR Apache-2.0`; source <https://crates.io/crates/windows-targets/0.52.6>; text [214] [215]
 - **windows-threading 0.2.1** (Rust): licence `MIT OR Apache-2.0`; source <https://crates.io/crates/windows-threading/0.2.1>; text [214] [215]
 - **windows-version 0.1.7** (Rust): licence `MIT OR Apache-2.0`; source <https://crates.io/crates/windows-version/0.1.7>; text [214] [215]
+- **windows_x86_64_msvc 0.52.6** (Rust): licence `MIT OR Apache-2.0`; source <https://crates.io/crates/windows_x86_64_msvc/0.52.6>; text [214] [215]
 - **winnow 1.0.5** (Rust): licence `MIT`; source <https://crates.io/crates/winnow/1.0.5>; text [216]
 - **writeable 0.6.4** (Rust): licence `Unicode-3.0`; source <https://crates.io/crates/writeable/0.6.4>; text [96]
 - **wry 0.58.2** (Rust): licence `Apache-2.0 OR MIT`; source <https://crates.io/crates/wry/0.58.2>; text [12] [217] [218]
@@ -351,7 +354,7 @@ not listed.
 - **x11-dl 2.21.0** (Rust): licence `MIT`; source <https://crates.io/crates/x11-dl/2.21.0>; text [3]
 - **xattr 1.7.0** (Rust): licence `MIT OR Apache-2.0`; source <https://crates.io/crates/xattr/1.7.0>; text [12] [219]
 - **yoke 0.8.4** (Rust): licence `Unicode-3.0`; source <https://crates.io/crates/yoke/0.8.4>; text [96]
-- **zbus 5.19.0** (Rust): licence `MIT`; source <https://crates.io/crates/zbus/5.19.0>; text [220]
+- **zbus 5.19.2** (Rust): licence `MIT`; source <https://crates.io/crates/zbus/5.19.2>; text [220]
 - **zbus_names 4.3.5** (Rust): licence `MIT`; source <https://crates.io/crates/zbus_names/4.3.5>; text [220]
 - **zcheapstr 1.4.0** (Rust): licence `MIT`; source <https://crates.io/crates/zcheapstr/1.4.0>; text [221]
 - **zerofrom 0.1.8** (Rust): licence `Unicode-3.0`; source <https://crates.io/crates/zerofrom/0.1.8>; text [96]
@@ -360,8 +363,8 @@ not listed.
 - **zerovec 0.11.9** (Rust): licence `Unicode-3.0`; source <https://crates.io/crates/zerovec/0.11.9>; text [96]
 - **zlib-rs 0.6.9** (Rust): licence `Zlib`; source <https://crates.io/crates/zlib-rs/0.6.9>; text [223]
 - **zmij 1.0.23** (Rust): licence `MIT`; source <https://crates.io/crates/zmij/1.0.23>; text [3]
-- **zvariant 5.15.1** (Rust): licence `MIT`; source <https://crates.io/crates/zvariant/5.15.1>; text [220]
-- **zvariant_utils 4.2.0** (Rust): licence `MIT`; source <https://crates.io/crates/zvariant_utils/4.2.0>; text [3]
+- **zvariant 5.15.2** (Rust): licence `MIT`; source <https://crates.io/crates/zvariant/5.15.2>; text [220]
+- **zvariant_utils 4.2.1** (Rust): licence `MIT`; source <https://crates.io/crates/zvariant_utils/4.2.1>; text [3]
 - **@tauri-apps/api 2.13.0** (JavaScript): licence `Apache-2.0 OR MIT`; source <https://www.npmjs.com/package/@tauri-apps/api/v/2.13.0>; text [66] [182]
 - **react 19.3.1** (JavaScript): licence `MIT`; source <https://www.npmjs.com/package/react/v/19.3.1>; text [224]
 - **react-dom 19.3.1** (JavaScript): licence `MIT`; source <https://www.npmjs.com/package/react-dom/v/19.3.1>; text [224]
@@ -6285,7 +6288,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### [68] LICENSE-MIT of field-offset 0.3.6
+### [68] LICENSE-MIT of field-offset 0.3.8
 
 ```text
 MIT License
@@ -14487,7 +14490,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### [220] LICENSE of zbus 5.19.0
+### [220] LICENSE of zbus 5.19.2
 
 ```text
 Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors

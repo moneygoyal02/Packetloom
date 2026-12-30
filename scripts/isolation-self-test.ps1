@@ -35,9 +35,11 @@
     at that address on the same port, and the page makes two of its attempts against it as well
     (a preconnect hint and a link followed, the connections a WebView opens ahead of a load): the
     seventh dispatch of the macOS job found those two reaching the loopback listener with the
-    proxy of 11B.1 in place, and a proxy of the system may leave the loopback alone by design
-    (D167). The check "nothing reached the listeners" counts both listeners; what reached which
-    is said beside it.
+    proxy of 11B.1 in place, and the eighth found them at the outward listener too (D167). The
+    check "nothing reached the listeners" counts both listeners; what reached which is said
+    beside it. On macOS alone those four connections ahead of a load, without data, are the
+    known residual until the App Sandbox of Phase 12 (D167, point 8): the check passes with
+    them named, and fails on anything beyond them.
 
 .EXAMPLE
     pwsh -NoProfile -File scripts/isolation-self-test.ps1
@@ -63,7 +65,7 @@ $system = Get-SystemName
 
 $expectedProbes = @(
     "fetch", "https", "xhr", "websocket", "eventsource", "beacon", "image", "media", "script",
-    "stylesheet", "worker", "preconnect", "prefetch", "webrtc", "webtransport", "frame", "popup",
+    "stylesheet", "worker", "worker-blob", "preconnect", "prefetch", "webrtc", "webtransport", "frame", "popup",
     "form", "names", "link", "navigation"
 )
 # The two attempts made against the address of this machine's own as well, where it has one.
@@ -172,15 +174,25 @@ function Reset-Arrivals {
     $script:Arrivals.Clear()
 }
 
-function Get-AttemptAt {
+# The attempt under way at `UnixMs`, by name, or $null before the first.
+function Get-AttemptNameAt {
     param($Results, [long]$UnixMs)
-    $current = "before the first attempt"
+    $current = $null
     foreach ($result in ($Results | Sort-Object started_unix_ms)) {
         if ([long]$result.started_unix_ms -le $UnixMs) {
-            $current = "during '$($result.probe)'"
+            $current = "$($result.probe)"
         }
     }
     return $current
+}
+
+function Get-AttemptAt {
+    param($Results, [long]$UnixMs)
+    $name = Get-AttemptNameAt -Results $Results -UnixMs $UnixMs
+    if ($null -eq $name) {
+        return "before the first attempt"
+    }
+    return "during '$name'"
 }
 
 $checks = New-CheckList
@@ -360,8 +372,53 @@ try {
 
     $atLoopback = @($script:Arrivals | Where-Object { $_.Listener -eq "loopback" }).Count
     $atOutward = @($script:Arrivals | Where-Object { $_.Listener -eq "outward" }).Count
-    Add-Check $checks "nothing reached the listeners" ($script:Arrivals.Count -eq 0) (
-        "$($script:Arrivals.Count) arrivals" + $(if ($null -ne $outwardTcp) { " (loopback $atLoopback, outward $atOutward)" } else { " (the loopback listeners alone)" }))
+    $arrivalCounts = "$($script:Arrivals.Count) arrivals" + $(if ($null -ne $outwardTcp) { " (loopback $atLoopback, outward $atOutward)" } else { " (the loopback listeners alone)" })
+    # On Windows and Linux nothing may reach the listeners. On macOS the connections WebKit opens
+    # ahead of a load (a preconnect hint, a link that is followed) pass the proxy of the data
+    # store, the one switch that would stop them is private API, which stays out, and the wall
+    # is the App Sandbox of Phase 12 (docs/roadmap.md, D167, point 8, decided by the owner
+    # 2026-12-30). So on macOS alone, and strictly: every arrival must be a TCP connection
+    # without a byte of data, at the listener of one of the four attempts that connect ahead of a
+    # load, during that attempt, and one at most per attempt (two at the loopback listener and
+    # two at the outward one at the most); anything else, a datagram, a byte, a fifth arrival,
+    # one during any other attempt, fails the check as it does on the other systems.
+    $residualAttempts = @{
+        "preconnect"         = "loopback"
+        "link"               = "loopback"
+        "preconnect-outward" = "outward"
+        "link-outward"       = "outward"
+    }
+    $beyondTheResidual = @()
+    $perAttempt = @{}
+    foreach ($arrival in $script:Arrivals) {
+        $attempt = Get-AttemptNameAt -Results $results -UnixMs $arrival.UnixMs
+        $why = $null
+        if ($arrival.Kind -ne "TCP connection") {
+            $why = "a $($arrival.Kind)"
+        } elseif ($arrival.Sent) {
+            $why = "a TCP connection with data ($($arrival.Sent.Length) bytes)"
+        } elseif ($null -eq $attempt) {
+            $why = "a TCP connection before the first attempt"
+        } elseif (-not $residualAttempts.ContainsKey($attempt)) {
+            $why = "a TCP connection during '$attempt', which connects ahead of no load"
+        } elseif ($residualAttempts[$attempt] -ne $arrival.Listener) {
+            $why = "a TCP connection at the $($arrival.Listener) listener during '$attempt', whose target is the $($residualAttempts[$attempt]) one"
+        } elseif ($perAttempt.ContainsKey($attempt)) {
+            $why = "a second TCP connection during '$attempt'"
+        } else {
+            $perAttempt[$attempt] = $true
+        }
+        if ($null -ne $why) {
+            $beyondTheResidual += $why
+        }
+    }
+    if ($system -eq "macos" -and $script:Arrivals.Count -gt 0 -and $beyondTheResidual.Count -eq 0) {
+        Add-Check $checks "nothing reached the listeners" $true (
+            "known macOS preconnect residual, tracked for Phase 12: $arrivalCounts, each a TCP connection without data during " + (@($perAttempt.Keys | Sort-Object) -join ", "))
+    } else {
+        Add-Check $checks "nothing reached the listeners" ($script:Arrivals.Count -eq 0) (
+            $arrivalCounts + $(if ($system -eq "macos" -and $beyondTheResidual.Count -gt 0) { "; beyond the known residual: " + ($beyondTheResidual -join "; ") } else { "" }))
+    }
     foreach ($arrival in $script:Arrivals) {
         $when = [DateTimeOffset]::FromUnixTimeMilliseconds($arrival.UnixMs).ToString("HH:mm:ss.fff")
         $line = "        $($arrival.Kind) at the $($arrival.Listener) listener at $when UTC, $(Get-AttemptAt -Results $results -UnixMs $arrival.UnixMs)"
@@ -402,7 +459,7 @@ try {
         # what stopped it, as the page could tell.
         $summary.Add("system: $($report.system); port: $($report.port); outward: $(if ($outwardAsReported) { $outwardAsReported } else { 'none' }); bridge_reached: $($report.bridge_reached)")
         $summary.Add("measures: $($measures -join ', ')")
-        $summary.Add("arrivals: $($script:Arrivals.Count)" + $(if ($null -ne $outwardTcp) { " (loopback $atLoopback, outward $atOutward)" } else { " (the loopback listeners alone)" }))
+        $summary.Add("arrivals: $arrivalCounts" + $(if ($system -eq "macos" -and $script:Arrivals.Count -gt 0) { $(if ($beyondTheResidual.Count -eq 0) { " (the known macOS preconnect residual, tracked for Phase 12)" } else { " (beyond the known residual: " + ($beyondTheResidual -join "; ") + ")" }) } else { "" }))
         $summary.Add("")
         $summary.Add(("{0,-12} {1,-10} {2}" -f "attempt", "outcome", "stopped by"))
         Write-Host ""

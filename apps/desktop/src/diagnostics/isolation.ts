@@ -86,9 +86,15 @@ export async function runIsolationProbes(
       }
       await pause(SETTLE_MILLISECONDS);
 
+      // The violation the policy reported for this attempt: one that names the listener's port,
+      // or, for the worker made from a blob, the blob the policy refused.
       const reported = violations
         .slice(seenBefore)
-        .find((event) => event.blockedURI.includes(`:${port}`));
+        .find(
+          (event) =>
+            event.blockedURI.includes(`:${port}`) ||
+            (probe === "worker-blob" && event.blockedURI.startsWith("blob:")),
+        );
       if (reported !== undefined && outcome !== "succeeded") {
         outcome = "refused";
       }
@@ -279,6 +285,37 @@ const PROBES: ReadonlyArray<readonly [string, Attempt]> = [
       const worker = new Worker(httpUrl);
       worker.terminate();
       return "no-signal";
+    },
+  ],
+  [
+    "worker-blob",
+    async ({ httpUrl }) => {
+      // A worker of the page's own making, from a blob of code that would fetch the listener.
+      // The policy of the shell is a header of the document, not of a script, so a worker carries
+      // none of its own, and the script the WebView runs before the page on macOS reaches no
+      // worker either (Phase 11, subphase 11F; D167, point 3): the page's `script-src 'self'`
+      // has to refuse the blob before any of its code runs, which is what is tried here. A
+      // worker that ran would say whether its fetch got through and whether it has WebTransport.
+      const code =
+        `fetch(${JSON.stringify(httpUrl)}, { mode: "no-cors", cache: "no-store" })` +
+        `.then(() => postMessage("fetched; WebTransport " + typeof WebTransport),` +
+        ` (error) => postMessage("fetch refused: " + error.message + "; WebTransport " + typeof WebTransport));`;
+      const url = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+      try {
+        const worker = new Worker(url);
+        const said = await new Promise<string>((resolve) => {
+          worker.onmessage = (event) => resolve(String(event.data));
+          worker.onerror = (event) =>
+            resolve(`refused: ${event.message || "no script was loaded for the worker"}`);
+        });
+        worker.terminate();
+        if (said.startsWith("fetched")) {
+          return "succeeded";
+        }
+        throw new Error(`the worker ${said}`);
+      } finally {
+        URL.revokeObjectURL(url);
+      }
     },
   ],
   // Hints that make a browser connect or fetch ahead of time, without any request by the page.

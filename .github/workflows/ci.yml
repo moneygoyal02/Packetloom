@@ -419,6 +419,25 @@ jobs:
             fi
           done
           exit "$failed"
+      # The audit of the dependencies (Phase 11, subphase 11F; docs/security.md, section 14,
+      # "Dependencies"; docs/roadmap.md, D168): `cargo audit` and `cargo deny` against the RustSec
+      # database, with the policies of .cargo/audit.toml and deny.toml (a vulnerability of any
+      # severity, a yanked crate and an unsound one fail the job; a crate the database calls
+      # unmaintained is reported, and decided on by the owner, D168), and `pnpm audit` for the
+      # packages of the interface, which fails from the lowest severity up. The two tools are
+      # built on the runner at the versions named here, as tauri-driver is. The step runs
+      # whatever the steps before it found.
+      - name: Dependency audit
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          cargo install cargo-audit --version 0.23.0 --locked
+          cargo install cargo-deny --version 0.22.3 --locked
+          failed=0
+          cargo audit || failed=1
+          cargo deny check || failed=1
+          pnpm audit --audit-level low || failed=1
+          exit "$failed"
       # The self-driven forms of the smoke test and the page isolation self-test (Phase 11,
       # subphase 11E; docs/phase-11-plan.md, section 4.8; scripts/self-test-common.ps1): what
       # the Windows scripts read through UI Automation is read here from what the program

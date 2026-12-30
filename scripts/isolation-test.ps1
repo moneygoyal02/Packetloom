@@ -77,7 +77,7 @@ $startedAt = [DateTime]::UtcNow
 
 $expectedProbes = @(
     "fetch", "https", "xhr", "websocket", "eventsource", "beacon", "image", "media", "script",
-    "stylesheet", "worker", "preconnect", "prefetch", "webrtc", "webtransport", "frame", "popup",
+    "stylesheet", "worker", "worker-blob", "preconnect", "prefetch", "webrtc", "webtransport", "frame", "popup",
     "form", "names", "link", "navigation"
 )
 $argumentsVariable = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"

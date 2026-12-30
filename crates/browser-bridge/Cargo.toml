@@ -37,6 +37,10 @@ tokio = { workspace = true, features = ["rt", "time"] }
 service-host = { workspace = true, features = ["testing"] }
 test-support = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
+# The frames and the messages of the bridge under property tests, with bytes and JSON drawn at
+# random: nothing of what the browser can send makes the bridge panic (Phase 11, subphase 11F;
+# docs/security.md, section 14, "Bridge").
+proptest = { workspace = true }
 
 [lints]
 workspace = true

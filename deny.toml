@@ -1,0 +1,61 @@
+# The policy of `cargo deny`, the audit of the dependency graph that runs in the workflow
+# (Phase 11, subphase 11F; docs/security.md, section 14, "Dependencies"; docs/roadmap.md, D168).
+#
+# What it holds the graph to: no crate with a known vulnerability, no yanked crate, no crate from
+# anywhere but the registry, and no licence outside the policy of xtask/baselines/licences.txt,
+# which `cargo xtask licenses` enforces role by role and this file repeats for the audit's own
+# check. An advisory that is to be allowed is listed under [advisories] `ignore` with its reason
+# and the owner's decision; nothing is listed without one.
+
+[graph]
+all-features = false
+
+[output]
+feature-depth = 1
+
+[advisories]
+# Every advisory of the RustSec database fails the check, whatever its severity; the list of
+# allowances is here and reviewed (D168). Yanked crates fail as well.
+db-path = "~/.cargo/advisory-db"
+db-urls = ["https://github.com/rustsec/advisory-db"]
+yanked = "deny"
+ignore = []
+
+[licenses]
+# xtask/baselines/licences.txt, [accepted]: for every role, shipped code included.
+allow = [
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "0BSD",
+    "Zlib",
+    "BSL-1.0",
+    "BlueOak-1.0.0",
+    "Python-2.0",
+    "Unicode-3.0",
+    "Unlicense",
+    "CC0-1.0",
+    "MPL-2.0",
+    "CDLA-Permissive-2.0",
+]
+confidence-threshold = 0.8
+# [accepted-for-tools]: CC-BY-4.0 for data packages of the development tools alone (D16). No
+# crate of the graph carries it today; one that does is named here as an exception, and
+# `cargo xtask licenses` holds it to the role it plays.
+exceptions = []
+
+[bans]
+# The shape of the graph is judged by `cargo xtask check-architecture` and the reviewed list
+# of xtask/baselines/library-dependencies.txt; here only what the audit alone can see.
+multiple-versions = "allow"
+wildcards = "allow"
+deny = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

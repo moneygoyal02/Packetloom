@@ -484,4 +484,157 @@ mod tests {
         );
         assert!(format!("{policy:?}").contains("Typed"));
     }
+
+    /// Every class that is not public, by one address of each range the standards set aside, in
+    /// the IPv4 form and in each IPv6 form that carries it (Phase 11, subphase 11F; the table of
+    /// docs/security.md, section 14, "redirects to each blocked class"): none of them may be
+    /// reached by a redirect from a public host, whoever asked for the download and whatever
+    /// the settings say, with the one exception the user gives for one download; and at the
+    /// first hop a captured address of the local network waits for the user, a link-local one
+    /// is refused, and an unusable one is refused however it was reached.
+    #[test]
+    fn every_class_that_is_not_public_is_refused_after_a_redirect_from_a_public_host() {
+        let local = [
+            ("127.0.0.1", AddressClass::Loopback),
+            ("127.255.255.254", AddressClass::Loopback),
+            ("::1", AddressClass::Loopback),
+            ("::ffff:127.0.0.1", AddressClass::Loopback),
+            ("10.0.0.1", AddressClass::Private),
+            ("172.16.0.1", AddressClass::Private),
+            ("172.31.255.255", AddressClass::Private),
+            ("192.168.1.10", AddressClass::Private),
+            ("::ffff:10.0.0.1", AddressClass::Private),
+            ("64:ff9b::c0a8:10a", AddressClass::Private),
+            ("2002:c0a8:10a::", AddressClass::Private),
+            ("fc00::1", AddressClass::Private),
+            ("fd12:3456:789a::1", AddressClass::Private),
+            ("fec0::1", AddressClass::Private),
+            ("100.64.0.1", AddressClass::CarrierGrade),
+            ("100.127.255.255", AddressClass::CarrierGrade),
+        ];
+        let link_local = [
+            "169.254.169.254",
+            "169.254.0.1",
+            "fe80::1",
+            "febf::1",
+            "::ffff:169.254.169.254",
+        ];
+        let unusable = [
+            "0.0.0.0",
+            "0.1.2.3",
+            "::",
+            "::1.2.3.4",
+            "::ffff:0.0.0.0",
+            "192.0.0.1",
+            "192.0.2.1",
+            "198.51.100.1",
+            "203.0.113.1",
+            "198.18.0.1",
+            "198.19.255.255",
+            "224.0.0.1",
+            "239.255.255.255",
+            "240.0.0.1",
+            "255.255.255.255",
+            "::ffff:224.0.0.1",
+            "2001:db8::1",
+            "ff02::1",
+            "ffff::1",
+        ];
+        let from_public = Hop::RedirectFrom(AddressClass::Public);
+        for origin in [RequestOrigin::Typed, RequestOrigin::Captured] {
+            let mut policy = AddressPolicy::new(origin);
+            policy.allow_link_local = true;
+            policy.local_target_confirmed = true;
+            for (address, class) in local {
+                assert_eq!(super::classify(address.parse().unwrap()), class, "{address}");
+                assert_eq!(
+                    judge(&policy, address, from_public),
+                    Err(Refusal::LocalAfterPublicRedirect(class)),
+                    "{origin:?} {address}"
+                );
+                // Within the local network a redirect goes on.
+                assert_eq!(
+                    judge(&policy, address, Hop::RedirectFrom(AddressClass::Private)),
+                    Ok(class),
+                    "{origin:?} {address}"
+                );
+            }
+            for address in link_local {
+                assert_eq!(class(address), AddressClass::LinkLocal, "{address}");
+                assert_eq!(
+                    judge(&policy, address, from_public),
+                    Err(Refusal::LinkLocal),
+                    "{origin:?} {address}"
+                );
+                assert_eq!(
+                    judge(&policy, address, Hop::RedirectFrom(AddressClass::Loopback)),
+                    Err(Refusal::LinkLocal),
+                    "{origin:?} {address}"
+                );
+            }
+            for address in unusable {
+                assert_eq!(class(address), AddressClass::Unusable, "{address}");
+                for hop in [
+                    Hop::First,
+                    from_public,
+                    Hop::RedirectFrom(AddressClass::Private),
+                    Hop::RedirectFrom(AddressClass::LinkLocal),
+                ] {
+                    assert_eq!(
+                        judge(&policy, address, hop),
+                        Err(Refusal::Unusable),
+                        "{origin:?} {address} {hop:?}"
+                    );
+                }
+            }
+        }
+
+        // At the first hop: the user's own typed address of the local network goes, a captured one
+        // waits for the user's word, and a link-local one needs the advanced setting and a typed
+        // address.
+        let typed = AddressPolicy::new(RequestOrigin::Typed);
+        let captured = AddressPolicy::new(RequestOrigin::Captured);
+        for (address, class) in local {
+            assert_eq!(judge(&typed, address, Hop::First), Ok(class), "{address}");
+            assert_eq!(
+                judge(&captured, address, Hop::First),
+                Err(Refusal::NeedsConfirmation(class)),
+                "{address}"
+            );
+        }
+        for address in link_local {
+            assert_eq!(
+                judge(&typed, address, Hop::First),
+                Err(Refusal::LinkLocal),
+                "{address}"
+            );
+            assert_eq!(
+                judge(&captured, address, Hop::First),
+                Err(Refusal::LinkLocal),
+                "{address}"
+            );
+        }
+
+        // The one exception: the user's word for one download lets a redirect from a public host
+        // into the local network, and nowhere else.
+        let mut overridden = AddressPolicy::new(RequestOrigin::Typed);
+        overridden.allow_local_after_public_redirect = true;
+        for (address, class) in local {
+            assert_eq!(judge(&overridden, address, from_public), Ok(class), "{address}");
+        }
+        for address in link_local {
+            assert_eq!(
+                judge(&overridden, address, from_public),
+                Err(Refusal::LinkLocal),
+                "{address}"
+            );
+        }
+        for address in unusable {
+            assert_eq!(
+                judge(&overridden, address, from_public),
+                Err(Refusal::Unusable),
+                "{address}"
+            );
+        }
+    }
 }

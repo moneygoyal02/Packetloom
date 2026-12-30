@@ -196,11 +196,37 @@ async fn a_file_a_little_larger_than_the_smallest_segment_stays_on_one_connectio
     assert_eq!(ranges_of(&server.requests()), spans_of(content.len()));
     assert_private(&run.report, &[&server]);
 
-    // One byte more, and a second connection has its smallest segment.
+    // One byte more, and a second connection has its smallest segment. The connection the
+    // download began on is held back before it takes its first answer, as the test below holds
+    // it: the download looks for work for a second connection within a few milliseconds of the
+    // first answer, and the first connection asks for its second span a quarter of a second
+    // later at this server's pace, after which a half of what is left is too small for a
+    // connection of its own. On the Linux runner of the workflow, with the whole suite beside
+    // it, that quarter of a second was once not enough (the hundred-and-thirtieth run counted
+    // one connection here): the download had looked after the second span was asked for, and
+    // rightly found no part worth a connection. Held, the order is the one the test is about.
     let content = Content::new(614, 3 * SPAN);
     let server = steady_server(content, 256 * KIB);
-    let lab = several(4);
-    let run = lab.fetch(&server.url("/just-enough.bin")).await;
+    let mut lab = several(4);
+    let (hold, held) = tokio::sync::watch::channel(true);
+    lab.environment.hooks.first_answer_held = Some(held);
+    let url = server.url("/just-enough.bin");
+    let fetching = lab.fetch(&url);
+    let watching = async {
+        let second = eventually(|| server.connections() >= 2).await;
+        hold.send_replace(false);
+        second
+    };
+    let (run, second_while_held) = tokio::join!(fetching, watching);
+    assert!(
+        second_while_held,
+        "no second connection was opened while the first was held: requests, each with its connection: {:?}",
+        server
+            .requests()
+            .iter()
+            .map(|request| (request.connection, request.range()))
+            .collect::<Vec<_>>()
+    );
     assert_file_is(&run.completed().path, content);
     assert_eq!(server.connections(), 2);
     assert!(server.content_coverage(content.len()).is_exact());
