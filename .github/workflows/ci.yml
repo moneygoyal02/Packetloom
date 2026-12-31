@@ -850,16 +850,23 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit $status
-      # A soak that failed keeps its folders (the engine's own log and its record among them, and
-      # the files of the round that was at work); they go with the run as an artifact for seven
-      # days, so that a failure on a runner can be read, where a run that passed leaves nothing.
-      - name: The folders of a soak that failed
+      # A soak or a kill loop that failed keeps its folders, and what tells the story goes with
+      # the run as an artifact for seven days, so that a failure on a runner can be read, where
+      # a run that passed leaves nothing: the whole of a soak's folders (the engine's own log and
+      # its record, and the files of the round that was at work); of the kill loop's set that
+      # failed its logs and its record, and not the files, which are large and say nothing the
+      # record does not; and the results files of the three steps.
+      - name: What a soak or a kill loop that failed left
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: soak-${{ matrix.os }}
+          name: stress-${{ matrix.os }}
           path: |
             target/tmp/soak
             target/tmp/soak-results.txt
+            target/tmp/kill-loop-*/**/logs/**
+            target/tmp/kill-loop-*/**/dlm.sqlite3*
+            target/tmp/sandbox-cost
+            target/tmp/sandbox-cost-results.txt
           if-no-files-found: ignore
           retention-days: 7

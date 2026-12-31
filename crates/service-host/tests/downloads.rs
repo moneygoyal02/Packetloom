@@ -2863,7 +2863,16 @@ fn the_numbers_of_a_download_reach_the_sessions_that_ask_for_them_and_no_other()
             };
             assert_eq!(said.rows.len(), 1, "{said:?}");
             let row = said.rows[0];
-            assert_eq!((row.id(), row.connections()), (added.id, 1));
+            assert_eq!(row.id(), added.id);
+            // One connection carries the file. The first message may still find the download
+            // connecting, with no byte and no connection to its name: the numbers are read one
+            // interval after the add, and the first answer's claim of the file, with its write
+            // of the record, took longer than that on the macOS runner (the tenth dispatch).
+            // Once a byte has arrived, the connection is counted.
+            assert!(
+                row.connections() == 1 || (row.bytes_done() == 0 && row.connections() == 0),
+                "{row:?}"
+            );
             assert!(row.bytes_done() >= before && row.bytes_done() < content.len());
             before = row.bytes_done();
             assert!(said.t >= added.added_at);

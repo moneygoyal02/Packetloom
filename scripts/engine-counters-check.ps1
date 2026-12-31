@@ -16,8 +16,9 @@
 
     - on Windows, `Get-Process` (the processor time, the private bytes) and `Win32_Process`
       (the bytes read and written: every I/O, as the engine counts them);
-    - on Linux, `/proc/<pid>/stat` (the processor time, in ticks of the system's clock),
-      `/proc/<pid>/status` (`RssAnon`, the private part of the resident set) and
+    - on Linux, `/proc/<pid>/stat` (the processor time, in ticks of the system's clock, the
+      user's and the system's each cut to whole ticks: the pair is held within 5 per cent or
+      two ticks), `/proc/<pid>/status` (`RssAnon`, the private part of the resident set) and
       `/proc/<pid>/io` (`rchar` and `wchar`, every I/O): the kernel's own counters, read by this
       script and not by the engine;
     - on macOS, `ps` (the processor time) and `top` (`MEM`, the physical footprint, which is
@@ -166,9 +167,13 @@ function Get-SystemReading {
         if ($line -match '^rchar:\s+(\d+)') { $rchar = [double]$Matches[1] }
         if ($line -match '^wchar:\s+(\d+)') { $wchar = [double]$Matches[1] }
     }
+    # The two times are kept in whole ticks each, cut down and not rounded, so their sum can
+    # stand two ticks below the time the engine reads to the microsecond (`getrusage`): the
+    # tenth dispatch of the macOS job read 254 ms by the engine against 24 ticks, and the unit
+    # the pair is held within is therefore two ticks, where it is more than 5 per cent.
     return [pscustomobject]@{
         ProcessorMs     = ($utime + $stime) * 1000.0 / $ticksPerSecond
-        ProcessorUnitMs = 1000.0 / $ticksPerSecond
+        ProcessorUnitMs = 2 * 1000.0 / $ticksPerSecond
         PrivateBytes    = $rssAnon
         PrivateUnit     = 1024
         ReadBytes       = $rchar

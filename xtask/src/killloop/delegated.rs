@@ -12,7 +12,10 @@
 //!
 //! - **The download is queued again at the next start,** never failed, stopped or paused, and
 //!   the next run takes it up with `--continue`: the tool is started once more, from where the
-//!   part file is, and no byte of the file is written twice.
+//!   part file is, and no byte of the file is written twice. A kill that found the part file
+//!   whole may find the download completed on record at the next start, the end recorded in
+//!   the moment before the engine was ended: nothing is left to take up then, and the file is
+//!   judged as it stands. A transfer that is complete when the kill is due is not killed.
 //! - **The record never says more than the disk holds:** what the service checkpointed of the
 //!   tool's progress is at most the part file's length, and no record holds less than it held
 //!   at the start before.
@@ -196,6 +199,9 @@ struct Transfer {
     held_at_the_last_start: u64,
     /// How many starts of the stand-in the loop has accounted for.
     starts_seen: usize,
+    /// The last kill found the part file whole: the tool had written its last byte, and the
+    /// engine may have put the end on record before it was ended.
+    whole_at_the_last_kill: bool,
 }
 
 impl Transfer {
@@ -245,9 +251,34 @@ impl Transfer {
         } else {
             looping.runs_after_a_kill += 1;
             // The download is on record as queued, or taken up already; its record says no
-            // more than the disk holds, and no less than it did at the start before.
+            // more than the disk holds, and no less than it did at the start before. After a
+            // kill that found the part file whole, the record may say that the download is
+            // completed: the tool had ended with its last byte, and the engine put the end on
+            // record in the moment before it was ended (the first run of `stress` on a Windows
+            // runner, the tenth dispatch); there is then nothing left to take up, and the file
+            // is judged as it stands.
             let row = self.row(&mut service)?;
             let state = row["state"].as_str().unwrap_or("").to_owned();
+            if state == "completed" {
+                let held = row["downloaded_size"].as_u64().unwrap_or(0);
+                if !self.whole_at_the_last_kill || held != self.size || !self.output.is_file() {
+                    return Err(format!(
+                        "after a kill the download is `completed`, and the kill {} the file whole: {row}",
+                        if self.whole_at_the_last_kill {
+                            "found"
+                        } else {
+                            "did not find"
+                        }
+                    ));
+                }
+                looping.say(&format!(
+                    "  file {}: completed on record before the kill that found it whole; nothing is left to take up",
+                    self.number
+                ));
+                service.end_in_order()?;
+                service.wait_for_the_end()?;
+                return Ok(false);
+            }
             if !matches!(state.as_str(), "queued" | "connecting" | "downloading") {
                 return Err(format!(
                     "after a kill the download is `{state}`, and not queued or at work: {row}"
@@ -314,6 +345,21 @@ impl Transfer {
             if let Some(kill_after) = kill_after
                 && at >= kill_after
             {
+                // A transfer that came to its end in the moment before the kill was due is not
+                // ended by force: a kill of a completed download would show nothing of the
+                // transfer. The run ends in order, the file is judged, and the round goes on
+                // with another file.
+                let row = self.row(&mut service)?;
+                if row["state"] == "completed" {
+                    looping.say(&format!(
+                        "  file {}: completed before the kill was due, at {:.1} s; the run ends in order",
+                        self.number,
+                        at.as_secs_f64()
+                    ));
+                    service.end_in_order()?;
+                    service.wait_for_the_end()?;
+                    return Ok(false);
+                }
                 let before = written;
                 service.end_by_force()?;
                 // The tool is a child of a dead parent: it ends by itself when its next line
@@ -328,6 +374,7 @@ impl Transfer {
                     ));
                 }
                 let fetched = before.saturating_sub(samples.first().map_or(0, |sample| sample.served));
+                self.whole_at_the_last_kill = after >= self.size;
                 looping.kills.push(Kill {
                     part: "J",
                     file: self.number,
@@ -749,6 +796,7 @@ pub(super) fn round(looping: &mut Loop<'_>, part: &Part, kills: usize) -> Result
             run: 0,
             held_at_the_last_start: 0,
             starts_seen: 0,
+            whole_at_the_last_kill: false,
         };
         loop {
             let kill_after = (made < kills).then(|| looping.generator.seconds(part.after.0, part.after.1));

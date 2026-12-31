@@ -54,7 +54,10 @@
 //! it fires at once, and is read after every kill: it is on record as the downloads are, its
 //! start fired once and its window still open, and a service that is started with it enabled
 //! has its timer, which the kill cuts short like everything else. When the three files of the
-//! default queue are complete the window has ended with nothing left, and the record says so.
+//! default queue are complete the window has ended with nothing left, and the record says so;
+//! it may end sooner, at a moment when the one file of the queue not yet complete was paused,
+//! since a paused download is nothing left to do, and the moment the record names is held to
+//! what the files were then (`still_to_come_at`).
 //!
 //! In those sets a second queue is on record too (subphase 6G): idle, with the fourth download
 //! in it, which the queue holds back through every kill, with no byte of its file, while the
@@ -518,6 +521,11 @@ struct File {
     /// Whether it was seen with a place in this run.
     had_a_place: bool,
     pause: Pause,
+    /// When the loop saw it paused, and when it asked for it to be resumed, in milliseconds
+    /// since 1970: the moments at which a window of the schedule may find nothing left to do
+    /// of it ([`still_to_come_at`]).
+    paused_at_ms: Option<u64>,
+    resumed_at_ms: Option<u64>,
     /// It is in the second queue of the set, which holds it back until the queue is started.
     in_the_held_queue: bool,
 }
@@ -591,6 +599,8 @@ struct Set<'part> {
     queue: Option<Value>,
     /// The run in which the second queue was started, once the other three files were complete.
     queue_started_in_run: Option<u32>,
+    /// The end of the schedule's window has been said once in the loop's log.
+    window_end_said: bool,
 }
 
 /// The sets that have a schedule, and a second queue, on record.
@@ -643,10 +653,40 @@ fn wrong_queue_after_a_kill(made: &Value, found: &[Value], started: bool) -> Opt
     None
 }
 
+/// Whether a file of the schedule's queue, the default queue, was still to come at `moment`
+/// (milliseconds since 1970): neither completed by then nor paused over it. A window without a
+/// stop ends when its queues have nothing left to do (docs/phase-6-plan.md, section 4.3), and
+/// a paused download is nothing left to do: the first run of `stress` on a macOS runner (the
+/// tenth dispatch) saw the window end while the one file of the queue that was not complete
+/// was paused, which is the engine's rule and not a fault; a window that ended while a file
+/// was at work or in line is. A file of the held queue is not the schedule's.
+fn still_to_come_at(
+    in_the_held_queue: bool,
+    completed_at: Option<u64>,
+    paused_at: Option<u64>,
+    resumed_at: Option<u64>,
+    moment: u64,
+) -> bool {
+    if in_the_held_queue {
+        return false;
+    }
+    if completed_at.is_some_and(|at| at <= moment) {
+        return false;
+    }
+    let paused_over_the_moment =
+        paused_at.is_some_and(|at| at <= moment) && resumed_at.is_none_or(|at| at > moment);
+    !paused_over_the_moment
+}
+
 /// What is wrong with a schedule as it is found after a kill, if anything is: it is the one
 /// that was made, enabled, with its start fired at the moment it was fired before, and its
-/// window still open while a file of its queue is still to come (`to_come`).
-fn wrong_schedule_after_a_kill(made: &Value, found: &[Value], to_come: bool) -> Option<String> {
+/// window, which names no stop, ended only at a moment when its queue had nothing left to do
+/// (`left_at` names a file that was still to come at that moment, where one was).
+fn wrong_schedule_after_a_kill(
+    made: &Value,
+    found: &[Value],
+    left_at: impl Fn(u64) -> Option<String>,
+) -> Option<String> {
     let [schedule] = found else {
         return Some(format!(
             "{} schedules are on record, and one was made",
@@ -672,10 +712,11 @@ fn wrong_schedule_after_a_kill(made: &Value, found: &[Value], to_come: bool) -> 
     if schedule["enabled"] != true {
         return Some("the schedule is not enabled".to_owned());
     }
-    if to_come && !schedule["last_stop_fired_at"].is_null() {
+    if let Some(ended_at) = schedule["last_stop_fired_at"].as_u64()
+        && let Some(left) = left_at(ended_at)
+    {
         return Some(format!(
-            "the schedule's window ended at {} while files of its queue were still to come",
-            schedule["last_stop_fired_at"]
+            "the schedule's window ended at {ended_at} while a file of its queue was still to come: {left}"
         ));
     }
     None
@@ -1151,6 +1192,9 @@ impl Set<'_> {
         file.held = row.downloaded;
         file.row = Some(row);
         file.pause = Pause::Paused;
+        // Stamped after it was seen at rest: at this moment and after, until it is resumed,
+        // a window of the schedule finds nothing left to do of it.
+        file.paused_at_ms = Some(u64::try_from(now_ms()).unwrap_or(u64::MAX));
         // From here on it is at rest: a kill of this run finds nothing of it at work.
         file.had_a_place = false;
         file.samples = vec![Sample {
@@ -1187,6 +1231,9 @@ impl Set<'_> {
         }
         let place = self.place();
         let file = &mut self.files[index];
+        // Stamped before the service is asked: from this moment on it may be in line or at
+        // work again, and a window that ends after it must not have taken it for at rest.
+        file.resumed_at_ms = Some(u64::try_from(now_ms()).unwrap_or(u64::MAX));
         let answer = service.ask("downloads.resume", json!({ "ids": [file.id] }))?;
         if answer["accepted"] != json!([file.id]) {
             return Err(format!("{place}: download {} was not resumed: {answer}", file.id));
@@ -1225,15 +1272,48 @@ impl Set<'_> {
                 ));
             }
             // And so is the schedule, with its start fired once, before the kill, and its
-            // window open while a file of its queue, the default queue, is still to come.
+            // window, which names no stop, open unless its queue, the default queue, had
+            // nothing left to do at the moment it ended: every file of it completed by then,
+            // or paused over it.
             if let Some(made) = &self.schedule {
                 let found = Self::schedules_listed(&mut service)?;
-                let to_come = self
-                    .files
-                    .iter()
-                    .any(|file| !file.in_the_held_queue && file.state() != "completed");
-                if let Some(problem) = wrong_schedule_after_a_kill(made, &found, to_come) {
+                let left_at = |moment: u64| -> Option<String> {
+                    self.files
+                        .iter()
+                        .find(|file| {
+                            still_to_come_at(
+                                file.in_the_held_queue,
+                                file.row.as_ref().and_then(|row| row.completed_at),
+                                file.paused_at_ms,
+                                file.resumed_at_ms,
+                                moment,
+                            )
+                        })
+                        .map(|file| {
+                            format!(
+                                "download {} ({}; completed at {:?}, paused at {:?}, resumed at {:?})",
+                                file.id,
+                                file.state(),
+                                file.row.as_ref().and_then(|row| row.completed_at),
+                                file.paused_at_ms,
+                                file.resumed_at_ms
+                            )
+                        })
+                };
+                if let Some(problem) = wrong_schedule_after_a_kill(made, &found, left_at) {
                     return Err(format!("{}: {problem}", self.place()));
+                }
+                let ended_at = found
+                    .first()
+                    .and_then(|schedule| schedule["last_stop_fired_at"].as_u64());
+                if let Some(ended_at) = ended_at
+                    && !self.window_end_said
+                {
+                    self.window_end_said = true;
+                    looping.say(&format!(
+                        "  {}: the schedule's window ended at {ended_at}, its queue with nothing left to do then",
+                        self.place()
+                    ));
                 }
             }
             // And the second queue, idle until it is started, holding its download.
@@ -1785,6 +1865,8 @@ fn set(looping: &mut Loop<'_>, part: &Part, number: u64, kills_wanted: usize) ->
             samples: Vec::new(),
             had_a_place: false,
             pause: Pause::No,
+            paused_at_ms: None,
+            resumed_at_ms: None,
             in_the_held_queue: false,
         });
     }
@@ -1813,6 +1895,7 @@ fn set(looping: &mut Loop<'_>, part: &Part, number: u64, kills_wanted: usize) ->
         schedule: None,
         queue: None,
         queue_started_in_run: None,
+        window_end_said: false,
     };
     let mut made = 0;
     loop {
@@ -2262,31 +2345,61 @@ mod tests {
             "queues": [1], "on_start": {}, "on_complete": "none", "enabled": true,
             "next_start": 2_000_000, "last_start_fired_at": 1_000_000
         });
+        // A file still to come at any moment, and none.
+        let a_file_to_come = |_: u64| Some("download 1 (downloading)".to_owned());
+        let nothing_left = |_: u64| None;
         assert_eq!(
-            wrong_schedule_after_a_kill(&made, std::slice::from_ref(&made), true),
+            wrong_schedule_after_a_kill(&made, std::slice::from_ref(&made), a_file_to_come),
             None
         );
         // The next start moves with the clock, and says nothing against the record.
         let mut later = made.clone();
         later["next_start"] = json!(3_000_000);
-        assert_eq!(wrong_schedule_after_a_kill(&made, &[later], true), None);
-        assert!(wrong_schedule_after_a_kill(&made, &[], true).is_some());
+        assert_eq!(wrong_schedule_after_a_kill(&made, &[later], a_file_to_come), None);
+        assert!(wrong_schedule_after_a_kill(&made, &[], a_file_to_come).is_some());
         let mut fired_again = made.clone();
         fired_again["last_start_fired_at"] = json!(1_500_000);
         assert!(
-            wrong_schedule_after_a_kill(&made, &[fired_again], true)
+            wrong_schedule_after_a_kill(&made, &[fired_again], a_file_to_come)
                 .is_some_and(|problem| problem.contains("last_start_fired_at"))
         );
         let mut disabled = made.clone();
         disabled["enabled"] = json!(false);
-        assert!(wrong_schedule_after_a_kill(&made, &[disabled], true).is_some());
+        assert!(wrong_schedule_after_a_kill(&made, &[disabled], a_file_to_come).is_some());
         let mut ended = made.clone();
         ended["last_stop_fired_at"] = json!(1_200_000);
         assert!(
-            wrong_schedule_after_a_kill(&made, &[ended.clone()], true)
-                .is_some_and(|problem| problem.contains("window ended"))
+            wrong_schedule_after_a_kill(&made, &[ended.clone()], a_file_to_come)
+                .is_some_and(|problem| problem.contains("window ended at 1200000"))
         );
-        // Once the files of its queue are complete, the window has ended, as it should.
-        assert_eq!(wrong_schedule_after_a_kill(&made, &[ended], false), None);
+        // Once the files of its queue were at rest at that moment, the window has ended, as
+        // it should; the moment is the one the schedule says.
+        assert_eq!(
+            wrong_schedule_after_a_kill(&made, &[ended.clone()], nothing_left),
+            None
+        );
+        let left_before_the_end = |moment: u64| (moment < 1_300_000).then(|| "download 2".to_owned());
+        assert!(wrong_schedule_after_a_kill(&made, &[ended], left_before_the_end).is_some());
+    }
+
+    /// A file of the schedule's queue is still to come at a moment unless it was completed by
+    /// then, or paused over it; a file of the held queue is not the schedule's.
+    #[test]
+    fn a_file_is_still_to_come_unless_it_was_completed_or_paused_over_the_moment() {
+        // At work, with no pause and no end.
+        assert!(still_to_come_at(false, None, None, None, 1_000));
+        // Completed before the moment, and after it.
+        assert!(!still_to_come_at(false, Some(900), None, None, 1_000));
+        assert!(still_to_come_at(false, Some(1_100), None, None, 1_000));
+        // Paused before the moment and not resumed, or resumed after it: at rest then.
+        assert!(!still_to_come_at(false, None, Some(800), None, 1_000));
+        assert!(!still_to_come_at(false, None, Some(800), Some(1_200), 1_000));
+        // Resumed before the moment, or paused after it: in line or at work then.
+        assert!(still_to_come_at(false, None, Some(800), Some(950), 1_000));
+        assert!(still_to_come_at(false, None, Some(1_050), None, 1_000));
+        // Paused, then resumed, then completed after the moment.
+        assert!(still_to_come_at(false, Some(1_500), Some(500), Some(600), 1_000));
+        // The file of the held queue is not the schedule's, whatever it does.
+        assert!(!still_to_come_at(true, None, None, None, 1_000));
     }
 }
