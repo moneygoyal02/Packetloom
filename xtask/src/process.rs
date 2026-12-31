@@ -7,7 +7,7 @@
 #![allow(clippy::disallowed_types)]
 
 use std::collections::VecDeque;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -137,6 +137,33 @@ pub fn start(
     for (name, value) in environment {
         command.env(name, value);
     }
+    started(command, program)
+}
+
+/// Starts `program` in `directory` as the product starts a tool of the media manager, but for
+/// the floor of the sandbox: `environment` is its whole environment and nothing of this tool's,
+/// its standard input is closed and its outputs are piped (the measurement of the sandbox's
+/// cost, `sandboxcost.rs`, which holds the product's starter to this bare one).
+pub fn start_in_a_fresh_environment(
+    program: &Path,
+    arguments: &[OsString],
+    environment: &[(OsString, OsString)],
+    directory: &Path,
+) -> Result<Running, String> {
+    let mut command = Command::new(program);
+    command
+        .args(arguments)
+        .env_clear()
+        .envs(environment.iter().map(|(name, value)| (name, value)))
+        .current_dir(directory)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdin(Stdio::null());
+    started(command, program)
+}
+
+/// The command started, with its outputs read by threads of their own.
+fn started(mut command: Command, program: &Path) -> Result<Running, String> {
     let mut child = command
         .spawn()
         .map_err(|error| format!("could not start {}: {error}", program.display()))?;
@@ -180,6 +207,11 @@ pub fn start(
 }
 
 impl Running {
+    /// The identifier the system gave the process.
+    pub fn id(&self) -> u32 {
+        self.child.id()
+    }
+
     /// The next line the program printed, if one is there within `patience`.
     pub fn line(&mut self, patience: Duration) -> Option<String> {
         self.lines.recv_timeout(patience).ok()

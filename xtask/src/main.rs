@@ -9,6 +9,7 @@ mod licences;
 mod listfile;
 mod process;
 mod report;
+mod sandboxcost;
 mod selftest;
 mod shell;
 mod soak;
@@ -45,7 +46,11 @@ tasks:
        [--skip-build] [--results <file>]
                        keep the engine process at work for hours on rounds of small downloads
                        under the test server's faults, and check that its memory stays flat,
-                       every file is whole and every download comes to rest";
+                       every file is whole and every download comes to rest
+  sandbox-cost [--rounds <n>] [--skip-build] [--results <file>]
+                       measure what the floor of the tools' sandbox costs a job: a remux and a
+                       transcode through the stand-in, by the product's starter against a bare
+                       start, in turns";
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -61,6 +66,7 @@ fn main() -> ExitCode {
         Some("licenses") => licences::run(&repository, options),
         Some("kill-loop") => killloop::run(&repository, options),
         Some("soak") => soak::run(&repository, options),
+        Some("sandbox-cost") => sandboxcost::run(&repository, options),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);

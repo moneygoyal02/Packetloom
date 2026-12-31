@@ -657,14 +657,16 @@ impl Generator {
     }
 }
 
-/// The programs the loop runs (and the soak, `soak.rs`).
+/// The programs the loop runs (and the soak, `soak.rs`, and the measurement of the sandbox's
+/// cost, `sandboxcost.rs`).
 pub(crate) struct Programs {
     pub(crate) plain: PathBuf,
     measurement: Option<PathBuf>,
     pub(crate) server: PathBuf,
-    /// The stand-in for yt-dlp of round J: the test program of the media manager's front door,
-    /// which acts as the tool under the tool's name (`test_support::fake_tool`).
-    stand_in: Option<PathBuf>,
+    /// The stand-in for yt-dlp of round J, and for FFmpeg of round K and of the sandbox's cost:
+    /// the test program of the media manager's front door, which acts as the tool under the
+    /// tool's name (`test_support::fake_tool`).
+    pub(crate) stand_in: Option<PathBuf>,
 }
 
 /// What cargo built for `target`, as it says itself.

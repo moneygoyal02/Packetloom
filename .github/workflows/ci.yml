@@ -40,7 +40,9 @@ on:
         type: string
         default: ""
 
-# The jobs only read the repository. Nothing is published, uploaded or deployed.
+# The jobs only read the repository. Nothing is published or deployed; the one upload is the
+# folders of a soak that failed in the job `stress`, kept with that run as an artifact for seven
+# days (Phase 11, subphase 11H).
 permissions:
   contents: read
 
@@ -735,7 +737,12 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # Started by hand only: "Run workflow" with the box `stress` ticked. About an hour on each system.
+  # Started by hand only: "Run workflow" with the box `stress` ticked. What it takes on each
+  # system: the engine's tests with the short checkpoint some minutes, the kill loop about an
+  # hour (its eleven rounds, 376 forced ends, on the development machine; a runner is slower),
+  # the soak twenty minutes as a rule and thirty-five at the worst (a last round that runs to
+  # its patience of fifteen minutes before it is judged), and on Linux the sandbox's cost a few
+  # minutes; the job's limit of 180 minutes leaves room for a slow runner.
   #
   # First the engine's tests once more, with a checkpoint every 25 ms in place of every ten
   # seconds: every download of every test is then put on the disk and recorded forty times a
@@ -743,17 +750,20 @@ jobs:
   # with all of them at once there are hundreds of syncs a second on one volume, and a test that
   # asserts what a download does at a certain speed fails for the disk's sake.
   #
-  # Then the kill loop (docs/phase-4c-plan.md, section 7.3): the built harness is ended by force
-  # 320 times, as the system ends a program, and what the next run makes of each download is
-  # judged by the test server's own program. Where the runner has a second volume, the round for
-  # it uses it; elsewhere that round runs on the volume of the checkout. Forty of the kills are
-  # the round of Phase 4D, in which the downloads go through the proxy of the tests. The last
-  # forty are the round of Phase 5A (docs/phase-5a-plan.md, section 7): what is ended there is
-  # `dlm-engine serve`, the download service of the desktop program, with four downloads on
-  # record and at most three of them at work, and every start after a kill is asked in the
-  # engine's protocol what it has on record.
+  # Then the kill loop (docs/phase-4c-plan.md, section 7.3, and the rounds the phases after it
+  # added, A to K): the built harness, and from round H on the service and the engine process,
+  # is ended by force 376 times, as the system ends a program, and what the next run makes of
+  # each download is judged by the test server's own program. Where the runner has a second
+  # volume, the round for it uses it; elsewhere that round runs on the volume of the checkout.
+  # Round G goes through the proxy of the tests; round H ends `packetloom-engine serve` with
+  # four downloads on record and at most three at work; round I ends the engine process at its
+  # endpoint; round J ends it in a delegated transfer and round K in a job of FFmpeg, through
+  # the stand-ins for the tools.
   #
-  # Written before the first run of this workflow; not yet tried on any runner.
+  # Then the soak in its shorter form and, on Linux, the sandbox's cost (Phase 11, subphase
+  # 11H), described at their steps. Written before the first run of this workflow and not tried
+  # on any runner until Phase 11's tenth dispatch of the macOS job, the first with the box
+  # ticked; what it found is in docs/reports/phase-11.md.
   stress:
     if: github.event_name == 'workflow_dispatch' && inputs.stress
     strategy:
@@ -797,6 +807,27 @@ jobs:
             options+=(--kills "$KILLS")
           fi
           cargo xtask kill-loop "${options[@]}"
+      # The sandbox's cost (Phase 11, subphase 11H; docs/phase-11-plan.md, section 9; docs/roadmap.md,
+      # D171, point 3): a remux and a transcode through the stand-in for FFmpeg, by the product's
+      # starter under the floor of the tools' sandbox against a bare start of the same program,
+      # three rounds in turns, the elapsed and the processor time of each; the plan has the floor
+      # cost less than 5 per cent of a job's time. On the Linux runner, whose floor is the seccomp
+      # filter and the Landlock ruleset. It runs whatever the kill loop found, and its numbers go
+      # to the summary page of the run.
+      - name: The sandbox's cost
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        shell: bash
+        run: |
+          status=0
+          cargo xtask sandbox-cost --results target/tmp/sandbox-cost-results.txt || status=$?
+          {
+            echo "### The sandbox's cost on ${{ matrix.os }}"
+            echo
+            echo '```text'
+            cat target/tmp/sandbox-cost-results.txt 2>/dev/null || echo "(the run wrote no results)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $status
       # The soak in its shorter form (Phase 11, subphase 11H; docs/phase-11-plan.md, sections 4.6
       # and 9): the engine process, as the desktop program starts it, under four rounds of two
       # hundred small downloads, one every five minutes, whole and under the test server's
@@ -819,3 +850,16 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit $status
+      # A soak that failed keeps its folders (the engine's own log and its record among them, and
+      # the files of the round that was at work); they go with the run as an artifact for seven
+      # days, so that a failure on a runner can be read, where a run that passed leaves nothing.
+      - name: The folders of a soak that failed
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: soak-${{ matrix.os }}
+          path: |
+            target/tmp/soak
+            target/tmp/soak-results.txt
+          if-no-files-found: ignore
+          retention-days: 7

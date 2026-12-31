@@ -13,13 +13,17 @@ ipc-protocol = { workspace = true }
 # shows and `gen-types` writes for it (packages/protocol/src/methods.ts).
 resource-manager = { workspace = true }
 # For the endpoint of the engine process, which round I of the kill loop reaches as the desktop
-# program reaches it (src/killloop/service.rs).
-platform-services = { workspace = true }
+# program reaches it (src/killloop/service.rs); and, with `tools`, the product's starter of a
+# tool of the media manager, which the measurement of the sandbox's cost calls as the media
+# manager calls it (src/sandboxcost.rs; Phase 11, subphase 11H). This tool is never shipped, and
+# the feature reaches no program of the product through it (`pnpm build` builds each by name).
+platform-services = { workspace = true, features = ["tools"] }
 object = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-# The runtime of that one connection, on a thread of the loop's own.
-tokio = { workspace = true, features = ["rt", "sync", "time"] }
+# The runtime of that one connection, on a thread of the loop's own; `io-util` reads what a
+# tool started by the product's starter prints (src/sandboxcost.rs).
+tokio = { workspace = true, features = ["rt", "sync", "time", "io-util"] }
 
 [lints]
 workspace = true
