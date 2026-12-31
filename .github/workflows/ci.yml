@@ -19,7 +19,10 @@
 # therefore built and tested on macOS only when somebody asks for it, and a phase counts as
 # built and tested there only when such a run has passed with it.
 #
-# The job `stress` runs only when the workflow is started by hand with its box ticked.
+# The job `stress` runs only when the workflow is started by hand with its box ticked. Since
+# Phase 11, subphase 11H, it ends with the soak in its shorter form (docs/phase-11-plan.md,
+# section 4.6): twenty minutes of the engine process under rounds of small downloads, whole
+# and under faults, its memory read by the monitor and held flat.
 
 name: ci
 
@@ -29,7 +32,7 @@ on:
   workflow_dispatch:
     inputs:
       stress:
-        description: "Also run the stress job: the engine's tests with a checkpoint every 25 ms, and the kill loop (about an hour on each system)"
+        description: "Also run the stress job: the engine's tests with a checkpoint every 25 ms, the kill loop (about an hour on each system) and the soak in its shorter form (twenty minutes)"
         type: boolean
         default: false
       kills:
@@ -204,6 +207,16 @@ jobs:
         if: ${{ !cancelled() }}
         shell: pwsh
         run: scripts\isolation-self-test.ps1 -Patience 8
+      # The counters of the resource monitor against the system's own reading of the engine
+      # process (Phase 11, subphase 11H; docs/phase-11-plan.md, section 9): the built engine on a
+      # folder of the step's own fetches forty files from a server of the script's own, and at
+      # rest its sample (`stats --json`) is laid beside what the system says of the same process,
+      # the processor time and the private memory within 5 per cent, and the bytes read and
+      # written where the system has a reading a user may take. No window and no display.
+      - name: The counters of the monitor against the system's reading
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: scripts\engine-counters-check.ps1 -Patience 8
       # The end-to-end tests of the interface (docs/phase-5b-plan.md, Decision A): the program is
       # driven through its window, beside the test server of the engine, which the harness step
       # above has built. It grows with the steps of Phase 5B, and has passed on a runner since
@@ -462,6 +475,16 @@ jobs:
           WEBKIT_DISABLE_COMPOSITING_MODE: "1"
           WEBKIT_DISABLE_DMABUF_RENDERER: "1"
         run: dbus-run-session -- xvfb-run -a -- pwsh -NoProfile -File scripts/isolation-self-test.ps1 -Patience 8
+      # The counters of the resource monitor against the system's own reading of the engine
+      # process (Phase 11, subphase 11H; docs/phase-11-plan.md, section 9): the built engine on a
+      # folder of the step's own fetches forty files from a server of the script's own, and at
+      # rest its sample (`stats --json`) is laid beside what the system says of the same process,
+      # the processor time and the private memory within 5 per cent, and the bytes read and
+      # written where the system has a reading a user may take. No window and no display: it runs
+      # without the virtual display of the two steps above.
+      - name: The counters of the monitor against the system's reading
+        if: ${{ !cancelled() }}
+        run: pwsh -NoProfile -File scripts/engine-counters-check.ps1 -Patience 8
       # A second real user at the engine's endpoint (Phase 11, subphase 11F; docs/phase-11-plan.md,
       # section 4.9; docs/security.md, section 6): this job may make a user of the system, so the
       # test doubles of the endpoint's tests are backed here by one, made for the step and removed
@@ -673,6 +696,17 @@ jobs:
       - name: Page isolation self-test, self-driven
         if: ${{ !cancelled() }}
         run: pwsh -NoProfile -File scripts/isolation-self-test.ps1 -Patience 8
+      # The counters of the resource monitor against the system's own reading of the engine
+      # process (Phase 11, subphase 11H; docs/phase-11-plan.md, section 9): the built engine on a
+      # folder of the step's own fetches forty files from a server of the script's own, and at
+      # rest its sample (`stats --json`) is laid beside what the system says of the same process,
+      # the processor time and the private memory within 5 per cent, and the bytes read and
+      # written where the system has a reading a user may take (here the disk's own traffic,
+      # with no reading of the system's a user may take: they are judged to be said; D170, point 3).
+      # No window and no display.
+      - name: The counters of the monitor against the system's reading
+        if: ${{ !cancelled() }}
+        run: pwsh -NoProfile -File scripts/engine-counters-check.ps1 -Patience 8
       # The summary page of a run shows, without the log, which tests failed and what they said:
       # what each test program printed between its line `failures:` and its result.
       - name: What failed, for the summary page of the run
@@ -735,7 +769,7 @@ jobs:
           - os: macos-15
             second_volume: ""
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 150
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v5
       - name: Tools
@@ -763,3 +797,25 @@ jobs:
             options+=(--kills "$KILLS")
           fi
           cargo xtask kill-loop "${options[@]}"
+      # The soak in its shorter form (Phase 11, subphase 11H; docs/phase-11-plan.md, sections 4.6
+      # and 9): the engine process, as the desktop program starts it, under four rounds of two
+      # hundred small downloads, one every five minutes, whole and under the test server's
+      # faults in turns; its memory read by the monitor every minute and held flat within 5 MiB
+      # over the last three quarters of the run, every file judged by the server's own program,
+      # every round at rest within its patience. The four hours of the plan are the development
+      # machine's (one counted run); this is the runners' reading of the same harness. It runs
+      # whatever the kill loop found, and the samples go to the summary page of the run.
+      - name: Soak, in its shorter form
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          status=0
+          cargo xtask soak --minutes 20 --round-minutes 5 --downloads 200 --results target/tmp/soak-results.txt || status=$?
+          {
+            echo "### The soak in its shorter form on ${{ matrix.os }}"
+            echo
+            echo '```text'
+            cat target/tmp/soak-results.txt 2>/dev/null || echo "(the run wrote no results)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $status

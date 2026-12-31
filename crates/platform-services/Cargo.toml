@@ -42,7 +42,10 @@ tools = ["tokio/process"]
 # removed with the test. For the tests of the crates above this one; no program is built with
 # it (xtask/src/graph.rs, TEST_ONLY_FEATURES). Since Phase 11, subphase 11C, also the reading of
 # a file's extended attributes (src/origin.rs, `extended_attribute`), with which the tests of
-# the engine read back the marks of Linux and macOS: the product writes them and reads none.
+# the engine read back the marks of Linux and macOS: the product writes them and reads none;
+# and since subphase 11F the writing of bytes with no frame around them to a door of the
+# endpoint (src/endpoint.rs, `Connection::write_bytes`), with which a test plays a peer that
+# goes inside a frame: the product's clients write frames.
 testing = ["dep:xattr"]
 
 # Twenty-four calls to Windows that have no safe form in Rust's standard library (docs/roadmap.md,

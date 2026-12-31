@@ -243,12 +243,14 @@ impl Connection {
 
     /// Writes bytes as they are, with no frame around them: for a test that writes what no
     /// frame may be, or plays a peer that goes inside a frame (the tests of the doors here and
-    /// of the engine's endpoint, `service-host/tests/endpoint.rs`). The product's own clients
-    /// write frames.
+    /// of the engine's endpoint, `service-host/tests/endpoint.rs`, which has the feature
+    /// `testing`). The product's own clients write frames, and no program is built with it
+    /// (the audit of `33642b1`).
     ///
     /// # Errors
     ///
     /// If the system fails the write.
+    #[cfg(any(test, feature = "testing"))]
     pub async fn write_bytes(&self, bytes: &[u8]) -> io::Result<()> {
         self.write_fully(bytes).await
     }

@@ -269,8 +269,8 @@ impl Pipe {
 }
 
 /// `packetloom-engine serve` or `packetloom-engine run` as a running program, and the loop as
-/// its client.
-pub(super) struct Service {
+/// its client (and the soak of Phase 11, subphase 11H, `soak.rs`, over the endpoint).
+pub(crate) struct Service {
     running: Running,
     way: Way,
     asked: u64,
@@ -281,7 +281,12 @@ pub(super) struct Service {
 impl Service {
     /// Starts the service on the folders of a set and shakes hands with it: `serve` on the
     /// data folder over its lines, or `run` on the root of the set over its endpoint.
-    fn start(program: &Path, repository: &Path, folders: &Folders, endpoint: bool) -> Result<Self, String> {
+    pub(crate) fn start(
+        program: &Path,
+        repository: &Path,
+        folders: &Folders,
+        endpoint: bool,
+    ) -> Result<Self, String> {
         Self::start_as(program, repository, folders, endpoint, &[])
     }
 
@@ -363,12 +368,12 @@ impl Service {
 
     /// Ends the service by force, at once, as a kill does: it runs no code of its own after
     /// this. Returns when it is gone.
-    pub(super) fn end_by_force(&mut self) -> Result<(), String> {
+    pub(crate) fn end_by_force(&mut self) -> Result<(), String> {
         self.running.end_by_force().map(|_| ())
     }
 
     /// Waits for the service to end by itself, after it was asked to end in order.
-    pub(super) fn wait_for_the_end(&mut self) -> Result<(), String> {
+    pub(crate) fn wait_for_the_end(&mut self) -> Result<(), String> {
         match self.running.wait(PATIENCE)? {
             Some(0) => Ok(()),
             Some(code) => Err(format!(
@@ -384,7 +389,7 @@ impl Service {
 
     /// Asks the service to end in order, as the shell does when it quits: by ending its input
     /// (`serve`), or with `engine.shutdown` (`run`). Returns when it is told, not when it has.
-    pub(super) fn end_in_order(&mut self) -> Result<(), String> {
+    pub(crate) fn end_in_order(&mut self) -> Result<(), String> {
         match &self.way {
             Way::Lines => {
                 self.running.end_input();
@@ -402,7 +407,7 @@ impl Service {
 
     /// Sends one request and returns its result. What the service says meanwhile without being
     /// asked is kept.
-    pub(super) fn ask(&mut self, method: &str, params: Value) -> Result<Value, String> {
+    pub(crate) fn ask(&mut self, method: &str, params: Value) -> Result<Value, String> {
         self.asked += 1;
         let id = self.asked;
         let mut request = json!({ "v": 1, "id": id, "method": method });

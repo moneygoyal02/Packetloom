@@ -14,7 +14,7 @@
 //! fault-server proxy  [--kind http|https|socks5] [--user <name> --password <word>]
 //!                     [--name <host>=<loopback address>]... [--threads <n>] [--port <n>]
 //! fault-server sha256 [--size <bytes>] [--seed <n>]
-//! fault-server check  --file <path> [--size <bytes>] [--seed <n>]
+//! fault-server check  --file <path> | --files <list> [--size <bytes>] [--seed <n>]
 //! fault-server drain  --address <ip:port> [--path <path>] [--authority-der-hex <hex>]
 //! ```
 //!
@@ -33,7 +33,9 @@
 //! `check` compares a file on the disk with the content a server of that size and seed serves:
 //! it prints the length and the SHA-256 of both, and ends with exit code 1 if they differ. The
 //! kill loop asks it, so that a download is judged by the program that generated its content and
-//! not by the one that fetched it.
+//! not by the one that fetched it. With `--files <list>`, a file of paths one a line, it judges
+//! every file named and prints how many were checked and which were wrong (the soak of Phase
+//! 11, subphase 11H).
 //!
 //! `serve` prints one line of JSON that says where it listens, waits for a line on its standard
 //! input, and then prints a second one with what it saw: requests, connections in all, the most
@@ -678,24 +680,67 @@ fn sha256(words: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Compares the file at `--file` with the content of that size and seed. Returns whether they
-/// are the same.
+/// Compares the file at `--file` with the content of that size and seed, or, with `--files
+/// <list>`, every file named in that list, one path a line (the soak of Phase 11, subphase
+/// 11H, which judges a thousand files at once). Returns whether they are all the same.
 fn check(words: &[String]) -> Result<bool, String> {
     let content = content_of(words)?;
-    let path = std::path::PathBuf::from(option(words, "--file").ok_or("`--file <path>` is required")?);
+    let expected = content.sha256_hex();
+    if let Some(list) = option(words, "--files") {
+        let listed =
+            std::fs::read_to_string(list).map_err(|error| format!("{list} cannot be read: {error}"))?;
+        let mut checked = 0_u64;
+        let mut wrong: Vec<String> = Vec::new();
+        for line in listed.lines().map(str::trim).filter(|line| !line.is_empty()) {
+            checked += 1;
+            let path = std::path::Path::new(line);
+            match file_against(path, &content, &expected) {
+                Ok(()) => {}
+                Err(why) => wrong.push(format!("{}: {why}", path.display())),
+            }
+        }
+        let shown: Vec<String> = wrong.iter().take(20).map(|why| format!("{why:?}")).collect();
+        say(&format!(
+            "{{\"matches\":{},\"checked\":{checked},\"wrong\":{},\"expected_length\":{},\"expected_sha256\":\"{expected}\",\"first_wrong\":[{}]}}",
+            wrong.is_empty(),
+            wrong.len(),
+            content.len(),
+            shown.join(",")
+        ));
+        return Ok(wrong.is_empty());
+    }
+    let path = std::path::PathBuf::from(
+        option(words, "--file").ok_or("`--file <path>` or `--files <list>` is required")?,
+    );
     let length = std::fs::metadata(&path)
         .map_err(|error| format!("{} cannot be read: {error}", path.display()))?
         .len();
     let digest = sha256_of_file(&path)
         .map(|digest| hex(&digest))
         .map_err(|error| format!("{} cannot be read: {error}", path.display()))?;
-    let expected = content.sha256_hex();
     let matches = length == content.len() && digest == expected;
     say(&format!(
         "{{\"matches\":{matches},\"length\":{length},\"sha256\":\"{digest}\",\"expected_length\":{},\"expected_sha256\":\"{expected}\"}}",
         content.len()
     ));
     Ok(matches)
+}
+
+/// Why the file at `path` is not the content, where it is not.
+fn file_against(path: &std::path::Path, content: &Content, expected: &str) -> Result<(), String> {
+    let length = std::fs::metadata(path)
+        .map_err(|error| format!("cannot be read: {error}"))?
+        .len();
+    if length != content.len() {
+        return Err(format!("{length} bytes where {} were expected", content.len()));
+    }
+    let digest = sha256_of_file(path)
+        .map(|digest| hex(&digest))
+        .map_err(|error| format!("cannot be read: {error}"))?;
+    if digest != expected {
+        return Err(format!("the digest is {digest} where {expected} was expected"));
+    }
+    Ok(())
 }
 
 /// Reads a file from a running server through a socket and throws it away: how fast the server

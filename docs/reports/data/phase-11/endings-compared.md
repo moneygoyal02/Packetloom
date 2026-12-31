@@ -102,7 +102,11 @@ four kinds:
    `isu`, `rgs`, `mof`, `job`, `grp`, `mmc`, `service`, `definition`, `seplugin`, `osas`, `osax`,
    `internetconnect`, `networkconnect`, `diagcfg`, `diagpkg`, `plg`, `prf`, `pst`, `msg`, `eml`,
    `mht`, `mhtml`, `iqy`, `slk`, `xnk`, `cdr`, `chi`, `dart`, `as`, `asx`, `vbscript`, `swf`,
-   `spl`, `its`, `tmp`).
+   `spl`, `its`, `tmp`). Of these, `iqy` (a web query of Excel) and `slk` (a symbolic-link
+   spreadsheet) are data that Excel opens with a prompt before it fetches the query's address or
+   runs the sheet's DDE; the lists carry them for that reason, and they stay out of row 4 as
+   documents a program asks about first, noted here after the audit of `33642b1` (D171 may say
+   otherwise).
 
 Nothing of row 4 was amended by this comparison itself; D169 put kind 1 to the owner, with
 kind 2 as a question, and the list followed the owner's word.

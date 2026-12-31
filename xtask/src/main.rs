@@ -11,6 +11,7 @@ mod process;
 mod report;
 mod selftest;
 mod shell;
+mod soak;
 mod sources;
 mod spdx;
 mod types;
@@ -39,7 +40,12 @@ tasks:
   kill-loop [--rounds <letters>] [--kills <n>] [--seed <n>] [--skip-build] [--second-volume <folder>]
             [--results <file>]
                        end the harness by force again and again in the middle of downloads, and
-                       check that every file is complete and correct in the end";
+                       check that every file is complete and correct in the end
+  soak [--minutes <n>] [--round-minutes <n>] [--downloads <n>] [--size <bytes>] [--seed <n>]
+       [--skip-build] [--results <file>]
+                       keep the engine process at work for hours on rounds of small downloads
+                       under the test server's faults, and check that its memory stays flat,
+                       every file is whole and every download comes to rest";
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -54,6 +60,7 @@ fn main() -> ExitCode {
         Some("audit-binary") => binary::audit(&repository, options),
         Some("licenses") => licences::run(&repository, options),
         Some("kill-loop") => killloop::run(&repository, options),
+        Some("soak") => soak::run(&repository, options),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);

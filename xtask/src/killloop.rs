@@ -43,7 +43,7 @@
 
 mod delegated;
 mod jobs;
-mod service;
+pub(crate) mod service;
 
 use std::ffi::OsStr;
 use std::fmt::Write as _;
@@ -657,11 +657,11 @@ impl Generator {
     }
 }
 
-/// The programs the loop runs.
-struct Programs {
-    plain: PathBuf,
+/// The programs the loop runs (and the soak, `soak.rs`).
+pub(crate) struct Programs {
+    pub(crate) plain: PathBuf,
     measurement: Option<PathBuf>,
-    server: PathBuf,
+    pub(crate) server: PathBuf,
     /// The stand-in for yt-dlp of round J: the test program of the media manager's front door,
     /// which acts as the tool under the tool's name (`test_support::fake_tool`).
     stand_in: Option<PathBuf>,
@@ -718,7 +718,7 @@ fn version_of(program: &Path, repository: &Path) -> Result<String, String> {
 /// Builds the programs, or finds them where the last build left them. The stand-in of round J
 /// is built where that round is wanted, with or without `--skip-build`: a test program that is
 /// up to date is not built again.
-fn programs(
+pub(crate) fn programs(
     repository: &Path,
     needs_measurement: bool,
     needs_the_stand_in: bool,
@@ -799,25 +799,28 @@ fn programs(
     })
 }
 
-/// The test server of one file, in a process of its own that outlives every kill of the harness.
-struct Server {
+/// The test server of one file, in a process of its own that outlives every kill of the harness
+/// (and, in the soak of Phase 11, subphase 11H, the whole run; `soak.rs`).
+pub(crate) struct Server {
     running: Running,
-    url: String,
-    sha256: String,
+    pub(crate) url: String,
+    pub(crate) sha256: String,
     authority: Option<String>,
 }
 
 /// What the server has seen so far.
-struct Account {
+pub(crate) struct Account {
     /// Bytes of the file it handed to a socket, counted as often as they were sent.
-    served: u64,
+    pub(crate) served: u64,
     /// Bytes of the file that no answer carried.
     missing: u64,
     /// Bytes of the file that were sent more than once, counted once.
     repeated: u64,
     open_connections: u64,
-    peak_connections: u64,
-    violations: u64,
+    pub(crate) peak_connections: u64,
+    /// Connections beyond the server's cap, answered as its `--beyond` says.
+    pub(crate) turned_away: u64,
+    pub(crate) violations: u64,
 }
 
 impl Server {
@@ -835,6 +838,16 @@ impl Server {
         if part.tls {
             arguments.push("--tls".to_owned());
         }
+        Self::start_with(program, repository, arguments)
+    }
+
+    /// Starts the server with `arguments` as they are (`serve` and its options), and reads
+    /// where it listens and the digest of its file.
+    pub(crate) fn start_with(
+        program: &Path,
+        repository: &Path,
+        arguments: Vec<String>,
+    ) -> Result<Self, String> {
         let mut running = process::start(program, &arguments, &[], repository, true)?;
         // The digest of the file is in the first line, so the line takes a moment to come.
         let line = running.line(Duration::from_secs(120)).ok_or_else(|| {
@@ -860,7 +873,7 @@ impl Server {
     }
 
     /// The account as it stands. The server goes on.
-    fn account(&mut self) -> Result<Account, String> {
+    pub(crate) fn account(&mut self) -> Result<Account, String> {
         self.running.say("account")?;
         let line = self
             .running
@@ -1061,6 +1074,7 @@ fn account_from(line: &str) -> Result<Account, String> {
         repeated: number("bytes_repeated")?,
         open_connections: number("open_connections")?,
         peak_connections: number("peak_connections")?,
+        turned_away: number("turned_away")?,
         violations: number("violations")?,
     })
 }
@@ -1419,15 +1433,25 @@ struct Loop<'a> {
 }
 
 /// The folders of one file.
-struct Folders {
+pub(crate) struct Folders {
     data: PathBuf,
-    destination: PathBuf,
+    pub(crate) destination: PathBuf,
     /// Everything that is removed when the file has been judged.
     roots: Vec<PathBuf>,
 }
 
 impl Folders {
-    fn make(&self) -> Result<(), String> {
+    /// The folders of a run that keeps to `root`, as the engine process lays a run out: its
+    /// data below it, and the destination beside it, under `scratch` (the soak, `soak.rs`).
+    pub(crate) fn of_a_run(scratch: &Path) -> Self {
+        Self {
+            data: scratch.join("run").join("data"),
+            destination: scratch.join("destination"),
+            roots: vec![scratch.to_path_buf()],
+        }
+    }
+
+    pub(crate) fn make(&self) -> Result<(), String> {
         for folder in [&self.data, &self.destination] {
             std::fs::create_dir_all(folder)
                 .map_err(|error| format!("{} could not be made: {error}", folder.display()))?;
