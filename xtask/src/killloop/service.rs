@@ -57,7 +57,7 @@
 //! default queue are complete the window has ended with nothing left, and the record says so;
 //! it may end sooner, at a moment when the one file of the queue not yet complete was paused,
 //! since a paused download is nothing left to do, and the moment the record names is held to
-//! what the files were then (`still_to_come_at`).
+//! what the files were then by the engine's own record of their changes of state (`state_at`).
 //!
 //! In those sets a second queue is on record too (subphase 6G): idle, with the fourth download
 //! in it, which the queue holds back through every kill, with no byte of its file, while the
@@ -521,11 +521,6 @@ struct File {
     /// Whether it was seen with a place in this run.
     had_a_place: bool,
     pause: Pause,
-    /// When the loop saw it paused, and when it asked for it to be resumed, in milliseconds
-    /// since 1970: the moments at which a window of the schedule may find nothing left to do
-    /// of it ([`still_to_come_at`]).
-    paused_at_ms: Option<u64>,
-    resumed_at_ms: Option<u64>,
     /// It is in the second queue of the set, which holds it back until the queue is started.
     in_the_held_queue: bool,
 }
@@ -653,29 +648,55 @@ fn wrong_queue_after_a_kill(made: &Value, found: &[Value], started: bool) -> Opt
     None
 }
 
-/// Whether a file of the schedule's queue, the default queue, was still to come at `moment`
-/// (milliseconds since 1970): neither completed by then nor paused over it. A window without a
-/// stop ends when its queues have nothing left to do (docs/phase-6-plan.md, section 4.3), and
-/// a paused download is nothing left to do: the first run of `stress` on a macOS runner (the
-/// tenth dispatch) saw the window end while the one file of the queue that was not complete
-/// was paused, which is the engine's rule and not a fault; a window that ended while a file
-/// was at work or in line is. A file of the held queue is not the schedule's.
-fn still_to_come_at(
-    in_the_held_queue: bool,
-    completed_at: Option<u64>,
-    paused_at: Option<u64>,
-    resumed_at: Option<u64>,
-    moment: u64,
-) -> bool {
-    if in_the_held_queue {
-        return false;
-    }
-    if completed_at.is_some_and(|at| at <= moment) {
-        return false;
-    }
-    let paused_over_the_moment =
-        paused_at.is_some_and(|at| at <= moment) && resumed_at.is_none_or(|at| at > moment);
-    !paused_over_the_moment
+/// The state a download was in at `moment` (milliseconds since 1970), by its history: the
+/// changes of state as the engine recorded them, each with the engine's own moment, the
+/// oldest first; the last change at or before the moment is the state then. `None` where the
+/// history begins after the moment, and nothing can be said of it.
+///
+/// A window without a stop ends when its queues have nothing left to do (docs/phase-6-plan.md,
+/// section 4.3), and a paused download is nothing left to do: the first run of `stress` on a
+/// macOS runner (the tenth dispatch) saw the window end while the one file of the queue that
+/// was not complete was paused, which is the engine's rule and not a fault; a window that
+/// ended while a file was at work or in line is. The moment is held to the engine's record,
+/// and not to the loop's own clock: the loop sees a pause some tens of milliseconds after the
+/// engine made it, and the eleventh dispatch saw the window end in between (a stamp of the
+/// loop's 20 and 133 ms after the end). The record and the end are moments of one clock in one
+/// process, and the change of state is recorded before the window is looked at.
+fn state_at(history: &[(u64, String)], moment: u64) -> Option<&str> {
+    history
+        .iter()
+        .rev()
+        .find(|(at, _)| *at <= moment)
+        .map(|(_, state)| state.as_str())
+}
+
+/// Whether a download in `state` is still to come: in line, or with a place. A paused,
+/// completed, stopped or failed download, or one that waits for the user, is at rest, and a
+/// queue of such downloads has nothing left to do.
+fn still_to_come(state: &str) -> bool {
+    state == "queued" || has_a_place(state)
+}
+
+/// The changes of state in the history of a download, as `downloads.get` gives it: the moment
+/// and the state of each entry that names one, the oldest first; the entry of the adding names
+/// none, and a download that was added is queued.
+fn changes_of_state(detail: &Value) -> Vec<(u64, String)> {
+    detail["history"]
+        .as_array()
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| {
+                    let state = match (entry["state"].as_str(), entry["kind"].as_str()) {
+                        (Some(state), _) => state,
+                        (None, Some("added")) => "queued",
+                        (None, _) => return None,
+                    };
+                    Some((entry["at"].as_u64()?, state.to_owned()))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// What is wrong with a schedule as it is found after a kill, if anything is: it is the one
@@ -1192,9 +1213,6 @@ impl Set<'_> {
         file.held = row.downloaded;
         file.row = Some(row);
         file.pause = Pause::Paused;
-        // Stamped after it was seen at rest: at this moment and after, until it is resumed,
-        // a window of the schedule finds nothing left to do of it.
-        file.paused_at_ms = Some(u64::try_from(now_ms()).unwrap_or(u64::MAX));
         // From here on it is at rest: a kill of this run finds nothing of it at work.
         file.had_a_place = false;
         file.samples = vec![Sample {
@@ -1231,9 +1249,6 @@ impl Set<'_> {
         }
         let place = self.place();
         let file = &mut self.files[index];
-        // Stamped before the service is asked: from this moment on it may be in line or at
-        // work again, and a window that ends after it must not have taken it for at rest.
-        file.resumed_at_ms = Some(u64::try_from(now_ms()).unwrap_or(u64::MAX));
         let answer = service.ask("downloads.resume", json!({ "ids": [file.id] }))?;
         if answer["accepted"] != json!([file.id]) {
             return Err(format!("{place}: download {} was not resumed: {answer}", file.id));
@@ -1277,42 +1292,46 @@ impl Set<'_> {
             // or paused over it.
             if let Some(made) = &self.schedule {
                 let found = Self::schedules_listed(&mut service)?;
-                let left_at = |moment: u64| -> Option<String> {
-                    self.files
-                        .iter()
-                        .find(|file| {
-                            still_to_come_at(
-                                file.in_the_held_queue,
-                                file.row.as_ref().and_then(|row| row.completed_at),
-                                file.paused_at_ms,
-                                file.resumed_at_ms,
-                                moment,
-                            )
-                        })
-                        .map(|file| {
-                            format!(
-                                "download {} ({}; completed at {:?}, paused at {:?}, resumed at {:?})",
-                                file.id,
-                                file.state(),
-                                file.row.as_ref().and_then(|row| row.completed_at),
-                                file.paused_at_ms,
-                                file.resumed_at_ms
-                            )
-                        })
-                };
-                if let Some(problem) = wrong_schedule_after_a_kill(made, &found, left_at) {
-                    return Err(format!("{}: {problem}", self.place()));
-                }
                 let ended_at = found
                     .first()
                     .and_then(|schedule| schedule["last_stop_fired_at"].as_u64());
+                // Where the window ended, what each file of its queue was at that moment, by
+                // the engine's own record of its changes of state.
+                let mut left: Option<String> = None;
+                let mut at_rest: Vec<String> = Vec::new();
+                if let Some(moment) = ended_at {
+                    for file in self.files.iter().filter(|file| !file.in_the_held_queue) {
+                        let detail =
+                            service.ask("downloads.get", json!({ "id": file.id, "history": 200 }))?;
+                        let history = changes_of_state(&detail);
+                        match state_at(&history, moment) {
+                            Some(state) if still_to_come(state) => {
+                                left.get_or_insert(format!(
+                                    "download {} was {state} then (its changes of state: {history:?})",
+                                    file.id
+                                ));
+                            }
+                            Some(state) => at_rest.push(format!("download {} {state}", file.id)),
+                            None => {
+                                left.get_or_insert(format!(
+                                    "the history of download {} begins after that moment ({history:?})",
+                                    file.id
+                                ));
+                            }
+                        }
+                    }
+                }
+                if let Some(problem) = wrong_schedule_after_a_kill(made, &found, |_| left.clone()) {
+                    return Err(format!("{}: {problem}", self.place()));
+                }
                 if let Some(ended_at) = ended_at
                     && !self.window_end_said
                 {
                     self.window_end_said = true;
                     looping.say(&format!(
-                        "  {}: the schedule's window ended at {ended_at}, its queue with nothing left to do then",
-                        self.place()
+                        "  {}: the schedule's window ended at {ended_at}, its queue with nothing left to do then ({})",
+                        self.place(),
+                        at_rest.join(", ")
                     ));
                 }
             }
@@ -1865,8 +1884,6 @@ fn set(looping: &mut Loop<'_>, part: &Part, number: u64, kills_wanted: usize) ->
             samples: Vec::new(),
             had_a_place: false,
             pause: Pause::No,
-            paused_at_ms: None,
-            resumed_at_ms: None,
             in_the_held_queue: false,
         });
     }
@@ -2382,24 +2399,80 @@ mod tests {
         assert!(wrong_schedule_after_a_kill(&made, &[ended], left_before_the_end).is_some());
     }
 
-    /// A file of the schedule's queue is still to come at a moment unless it was completed by
-    /// then, or paused over it; a file of the held queue is not the schedule's.
+    /// What a download was at a moment is read from its changes of state as the engine recorded
+    /// them, and a download in line or with a place is still to come; one paused, completed or
+    /// otherwise at rest is not.
     #[test]
-    fn a_file_is_still_to_come_unless_it_was_completed_or_paused_over_the_moment() {
-        // At work, with no pause and no end.
-        assert!(still_to_come_at(false, None, None, None, 1_000));
-        // Completed before the moment, and after it.
-        assert!(!still_to_come_at(false, Some(900), None, None, 1_000));
-        assert!(still_to_come_at(false, Some(1_100), None, None, 1_000));
-        // Paused before the moment and not resumed, or resumed after it: at rest then.
-        assert!(!still_to_come_at(false, None, Some(800), None, 1_000));
-        assert!(!still_to_come_at(false, None, Some(800), Some(1_200), 1_000));
-        // Resumed before the moment, or paused after it: in line or at work then.
-        assert!(still_to_come_at(false, None, Some(800), Some(950), 1_000));
-        assert!(still_to_come_at(false, None, Some(1_050), None, 1_000));
-        // Paused, then resumed, then completed after the moment.
-        assert!(still_to_come_at(false, Some(1_500), Some(500), Some(600), 1_000));
-        // The file of the held queue is not the schedule's, whatever it does.
-        assert!(!still_to_come_at(true, None, None, None, 1_000));
+    fn what_a_download_was_at_a_moment_is_read_from_its_record() {
+        let change = |at: u64, state: &str| (at, state.to_owned());
+        let history = vec![
+            change(100, "queued"),
+            change(150, "connecting"),
+            change(160, "downloading"),
+            // Paused by the engine at 800: the loop saw it at rest some tens of milliseconds
+            // later, which the record does not know and need not.
+            change(800, "paused"),
+            change(1_200, "queued"),
+            change(1_210, "downloading"),
+            change(2_000, "completed"),
+        ];
+        // A window that ended while the download was at work, or in line.
+        assert_eq!(state_at(&history, 700), Some("downloading"));
+        assert!(still_to_come(state_at(&history, 700).unwrap()));
+        assert_eq!(state_at(&history, 1_205), Some("queued"));
+        assert!(still_to_come(state_at(&history, 1_205).unwrap()));
+        // One that ended in the very millisecond of the pause, and after it: the download was
+        // at rest, whenever the loop came to see it.
+        assert_eq!(state_at(&history, 800), Some("paused"));
+        assert!(!still_to_come("paused"));
+        assert_eq!(state_at(&history, 1_000), Some("paused"));
+        // One that ended a moment before the pause was recorded: the download was at work.
+        assert_eq!(state_at(&history, 799), Some("downloading"));
+        // Resumed before the moment: in line again.
+        assert_eq!(state_at(&history, 1_200), Some("queued"));
+        // Completed by the moment.
+        assert_eq!(state_at(&history, 2_000), Some("completed"));
+        assert!(!still_to_come("completed"));
+        // Before the history begins, nothing can be said.
+        assert_eq!(state_at(&history, 99), None);
+        assert_eq!(state_at(&[], 1_000), None);
+        // What is at rest, and what is not.
+        for state in [
+            "queued",
+            "connecting",
+            "downloading",
+            "waiting_retry",
+            "verifying",
+            "processing",
+        ] {
+            assert!(still_to_come(state), "{state}");
+        }
+        for state in [
+            "paused",
+            "stopped",
+            "completed",
+            "failed",
+            "needs_attention",
+            "skipped",
+        ] {
+            assert!(!still_to_come(state), "{state}");
+        }
+        // The changes of state are read from the detail as the service gives it: the entries
+        // that name a state, in their order; a note names none.
+        let detail = json!({ "history": [
+            { "at": 100, "kind": "added" },
+            { "at": 160, "kind": "state", "state": "downloading" },
+            { "at": 170, "kind": "noted", "note": "something" },
+            { "at": 800, "kind": "state", "state": "paused" }
+        ] });
+        assert_eq!(
+            changes_of_state(&detail),
+            [
+                change(100, "queued"),
+                change(160, "downloading"),
+                change(800, "paused")
+            ]
+        );
+        assert_eq!(changes_of_state(&json!({})), []);
     }
 }
