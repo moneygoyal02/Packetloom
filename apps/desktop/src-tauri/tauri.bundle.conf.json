@@ -1,0 +1,14 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "bundle": {
+    "externalBin": [
+      "binaries/packetloom-engine",
+      "binaries/packetloom-cli",
+      "binaries/packetloom-bridge"
+    ],
+    "resources": {
+      "../../browser-extension/dist": "extensions"
+    },
+    "licenseFile": "../../../target/release/bundle-input/LICENSE.txt"
+  }
+}

@@ -85,9 +85,47 @@ pub fn layout(folders: Option<&Path>) -> Result<Layout, String> {
 /// on Windows (docs/phase-7-plan.md, section 4.9).
 const MANIFESTS_FOLDER: &str = "browsers";
 
-/// The folder beside the programs that holds the unpacked packages of the extension, where a
-/// copy of the application has them.
+/// The folder that holds the unpacked packages of the extension, where a copy of the application
+/// has them: beside the programs, or where a bundle keeps its resources (`extensions_folder`).
 const EXTENSIONS_FOLDER: &str = "extensions";
+
+/// Where the unpacked packages of the extension are, for the programs in `program_folder`
+/// (Phase 12, subphase 12B; docs/phase-12-plan.md, section 4.2): beside the programs, as a build
+/// and the installer of Windows leave them; in `Contents/Resources` of a bundle of macOS, whose
+/// programs sit in `Contents/MacOS`; in `lib/packetloom` beside the `bin` of a package of Linux
+/// (`/usr/lib/packetloom/extensions` for programs in `/usr/bin`, and the same below the `usr` of
+/// an AppImage). The first of them that is a folder; none, and the page is told of none.
+pub fn extensions_folder(program_folder: &Path) -> Option<PathBuf> {
+    extensions_candidates(program_folder)
+        .into_iter()
+        .find(|folder| folder.is_dir())
+}
+
+/// The places `extensions_folder` looks, in their order, for programs in `program_folder`.
+fn extensions_candidates(program_folder: &Path) -> Vec<PathBuf> {
+    let name_of = |folder: &Path| {
+        folder
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_owned)
+    };
+    let mut candidates = vec![program_folder.join(EXTENSIONS_FOLDER)];
+    let last = name_of(program_folder);
+    if let Some(parent) = program_folder.parent() {
+        if last.as_deref() == Some("MacOS") && name_of(parent).as_deref() == Some("Contents") {
+            candidates.push(parent.join("Resources").join(EXTENSIONS_FOLDER));
+        }
+        if last.as_deref() == Some("bin") {
+            candidates.push(
+                parent
+                    .join("lib")
+                    .join(brand::SHELL_PROGRAM)
+                    .join(EXTENSIONS_FOLDER),
+            );
+        }
+    }
+    candidates
+}
 
 /// What an engine whose program is `program` registers with the browsers of the user, on
 /// request (Phase 7, subphase 7F): the bridge beside it, for the extension the bridge itself
@@ -113,7 +151,7 @@ pub fn browsers_beside(program: &Path, data_dir: &Path) -> Option<Browsers> {
     let registrar = Registrar::new(host, Places::of_the_user(data_dir.join(MANIFESTS_FOLDER))).ok()?;
     Some(Browsers {
         registrar,
-        extensions: Some(folder.join(EXTENSIONS_FOLDER)).filter(|folder| folder.is_dir()),
+        extensions: extensions_folder(folder),
     })
 }
 
@@ -247,6 +285,77 @@ mod tests {
         assert_ne!(layout.names, endpoint_names(brand::IDENTIFIER, None).unwrap());
         // Naming the folders makes none of them.
         assert!(!root.exists());
+    }
+
+    #[test]
+    fn the_extensions_are_looked_for_beside_the_programs_then_where_a_bundle_keeps_its_resources() {
+        let beside = |folder: &Path| folder.join("extensions");
+        // A build, a portable copy, the installer of Windows: beside the programs, and nowhere else.
+        let programs = Path::new("somewhere").join("Packetloom");
+        assert_eq!(extensions_candidates(&programs), vec![beside(&programs)]);
+        // A bundle of macOS: the programs in Contents/MacOS, the resources in Contents/Resources.
+        let bundle = Path::new("Packetloom.app").join("Contents");
+        assert_eq!(
+            extensions_candidates(&bundle.join("MacOS")),
+            vec![
+                beside(&bundle.join("MacOS")),
+                bundle.join("Resources").join("extensions")
+            ]
+        );
+        // A package of Linux and an AppImage: the programs in a `bin`, the resources in
+        // `lib/packetloom` beside it.
+        let usr = Path::new("/usr");
+        assert_eq!(
+            extensions_candidates(&usr.join("bin")),
+            vec![
+                beside(&usr.join("bin")),
+                usr.join("lib").join("packetloom").join("extensions")
+            ]
+        );
+        // A `MacOS` folder that is nobody's `Contents`: beside alone.
+        assert_eq!(
+            extensions_candidates(Path::new("MacOS")),
+            vec![beside(Path::new("MacOS"))]
+        );
+    }
+
+    #[test]
+    fn the_extensions_folder_is_the_first_candidate_that_is_a_folder_and_none_where_there_is_none() {
+        let scratch = scratch_dir();
+        let macos = scratch
+            .path()
+            .join("Packetloom.app")
+            .join("Contents")
+            .join("MacOS");
+        let resources = scratch
+            .path()
+            .join("Packetloom.app")
+            .join("Contents")
+            .join("Resources");
+        std::fs::create_dir_all(&macos).unwrap();
+        assert_eq!(extensions_folder(&macos), None);
+        std::fs::create_dir_all(resources.join("extensions")).unwrap();
+        assert_eq!(extensions_folder(&macos), Some(resources.join("extensions")));
+        // Beside the programs wins where both are there.
+        std::fs::create_dir_all(macos.join("extensions")).unwrap();
+        assert_eq!(extensions_folder(&macos), Some(macos.join("extensions")));
+
+        let bin = scratch.path().join("usr").join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        assert_eq!(extensions_folder(&bin), None);
+        let lib = scratch
+            .path()
+            .join("usr")
+            .join("lib")
+            .join("packetloom")
+            .join("extensions");
+        std::fs::create_dir_all(&lib).unwrap();
+        assert_eq!(extensions_folder(&bin), Some(lib));
+        // A file of that name is not the folder.
+        let plain = scratch.path().join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        std::fs::write(plain.join("extensions"), b"").unwrap();
+        assert_eq!(extensions_folder(&plain), None);
     }
 
     #[test]

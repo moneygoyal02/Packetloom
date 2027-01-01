@@ -63,9 +63,9 @@ on:
         type: string
         default: ""
 
-# The jobs only read the repository. Nothing is published or deployed; the one upload is the
-# folders of a soak that failed in the job `stress`, kept with that run as an artifact for seven
-# days (Phase 11, subphase 11H).
+# The jobs only read the repository. Nothing is published or deployed; the uploads are the
+# folders of a soak that failed in the job `stress` (Phase 11, subphase 11H) and the bundles each
+# job makes (Phase 12, subphase 12B), kept with the run as artifacts for seven days.
 permissions:
   contents: read
 
@@ -79,7 +79,11 @@ env:
 jobs:
   windows:
     runs-on: windows-2022
-    timeout-minutes: 60
+    # Ninety minutes since Phase 12, subphase 12B: the job took 39 to 54 minutes through Phase 11,
+    # and the bundles with their install check come after everything else; measured at 12B's
+    # first runs, and split into a job of their own if the job passes seventy minutes
+    # (docs/phase-12-plan.md, section 4.2).
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v6
@@ -287,6 +291,35 @@ jobs:
         if: ${{ !cancelled() }}
         shell: powershell
         run: scripts\desktop-e2e-browsers.ps1 -SkipBuild -Patience 8
+      # The bundles (Phase 12, subphase 12B; docs/phase-12-plan.md, sections 4.2 and 4.3;
+      # scripts/bundle.ps1): the NSIS installer for the current user and the MSI, from the programs
+      # the release build left, with the three programs beside the desktop program as sidecars and
+      # the extension's packages as resources; then the same tree as the next version, for the
+      # upgrade of the install check. The bundler fetches NSIS and the WiX toolset from the Tauri
+      # project's releases once. Nothing is signed (D172, point A). The install check installs the
+      # first for the user of the runner without a question, runs the self-driven smoke test
+      # against the installed copy, quits it, installs the next version over it, runs the smoke
+      # test again, uninstalls, and looks at the user's hive, the Start menu, the desktop and the
+      # user's local folder afterwards (scripts/install-check.ps1). The bundles are kept with the
+      # run for seven days.
+      - name: Bundles
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          pwsh -NoProfile -File scripts/bundle.ps1 -Bundles nsis,msi
+          pwsh -NoProfile -File scripts/bundle.ps1 -Bundles nsis -Version next
+      - name: Install check
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/install-check.ps1 -Upgrade next -Patience 8
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: bundles-windows
+          path: |
+            target/release/bundle/nsis/*.exe
+            target/release/bundle/msi/*.msi
+          if-no-files-found: warn
+          retention-days: 7
       # The summary page of a run shows, without the log, which tests failed and what they said:
       # what each test program printed between its line `failures:` and its result, without the
       # colours the log is printed in.
@@ -555,6 +588,35 @@ jobs:
           cargo test --locked $packages --no-run
           sudo unshare --net -- sh -c "ip link set lo up && exec sudo -u '$USER' env PATH='$PATH' HOME='$HOME' cargo test --locked --offline $packages" 2>&1 \
             | tee "$RUNNER_TEMP/tests-without-a-route.log"
+      # The bundles (Phase 12, subphase 12B; scripts/bundle.ps1): the .deb, the AppImage and the
+      # .rpm, then the .deb of the next version for the upgrade. The bundler fetches the AppImage
+      # tooling once. The install check installs the .deb with dpkg (by sudo), runs the self-driven
+      # smoke test against /usr/bin, quits the program, installs the next version over it, runs the
+      # smoke test again, purges the package and looks at /usr afterwards; the AppImage is run
+      # extracted, since the runner has no FUSE, and said so (scripts/install-check.ps1). The .rpm
+      # is an artefact alone: the runner installs none. The bundles are kept with the run for
+      # seven days.
+      - name: Bundles
+        run: |
+          pwsh -NoProfile -File scripts/bundle.ps1 -Bundles deb,appimage,rpm
+          pwsh -NoProfile -File scripts/bundle.ps1 -Bundles deb -Version next
+      - name: Install check
+        env:
+          WEBKIT_DISABLE_COMPOSITING_MODE: "1"
+          WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+        run: |
+          image="$(ls target/release/bundle/appimage/*.AppImage | head -n 1)"
+          dbus-run-session -- xvfb-run -a -- pwsh -NoProfile -File scripts/install-check.ps1 -Upgrade next -AppImage "$image" -Patience 8
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: bundles-linux
+          path: |
+            target/release/bundle/deb/*.deb
+            target/release/bundle/appimage/*.AppImage
+            target/release/bundle/rpm/*.rpm
+          if-no-files-found: warn
+          retention-days: 7
       # The summary page of a run shows, without the log, which tests failed and what they said:
       # what each test program printed between its line `failures:` and its result.
       - name: What failed, for the summary page of the run
@@ -732,6 +794,28 @@ jobs:
       - name: The counters of the monitor against the system's reading
         if: ${{ !cancelled() }}
         run: pwsh -NoProfile -File scripts/engine-counters-check.ps1 -Patience 8
+      # The bundles (Phase 12, subphase 12B; scripts/bundle.ps1): the bundle and the .dmg, with the
+      # floor of macOS 14 written into the bundle (D167, point 2), then the .dmg of the next
+      # version for the upgrade. Unsigned (D172, point A). The install check attaches the image,
+      # copies the bundle to a folder of the run and never to /Applications, reads its layout
+      # (the four programs in Contents/MacOS, the extension's packages in Contents/Resources, the
+      # floor in Info.plist), runs the self-driven smoke test against it, quits it, replaces it
+      # with the next version, runs the smoke test again and removes the copy; the eight places of
+      # ~/Library are looked at by the smoke test (scripts/install-check.ps1). The bundles are kept
+      # with the run for seven days.
+      - name: Bundles
+        run: |
+          pwsh -NoProfile -File scripts/bundle.ps1 -Bundles app,dmg
+          pwsh -NoProfile -File scripts/bundle.ps1 -Bundles dmg -Version next
+      - name: Install check
+        run: pwsh -NoProfile -File scripts/install-check.ps1 -Upgrade next -Patience 8
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: bundles-macos
+          path: target/release/bundle/dmg/*.dmg
+          if-no-files-found: warn
+          retention-days: 7
       # The summary page of a run shows, without the log, which tests failed and what they said:
       # what each test program printed between its line `failures:` and its result.
       - name: What failed, for the summary page of the run

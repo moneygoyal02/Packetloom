@@ -16,6 +16,13 @@ use crate::workspace::{Workspace, line_of};
 const SHELL: &str = "dlm-desktop";
 const SOURCES: &str = "apps/desktop/src-tauri/src/";
 const CONFIGURATION: &str = "apps/desktop/src-tauri/tauri.conf.json";
+/// What `scripts/bundle.ps1` merges into the configuration for the bundler alone (Phase 12,
+/// subphase 12B): the sidecars, the resources and the licence file. Merged by `tauri build`
+/// into the whole configuration, so it may hold nothing but `bundle`: a policy or a capability
+/// changed through it would be read by nobody.
+const BUNDLE_CONFIGURATION: &str = "apps/desktop/src-tauri/tauri.bundle.conf.json";
+/// What a file merged into the configuration by a script may hold at its top.
+const BUNDLE_KEYS: &[&str] = &["$schema", "bundle"];
 const CAPABILITIES: &str = "apps/desktop/src-tauri/capabilities/";
 const CAPABILITY: &str = "apps/desktop/src-tauri/capabilities/main.json";
 const BUILD_SCRIPT: &str = "apps/desktop/src-tauri/build.rs";
@@ -150,6 +157,13 @@ pub fn configuration(workspace: &Workspace) -> Check {
     if let Some(configuration) = read_json(workspace, CONFIGURATION, &mut check) {
         for problem in configuration_problems(&configuration) {
             check.problem(format!("{CONFIGURATION}: {problem}"));
+        }
+    }
+    if workspace.files.iter().any(|path| path == BUNDLE_CONFIGURATION)
+        && let Some(bundle) = read_json(workspace, BUNDLE_CONFIGURATION, &mut check)
+    {
+        for problem in bundle_configuration_problems(&bundle) {
+            check.problem(format!("{BUNDLE_CONFIGURATION}: {problem}"));
         }
     }
 
@@ -528,6 +542,21 @@ fn read_json(workspace: &Workspace, path: &str, check: &mut Check) -> Option<Val
 }
 
 /// What is wrong with the shell's configuration file. Empty when nothing is.
+/// The file the bundler is given beside the configuration holds `bundle` and nothing else.
+fn bundle_configuration_problems(configuration: &Value) -> Vec<String> {
+    let Some(keys) = configuration.as_object() else {
+        return vec!["the file is not an object".to_owned()];
+    };
+    keys.keys()
+        .filter(|key| !BUNDLE_KEYS.contains(&key.as_str()))
+        .map(|key| {
+            format!(
+                "`{key}` is set; a file merged into the configuration by a script may hold `bundle` alone, since the rules read {CONFIGURATION}"
+            )
+        })
+        .collect()
+}
+
 fn configuration_problems(configuration: &Value) -> Vec<String> {
     let mut problems = Vec::new();
 
@@ -827,6 +856,16 @@ mod tests {
 
     fn commands() -> Vec<String> {
         vec!["engine_request".to_owned(), "shell_diagnostics".to_owned()]
+    }
+
+    #[test]
+    fn the_bundlers_file_may_hold_bundle_alone() {
+        let good = json!({ "$schema": "x", "bundle": { "externalBin": ["binaries/packetloom-engine"] } });
+        assert!(bundle_configuration_problems(&good).is_empty());
+        let with_policy = json!({ "bundle": {}, "app": { "security": { "csp": "default-src *" } } });
+        let problems = bundle_configuration_problems(&with_policy).join("\n");
+        assert!(problems.contains("`app` is set"), "{problems}");
+        assert!(!bundle_configuration_problems(&json!([])).is_empty());
     }
 
     /// The problems of a configuration that is good except for one changed value.

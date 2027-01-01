@@ -37,10 +37,17 @@ function Get-SystemName {
     return $script:SystemName
 }
 
-# A built program of this repository, by its name: in `target/release`, as `pnpm build` leaves it.
+# A built program of this repository, by its name: in `target/release`, as `pnpm build` leaves it,
+# or in the folder the environment names (DLM_PROGRAMS_FOLDER), which is how the install check of
+# Phase 12 points these scripts at an installed copy (scripts/install-check.ps1): the programs in
+# the folder the installer chose, in the `bin` of a package, or in `Contents/MacOS` of a bundle.
 function Get-BuiltProgram {
     param([Parameter(Mandatory)][string]$Name)
-    $path = Join-Path $script:RepositoryRoot "target" "release" "$Name$script:ExecutableSuffix"
+    $folder = $env:DLM_PROGRAMS_FOLDER
+    if ([string]::IsNullOrEmpty($folder)) {
+        $folder = Join-Path $script:RepositoryRoot "target" "release"
+    }
+    $path = Join-Path $folder "$Name$script:ExecutableSuffix"
     if (-not (Test-Path -LiteralPath $path)) {
         throw "$Name has not been built ($path). Run: pnpm build"
     }

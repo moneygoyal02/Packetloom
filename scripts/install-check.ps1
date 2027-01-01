@@ -1,0 +1,380 @@
+<#
+.SYNOPSIS
+    The install check: a bundle installed, started, upgraded and uninstalled on this system
+    (Phase 12, subphase 12B).
+
+.DESCRIPTION
+    What the bar of docs/phase-12-plan.md, section 3, asks of a bundle: installed on this
+    machine without a question; its programs and the extension's packages in their places; the
+    self-driven smoke test green against the installed copy (scripts/smoke-self-test.ps1, pointed
+    at it by DLM_PROGRAMS_FOLDER); the next version installed over it, the program quit first by
+    the word it takes (`--quit`; the quit that asks no question while downloads are at work is
+    12D's); the smoke test green again; uninstalled, with every place the system keeps something
+    of an installed program looked at afterwards, and the application's own folders of the user
+    as they were before the run, which the smoke test judges on every system.
+
+    On Windows the bundle is the NSIS installer for the current user (`/S`), and the places are
+    the user's hive (the uninstall key, the key of the identifier), the Start menu and the desktop
+    (the shortcuts), and the folder the installer chose. On Linux it is the .deb (`dpkg`, by
+    `sudo`), the places `/usr/bin`, `/usr/lib/packetloom` and the desktop entry; an AppImage
+    beside it is run extracted (`--appimage-extract`), since the runners have no FUSE, and said
+    so. On macOS it is the .dmg, attached, its bundle copied to a folder of the run and never to
+    /Applications, the layout read (Contents/MacOS for the programs, Contents/Resources for the
+    extension), and the copy removed.
+
+    The bridge is registered with no browser here: that is 12D's, by the installer's hooks.
+
+.PARAMETER Bundle
+    The installer, the package or the image. Empty: the one under target/release/bundle for this
+    system that carries the version of Cargo.toml in its name.
+
+.PARAMETER Upgrade
+    The same for the next version (scripts/bundle.ps1 -Version), or `next`: the one under
+    target/release/bundle that carries the version of Cargo.toml with its last number raised by
+    one. Empty: no upgrade is tried.
+
+.PARAMETER AppImage
+    Linux: the AppImage to run extracted beside the package's checks. Empty: not tried.
+
+.EXAMPLE
+    pwsh -NoProfile -File scripts/install-check.ps1 -Upgrade target/release/bundle/nsis/Packetloom_0.1.1_x64-setup.exe
+#>
+[CmdletBinding()]
+param(
+    [string]$Bundle = "",
+    [string]$Upgrade = "",
+    [string]$AppImage = "",
+    [ValidateRange(1, 60)][double]$Patience = 1
+)
+
+. (Join-Path $PSScriptRoot "self-test-common.ps1")
+Set-Patience $Patience
+$system = Get-SystemName
+$root = Get-RepositoryRoot
+$checks = New-CheckList
+$ownBefore = Get-OwnFolderState
+$folders = New-RunFolders -Name "install-check"
+$shell = (Get-Process -Id $PID).Path
+Write-Host "install check on $system"
+
+# The version of the workspace, as Cargo.toml has it, and the next one.
+function Get-RepositoryVersion {
+    $found = Select-String -Path (Join-Path $root "Cargo.toml") -Pattern '^version = "(\d+\.\d+\.\d+)"' | Select-Object -First 1
+    if ($null -eq $found) { throw "Cargo.toml names no version" }
+    return $found.Matches[0].Groups[1].Value
+}
+
+function Get-NextVersion {
+    $parts = (Get-RepositoryVersion) -split '\.'
+    return ("{0}.{1}.{2}" -f $parts[0], $parts[1], ([int]$parts[2] + 1))
+}
+
+# The bundle of `$Version` under target/release/bundle, by the patterns of this system; or the
+# one given, as it is.
+function Find-Bundle {
+    param([string]$Given, [string[]]$Patterns, [string]$Version)
+    if ($Given -ne "" -and $Given -ne "next") {
+        if (-not (Test-Path -LiteralPath $Given)) { throw "$Given is not there" }
+        return (Resolve-Path -LiteralPath $Given).Path
+    }
+    # The repository's version under target/release/bundle; the next one where scripts/bundle.ps1
+    # -Version puts it, target/release/bundle-next.
+    $folder = if ($Given -eq "next") { "bundle-next" } else { "bundle" }
+    $found = @()
+    foreach ($pattern in $Patterns) {
+        $found += @(Get-ChildItem -Path (Join-Path $root "target" "release" $folder $pattern) -File -ErrorAction SilentlyContinue |
+            Where-Object { (Get-VersionInName $_.FullName) -eq $Version })
+    }
+    if ($found.Count -eq 0) { throw "no bundle of version $Version found under target/release/$folder for $($Patterns -join ', '): run scripts/bundle.ps1 first" }
+    return ($found | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
+}
+
+function Get-VersionInName {
+    param([string]$Path)
+    if ((Split-Path -Leaf $Path) -match '[_-](\d+\.\d+\.\d+)[_-]') { return $Matches[1] }
+    return ""
+}
+
+# The self-driven smoke test against the programs in `$programs`, in a shell of its own.
+function Invoke-SmokeTest {
+    param([Parameter(Mandatory)][string]$Programs, [Parameter(Mandatory)][string]$Label)
+    $env:DLM_PROGRAMS_FOLDER = $Programs
+    try {
+        & $shell -NoProfile -File (Join-Path $PSScriptRoot "smoke-self-test.ps1") -Patience $Patience 2>&1 | ForEach-Object { Write-Host ("    " + $_) }
+        $code = $LASTEXITCODE
+    } finally {
+        Remove-Item Env:DLM_PROGRAMS_FOLDER -ErrorAction SilentlyContinue
+    }
+    Add-Check $checks "the smoke test, self-driven, is green against the installed copy ($Label)" ($code -eq 0) "exit code $code; programs in $Programs"
+    return ($code -eq 0)
+}
+
+# The installed program started on the run's folder and seen answering, then quit by the word
+# (`--quit`), so that an upgrade finds no program running. 12D's quit without the question is
+# what an installer uses when downloads are at work; here none is.
+function Start-AndQuitInstalled {
+    param([Parameter(Mandatory)][string]$Programs, [Parameter(Mandatory)][string]$Label)
+    $env:DLM_PROGRAMS_FOLDER = $Programs
+    try {
+        $program = Start-Program -Arguments @()
+        $answered = Wait-Until -TimeoutMilliseconds (Get-Patient 60000) -Condition {
+            $status = Invoke-Cli -Arguments @("status", "--json")
+            return ($status.ExitCode -eq 0)
+        }
+        Add-Check $checks "the installed program runs and its engine answers ($Label)" $answered $(if ($answered) { "answered" } else { "no answer within the wait" })
+        $enginesEnded = Stop-Program -Process $program
+        Add-Check $checks "the installed program quit on the word and its engine ended with it ($Label)" ($program.HasExited -and $enginesEnded) "exit code $($program.ExitCode)"
+    } finally {
+        Remove-Item Env:DLM_PROGRAMS_FOLDER -ErrorAction SilentlyContinue
+    }
+}
+
+function Test-Layout {
+    param([Parameter(Mandatory)][string]$Programs, [Parameter(Mandatory)][string]$Extensions, [Parameter(Mandatory)][string]$Label)
+    $suffix = if ($system -eq "windows") { ".exe" } else { "" }
+    $missing = @()
+    foreach ($name in "packetloom", "packetloom-engine", "packetloom-cli", "packetloom-bridge") {
+        if (-not (Test-Path -LiteralPath (Join-Path $Programs "$name$suffix"))) { $missing += "$name$suffix" }
+    }
+    foreach ($browser in "chrome", "edge", "firefox") {
+        if (-not (Test-Path -LiteralPath (Join-Path $Extensions $browser "manifest.json"))) { $missing += "extensions/$browser/manifest.json" }
+    }
+    Add-Check $checks "the four programs and the three packages of the extension are in their places ($Label)" ($missing.Count -eq 0) $(
+        if ($missing.Count -eq 0) { "programs in $Programs; extensions in $Extensions" } else { "missing: $($missing -join ', ')" })
+}
+
+function Invoke-Silently {
+    param([Parameter(Mandatory)][string]$Program, [string[]]$Arguments = @(), [int]$TimeoutMilliseconds = 300000)
+    $process = Start-Process -FilePath $Program -ArgumentList $Arguments -PassThru -Wait:$false
+    $null = $process.WaitForExit($TimeoutMilliseconds)
+    if (-not $process.HasExited) {
+        Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+        return -1
+    }
+    return $process.ExitCode
+}
+
+function Invoke-Sudo {
+    param([Parameter(Mandatory)][string[]]$Arguments)
+    $said = @(& sudo -n @Arguments 2>&1 | ForEach-Object { "$_" })
+    return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Said = ($said -join "`n") }
+}
+
+$exitCode = 1
+try {
+    if ($system -eq "windows") {
+        # --- Windows: the NSIS installer for the current user ----------------------------------------
+        $installer = Find-Bundle -Given $Bundle -Patterns @("nsis/*-setup.exe") -Version (Get-RepositoryVersion)
+        $expected = Get-VersionInName $installer
+        Write-Host "  installer $installer (version $expected)"
+        $uninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall"
+        $programsMenu = [Environment]::GetFolderPath("Programs")
+        $desktop = [Environment]::GetFolderPath("DesktopDirectory")
+        $snapshot = {
+            [pscustomobject]@{
+                Uninstall = @(Get-ChildItem -Path $uninstallKey -ErrorAction SilentlyContinue | ForEach-Object { $_.PSChildName })
+                Software = @(Get-ChildItem -Path "HKCU:\Software" -ErrorAction SilentlyContinue | ForEach-Object { $_.PSChildName })
+                Menu = @(Get-ChildItem -Path $programsMenu -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+                Desktop = @(Get-ChildItem -Path $desktop -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+                Local = @(Get-ChildItem -Path $env:LOCALAPPDATA -Directory -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
+            }
+        }
+        $before = & $snapshot
+
+        $code = Invoke-Silently -Program $installer -Arguments @("/S")
+        Add-Check $checks "the installer ran without a question and ended with 0" ($code -eq 0) "exit code $code"
+        $after = & $snapshot
+        $newKeys = @($after.Uninstall | Where-Object { $before.Uninstall -notcontains $_ })
+        $installDir = ""
+        $displayVersion = ""
+        foreach ($key in $newKeys) {
+            $values = Get-ItemProperty -Path (Join-Path $uninstallKey $key) -ErrorAction SilentlyContinue
+            if ($null -ne $values -and "$($values.InstallLocation)" -ne "") {
+                $installDir = "$($values.InstallLocation)".Trim('"')
+                $displayVersion = "$($values.DisplayVersion)"
+            }
+        }
+        if ($installDir -eq "") { $installDir = Join-Path $env:LOCALAPPDATA "Packetloom" }
+        Add-Check $checks "the installer wrote one uninstall key of the user's, naming where it installed" ($newKeys.Count -eq 1 -and (Test-Path -LiteralPath $installDir)) "keys: $($newKeys -join ', '); folder: $installDir; version $displayVersion"
+        Add-Check $checks "the version the key says is the bundle's" ($displayVersion -eq $expected) "key $displayVersion, bundle $expected"
+        $newMenu = @($after.Menu | Where-Object { $before.Menu -notcontains $_ })
+        $newDesktop = @($after.Desktop | Where-Object { $before.Desktop -notcontains $_ })
+        Write-Host "  shortcuts: $(($newMenu + $newDesktop) -join '; ')"
+        Test-Layout -Programs $installDir -Extensions (Join-Path $installDir "extensions") -Label "installed"
+        $null = Invoke-SmokeTest -Programs $installDir -Label "installed"
+
+        if ($Upgrade -ne "") {
+            $next = Find-Bundle -Given $Upgrade -Patterns @("nsis/*-setup.exe") -Version (Get-NextVersion)
+            $nextVersion = Get-VersionInName $next
+            Start-AndQuitInstalled -Programs $installDir -Label "before the upgrade"
+            $code = Invoke-Silently -Program $next -Arguments @("/S")
+            Add-Check $checks "the next version installed over the first without a question" ($code -eq 0) "exit code $code"
+            $keys = @((& $snapshot).Uninstall | Where-Object { $before.Uninstall -notcontains $_ })
+            $upgraded = ""
+            foreach ($key in $keys) {
+                $values = Get-ItemProperty -Path (Join-Path $uninstallKey $key) -ErrorAction SilentlyContinue
+                if ($null -ne $values) { $upgraded = "$($values.DisplayVersion)" }
+            }
+            $fileVersion = "$((Get-Item -LiteralPath (Join-Path $installDir 'packetloom.exe')).VersionInfo.ProductVersion)"
+            Add-Check $checks "the key and the program say the next version, and one key stands" ($keys.Count -eq 1 -and $upgraded -eq $nextVersion -and $fileVersion.StartsWith($nextVersion)) "key $upgraded, program $fileVersion, bundle $nextVersion; keys $($keys.Count)"
+            Test-Layout -Programs $installDir -Extensions (Join-Path $installDir "extensions") -Label "upgraded"
+            $null = Invoke-SmokeTest -Programs $installDir -Label "upgraded"
+        }
+
+        $uninstaller = Join-Path $installDir "uninstall.exe"
+        Add-Check $checks "the uninstaller is in the folder" (Test-Path -LiteralPath $uninstaller) $uninstaller
+        if (Test-Path -LiteralPath $uninstaller) {
+            # A silent NSIS uninstaller copies itself to the temporary folder (`Au_.exe`), returns at
+            # once and goes on from there: the copy's end, the folder and the key are waited for.
+            $null = Invoke-Silently -Program $uninstaller -Arguments @("/S")
+            $gone = Wait-Until -TimeoutMilliseconds (Get-Patient 120000) -Condition {
+                (-not (Test-Path -LiteralPath $installDir)) -and
+                (@(Get-Process -Name "Au_" -ErrorAction SilentlyContinue).Count -eq 0) -and
+                (@((& $snapshot).Uninstall | Where-Object { $before.Uninstall -notcontains $_ }).Count -eq 0)
+            }
+            Add-Check $checks "the uninstaller removed the folder it installed into and its key, and ended" $gone $installDir
+        }
+        $last = & $snapshot
+        $leftKeys = @($last.Uninstall | Where-Object { $before.Uninstall -notcontains $_ })
+        $leftSoftware = @($last.Software | Where-Object { $before.Software -notcontains $_ })
+        $leftMenu = @($last.Menu | Where-Object { $before.Menu -notcontains $_ })
+        $leftDesktop = @($last.Desktop | Where-Object { $before.Desktop -notcontains $_ })
+        $leftLocal = @($last.Local | Where-Object { $before.Local -notcontains $_ })
+        # The uninstaller of Tauri's NSIS template removes the uninstall key and the shortcuts, and
+        # leaves the key Software\<publisher>\<product> it wrote, whose one value, the default one,
+        # names the folder it installed into (read at 12B's first install on the development
+        # machine; docs/phase-12-plan.md, section 4.5: 12D's hook of the uninstaller removes it).
+        # That tree alone, with nothing but that value in it, is said as what it is and removed by
+        # this check, so that the machine is left as before; anything else left fails the check.
+        $publisherKey = $null
+        if ($leftSoftware.Count -eq 1) {
+            $key = Join-Path "HKCU:\Software" $leftSoftware[0]
+            $inside = @(Get-ChildItem -Path $key -Recurse -ErrorAction SilentlyContinue)
+            $valueNames = @((Get-Item -Path $key).GetValueNames())
+            foreach ($subKey in $inside) { $valueNames += @($subKey.GetValueNames()) }
+            $other = @($valueNames | Where-Object { $_ -ne "" })
+            $folderNamed = ""
+            if ($inside.Count -eq 1) { $folderNamed = "$($inside[0].GetValue(''))" }
+            if ($inside.Count -le 1 -and $other.Count -eq 0 -and ($folderNamed -eq "" -or $folderNamed.TrimEnd('\') -eq $installDir.TrimEnd('\'))) { $publisherKey = $key }
+        }
+        $left = @($leftKeys + ($leftSoftware | Where-Object { $null -eq $publisherKey }) + $leftMenu + $leftDesktop + $leftLocal)
+        $said = if ($left.Count -eq 0) { "the hive, the Start menu, the desktop and the user's local folder as before" } else { "left: $($left -join '; ')" }
+        if ($null -ne $publisherKey) {
+            Remove-Item -Path $publisherKey -Recurse -Force -ErrorAction SilentlyContinue
+            $said += "; the key $publisherKey of Tauri's template, with the folder it installed into as its one value, left by the uninstaller and removed by this check (12D's hook of the uninstaller removes it)"
+        }
+        Add-Check $checks "nothing of the installation is left: no key of the user's hive, no shortcut, no folder" ($left.Count -eq 0) $said
+    } elseif ($system -eq "linux") {
+        # --- Linux: the .deb, and an AppImage run extracted --------------------------------------------
+        $package = Find-Bundle -Given $Bundle -Patterns @("deb/*.deb") -Version (Get-RepositoryVersion)
+        $expected = Get-VersionInName $package
+        Write-Host "  package $package (version $expected)"
+        $result = Invoke-Sudo -Arguments @("dpkg", "-i", $package)
+        Add-Check $checks "the package installed without a question and dpkg ended with 0" ($result.ExitCode -eq 0) "exit code $($result.ExitCode)$(if ($result.ExitCode -ne 0) { ': ' + $result.Said })"
+        $listed = @(& dpkg -L packetloom 2>$null)
+        $extensions = @($listed | Where-Object { $_ -match '/extensions$' } | Select-Object -First 1)
+        $extensionsFolder = if ($extensions.Count -gt 0) { $extensions[0] } else { "/usr/lib/packetloom/extensions" }
+        Write-Host "  the package holds $($listed.Count) entries; the extension's packages at $extensionsFolder"
+        Add-Check $checks "the extension's packages sit where the engine looks for them (lib/packetloom beside bin)" ($extensionsFolder -eq "/usr/lib/packetloom/extensions") $extensionsFolder
+        Add-Check $checks "the package carries a desktop entry" (@($listed | Where-Object { $_ -match '/applications/.*\.desktop$' }).Count -gt 0) ""
+        $installed = "$(& dpkg-query -W -f='${Version}' packetloom 2>$null)"
+        Add-Check $checks "the version dpkg says is the bundle's" ($installed -eq $expected) "dpkg $installed, bundle $expected"
+        Test-Layout -Programs "/usr/bin" -Extensions $extensionsFolder -Label "installed"
+        $null = Invoke-SmokeTest -Programs "/usr/bin" -Label "installed"
+
+        if ($Upgrade -ne "") {
+            $next = Find-Bundle -Given $Upgrade -Patterns @("deb/*.deb") -Version (Get-NextVersion)
+            $nextVersion = Get-VersionInName $next
+            Start-AndQuitInstalled -Programs "/usr/bin" -Label "before the upgrade"
+            $result = Invoke-Sudo -Arguments @("dpkg", "-i", $next)
+            Add-Check $checks "the next version installed over the first" ($result.ExitCode -eq 0) "exit code $($result.ExitCode)$(if ($result.ExitCode -ne 0) { ': ' + $result.Said })"
+            $installed = "$(& dpkg-query -W -f='${Version}' packetloom 2>$null)"
+            Add-Check $checks "dpkg says the next version" ($installed -eq $nextVersion) "dpkg $installed, bundle $nextVersion"
+            Test-Layout -Programs "/usr/bin" -Extensions $extensionsFolder -Label "upgraded"
+            $null = Invoke-SmokeTest -Programs "/usr/bin" -Label "upgraded"
+        }
+
+        $result = Invoke-Sudo -Arguments @("dpkg", "--purge", "packetloom")
+        Add-Check $checks "the package was removed and purged" ($result.ExitCode -eq 0) "exit code $($result.ExitCode)$(if ($result.ExitCode -ne 0) { ': ' + $result.Said })"
+        $left = @()
+        foreach ($path in "/usr/bin/packetloom", "/usr/bin/packetloom-engine", "/usr/bin/packetloom-cli", "/usr/bin/packetloom-bridge", "/usr/lib/packetloom", "/usr/share/applications/packetloom.desktop") {
+            if (Test-Path -LiteralPath $path) { $left += $path }
+        }
+        Add-Check $checks "nothing of the package is left in /usr" ($left.Count -eq 0) $(if ($left.Count -eq 0) { "the programs, the resources and the desktop entry gone" } else { "left: $($left -join ', ')" })
+
+        if ($AppImage -ne "") {
+            $image = (Resolve-Path -LiteralPath $AppImage).Path
+            $extracted = Join-Path $folders "appimage"
+            $null = New-Item -ItemType Directory -Force -Path $extracted
+            & chmod +x $image
+            Push-Location $extracted
+            try {
+                $null = & $image --appimage-extract 2>&1
+                $code = $LASTEXITCODE
+            } finally {
+                Pop-Location
+            }
+            $appRoot = Join-Path $extracted "squashfs-root"
+            Add-Check $checks "the AppImage extracted itself (run extracted: the runners have no FUSE)" ($code -eq 0 -and (Test-Path -LiteralPath (Join-Path $appRoot "usr" "bin" "packetloom"))) "exit code $code"
+            Test-Layout -Programs (Join-Path $appRoot "usr" "bin") -Extensions (Join-Path $appRoot "usr" "lib" "packetloom" "extensions") -Label "AppImage, extracted"
+            $null = Invoke-SmokeTest -Programs (Join-Path $appRoot "usr" "bin") -Label "AppImage, extracted"
+        }
+    } else {
+        # --- macOS: the .dmg, its bundle copied to the run's folder ------------------------------------
+        $image = Find-Bundle -Given $Bundle -Patterns @("dmg/*.dmg") -Version (Get-RepositoryVersion)
+        $expected = Get-VersionInName $image
+        Write-Host "  image $image (version $expected)"
+        $mount = Join-Path $folders "dmg"
+        $null = New-Item -ItemType Directory -Force -Path $mount
+        $null = & hdiutil attach $image -nobrowse -readonly -mountpoint $mount 2>&1
+        $attached = $LASTEXITCODE -eq 0
+        $apps = @(Get-ChildItem -LiteralPath $mount -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "*.app" })
+        Add-Check $checks "the image attached and holds one bundle" ($attached -and $apps.Count -eq 1) "$($apps.Count) bundle(s): $(($apps | ForEach-Object { $_.Name }) -join ', ')"
+        $copy = Join-Path $folders "Packetloom.app"
+        if ($apps.Count -ge 1) {
+            & cp -R $apps[0].FullName $copy
+        }
+        if ($attached) { $null = & hdiutil detach $mount -force 2>&1 }
+        $programs = Join-Path $copy "Contents" "MacOS"
+        $resources = Join-Path $copy "Contents" "Resources"
+        Test-Layout -Programs $programs -Extensions (Join-Path $resources "extensions") -Label "the bundle"
+        $plist = Join-Path $copy "Contents" "Info.plist"
+        $floor = "$(& /usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' $plist 2>$null)"
+        $version = "$(& /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' $plist 2>$null)"
+        Add-Check $checks "the bundle names macOS 14.0 as its floor (D167) and the bundle's version" ($floor -eq "14.0" -and $version -eq $expected) "floor $floor, version $version, bundle $expected"
+        $null = Invoke-SmokeTest -Programs $programs -Label "the bundle"
+
+        if ($Upgrade -ne "") {
+            $next = Find-Bundle -Given $Upgrade -Patterns @("dmg/*.dmg") -Version (Get-NextVersion)
+            $nextVersion = Get-VersionInName $next
+            Start-AndQuitInstalled -Programs $programs -Label "before the upgrade"
+            $nextMount = Join-Path $folders "dmg-next"
+            $null = New-Item -ItemType Directory -Force -Path $nextMount
+            $null = & hdiutil attach $next -nobrowse -readonly -mountpoint $nextMount 2>&1
+            $nextApps = @(Get-ChildItem -LiteralPath $nextMount -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "*.app" })
+            if ($nextApps.Count -ge 1) {
+                & rm -rf $copy
+                & cp -R $nextApps[0].FullName $copy
+            }
+            $null = & hdiutil detach $nextMount -force 2>&1
+            $version = "$(& /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' $plist 2>$null)"
+            Add-Check $checks "the next version's bundle replaced the first" ($nextApps.Count -eq 1 -and $version -eq $nextVersion) "version $version, bundle $nextVersion"
+            Test-Layout -Programs $programs -Extensions (Join-Path $resources "extensions") -Label "upgraded"
+            $null = Invoke-SmokeTest -Programs $programs -Label "upgraded"
+        }
+        & rm -rf $copy
+        Add-Check $checks "the copy of the bundle is gone" (-not (Test-Path -LiteralPath $copy)) $copy
+    }
+} catch {
+    Add-Check $checks "the check ran to its end" $false "$_"
+}
+
+Add-OwnFolderCheck $checks $ownBefore
+$exitCode = Complete-CheckList $checks "install check"
+Write-ChecksSummary -List $checks -Title "Install check ($system)"
+if ($exitCode -ne 0) {
+    Write-Host "the folder of this run is kept: $folders"
+} else {
+    Remove-RunFolders
+}
+exit $exitCode
