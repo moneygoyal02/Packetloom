@@ -26,7 +26,15 @@
     A version for this build in place of the one of Cargo.toml, or `next`, the one of Cargo.toml
     with its last number raised by one: the install check upgrades to it
     (scripts/install-check.ps1). The programs keep their own version; the bundle and the main
-    program's metadata carry this one, and the bundles go to target/release/bundle-next.
+    program's metadata carry this one, and the bundles go to target/release/bundle-next, while
+    what target/release/bundle held is kept as it was (Tauri's bundler of macOS would remove it).
+
+.PARAMETER Release
+    The folder of the release build: target/release as a rule. For the scratch test of the
+    functions that keep the bundles, with -FunctionsOnly.
+
+.PARAMETER FunctionsOnly
+    Define the functions and stop, for a scratch test that dot-sources this script.
 
 .EXAMPLE
     pwsh -NoProfile -File scripts/bundle.ps1 -Bundles nsis
@@ -35,14 +43,18 @@
 [CmdletBinding()]
 param(
     [string[]]$Bundles = @(),
-    [ValidatePattern('^(\d+\.\d+\.\d+|next)?$')][string]$Version = ""
+    [ValidatePattern('^(\d+\.\d+\.\d+|next)?$')][string]$Version = "",
+    # The folder of the release build, target/release as a rule; another for the scratch test of
+    # the functions below, which dot-sources this script with -FunctionsOnly.
+    [string]$Release = "",
+    [switch]$FunctionsOnly
 )
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $onWindows = [System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::Windows)
 $suffix = if ($onWindows) { ".exe" } else { "" }
-$release = Join-Path $root "target" "release"
+$release = if ($Release -ne "") { $Release } else { Join-Path $root "target" "release" }
 $tauriFolder = Join-Path $root "apps" "desktop" "src-tauri"
 $binaries = Join-Path $tauriFolder "binaries"
 $bundleInput = Join-Path $release "bundle-input"
@@ -58,6 +70,75 @@ function Get-RepositoryVersion {
     if ($null -eq $found) { throw "Cargo.toml names no version" }
     return $found.Matches[0].Groups[1].Value
 }
+
+# --- A build of another version keeps the bundles that are there ---------------------------------
+#
+# Tauri's bundler of macOS removes the whole of target/release/bundle/dmg before it writes a new
+# image, and the bundle's folder (target/release/bundle/macos/<name>.app) before it writes a new
+# bundle: the second build of 12B's install check (the next version, for the upgrade) left no image
+# of the repository's version behind (ci #150, the second dispatch of Phase 12). The installers of
+# Windows and the packages of Linux replace a file of their own name alone and leave the others
+# (ci #147, #150). So a build of another version moves everything under target/release/bundle aside
+# first (Save-Bundles), builds into an empty folder, moves what it made to target/release/bundle-next
+# (Move-BuildToNext), puts the first folder back (Restore-Bundles) and reads that every file it held
+# is there again, with its size (Test-BundlesRestored).
+
+# Moves target/release/bundle aside and returns what it held: the relative path and the size of
+# every file, for the reading afterwards. Nothing there: an empty inventory.
+function Save-Bundles {
+    param([Parameter(Mandatory)][string]$ReleaseFolder)
+    $bundleFolder = Join-Path $ReleaseFolder "bundle"
+    $stash = Join-Path $ReleaseFolder "bundle-kept"
+    $inventory = @{}
+    if (Test-Path -LiteralPath $stash) { Remove-Item -LiteralPath $stash -Recurse -Force }
+    if (Test-Path -LiteralPath $bundleFolder) {
+        foreach ($file in @(Get-ChildItem -LiteralPath $bundleFolder -Recurse -File)) {
+            $inventory[$file.FullName.Substring($bundleFolder.Length + 1)] = $file.Length
+        }
+        Move-Item -LiteralPath $bundleFolder -Destination $stash
+    }
+    return $inventory
+}
+
+# Moves what the build left under target/release/bundle to target/release/bundle-next, whole.
+function Move-BuildToNext {
+    param([Parameter(Mandatory)][string]$ReleaseFolder)
+    $bundleFolder = Join-Path $ReleaseFolder "bundle"
+    $next = Join-Path $ReleaseFolder "bundle-next"
+    if (Test-Path -LiteralPath $next) { Remove-Item -LiteralPath $next -Recurse -Force }
+    if (Test-Path -LiteralPath $bundleFolder) {
+        Move-Item -LiteralPath $bundleFolder -Destination $next
+    } else {
+        $null = New-Item -ItemType Directory -Force -Path $next
+    }
+}
+
+# Puts the folder Save-Bundles moved aside back as target/release/bundle.
+function Restore-Bundles {
+    param([Parameter(Mandatory)][string]$ReleaseFolder)
+    $bundleFolder = Join-Path $ReleaseFolder "bundle"
+    $stash = Join-Path $ReleaseFolder "bundle-kept"
+    if (Test-Path -LiteralPath $bundleFolder) { Remove-Item -LiteralPath $bundleFolder -Recurse -Force }
+    if (Test-Path -LiteralPath $stash) {
+        Move-Item -LiteralPath $stash -Destination $bundleFolder
+    }
+}
+
+# Every file of the inventory is under target/release/bundle again with its size; the ones that
+# are not, by their relative paths.
+function Test-BundlesRestored {
+    param([Parameter(Mandatory)][string]$ReleaseFolder, [Parameter(Mandatory)][hashtable]$Inventory)
+    $bundleFolder = Join-Path $ReleaseFolder "bundle"
+    $missing = @()
+    foreach ($relative in ($Inventory.Keys | Sort-Object)) {
+        $file = Join-Path $bundleFolder $relative
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { $missing += $relative; continue }
+        if ((Get-Item -LiteralPath $file).Length -ne $Inventory[$relative]) { $missing += "$relative (the size changed)" }
+    }
+    return $missing
+}
+
+if ($FunctionsOnly) { return }
 
 if ($Version -eq "next") {
     $parts = (Get-RepositoryVersion) -split '\.'
@@ -119,44 +200,52 @@ if ($Version -ne "") {
 if ($Bundles.Count -gt 0) {
     $arguments += @("--bundles", ($Bundles -join ","))
 }
+$kept = @{}
+if ($Version -ne "") {
+    $kept = Save-Bundles -ReleaseFolder $release
+    Say ("the bundles that are there moved aside ({0} files) for the build of {1}" -f $kept.Count, $Version)
+}
 $pnpm = if ($onWindows) { "pnpm.cmd" } else { "pnpm" }
 Say ("{0} {1}" -f $pnpm, ($arguments -join " "))
-Push-Location $root
+$code = 1
 try {
-    & $pnpm @arguments
-    $code = $LASTEXITCODE
+    Push-Location $root
+    try {
+        & $pnpm @arguments
+        $code = $LASTEXITCODE
+    } finally {
+        Pop-Location
+    }
 } finally {
-    Pop-Location
+    # Even after a build that was stopped, the folder goes back: the bundles of the repository's
+    # version are what the run keeps and what the install check reads first.
+    if ($Version -ne "") {
+        Move-BuildToNext -ReleaseFolder $release
+        Restore-Bundles -ReleaseFolder $release
+    }
 }
 if ($code -ne 0) {
     Write-Host "bundle  FAILED: tauri build ended with $code"
+}
+if ($Version -ne "") {
+    $missing = @(Test-BundlesRestored -ReleaseFolder $release -Inventory $kept)
+    if ($missing.Count -gt 0) {
+        Write-Host ("bundle  FAILED: after the build of {0} these files of target/release/bundle are not as they were: {1}" -f $Version, ($missing -join ", "))
+        exit 1
+    }
+    Say ("the {0} files of target/release/bundle are back as they were; the build of {1} is under target/release/bundle-next" -f $kept.Count, $Version)
+}
+if ($code -ne 0) {
     exit $code
 }
 
-# What was made, with its size. A build of another version is moved to target/release/bundle-next,
-# so that target/release/bundle holds the bundles of the repository's version alone (the ones a
-# run keeps with it) and the install check finds the next version where it looks for it.
-$bundleFolder = Join-Path $release "bundle"
-$madeNames = @("*.exe", "*.msi", "*.deb", "*.AppImage", "*.rpm", "*.dmg")
-# The bundler's own tools (linuxdeploy and its plugin, fetched into appimage/tools) are no bundle.
+# What was made, with its size: under target/release/bundle, or under target/release/bundle-next
+# for a build of another version (the install check finds the next version there). The bundler's
+# own tools (linuxdeploy and its plugin, fetched into appimage/tools) are no bundle.
+$bundleFolder = if ($Version -ne "") { Join-Path $release "bundle-next" } else { Join-Path $release "bundle" }
 $made = @(Get-ChildItem -LiteralPath $bundleFolder -Recurse -File -ErrorAction SilentlyContinue |
-    Where-Object { $_.Extension -in ".exe", ".msi", ".deb", ".AppImage", ".rpm", ".dmg" -and $_.FullName -notmatch '[\\/]bundle[\\/](nsis|msi)[\\/].*[\\/]' -and $_.FullName -notmatch '[\\/]tools[\\/]' })
+    Where-Object { $_.Extension -in ".exe", ".msi", ".deb", ".AppImage", ".rpm", ".dmg" -and $_.FullName -notmatch '[\\/]bundle(-next)?[\\/](nsis|msi)[\\/].*[\\/]' -and $_.FullName -notmatch '[\\/]tools[\\/]' })
 $apps = @(Get-ChildItem -LiteralPath $bundleFolder -Directory -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "*.app" })
-if ($Version -ne "") {
-    $nextFolder = Join-Path $release "bundle-next"
-    $moved = @()
-    foreach ($item in ($made + $apps)) {
-        if ($item.FullName -notmatch ("[\\/_-]" + [regex]::Escape($Version) + "[\\/_-]") -and $item.Name -notlike "*.app") { continue }
-        $relative = $item.FullName.Substring($bundleFolder.Length + 1)
-        $to = Join-Path $nextFolder $relative
-        $null = New-Item -ItemType Directory -Force -Path (Split-Path -Parent $to)
-        if (Test-Path -LiteralPath $to) { Remove-Item -LiteralPath $to -Recurse -Force }
-        Move-Item -LiteralPath $item.FullName -Destination $to -Force
-        $moved += Get-Item -LiteralPath $to
-    }
-    $made = @($moved | Where-Object { -not $_.PSIsContainer })
-    $apps = @($moved | Where-Object { $_.PSIsContainer })
-}
 $lines = @()
 foreach ($file in $made) {
     $lines += ("| {0} | {1} bytes ({2} MiB) |" -f $file.FullName.Substring($root.Length + 1).Replace("\", "/"), $file.Length.ToString("N0", [Globalization.CultureInfo]::InvariantCulture), ($file.Length / 1MB).ToString("N1", [Globalization.CultureInfo]::InvariantCulture))
