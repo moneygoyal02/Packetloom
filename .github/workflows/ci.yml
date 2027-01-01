@@ -301,14 +301,18 @@ jobs:
       # against the installed copy, quits it, installs the next version over it, runs the smoke
       # test again, uninstalls, and looks at the user's hive, the Start menu, the desktop and the
       # user's local folder afterwards (scripts/install-check.ps1). The bundles are kept with the
-      # run for seven days.
+      # run for seven days. The two steps run whatever the steps before them found, as the
+      # self-driven tests do: a baseline that moved (ci #149, the first macOS run of Phase 12)
+      # fails the job and hides nothing of the bundles' reading.
       - name: Bundles
+        if: ${{ !cancelled() }}
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           pwsh -NoProfile -File scripts/bundle.ps1 -Bundles nsis,msi
           pwsh -NoProfile -File scripts/bundle.ps1 -Bundles nsis -Version next
       - name: Install check
+        if: ${{ !cancelled() }}
         shell: pwsh
         run: pwsh -NoProfile -File scripts/install-check.ps1 -Upgrade next -Patience 8
       - uses: actions/upload-artifact@v7
@@ -597,10 +601,12 @@ jobs:
       # is an artefact alone: the runner installs none. The bundles are kept with the run for
       # seven days.
       - name: Bundles
+        if: ${{ !cancelled() }}
         run: |
           pwsh -NoProfile -File scripts/bundle.ps1 -Bundles deb,appimage,rpm
           pwsh -NoProfile -File scripts/bundle.ps1 -Bundles deb -Version next
       - name: Install check
+        if: ${{ !cancelled() }}
         env:
           WEBKIT_DISABLE_COMPOSITING_MODE: "1"
           WEBKIT_DISABLE_DMABUF_RENDERER: "1"
@@ -805,10 +811,12 @@ jobs:
       # ~/Library are looked at by the smoke test (scripts/install-check.ps1). The bundles are kept
       # with the run for seven days.
       - name: Bundles
+        if: ${{ !cancelled() }}
         run: |
           pwsh -NoProfile -File scripts/bundle.ps1 -Bundles app,dmg
           pwsh -NoProfile -File scripts/bundle.ps1 -Bundles dmg -Version next
       - name: Install check
+        if: ${{ !cancelled() }}
         run: pwsh -NoProfile -File scripts/install-check.ps1 -Upgrade next -Patience 8
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
