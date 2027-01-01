@@ -23,12 +23,35 @@
 # Phase 11, subphase 11H, it ends with the soak in its shorter form (docs/phase-11-plan.md,
 # section 4.6): twenty minutes of the engine process under rounds of small downloads, whole
 # and under faults, its memory read by the monitor and held flat.
+#
+# Since Phase 12, subphase 12A, a push of documents and ledgers alone does not run these jobs
+# (`paths-ignore` below): docs.yml reads such a push in a minute without a compiler, and
+# audit.yml runs the audit of dependencies every week whatever is pushed, so that an advisory
+# published between two pushes of code is still seen within the week (docs/roadmap.md, D172,
+# point H).
 
 name: ci
 
 on:
   push:
+    # Every branch, and no tag: a tag alone starts nothing here. The tag `phase-11-close` on a
+    # tree a push had already built ran the two jobs once more (ci #145, 2027-01-01); a release
+    # tag of Phase 12, when there is a release, gets a workflow of its own (docs/phase-12-plan.md,
+    # section 4.9).
+    branches: ["**"]
+    # A push that changes documents and the ledgers alone runs docs.yml in the jobs' place
+    # (Phase 12, subphase 12A; docs/roadmap.md, D172, point H; the branch `main` has no required
+    # check that would wait for these jobs, read on 2027-01-01). A change of this file or of
+    # anything else runs the jobs as before.
+    paths-ignore:
+      - "docs/**"
+      - "README.md"
+      - "**/*.csv"
   pull_request:
+    paths-ignore:
+      - "docs/**"
+      - "README.md"
+      - "**/*.csv"
   workflow_dispatch:
     inputs:
       stress:

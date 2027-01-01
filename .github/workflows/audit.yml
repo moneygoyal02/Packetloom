@@ -1,0 +1,49 @@
+# The audit of dependencies on a schedule (Phase 12, subphase 12A; docs/roadmap.md, D172,
+# point H; docs/security.md, section 11): the same three checks the Linux job of ci.yml runs on
+# every push of code (`cargo audit`, `cargo deny check`, `pnpm audit`), here once a week and on
+# request, so that an advisory published between two pushes, or while pushes change documents
+# alone, is seen within the week. The policy is the repository's (.cargo/audit.toml, deny.toml;
+# D168): a vulnerability of any severity fails, the four crates the database calls unmaintained
+# are allowed by name. Nothing is compiled: the three read the lock files.
+#
+# ci #145 (2027-01-01) is the case this answers: RUSTSEC-2026-0752, published on 2026-12-31 for
+# zbus 5.19.2, failed the first push after it, a push of a tag, where ci #144 on the same tree
+# had passed the day before.
+
+name: audit
+
+on:
+  schedule:
+    # Mondays at 06:00 UTC.
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dependencies:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22.14.0
+          package-manager-cache: false
+      - name: Tools
+        run: |
+          npm install --global "$(node -p "require('./package.json').packageManager")"
+          pnpm --version
+          rustup toolchain install --no-self-update
+          rustup show
+          pnpm install --frozen-lockfile
+          cargo install cargo-audit --version 0.23.0 --locked
+          cargo install cargo-deny --version 0.22.3 --locked
+      - name: Dependency audit
+        run: |
+          failed=0
+          cargo audit || failed=1
+          cargo deny check || failed=1
+          pnpm audit --audit-level low || failed=1
+          exit "$failed"

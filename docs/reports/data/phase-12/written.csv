@@ -1,2 +1,14 @@
 at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2027-01-01T12:01:10,12-plan,the plan of Phase 12 drafted and the inventory brought in line: documents and the ledger alone and nothing built with target empty since the clean after Phase 11,0,0,0,0,0
+2027-01-01T12:19:33,12A,the cold rebuild of an empty target after the clean that followed Phase 11: the debug builds of xtask and of the engine's test program with their dependencies and nothing run (counted apart from the checks),0,63,1071.9,875.7,262
+2027-01-01T12:21:03,12A,cargo fmt --check on the tree with the two mends applied,0,3,0.1,30.1,7
+2027-01-01T12:21:07,12A,clippy -D warnings of xtask and download-engine with every target,0,24,123.4,128.6,138
+2027-01-01T12:21:39,12A,the tests of xtask with the kill loop's new test of the calibrated window,0,1,0,6.6,7
+2027-01-01T12:21:41,12A,check-architecture with scripts counted-run.ps1 and docs-check.ps1 under its rules,0,89,271.7,522,248
+2027-01-01T12:23:33,12A,the engine's test of a limit changed in the middle as it is (anchored at its first bytes by the mend),101,2,0,0.9,4
+2027-01-01T12:23:35,12A,the same test with a checkpoint every 25 ms (DLM_TESTS_CHECKPOINT_MS=25),101,1,0,0.6,4
+2027-01-01T12:24:52,12A,the limits test once more after target CACHEDIR.TAG was put back (the log folder had made target before cargo so cargo wrote no tag and the tests' support found no build folder: the two rows before this one),0,6,1.6,3.5,4
+2027-01-01T12:24:58,12A,the same test with a checkpoint every 25 ms (DLM_TESTS_CHECKPOINT_MS=25) after the tag was put back,0,6,1.6,3.8,4
+2027-01-01T12:25:24,12A,the notices regenerated for zbus 5.19.3 and checked against the lock files (cargo xtask licenses --notices then --check-notices),0,19,33.7,23.8,33
+2027-01-01T12:26:08,12A,prettier --check over the repository with docs-check.ps1 and the parse of the three workflows (js-yaml of the lock file),1,26,0.1,7.8,10
+2027-01-01T12:26:55,12A,the parse of the three workflows once more as a CommonJS script (the row before failed on the script's own module kind and on nothing of the repository: prettier and docs-check.ps1 had passed),0,0,0,0.3,2

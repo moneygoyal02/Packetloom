@@ -351,7 +351,7 @@ not listed.
 - **x11-dl 2.21.0** (Rust): licence `MIT`; source <https://crates.io/crates/x11-dl/2.21.0>; text [3]
 - **xattr 1.7.0** (Rust): licence `MIT OR Apache-2.0`; source <https://crates.io/crates/xattr/1.7.0>; text [12] [219]
 - **yoke 0.8.4** (Rust): licence `Unicode-3.0`; source <https://crates.io/crates/yoke/0.8.4>; text [96]
-- **zbus 5.19.2** (Rust): licence `MIT`; source <https://crates.io/crates/zbus/5.19.2>; text [220]
+- **zbus 5.19.3** (Rust): licence `MIT`; source <https://crates.io/crates/zbus/5.19.3>; text [220]
 - **zbus_names 4.3.5** (Rust): licence `MIT`; source <https://crates.io/crates/zbus_names/4.3.5>; text [220]
 - **zcheapstr 1.4.0** (Rust): licence `MIT`; source <https://crates.io/crates/zcheapstr/1.4.0>; text [221]
 - **zerofrom 0.1.8** (Rust): licence `Unicode-3.0`; source <https://crates.io/crates/zerofrom/0.1.8>; text [96]
@@ -14487,7 +14487,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### [220] LICENSE of zbus 5.19.2
+### [220] LICENSE of zbus 5.19.3
 
 ```text
 Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors

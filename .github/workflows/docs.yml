@@ -1,0 +1,57 @@
+# A push that changes documents and the ledgers alone (Phase 12, subphase 12A; docs/roadmap.md,
+# D172, point H): ci.yml leaves such a push to this workflow (its `paths-ignore` names the same
+# paths), which reads in a minute and without a compiler what such a push can get wrong:
+# Prettier over the repository, as the jobs of ci.yml run it; the ledgers' shape (eight fields a
+# row, the numbers that are numbers, the sum of what the runs wrote); the trailing bar of every
+# row of a table; the line endings of the documents, the ledgers, the scripts and the workflows;
+# the scripts as ASCII; and that no file names the folder of a user. The last five are
+# scripts/docs-check.ps1, which the development machine runs before such a commit.
+#
+# Nothing of Rust is compiled here: a change of code runs ci.yml, whose Linux job holds the
+# audit of dependencies and the project's rules in full (`cargo xtask check-architecture`).
+
+name: docs
+
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "docs/**"
+      - "README.md"
+      - "**/*.csv"
+  pull_request:
+    paths:
+      - "docs/**"
+      - "README.md"
+      - "**/*.csv"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  documents:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22.14.0
+          package-manager-cache: false
+      - name: Prettier
+        run: |
+          # pnpm as package.json names it, and the packages of the lock file: Prettier among
+          # them, in the version the repository pins. No Rust toolchain is installed.
+          npm install --global "$(node -p "require('./package.json').packageManager")"
+          pnpm install --frozen-lockfile
+          pnpm exec prettier --check .
+      - name: The ledgers, the tables, the line endings, the scripts and the names
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          ./scripts/docs-check.ps1

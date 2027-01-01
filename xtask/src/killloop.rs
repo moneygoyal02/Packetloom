@@ -1251,6 +1251,9 @@ struct Run {
     ending: Ending,
     heard: Heard,
     lasted: Duration,
+    /// When the moment the part waits for was first seen, since the start of the run; none
+    /// where it was not seen. For a part that ends its runs after a time, the start itself.
+    moment_at: Option<Duration>,
     /// What the server had sent as the run went on, from its start to a moment before its end.
     samples: Vec<Sample>,
     /// For a run that was ended by force: whether the file was under its final name a moment
@@ -1259,6 +1262,61 @@ struct Run {
     copying: bool,
     /// The last lines the harness wrote to its standard error.
     errors: Vec<String>,
+}
+
+/// The window the kills in the copy are drawn from (`When::MidCopy`, round F2), per 64 MiB:
+/// the plan's ceiling until a copy was seen whole, and from then on a little more than the
+/// shortest copy seen, so that the kills land in the copy on a machine whose copy is faster
+/// than the plan's ceiling allows for. The first run of `stress` on a Linux runner (the
+/// twelfth dispatch of the macOS job, ci #143) copied 64 to 128 MiB from `/dev/shm` into the
+/// page cache in some 50 to 100 ms where the ceiling of 0.31 s per 64 MiB was made for a copy
+/// between two disks, and 38 of 44 files finished before their kill was due. A copy that is
+/// seen whole is one whose run ended before the kill: from the first sighting of the copy's
+/// file to the end of the run is as long as the copy took, and a little more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CopyWindow {
+    /// The plan's ceiling, per 64 MiB (`Part::after.1`).
+    ceiling: Duration,
+    /// The shortest copy seen whole so far, per 64 MiB, between [`CopyWindow::FLOOR`] and the
+    /// ceiling; none until one was seen.
+    calibrated: Option<Duration>,
+}
+
+impl CopyWindow {
+    /// What a copy is never taken to be shorter than: the kills stay spread over a window
+    /// rather than falling together at its start.
+    const FLOOR: Duration = Duration::from_millis(10);
+
+    /// What the window is beyond the shortest copy seen, in percent: the copy of the next
+    /// file may be a little slower.
+    const MARGIN_PERCENT: u32 = 120;
+
+    const fn new(ceiling: Duration) -> Self {
+        Self {
+            ceiling,
+            calibrated: None,
+        }
+    }
+
+    /// A copy of a file of `megabytes` was seen whole, from the first sighting of its file to
+    /// the end of the run, in `took`: taken per 64 MiB, between the floor and the ceiling, and
+    /// kept where it is the shortest seen.
+    fn saw(&mut self, took: Duration, megabytes: u64) {
+        let megabytes = u32::try_from(megabytes.max(1)).unwrap_or(u32::MAX);
+        let per_64_mib = (took * 64 / megabytes).clamp(Self::FLOOR, self.ceiling);
+        self.calibrated = Some(
+            self.calibrated
+                .map_or(per_64_mib, |shortest| shortest.min(per_64_mib)),
+        );
+    }
+
+    /// The upper bound of the draw, per 64 MiB: the margin beyond the shortest copy seen, and
+    /// never beyond the ceiling.
+    fn upper(&self) -> Duration {
+        self.calibrated.map_or(self.ceiling, |shortest| {
+            (shortest * Self::MARGIN_PERCENT / 100).min(self.ceiling)
+        })
+    }
 }
 
 /// How far a download was when its run was ended by force.
@@ -1431,6 +1489,8 @@ struct Loop<'a> {
     /// closed.
     runs_after_a_kill: u64,
     found_the_database_open: u64,
+    /// The window of the kills in the copy, once a part that kills in the copy has begun.
+    copy_window: Option<CopyWindow>,
     report: String,
 }
 
@@ -1570,6 +1630,7 @@ impl Loop<'_> {
                     ending: Ending::ByItself(code),
                     heard,
                     lasted: started.elapsed(),
+                    moment_at: moment.map(|moment| moment.saturating_duration_since(started)),
                     samples,
                     in_place: false,
                     copying: false,
@@ -1619,6 +1680,7 @@ impl Loop<'_> {
                     ending: ended_by_itself.map_or(Ending::Killed, Ending::ByItself),
                     heard,
                     lasted,
+                    moment_at: moment.map(|moment| moment.saturating_duration_since(started)),
                     samples,
                     in_place,
                     copying,
@@ -1728,9 +1790,18 @@ impl Loop<'_> {
             let wants_more = made < kills_wanted;
             let kill_after = match part.when {
                 When::AfterATime if wants_more => Some(self.generator.seconds(part.after.0, part.after.1)),
-                // Once for each file: the run after it is left to finish.
+                // Once for each file: the run after it is left to finish. A kill in the copy
+                // is drawn from the window the copies seen so far have calibrated.
                 When::Verifying | When::MidCopy if wants_more && !special_done => {
-                    let for_64_mib = self.generator.seconds(part.after.0, part.after.1);
+                    let ceiling = if part.when == When::MidCopy {
+                        self.copy_window
+                            .get_or_insert_with(|| CopyWindow::new(Duration::from_secs_f64(part.after.1)))
+                            .upper()
+                            .as_secs_f64()
+                    } else {
+                        part.after.1
+                    };
+                    let for_64_mib = self.generator.seconds(part.after.0, ceiling);
                     Some(for_64_mib * u32::try_from(megabytes).unwrap_or(64) / 64)
                 }
                 _ => None,
@@ -1740,6 +1811,7 @@ impl Loop<'_> {
                 ending,
                 heard,
                 lasted,
+                moment_at,
                 mut samples,
                 in_place,
                 copying,
@@ -1756,6 +1828,24 @@ impl Loop<'_> {
                 },
             )?;
             recorded |= heard.recorded;
+            // A copy that was seen and ran to the end of its run before the kill was due says
+            // how long a copy takes on this machine: the window of the next kills in the copy
+            // is drawn to it, so that they land in the copy and not after it.
+            if part.when == When::MidCopy
+                && kill_after.is_some()
+                && matches!(ending, Ending::ByItself(_))
+                && let Some(seen_at) = moment_at
+                && let Some(window) = self.copy_window.as_mut()
+            {
+                let took = lasted.saturating_sub(seen_at);
+                window.saw(took, megabytes);
+                let upper = window.upper();
+                self.say(&format!(
+                    "  {place}, run {run}: the copy of {megabytes} MiB ran to the end in {:.3} s before the kill was due; the kills in the copy are drawn from 0 to {:.3} s per 64 MiB from here on",
+                    took.as_secs_f64(),
+                    upper.as_secs_f64()
+                ));
+            }
 
             if after_a_kill && recorded {
                 self.runs_after_a_kill += 1;
@@ -2237,6 +2327,7 @@ pub fn run(repository: &Path, arguments: &[String]) -> Result<(), String> {
         kills: Vec::new(),
         runs_after_a_kill: 0,
         found_the_database_open: 0,
+        copy_window: None,
         report: String::new(),
     };
     looping.say(&format!(
@@ -2834,6 +2925,38 @@ mod tests {
         let row: Vec<&str> = table.lines().nth(1).unwrap().split_whitespace().collect();
         // Before it began, fetching, whole on record, in the copy, in place, completed.
         assert_eq!(row, ["A", "1", "1", "1", "0", "0", "0"]);
+    }
+
+    /// The window of the kills in the copy: the ceiling until a copy was seen whole, then a
+    /// margin beyond the shortest copy seen, taken per 64 MiB, never below the floor and never
+    /// beyond the ceiling, and never widened by a slower copy.
+    #[test]
+    fn the_window_of_the_kills_in_the_copy_follows_the_shortest_copy_seen() {
+        let ceiling = Duration::from_millis(310);
+        let mut window = CopyWindow::new(ceiling);
+        assert_eq!(window.upper(), ceiling);
+        // A copy of 128 MiB that took 100 ms is 50 ms per 64 MiB; the window is a fifth more.
+        window.saw(Duration::from_millis(100), 128);
+        assert_eq!(window.calibrated, Some(Duration::from_millis(50)));
+        assert_eq!(window.upper(), Duration::from_millis(60));
+        // A slower copy widens nothing.
+        window.saw(Duration::from_millis(400), 64);
+        assert_eq!(window.upper(), Duration::from_millis(60));
+        // A faster one narrows it, down to the floor and no further.
+        window.saw(Duration::from_millis(2), 64);
+        assert_eq!(window.calibrated, Some(CopyWindow::FLOOR));
+        assert_eq!(window.upper(), Duration::from_millis(12));
+        // A copy slower than the ceiling, seen first, leaves the ceiling as it is: the margin
+        // never takes the window beyond the plan's.
+        let mut slow = CopyWindow::new(ceiling);
+        slow.saw(Duration::from_secs(1), 64);
+        assert_eq!(slow.calibrated, Some(ceiling));
+        assert_eq!(slow.upper(), ceiling);
+        // And one just below it is given the margin only up to the ceiling.
+        let mut near = CopyWindow::new(ceiling);
+        near.saw(Duration::from_millis(600), 128);
+        assert_eq!(near.calibrated, Some(Duration::from_millis(300)));
+        assert_eq!(near.upper(), ceiling);
     }
 
     #[test]

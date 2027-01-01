@@ -234,18 +234,38 @@ async fn a_limit_changed_in_the_middle_holds_from_the_next_piece() {
     let mut request = lab.request(&server.url("/changed.bin"));
     request.speed_limit = Some(64 * KIB);
     let download = engine.start(request);
-    let numbers = download.watch_progress();
+    let mut numbers = download.watch_progress();
+    // The second is counted from the first bytes the download published, not from its start:
+    // the first answer, and the claim of the file with its write of the record before the
+    // numbers say `downloading`, can take most of a second on a loaded machine (the first run
+    // of `stress` on a macOS runner, with a checkpoint every 25 ms beside three other tests,
+    // read 0 bytes a second after the start). Of the mebibyte, a second at this limit is a
+    // tenth, so the limit is changed with most of the file still to come.
+    let first_bytes = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let bytes = numbers.borrow_and_update().bytes;
+            if bytes > 0 {
+                break bytes;
+            }
+            numbers
+                .changed()
+                .await
+                .expect("the download publishes its numbers while it runs");
+        }
+    })
+    .await
+    .expect("the first bytes within ten seconds");
     let started = Instant::now();
     tokio::time::sleep(Duration::from_secs(1)).await;
-    let after_a_second = numbers.borrow().bytes;
+    let after_a_second = numbers.borrow().bytes - first_bytes;
     // A second's worth, a burst, and the piece that was on its way, at the most.
     assert!(
         after_a_second <= 64 * KIB + 2 * 6 * KIB + 7 * KIB,
-        "{after_a_second} bytes in the first second"
+        "{after_a_second} bytes in the first second (from {first_bytes})"
     );
     assert!(
         after_a_second >= 32 * KIB,
-        "{after_a_second} bytes in the first second"
+        "{after_a_second} bytes in the first second (from {first_bytes})"
     );
 
     download.set_speed_limit(None);
