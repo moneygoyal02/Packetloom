@@ -54,10 +54,22 @@ function Get-BuiltProgram {
     return $path
 }
 
+# The program to start: the built one, or the launcher the environment names
+# (DLM_PROGRAM_LAUNCHER), which takes the program's arguments and starts it with the environment
+# it needs: the `AppRun` of an AppImage run extracted, which sets what GTK, GLib and WebKitGTK
+# look for inside the image (the schemas, the modules, the loaders) and then runs the program in
+# its `usr/bin`, where the engine and the client are found beside it (scripts/install-check.ps1).
 function Get-ProgramPath {
     $path = Get-BuiltProgram -Name $script:ProgramName
     # The program starts its engine from beside its own executable (Phase 7).
     $null = Get-BuiltProgram -Name $script:EngineName
+    $launcher = $env:DLM_PROGRAM_LAUNCHER
+    if (-not [string]::IsNullOrEmpty($launcher)) {
+        if (-not (Test-Path -LiteralPath $launcher)) {
+            throw "the launcher $launcher is not there"
+        }
+        return $launcher
+    }
     return $path
 }
 

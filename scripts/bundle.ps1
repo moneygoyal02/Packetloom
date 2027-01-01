@@ -138,8 +138,9 @@ if ($code -ne 0) {
 # run keeps with it) and the install check finds the next version where it looks for it.
 $bundleFolder = Join-Path $release "bundle"
 $madeNames = @("*.exe", "*.msi", "*.deb", "*.AppImage", "*.rpm", "*.dmg")
+# The bundler's own tools (linuxdeploy and its plugin, fetched into appimage/tools) are no bundle.
 $made = @(Get-ChildItem -LiteralPath $bundleFolder -Recurse -File -ErrorAction SilentlyContinue |
-    Where-Object { $_.Extension -in ".exe", ".msi", ".deb", ".AppImage", ".rpm", ".dmg" -and $_.FullName -notmatch '[\\/]bundle[\\/](nsis|msi)[\\/].*[\\/]' })
+    Where-Object { $_.Extension -in ".exe", ".msi", ".deb", ".AppImage", ".rpm", ".dmg" -and $_.FullName -notmatch '[\\/]bundle[\\/](nsis|msi)[\\/].*[\\/]' -and $_.FullName -notmatch '[\\/]tools[\\/]' })
 $apps = @(Get-ChildItem -LiteralPath $bundleFolder -Directory -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "*.app" })
 if ($Version -ne "") {
     $nextFolder = Join-Path $release "bundle-next"

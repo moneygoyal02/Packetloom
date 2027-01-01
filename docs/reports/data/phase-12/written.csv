@@ -26,3 +26,6 @@ at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2027-01-01T14:05:57,12B,the install check a third time with the empty key's values counted as they are (the row before failed on the check's own count of an empty key and on nothing of the installer),1,21,0,138.9,1
 2027-01-01T14:07:31,12B,the install check a fourth time: the key of the publisher that Tauri's uninstaller leaves with the install folder as its one value said and removed (the two rows before failed on the check's reading of that key),0,22,0,155.4,1
 2027-01-01T14:09:07,12B,prettier --check over the repository with docs-check.ps1 and the parse of the three workflows,0,56,0.1,8.8,10
+2027-01-01T15:49:19,12B,the second commit's Rust checks: cargo fmt --check the engine's running tests with the product's name in the lookup and clippy -D warnings of dlm-engine,0,48,88.7,103,23
+2027-01-01T15:50:21,12B,the smoke test self-driven on the built programs with the quit check holding the exit code to 0 and the install check with the quit given once the interface is ready (pwsh of the Store runs outside the job),0,24,0,178.8,1
+2027-01-01T15:51:09,12B,prettier --check over the repository with docs-check.ps1 and the parse of the three workflows for the second commit,0,64,0.1,80.2,10

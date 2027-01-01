@@ -135,8 +135,16 @@ try {
     Add-Check $checks "the test ran to its end" $false "$_"
 } finally {
     if ($null -ne $program) {
+        # The program must be running when the word is given, and end on it with 0: a program that
+        # died before (a signal, 133 for SIGTRAP or 139 for SIGSEGV on Unix) or that had to be ended
+        # by force (143, SIGTERM, from Stop-Program) did not quit on the word.
+        $wasRunning = -not $program.HasExited
         $enginesEnded = Stop-Program -Process $program
-        Add-Check $checks "the program quit on the word, and its engine ended with it" ($program.HasExited -and $enginesEnded) "exit code $($program.ExitCode)"
+        $quitOnTheWord = $wasRunning -and $program.HasExited -and $program.ExitCode -eq 0
+        Add-Check $checks "the program quit on the word, and its engine ended with it" ($quitOnTheWord -and $enginesEnded) $(
+            if ($quitOnTheWord) { "exit code 0" }
+            elseif (-not $wasRunning) { "the program had ended before the word, with exit code $($program.ExitCode)" }
+            else { "exit code $($program.ExitCode) (not 0: ended by a signal, or by force after the word)" })
     }
     if ($null -ne $listener) {
         Stop-FileServer -Server $server

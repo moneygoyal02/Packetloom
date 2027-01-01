@@ -614,6 +614,7 @@ jobs:
           path: |
             target/release/bundle/deb/*.deb
             target/release/bundle/appimage/*.AppImage
+            !target/release/bundle/appimage/tools/**
             target/release/bundle/rpm/*.rpm
           if-no-files-found: warn
           retention-days: 7

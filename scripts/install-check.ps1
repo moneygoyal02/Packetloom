@@ -16,9 +16,9 @@
     On Windows the bundle is the NSIS installer for the current user (`/S`), and the places are
     the user's hive (the uninstall key, the key of the identifier), the Start menu and the desktop
     (the shortcuts), and the folder the installer chose. On Linux it is the .deb (`dpkg`, by
-    `sudo`), the places `/usr/bin`, `/usr/lib/packetloom` and the desktop entry; an AppImage
-    beside it is run extracted (`--appimage-extract`), since the runners have no FUSE, and said
-    so. On macOS it is the .dmg, attached, its bundle copied to a folder of the run and never to
+    `sudo`), the places `/usr/bin`, `/usr/lib/Packetloom` and the desktop entry; an AppImage
+    beside it is run extracted (`--appimage-extract`), since the runners have no FUSE, through
+    its `AppRun`, and said so. On macOS it is the .dmg, attached, its bundle copied to a folder of the run and never to
     /Applications, the layout read (Contents/MacOS for the programs, Contents/Resources for the
     extension), and the copy removed.
 
@@ -95,37 +95,73 @@ function Get-VersionInName {
     return ""
 }
 
-# The self-driven smoke test against the programs in `$programs`, in a shell of its own.
+# The self-driven smoke test against the programs in `$programs`, in a shell of its own; through
+# `$Launcher` where the programs need one (the `AppRun` of an AppImage). On a failure the layout
+# around the programs is printed, so that a run's log says what was there.
 function Invoke-SmokeTest {
-    param([Parameter(Mandatory)][string]$Programs, [Parameter(Mandatory)][string]$Label)
+    param([Parameter(Mandatory)][string]$Programs, [Parameter(Mandatory)][string]$Label, [string]$Launcher = "", [string]$LayoutRoot = "")
     $env:DLM_PROGRAMS_FOLDER = $Programs
+    if ($Launcher -ne "") { $env:DLM_PROGRAM_LAUNCHER = $Launcher }
     try {
         & $shell -NoProfile -File (Join-Path $PSScriptRoot "smoke-self-test.ps1") -Patience $Patience 2>&1 | ForEach-Object { Write-Host ("    " + $_) }
         $code = $LASTEXITCODE
     } finally {
         Remove-Item Env:DLM_PROGRAMS_FOLDER -ErrorAction SilentlyContinue
+        Remove-Item Env:DLM_PROGRAM_LAUNCHER -ErrorAction SilentlyContinue
     }
-    Add-Check $checks "the smoke test, self-driven, is green against the installed copy ($Label)" ($code -eq 0) "exit code $code; programs in $Programs"
+    if ($code -ne 0 -and $LayoutRoot -ne "") { Write-Layout -Root $LayoutRoot }
+    Add-Check $checks "the smoke test, self-driven, is green against the installed copy ($Label)" ($code -eq 0) "exit code $code; programs in $Programs$(if ($Launcher -ne '') { ', started through ' + $Launcher })"
     return ($code -eq 0)
 }
 
-# The installed program started on the run's folder and seen answering, then quit by the word
-# (`--quit`), so that an upgrade finds no program running. 12D's quit without the question is
-# what an installer uses when downloads are at work; here none is.
-function Start-AndQuitInstalled {
-    param([Parameter(Mandatory)][string]$Programs, [Parameter(Mandatory)][string]$Label)
-    $env:DLM_PROGRAMS_FOLDER = $Programs
-    try {
-        $program = Start-Program -Arguments @()
-        $answered = Wait-Until -TimeoutMilliseconds (Get-Patient 60000) -Condition {
-            $status = Invoke-Cli -Arguments @("status", "--json")
-            return ($status.ExitCode -eq 0)
+# The folders and files two levels below `$Root`, for the log of a run that failed.
+function Write-Layout {
+    param([Parameter(Mandatory)][string]$Root)
+    Write-Host "    the layout below $Root (two levels):"
+    foreach ($item in @(Get-ChildItem -LiteralPath $Root -ErrorAction SilentlyContinue | Sort-Object Name)) {
+        Write-Host ("      {0}{1}" -f $item.Name, $(if ($item.PSIsContainer) { "/" } else { " (" + $item.Length + " bytes)" }))
+        if ($item.PSIsContainer) {
+            foreach ($inner in @(Get-ChildItem -LiteralPath $item.FullName -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -First 40)) {
+                Write-Host ("        {0}{1}" -f $inner.Name, $(if ($inner.PSIsContainer) { "/" } else { " (" + $inner.Length + " bytes)" }))
+            }
         }
-        Add-Check $checks "the installed program runs and its engine answers ($Label)" $answered $(if ($answered) { "answered" } else { "no answer within the wait" })
+    }
+}
+
+# The installed program started on the run's folder, its interface seen ready (the timing report
+# it writes then) and its engine seen answering, then quit by the word (`--quit`), so that an
+# upgrade finds no program running; the word is given once the interface is there, since a word
+# that comes while the window is still being made is lost (ci #147: the program ended by force
+# after 80 s, exit code 143). 12D's quit without the question is what an installer uses when
+# downloads are at work; here none is. The program must end on the word with 0.
+function Start-AndQuitInstalled {
+    param([Parameter(Mandatory)][string]$Programs, [Parameter(Mandatory)][string]$Label, [string]$Launcher = "")
+    $env:DLM_PROGRAMS_FOLDER = $Programs
+    if ($Launcher -ne "") { $env:DLM_PROGRAM_LAUNCHER = $Launcher }
+    try {
+        $timingReport = Join-Path (Get-RunFolders) ("timing-" + [Guid]::NewGuid().ToString("N").Substring(0, 8) + ".json")
+        $program = Start-Program -Arguments @("--timing-report", $timingReport)
+        $ready = Wait-Until -TimeoutMilliseconds (Get-Patient 60000) -Condition {
+            (Test-Path -LiteralPath $timingReport) -or $program.HasExited
+        }
+        $answered = $false
+        if ($ready -and -not $program.HasExited) {
+            $answered = Wait-Until -TimeoutMilliseconds (Get-Patient 60000) -Condition {
+                $status = Invoke-Cli -Arguments @("status", "--json")
+                return ($status.ExitCode -eq 0)
+            }
+        }
+        Add-Check $checks "the installed program runs, its interface is ready and its engine answers ($Label)" ($answered -and (Test-Path -LiteralPath $timingReport)) $(
+            if ($answered) { "answered" } elseif ($program.HasExited) { "the program ended with exit code $($program.ExitCode) before its interface was ready" } else { "no interface or no answer within the wait" })
+        $wasRunning = -not $program.HasExited
         $enginesEnded = Stop-Program -Process $program
-        Add-Check $checks "the installed program quit on the word and its engine ended with it ($Label)" ($program.HasExited -and $enginesEnded) "exit code $($program.ExitCode)"
+        $quitOnTheWord = $wasRunning -and $program.HasExited -and $program.ExitCode -eq 0
+        Add-Check $checks "the installed program quit on the word and its engine ended with it ($Label)" ($quitOnTheWord -and $enginesEnded) $(
+            if ($quitOnTheWord) { "exit code 0" } elseif (-not $wasRunning) { "the program had ended before the word, with exit code $($program.ExitCode)" } else { "exit code $($program.ExitCode) (not 0: ended by a signal, or by force after the word)" })
+        if (-not ($quitOnTheWord -and $enginesEnded)) { Write-ProgramOutput }
     } finally {
         Remove-Item Env:DLM_PROGRAMS_FOLDER -ErrorAction SilentlyContinue
+        Remove-Item Env:DLM_PROGRAM_LAUNCHER -ErrorAction SilentlyContinue
     }
 }
 
@@ -273,9 +309,11 @@ try {
         Add-Check $checks "the package installed without a question and dpkg ended with 0" ($result.ExitCode -eq 0) "exit code $($result.ExitCode)$(if ($result.ExitCode -ne 0) { ': ' + $result.Said })"
         $listed = @(& dpkg -L packetloom 2>$null)
         $extensions = @($listed | Where-Object { $_ -match '/extensions$' } | Select-Object -First 1)
-        $extensionsFolder = if ($extensions.Count -gt 0) { $extensions[0] } else { "/usr/lib/packetloom/extensions" }
+        $extensionsFolder = if ($extensions.Count -gt 0) { $extensions[0] } else { "/usr/lib/Packetloom/extensions" }
         Write-Host "  the package holds $($listed.Count) entries; the extension's packages at $extensionsFolder"
-        Add-Check $checks "the extension's packages sit where the engine looks for them (lib/packetloom beside bin)" ($extensionsFolder -eq "/usr/lib/packetloom/extensions") $extensionsFolder
+        # Tauri names the folder of the resources by the product, `Packetloom`, and Linux tells the
+        # case apart: compared as Linux compares it (`-ceq`).
+        Add-Check $checks "the extension's packages sit where the engine looks for them (lib/Packetloom beside bin, the case as Linux reads it)" ($extensionsFolder -ceq "/usr/lib/Packetloom/extensions") $extensionsFolder
         Add-Check $checks "the package carries a desktop entry" (@($listed | Where-Object { $_ -match '/applications/.*\.desktop$' }).Count -gt 0) ""
         $installed = "$(& dpkg-query -W -f='${Version}' packetloom 2>$null)"
         Add-Check $checks "the version dpkg says is the bundle's" ($installed -eq $expected) "dpkg $installed, bundle $expected"
@@ -297,7 +335,7 @@ try {
         $result = Invoke-Sudo -Arguments @("dpkg", "--purge", "packetloom")
         Add-Check $checks "the package was removed and purged" ($result.ExitCode -eq 0) "exit code $($result.ExitCode)$(if ($result.ExitCode -ne 0) { ': ' + $result.Said })"
         $left = @()
-        foreach ($path in "/usr/bin/packetloom", "/usr/bin/packetloom-engine", "/usr/bin/packetloom-cli", "/usr/bin/packetloom-bridge", "/usr/lib/packetloom", "/usr/share/applications/packetloom.desktop") {
+        foreach ($path in "/usr/bin/packetloom", "/usr/bin/packetloom-engine", "/usr/bin/packetloom-cli", "/usr/bin/packetloom-bridge", "/usr/lib/Packetloom", "/usr/share/applications/packetloom.desktop") {
             if (Test-Path -LiteralPath $path) { $left += $path }
         }
         Add-Check $checks "nothing of the package is left in /usr" ($left.Count -eq 0) $(if ($left.Count -eq 0) { "the programs, the resources and the desktop entry gone" } else { "left: $($left -join ', ')" })
@@ -314,10 +352,17 @@ try {
             } finally {
                 Pop-Location
             }
+            # The image's `AppRun` starts the program with what GTK, GLib and WebKitGTK look for
+            # inside the image (the schemas, the modules, the loaders); the program started by its
+            # own path finds none of it and GLib ends it with SIGTRAP (ci #147, exit code 133).
+            # `APPDIR` is set as the image's runtime would set it when the image is mounted.
             $appRoot = Join-Path $extracted "squashfs-root"
-            Add-Check $checks "the AppImage extracted itself (run extracted: the runners have no FUSE)" ($code -eq 0 -and (Test-Path -LiteralPath (Join-Path $appRoot "usr" "bin" "packetloom"))) "exit code $code"
-            Test-Layout -Programs (Join-Path $appRoot "usr" "bin") -Extensions (Join-Path $appRoot "usr" "lib" "packetloom" "extensions") -Label "AppImage, extracted"
-            $null = Invoke-SmokeTest -Programs (Join-Path $appRoot "usr" "bin") -Label "AppImage, extracted"
+            $appRun = Join-Path $appRoot "AppRun"
+            $env:APPDIR = $appRoot
+            Add-Check $checks "the AppImage extracted itself, with its AppRun (run extracted: the runners have no FUSE)" ($code -eq 0 -and (Test-Path -LiteralPath (Join-Path $appRoot "usr" "bin" "packetloom")) -and (Test-Path -LiteralPath $appRun)) "exit code $code"
+            Test-Layout -Programs (Join-Path $appRoot "usr" "bin") -Extensions (Join-Path $appRoot "usr" "lib" "Packetloom" "extensions") -Label "AppImage, extracted"
+            $null = Invoke-SmokeTest -Programs (Join-Path $appRoot "usr" "bin") -Label "AppImage, extracted" -Launcher $appRun -LayoutRoot (Join-Path $appRoot "usr")
+            Remove-Item Env:APPDIR -ErrorAction SilentlyContinue
         }
     } else {
         # --- macOS: the .dmg, its bundle copied to the run's folder ------------------------------------

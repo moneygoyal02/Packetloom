@@ -92,9 +92,11 @@ const EXTENSIONS_FOLDER: &str = "extensions";
 /// Where the unpacked packages of the extension are, for the programs in `program_folder`
 /// (Phase 12, subphase 12B; docs/phase-12-plan.md, section 4.2): beside the programs, as a build
 /// and the installer of Windows leave them; in `Contents/Resources` of a bundle of macOS, whose
-/// programs sit in `Contents/MacOS`; in `lib/packetloom` beside the `bin` of a package of Linux
-/// (`/usr/lib/packetloom/extensions` for programs in `/usr/bin`, and the same below the `usr` of
-/// an AppImage). The first of them that is a folder; none, and the page is told of none.
+/// programs sit in `Contents/MacOS`; in `lib/Packetloom` beside the `bin` of a package of Linux,
+/// named by the product as Tauri's `.deb` and AppImage name it (`/usr/lib/Packetloom/extensions`
+/// for programs in `/usr/bin`, and the same below the `usr` of an AppImage; Linux tells the two
+/// cases apart), or in `lib/packetloom`, named by the program as a package of another maker may
+/// name it. The first of them that is a folder; none, and the page is told of none.
 pub fn extensions_folder(program_folder: &Path) -> Option<PathBuf> {
     extensions_candidates(program_folder)
         .into_iter()
@@ -116,12 +118,9 @@ fn extensions_candidates(program_folder: &Path) -> Vec<PathBuf> {
             candidates.push(parent.join("Resources").join(EXTENSIONS_FOLDER));
         }
         if last.as_deref() == Some("bin") {
-            candidates.push(
-                parent
-                    .join("lib")
-                    .join(brand::SHELL_PROGRAM)
-                    .join(EXTENSIONS_FOLDER),
-            );
+            for name in [brand::PRODUCT_NAME, brand::SHELL_PROGRAM] {
+                candidates.push(parent.join("lib").join(name).join(EXTENSIONS_FOLDER));
+            }
         }
     }
     candidates
@@ -303,12 +302,13 @@ mod tests {
             ]
         );
         // A package of Linux and an AppImage: the programs in a `bin`, the resources in
-        // `lib/packetloom` beside it.
+        // `lib/Packetloom` beside it as Tauri names the folder, or in `lib/packetloom`.
         let usr = Path::new("/usr");
         assert_eq!(
             extensions_candidates(&usr.join("bin")),
             vec![
                 beside(&usr.join("bin")),
+                usr.join("lib").join("Packetloom").join("extensions"),
                 usr.join("lib").join("packetloom").join("extensions")
             ]
         );
@@ -347,9 +347,19 @@ mod tests {
             .path()
             .join("usr")
             .join("lib")
-            .join("packetloom")
+            .join("Packetloom")
             .join("extensions");
         std::fs::create_dir_all(&lib).unwrap();
+        assert_eq!(extensions_folder(&bin), Some(lib.clone()));
+        // The product's name first, where a folder of each name is there (on a file system that
+        // tells them apart; on one that does not, the two are one folder).
+        let by_program = scratch
+            .path()
+            .join("usr")
+            .join("lib")
+            .join("packetloom")
+            .join("extensions");
+        std::fs::create_dir_all(&by_program).unwrap();
         assert_eq!(extensions_folder(&bin), Some(lib));
         // A file of that name is not the folder.
         let plain = scratch.path().join("plain");
