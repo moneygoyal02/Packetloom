@@ -81,19 +81,33 @@ function Get-RepositoryVersion {
 # (ci #147, #150). So a build of another version moves everything under target/release/bundle aside
 # first (Save-Bundles), builds into an empty folder, moves what it made to target/release/bundle-next
 # (Move-BuildToNext), puts the first folder back (Restore-Bundles) and reads that every file it held
-# is there again, with its size (Test-BundlesRestored).
+# is there again, as it was (Test-BundlesRestored).
+#
+# The inventory names a file by its path under the folder, compared byte for byte: a folder of Linux
+# may hold two names that differ in their case alone, and the AppDir of the AppImage does (Tauri's
+# copy of the icon, Packetloom.png, beside linuxdeploy's link to it, packetloom.png), which a
+# hashtable of PowerShell's own making, blind to case, folds into one entry (ci #151: the link was
+# read against the copy's size). A symbolic link is noted by where it points, read without being
+# followed, and a file by its size: the two readings are of the same kind whatever the link leads to.
 
-# Moves target/release/bundle aside and returns what it held: the relative path and the size of
-# every file, for the reading afterwards. Nothing there: an empty inventory.
+# A file of the inventory, as it is read: a symbolic link by its target, a file by its size.
+function Get-FileNote {
+    param([Parameter(Mandatory)][System.IO.FileSystemInfo]$File)
+    if ($null -ne $File.LinkTarget) { return "a link to " + $File.LinkTarget }
+    return "$($File.Length) bytes"
+}
+
+# Moves target/release/bundle aside and returns what it held: every file, hidden ones too, by its
+# path under the folder and its note, for the reading afterwards. Nothing there: an empty inventory.
 function Save-Bundles {
     param([Parameter(Mandatory)][string]$ReleaseFolder)
     $bundleFolder = Join-Path $ReleaseFolder "bundle"
     $stash = Join-Path $ReleaseFolder "bundle-kept"
-    $inventory = @{}
+    $inventory = [System.Collections.Hashtable]::new([System.StringComparer]::Ordinal)
     if (Test-Path -LiteralPath $stash) { Remove-Item -LiteralPath $stash -Recurse -Force }
     if (Test-Path -LiteralPath $bundleFolder) {
-        foreach ($file in @(Get-ChildItem -LiteralPath $bundleFolder -Recurse -File)) {
-            $inventory[$file.FullName.Substring($bundleFolder.Length + 1)] = $file.Length
+        foreach ($file in @(Get-ChildItem -LiteralPath $bundleFolder -Recurse -File -Force)) {
+            $inventory[$file.FullName.Substring($bundleFolder.Length + 1)] = Get-FileNote -File $file
         }
         Move-Item -LiteralPath $bundleFolder -Destination $stash
     }
@@ -124,16 +138,18 @@ function Restore-Bundles {
     }
 }
 
-# Every file of the inventory is under target/release/bundle again with its size; the ones that
-# are not, by their relative paths.
+# Every file of the inventory is under target/release/bundle again, as it was noted; the ones that
+# are not, by their relative paths (with what was noted and what is read, where the file is there).
 function Test-BundlesRestored {
     param([Parameter(Mandatory)][string]$ReleaseFolder, [Parameter(Mandatory)][hashtable]$Inventory)
     $bundleFolder = Join-Path $ReleaseFolder "bundle"
     $missing = @()
     foreach ($relative in ($Inventory.Keys | Sort-Object)) {
         $file = Join-Path $bundleFolder $relative
-        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { $missing += $relative; continue }
-        if ((Get-Item -LiteralPath $file).Length -ne $Inventory[$relative]) { $missing += "$relative (the size changed)" }
+        $shown = $relative.Replace("\", "/")
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { $missing += $shown; continue }
+        $now = Get-FileNote -File (Get-Item -LiteralPath $file -Force)
+        if ($now -ne $Inventory[$relative]) { $missing += "$shown ($($Inventory[$relative]) before, $now now)" }
     }
     return $missing
 }

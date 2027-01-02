@@ -18,9 +18,10 @@
     (the shortcuts), and the folder the installer chose. On Linux it is the .deb (`dpkg`, by
     `sudo`), the places `/usr/bin`, `/usr/lib/Packetloom` and the desktop entry; an AppImage
     beside it is run extracted (`--appimage-extract`), since the runners have no FUSE, through
-    its `AppRun`, and said so. On macOS it is the .dmg, attached, its bundle copied to a folder of the run and never to
-    /Applications, the layout read (Contents/MacOS for the programs, Contents/Resources for the
-    extension), and the copy removed.
+    its `AppRun`, and said so. On macOS it is the .dmg, attached with its licence agreed to (the
+    image carries the repository's licence as the sheet Finder shows first; hdiutil asks the same),
+    its bundle copied to a folder of the run and never to /Applications, the layout read
+    (Contents/MacOS for the programs, Contents/Resources for the extension), and the copy removed.
 
     The bridge is registered with no browser here: that is 12D's, by the installer's hooks.
 
@@ -196,6 +197,43 @@ function Invoke-Sudo {
     return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Said = ($said -join "`n") }
 }
 
+# macOS: the image attached at `$MountPoint`, read-only and unseen by Finder, and the bundles found
+# on it. The image carries the repository's licence as its agreement: Tauri's bundler hands
+# bundle_dmg the bundle's licenseFile as the EULA, and hdiutil udifrez writes it into the image.
+# Finder shows it as a sheet to agree to before the image opens; hdiutil attach asks the same on
+# its standard input, and attaches nothing when no answer comes, as at ci #151 (the third dispatch
+# of Phase 12: "0 bundle(s)", with hdiutil's words discarded). So the answer is given, as a person
+# gives it. On a failure hdiutil's code and words, the mount point's listing and the images attached
+# are printed, and what the image holds is returned with the code, for the check to read.
+function Mount-Image {
+    param([Parameter(Mandatory)][string]$Image, [Parameter(Mandatory)][string]$MountPoint)
+    $null = New-Item -ItemType Directory -Force -Path $MountPoint
+    $agreement = @(& hdiutil imageinfo $Image 2>&1 | ForEach-Object { "$_" } | Where-Object { $_ -match "License" })
+    if ($agreement.Count -gt 0) { Write-Host ("  " + ($agreement -join "; ").Trim()) }
+    $said = @(@("y", "y", "y") | & hdiutil attach $Image -nobrowse -readonly -noautoopen -mountpoint $MountPoint 2>&1 | ForEach-Object { "$_" })
+    $code = $LASTEXITCODE
+    $apps = @(Get-ChildItem -LiteralPath $MountPoint -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "*.app" })
+    if ($code -ne 0 -or $apps.Count -ne 1) {
+        Write-Host "    hdiutil attach $Image ended with ${code}; it said:"
+        foreach ($line in $said) { Write-Host ("      " + $line) }
+        Write-Host "    the mount point ${MountPoint}:"
+        & ls -la $MountPoint 2>&1 | ForEach-Object { Write-Host ("      " + $_) }
+        Write-Host "    the images attached (hdiutil info):"
+        & hdiutil info 2>&1 | ForEach-Object { Write-Host ("      " + $_) }
+    }
+    return [pscustomobject]@{ Attached = ($code -eq 0); Code = $code; Apps = $apps }
+}
+
+function Dismount-Image {
+    param([Parameter(Mandatory)][string]$MountPoint, [Parameter(Mandatory)][bool]$Attached)
+    if (-not $Attached) { return }
+    $said = @(& hdiutil detach $MountPoint -force 2>&1 | ForEach-Object { "$_" })
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "    hdiutil detach $MountPoint ended with ${LASTEXITCODE}; it said:"
+        foreach ($line in $said) { Write-Host ("      " + $line) }
+    }
+}
+
 $exitCode = 1
 try {
     if ($system -eq "windows") {
@@ -369,43 +407,55 @@ try {
         $image = Find-Bundle -Given $Bundle -Patterns @("dmg/*.dmg") -Version (Get-RepositoryVersion)
         $expected = Get-VersionInName $image
         Write-Host "  image $image (version $expected)"
-        $mount = Join-Path $folders "dmg"
-        $null = New-Item -ItemType Directory -Force -Path $mount
-        $null = & hdiutil attach $image -nobrowse -readonly -mountpoint $mount 2>&1
-        $attached = $LASTEXITCODE -eq 0
-        $apps = @(Get-ChildItem -LiteralPath $mount -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "*.app" })
-        Add-Check $checks "the image attached and holds one bundle" ($attached -and $apps.Count -eq 1) "$($apps.Count) bundle(s): $(($apps | ForEach-Object { $_.Name }) -join ', ')"
         $copy = Join-Path $folders "Packetloom.app"
-        if ($apps.Count -ge 1) {
-            & cp -R $apps[0].FullName $copy
-        }
-        if ($attached) { $null = & hdiutil detach $mount -force 2>&1 }
-        $programs = Join-Path $copy "Contents" "MacOS"
-        $resources = Join-Path $copy "Contents" "Resources"
-        Test-Layout -Programs $programs -Extensions (Join-Path $resources "extensions") -Label "the bundle"
-        $plist = Join-Path $copy "Contents" "Info.plist"
-        $floor = "$(& /usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' $plist 2>$null)"
-        $version = "$(& /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' $plist 2>$null)"
-        Add-Check $checks "the bundle names macOS 14.0 as its floor (D167) and the bundle's version" ($floor -eq "14.0" -and $version -eq $expected) "floor $floor, version $version, bundle $expected"
-        $null = Invoke-SmokeTest -Programs $programs -Label "the bundle"
-
-        if ($Upgrade -ne "") {
-            $next = Find-Bundle -Given $Upgrade -Patterns @("dmg/*.dmg") -Version (Get-NextVersion)
-            $nextVersion = Get-VersionInName $next
-            Start-AndQuitInstalled -Programs $programs -Label "before the upgrade"
-            $nextMount = Join-Path $folders "dmg-next"
-            $null = New-Item -ItemType Directory -Force -Path $nextMount
-            $null = & hdiutil attach $next -nobrowse -readonly -mountpoint $nextMount 2>&1
-            $nextApps = @(Get-ChildItem -LiteralPath $nextMount -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "*.app" })
-            if ($nextApps.Count -ge 1) {
-                & rm -rf $copy
-                & cp -R $nextApps[0].FullName $copy
+        $mount = Join-Path $folders "dmg"
+        $mounted = Mount-Image -Image $image -MountPoint $mount
+        try {
+            Add-Check $checks "the image attached and holds one bundle" ($mounted.Attached -and $mounted.Apps.Count -eq 1) ("hdiutil attach ended with {0}; {1} bundle(s): {2}" -f $mounted.Code, $mounted.Apps.Count, (($mounted.Apps | ForEach-Object { $_.Name }) -join ", "))
+            if ($mounted.Apps.Count -eq 1) {
+                & cp -R $mounted.Apps[0].FullName $copy
             }
-            $null = & hdiutil detach $nextMount -force 2>&1
+        } finally {
+            Dismount-Image -MountPoint $mount -Attached $mounted.Attached
+        }
+        # No bundle came off the image: the checks of its layout, its floor and the smoke test have
+        # nothing to read and are not made (they would each fail on the same absence); the copy's
+        # removal and the reading of the application's own folders are made whatever happened.
+        if ($mounted.Apps.Count -ne 1) {
+            Write-Host "  the layout, the floor, the smoke test and the upgrade are not checked: no bundle came off the image"
+        } else {
+            $programs = Join-Path $copy "Contents" "MacOS"
+            $resources = Join-Path $copy "Contents" "Resources"
+            Test-Layout -Programs $programs -Extensions (Join-Path $resources "extensions") -Label "the bundle"
+            $plist = Join-Path $copy "Contents" "Info.plist"
+            $floor = "$(& /usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' $plist 2>$null)"
             $version = "$(& /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' $plist 2>$null)"
-            Add-Check $checks "the next version's bundle replaced the first" ($nextApps.Count -eq 1 -and $version -eq $nextVersion) "version $version, bundle $nextVersion"
-            Test-Layout -Programs $programs -Extensions (Join-Path $resources "extensions") -Label "upgraded"
-            $null = Invoke-SmokeTest -Programs $programs -Label "upgraded"
+            Add-Check $checks "the bundle names macOS 14.0 as its floor (D167) and the bundle's version" ($floor -eq "14.0" -and $version -eq $expected) "floor $floor, version $version, bundle $expected"
+            $null = Invoke-SmokeTest -Programs $programs -Label "the bundle"
+
+            if ($Upgrade -ne "") {
+                $next = Find-Bundle -Given $Upgrade -Patterns @("dmg/*.dmg") -Version (Get-NextVersion)
+                $nextVersion = Get-VersionInName $next
+                Start-AndQuitInstalled -Programs $programs -Label "before the upgrade"
+                $nextMount = Join-Path $folders "dmg-next"
+                $nextMounted = Mount-Image -Image $next -MountPoint $nextMount
+                try {
+                    if ($nextMounted.Apps.Count -eq 1) {
+                        & rm -rf $copy
+                        & cp -R $nextMounted.Apps[0].FullName $copy
+                    }
+                } finally {
+                    Dismount-Image -MountPoint $nextMount -Attached $nextMounted.Attached
+                }
+                $version = "$(& /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' $plist 2>$null)"
+                Add-Check $checks "the next version's bundle replaced the first" ($nextMounted.Attached -and $nextMounted.Apps.Count -eq 1 -and $version -eq $nextVersion) ("hdiutil attach ended with {0}; {1} bundle(s); version {2}, bundle {3}" -f $nextMounted.Code, $nextMounted.Apps.Count, $version, $nextVersion)
+                if ($nextMounted.Apps.Count -ne 1) {
+                    Write-Host "  the upgraded layout and smoke test are not checked: no bundle came off the next image"
+                } else {
+                    Test-Layout -Programs $programs -Extensions (Join-Path $resources "extensions") -Label "upgraded"
+                    $null = Invoke-SmokeTest -Programs $programs -Label "upgraded"
+                }
+            }
         }
         & rm -rf $copy
         Add-Check $checks "the copy of the bundle is gone" (-not (Test-Path -LiteralPath $copy)) $copy
