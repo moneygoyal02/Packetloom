@@ -43,6 +43,10 @@ tokio = { workspace = true, features = ["macros", "rt", "signal", "sync", "time"
 tracing = { workspace = true }
 
 [dev-dependencies]
+# The places of a test's own for the registrar (`browsers::testing`), so that the tests of the
+# two commands of the browsers write nothing of the user's: the feature exists for tests, and a
+# build of the program is judged without it (`cargo xtask check-architecture`).
+platform-services = { workspace = true, features = ["signals", "testing"] }
 test-support = { workspace = true }
 
 [lints]

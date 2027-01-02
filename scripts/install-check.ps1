@@ -23,7 +23,14 @@
     its bundle copied to a folder of the run and never to /Applications, the layout read
     (Contents/MacOS for the programs, Contents/Resources for the extension), and the copy removed.
 
-    The bridge is registered with no browser here: that is 12D's, by the installer's hooks.
+    On Windows the installer's hooks register the bridge with the browsers of the user and take
+    the registration back (Phase 12, subphase 12D): the check reads the keys and the manifests
+    after the install and after the uninstall, and puts back what the user had of them before,
+    since an installed copy and one built in the repository share the data folder. It also gives
+    the installed program the quit that does not ask (`--quit --now`) with a download at work, and
+    reads that the next start takes the download up and completes it. On Linux and macOS the
+    registration is the first start's and is not made by the check, whose runs keep to folders of
+    their own.
 
 .PARAMETER Bundle
     The installer, the package or the image. Empty: the one under target/release/bundle for this
@@ -180,6 +187,198 @@ function Test-Layout {
         if ($missing.Count -eq 0) { "programs in $Programs; extensions in $Extensions" } else { "missing: $($missing -join ', ')" })
 }
 
+# --- The registration of the bridge on Windows (Phase 12, subphase 12D) ----------------------------
+#
+# The NSIS installer's hooks register the bridge with the browsers of the user at install and take
+# the registration back at uninstall (apps/desktop/src-tauri/installer-hooks.nsh): a value named
+# by the host below the vendor's key of each browser in the user's hive, pointing at a manifest in
+# the application's data folder (crates/platform-services/src/browsers.rs). What the user had of
+# that before the check is saved and put back afterwards, value for value and file for file: the
+# installed copy and a copy built in the repository share the data folder, so the hooks would
+# otherwise replace and then remove a registration the user made on the Browsers page.
+
+$script:HostName = "in.moneygoyal.packetloom"
+$script:HostKeys = @{
+    chrome  = "HKCU:\Software\Google\Chrome\NativeMessagingHosts\$($script:HostName)"
+    edge    = "HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\$($script:HostName)"
+    firefox = "HKCU:\Software\Mozilla\NativeMessagingHosts\$($script:HostName)"
+}
+
+# Brave shares Chrome's key and manifest (browsers.rs, D129): three keys stand for four browsers.
+function Get-RegistrationState {
+    # The data folder of the application on Windows is `data` below its own folder
+    # (crates/platform-services/src/paths.rs, `layout_windows`); the manifests are below it.
+    $manifests = Join-Path $env:LOCALAPPDATA "in.moneygoyal.packetloom" "data" "browsers"
+    $state = @{}
+    foreach ($browser in @($script:HostKeys.Keys | Sort-Object)) {
+        $key = $script:HostKeys[$browser]
+        $told = $null
+        if (Test-Path -Path $key) { $told = "$((Get-Item -Path $key).GetValue(''))" }
+        $manifest = Join-Path $manifests "$browser.json"
+        $content = $null
+        if (Test-Path -LiteralPath $manifest) { $content = Get-Content -LiteralPath $manifest -Raw }
+        $state[$browser] = [pscustomobject]@{ Key = $key; Told = $told; Manifest = $manifest; Content = $content }
+    }
+    return $state
+}
+
+# Puts the registration back as it was before the check: the values and the manifests that were
+# there written again, the ones that were not removed.
+function Restore-RegistrationState {
+    param([Parameter(Mandatory)]$Saved)
+    foreach ($browser in @($Saved.Keys | Sort-Object)) {
+        $was = $Saved[$browser]
+        if ($null -ne $was.Content) {
+            $null = New-Item -ItemType Directory -Force -Path (Split-Path -Parent $was.Manifest)
+            [IO.File]::WriteAllText($was.Manifest, $was.Content, (New-Object System.Text.UTF8Encoding($false)))
+        } elseif (Test-Path -LiteralPath $was.Manifest) {
+            Remove-Item -LiteralPath $was.Manifest -Force -ErrorAction SilentlyContinue
+        }
+        if ($null -ne $was.Told) {
+            $null = New-Item -Path $was.Key -Force
+            Set-ItemProperty -Path $was.Key -Name "(default)" -Value $was.Told
+        } elseif (Test-Path -Path $was.Key) {
+            Remove-Item -Path $was.Key -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+# What the hooks' registration left: `register-browsers` of the installed engine run once more
+# (it rewrites the same manifests; one line per browser says what it found), and for every
+# browser it registered the key and the manifest read back, the manifest naming the installed
+# bridge; for one it skipped, no key made by this install.
+function Test-Registration {
+    param([Parameter(Mandatory)][string]$Programs, [Parameter(Mandatory)]$Before, [Parameter(Mandatory)][string]$Label)
+    $engine = Join-Path $Programs "packetloom-engine.exe"
+    $lines = @(& $engine register-browsers 2>&1 | ForEach-Object { "$_" })
+    $code = $LASTEXITCODE
+    foreach ($line in $lines) { Write-Host "      $line" }
+    $registered = @($lines | Where-Object { $_ -match '^(\w+): registered$' } | ForEach-Object { ($_ -split ':')[0] })
+    $failed = @($lines | Where-Object { $_ -match ': failed' })
+    $now = Get-RegistrationState
+    $wrong = @()
+    foreach ($browser in @($script:HostKeys.Keys | Sort-Object)) {
+        $is = $now[$browser]
+        $bridge = Join-Path $Programs "packetloom-bridge.exe"
+        if ($registered -contains $browser -or ($browser -eq "chrome" -and $registered -contains "brave")) {
+            if ($null -eq $is.Told -or $is.Told.TrimEnd('\') -ne $is.Manifest) { $wrong += "$browser`: the key does not name the manifest (value: $($is.Told))" }
+            $named = ""
+            if ($null -ne $is.Content) { try { $named = "$((($is.Content | ConvertFrom-Json).path))" } catch { $named = "" } }
+            if ($named -eq "" -or $named.ToLowerInvariant() -ne $bridge.ToLowerInvariant()) { $wrong += "$browser`: the manifest names $(if ($named -eq '') { 'no program' } else { $named }), not the installed bridge" }
+        } elseif ($null -eq $Before[$browser].Told -and $null -ne $is.Told) {
+            $wrong += "$browser`: a key was made for a browser that was skipped"
+        }
+    }
+    $registeredWord = if ($registered.Count -gt 0) { $registered -join ", " } else { "none (no browser found for this user)" }
+    $detail = if ($wrong.Count -eq 0 -and $failed.Count -eq 0) { "register-browsers ended with $code; registered: $registeredWord" } else { "exit code $code; " + (($wrong + $failed) -join "; ") }
+    Add-Check $checks "the installer's hook registered the bridge with the browsers found ($Label)" ($code -eq 0 -and $failed.Count -eq 0 -and $wrong.Count -eq 0) $detail
+}
+
+# After the uninstall: no key of the host and no manifest, but what the user had before.
+function Test-RegistrationGone {
+    param([Parameter(Mandatory)]$Before)
+    $now = Get-RegistrationState
+    $left = @()
+    foreach ($browser in @($script:HostKeys.Keys | Sort-Object)) {
+        if ($null -eq $Before[$browser].Told -and $null -ne $now[$browser].Told) { $left += "$browser`: the key $($now[$browser].Key)" }
+        if ($null -eq $Before[$browser].Content -and $null -ne $now[$browser].Content) { $left += "$browser`: the manifest $($now[$browser].Manifest)" }
+    }
+    $detail = if ($left.Count -eq 0) { "nothing of this install's registration left" } else { "left: " + ($left -join "; ") }
+    Add-Check $checks "the uninstaller's hook took the registration back: no key of the host and no manifest but the user's own" ($left.Count -eq 0) $detail
+}
+
+# --- The quit that does not ask, with a download at work (Phase 12, subphase 12D) -------------------
+#
+# What an installer relies on: `--quit --now` ends the program without the question while a
+# download is at work, the engine with it, in order, and the next start takes the download up
+# and completes it. The download is from the script's own server, which is not served while the
+# word is given, so that the download is at work and not complete when the program is asked.
+function Test-QuitNowWithADownload {
+    param([Parameter(Mandatory)][string]$Programs, [Parameter(Mandatory)][string]$Label, [string]$Launcher = "")
+    $env:DLM_PROGRAMS_FOLDER = $Programs
+    if ($Launcher -ne "") { $env:DLM_PROGRAM_LAUNCHER = $Launcher }
+    $server = $null
+    $program = $null
+    $script:QuitNowState = "(not listed)"
+    try {
+        $folders = Get-RunFolders
+        $downloads = Join-Path $folders "downloads-quit-now"
+        $null = New-Item -ItemType Directory -Force -Path $downloads
+        $server = Start-FileServer
+        $expectedDigest = Get-FileDigest
+        $timingReport = Join-Path $folders ("timing-" + [Guid]::NewGuid().ToString("N").Substring(0, 8) + ".json")
+        $program = Start-Program -Arguments @("--timing-report", $timingReport)
+        $ready = Wait-Until -TimeoutMilliseconds (Get-Patient 60000) -Condition {
+            (Test-Path -LiteralPath $timingReport) -or $program.HasExited
+        }
+        $answered = $false
+        if ($ready -and -not $program.HasExited) {
+            $answered = Wait-Until -TimeoutMilliseconds (Get-Patient 60000) -Condition { (Invoke-Cli -Arguments @("status", "--json")).ExitCode -eq 0 }
+        }
+        $id = $null
+        $state = "(not added)"
+        if ($answered) {
+            $added = Invoke-Cli -Arguments @("add", $server.Url, "--folder", $downloads, "--name", "file.bin", "--json")
+            if ($null -ne $added.Json -and $null -ne $added.Json.id) { $id = [int]$added.Json.id }
+            # At work: the engine has connected to the server, which answers nothing yet.
+            if ($null -ne $id) {
+                $atWork = Wait-Until -TimeoutMilliseconds (Get-Patient 20000) -Condition {
+                    $listed = Invoke-Cli -Arguments @("list", "--length", "10", "--json")
+                    if ($null -ne $listed.Json) {
+                        $row = @($listed.Json.rows | Where-Object { $_.id -eq $id }) | Select-Object -First 1
+                        if ($null -ne $row) { $script:QuitNowState = $row.state; if ($row.state -notin @("queued")) { return $row.state } }
+                    }
+                    return $null
+                }
+                $state = if ($atWork) { $atWork } else { "still $($script:QuitNowState) after the wait" }
+            }
+        }
+        Add-Check $checks "a download is at work when the word is given ($Label)" ($null -ne $id -and $state -notin @("completed", "failed", "(not added)")) "download $id, state $state"
+
+        # The word, as an installer gives it: a second launch, handed to the running program.
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        $word = Start-Program -Arguments @("--quit", "--now")
+        $null = $word.WaitForExit((Get-Patient 15000))
+        $wordCode = if ($word.HasExited) { $word.ExitCode } else { Stop-Process -Id $word.Id -Force -ErrorAction SilentlyContinue; "not ended" }
+        $null = $program.WaitForExit((Get-Patient 30000))
+        $enginesGone = Wait-Until -TimeoutMilliseconds (Get-Patient 15000) -Condition { @(Get-RunningEngines).Count -eq 0 }
+        $seconds = [Math]::Round($watch.Elapsed.TotalSeconds, 1)
+        $programWord = if ($program.HasExited) { "ended with exit code " + $program.ExitCode } else { "is still running" }
+        $engineWord = if ($enginesGone) { "gone" } else { "still running" }
+        Add-Check $checks "the program quit on the word without the question, with the download at work, and its engine ended in order ($Label)" ($program.HasExited -and $program.ExitCode -eq 0 -and $enginesGone -and "$wordCode" -eq "0") "the word's launch ended with $wordCode; the program $programWord after $seconds s; the engine $engineWord"
+        if (-not $program.HasExited) { Stop-Program -Process $program | Out-Null }
+
+        # The next start takes the download up, and the server, now served, lets it complete.
+        $again = Start-Program -Arguments @()
+        $answeredAgain = Wait-Until -TimeoutMilliseconds (Get-Patient 60000) -Condition { (Invoke-Cli -Arguments @("status", "--json")).ExitCode -eq 0 }
+        $completed = $null
+        if ($answeredAgain -and $null -ne $id) {
+            $completed = Wait-WhileServing -Server $server -TimeoutMilliseconds (Get-Patient 60000) -Condition {
+                $listed = Invoke-Cli -Arguments @("list", "--length", "10", "--json")
+                if ($null -ne $listed.Json) {
+                    $row = @($listed.Json.rows | Where-Object { $_.id -eq $id }) | Select-Object -First 1
+                    if ($null -ne $row) { $script:QuitNowState = $row.state; if ($row.state -in @("completed", "failed", "needs_attention", "stopped")) { return $row.state } }
+                }
+                return $null
+            }
+        }
+        $file = Join-Path $downloads "file.bin"
+        $digest = ""
+        if (Test-Path -LiteralPath $file) { $digest = Get-DigestOfFile -Path $file }
+        $stateWord = if ($completed) { $completed } else { "still " + $script:QuitNowState + " after the wait" }
+        $digestWord = if ($digest -eq $expectedDigest) { "matches" } else { "differs or no file" }
+        Add-Check $checks "the next start took the download up and completed it whole ($Label)" ($completed -eq "completed" -and $digest -eq $expectedDigest) "state $stateWord; served $($server.Served) request(s); digest $digestWord"
+        $wasRunning = -not $again.HasExited
+        $enginesEnded = Stop-Program -Process $again
+        Add-Check $checks "the program quit on the plain word afterwards, and its engine ended with it ($Label)" ($wasRunning -and $again.HasExited -and $again.ExitCode -eq 0 -and $enginesEnded) "exit code $($again.ExitCode)"
+    } finally {
+        if ($null -ne $program -and -not $program.HasExited) { Stop-ProcessGently -Id $program.Id }
+        if ($null -ne $server) { Stop-FileServer -Server $server }
+        Remove-Item Env:DLM_PROGRAMS_FOLDER -ErrorAction SilentlyContinue
+        Remove-Item Env:DLM_PROGRAM_LAUNCHER -ErrorAction SilentlyContinue
+    }
+}
+
 function Invoke-Silently {
     param([Parameter(Mandatory)][string]$Program, [string[]]$Arguments = @(), [int]$TimeoutMilliseconds = 300000)
     $process = Start-Process -FilePath $Program -ArgumentList $Arguments -PassThru -Wait:$false
@@ -254,6 +453,8 @@ try {
             }
         }
         $before = & $snapshot
+        # The registration the user had, to be put back at the end (12D).
+        $registrationBefore = Get-RegistrationState
 
         $code = Invoke-Silently -Program $installer -Arguments @("/S")
         Add-Check $checks "the installer ran without a question and ended with 0" ($code -eq 0) "exit code $code"
@@ -275,7 +476,11 @@ try {
         $newDesktop = @($after.Desktop | Where-Object { $before.Desktop -notcontains $_ })
         Write-Host "  shortcuts: $(($newMenu + $newDesktop) -join '; ')"
         Test-Layout -Programs $installDir -Extensions (Join-Path $installDir "extensions") -Label "installed"
+        Test-Registration -Programs $installDir -Before $registrationBefore -Label "installed"
         $null = Invoke-SmokeTest -Programs $installDir -Label "installed"
+        # The quit that does not ask, with a download at work: what the installer's hooks rely on
+        # for an upgrade (12D).
+        Test-QuitNowWithADownload -Programs $installDir -Label "installed"
 
         if ($Upgrade -ne "") {
             $next = Find-Bundle -Given $Upgrade -Patterns @("nsis/*-setup.exe") -Version (Get-NextVersion)
@@ -292,6 +497,7 @@ try {
             $fileVersion = "$((Get-Item -LiteralPath (Join-Path $installDir 'packetloom.exe')).VersionInfo.ProductVersion)"
             Add-Check $checks "the key and the program say the next version, and one key stands" ($keys.Count -eq 1 -and $upgraded -eq $nextVersion -and $fileVersion.StartsWith($nextVersion)) "key $upgraded, program $fileVersion, bundle $nextVersion; keys $($keys.Count)"
             Test-Layout -Programs $installDir -Extensions (Join-Path $installDir "extensions") -Label "upgraded"
+            Test-Registration -Programs $installDir -Before $registrationBefore -Label "upgraded"
             $null = Invoke-SmokeTest -Programs $installDir -Label "upgraded"
         }
 
@@ -315,29 +521,15 @@ try {
         $leftDesktop = @($last.Desktop | Where-Object { $before.Desktop -notcontains $_ })
         $leftLocal = @($last.Local | Where-Object { $before.Local -notcontains $_ })
         # The uninstaller of Tauri's NSIS template removes the uninstall key and the shortcuts, and
-        # leaves the key Software\<publisher>\<product> it wrote, whose one value, the default one,
-        # names the folder it installed into (read at 12B's first install on the development
-        # machine; docs/phase-12-plan.md, section 4.5: 12D's hook of the uninstaller removes it).
-        # That tree alone, with nothing but that value in it, is said as what it is and removed by
-        # this check, so that the machine is left as before; anything else left fails the check.
-        $publisherKey = $null
-        if ($leftSoftware.Count -eq 1) {
-            $key = Join-Path "HKCU:\Software" $leftSoftware[0]
-            $inside = @(Get-ChildItem -Path $key -Recurse -ErrorAction SilentlyContinue)
-            $valueNames = @((Get-Item -Path $key).GetValueNames())
-            foreach ($subKey in $inside) { $valueNames += @($subKey.GetValueNames()) }
-            $other = @($valueNames | Where-Object { $_ -ne "" })
-            $folderNamed = ""
-            if ($inside.Count -eq 1) { $folderNamed = "$($inside[0].GetValue(''))" }
-            if ($inside.Count -le 1 -and $other.Count -eq 0 -and ($folderNamed -eq "" -or $folderNamed.TrimEnd('\') -eq $installDir.TrimEnd('\'))) { $publisherKey = $key }
-        }
-        $left = @($leftKeys + ($leftSoftware | Where-Object { $null -eq $publisherKey }) + $leftMenu + $leftDesktop + $leftLocal)
-        $said = if ($left.Count -eq 0) { "the hive, the Start menu, the desktop and the user's local folder as before" } else { "left: $($left -join '; ')" }
-        if ($null -ne $publisherKey) {
-            Remove-Item -Path $publisherKey -Recurse -Force -ErrorAction SilentlyContinue
-            $said += "; the key $publisherKey of Tauri's template, with the folder it installed into as its one value, left by the uninstaller and removed by this check (12D's hook of the uninstaller removes it)"
-        }
+        # leaves the key Software\<publisher>\<product> it wrote (read at 12B); since 12D the hook
+        # of the uninstaller removes it, and the manufacturer's key where it holds nothing else
+        # (apps/desktop/src-tauri/installer-hooks.nsh): a key of the publisher left now fails
+        # this check as anything else left does.
+        $left = @($leftKeys + $leftSoftware + $leftMenu + $leftDesktop + $leftLocal)
+        $said = if ($left.Count -eq 0) { "the hive, the Start menu, the desktop and the user's local folder as before; the key of the publisher gone with the uninstaller's hook" } else { "left: $($left -join '; ')" }
         Add-Check $checks "nothing of the installation is left: no key of the user's hive, no shortcut, no folder" ($left.Count -eq 0) $said
+        Test-RegistrationGone -Before $registrationBefore
+        Restore-RegistrationState -Saved $registrationBefore
     } elseif ($system -eq "linux") {
         # --- Linux: the .deb, and an AppImage run extracted --------------------------------------------
         $package = Find-Bundle -Given $Bundle -Patterns @("deb/*.deb") -Version (Get-RepositoryVersion)

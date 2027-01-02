@@ -93,6 +93,7 @@ fn check_architecture(repository: &Path) -> Result<(), String> {
     report.add(graph::banned_packages(&workspace));
     report.add(graph::shell_network_libraries(&workspace)?);
     report.add(shell::configuration(&workspace));
+    report.add(shell::installer_hooks(&workspace));
     report.add(shell::webview(&workspace));
     report.add(shell::folders(&workspace));
     report.add(shell::dialogs(&workspace));

@@ -42,6 +42,10 @@ pub struct Layout {
     /// The folder the interface proposes for downloads, said in `engine.info`.
     pub downloads: Option<PathBuf>,
     pub names: EndpointNames,
+    /// Whether the folders are the user's own, where a first start from a place registers the
+    /// bridge with the browsers (`registering::register_at_first_start`; Phase 12, subphase
+    /// 12D): a run that keeps to a folder of its own registers nothing.
+    pub of_the_user: bool,
 }
 
 /// The layout of a run that keeps to `folders`, or of an ordinary run of the user's, exactly
@@ -63,6 +67,7 @@ pub fn layout(folders: Option<&Path>) -> Result<Layout, String> {
                 paths: paths::layout_below(&root),
                 downloads: Some(root.join(DOWNLOADS_BELOW_A_GIVEN_FOLDER)),
                 names,
+                of_the_user: false,
             })
         }
         None => {
@@ -76,6 +81,7 @@ pub fn layout(folders: Option<&Path>) -> Result<Layout, String> {
                 paths,
                 downloads: platform_services::user_downloads_dir(),
                 names,
+                of_the_user: true,
             })
         }
     }
@@ -177,6 +183,7 @@ pub fn run_on(layout: Layout, cloud_sync_roots: Vec<PathBuf>, policy: Policy) ->
         paths,
         downloads,
         names,
+        of_the_user,
     } = layout;
     // Asked here as well as by the host, which asks before it makes anything: the log is begun
     // before the host is, and nothing is to be made in a folder that is refused.
@@ -208,6 +215,16 @@ pub fn run_on(layout: Layout, cloud_sync_roots: Vec<PathBuf>, policy: Policy) ->
     config.browsers = std::env::current_exe()
         .ok()
         .and_then(|program| browsers_beside(&program, &config.paths.data_dir));
+    // The registrar of the first start, kept aside: the host takes the configuration.
+    let first_start = of_the_user
+        .then(|| {
+            config
+                .browsers
+                .as_ref()
+                .map(|browsers| browsers.registrar.clone())
+        })
+        .flatten();
+    let data_dir = config.paths.data_dir.clone();
     let host = match ServiceHost::start(config) {
         Ok(host) => host,
         Err(error) => {
@@ -217,6 +234,22 @@ pub fn run_on(layout: Layout, cloud_sync_roots: Vec<PathBuf>, policy: Policy) ->
             return EXIT_FAILED;
         }
     };
+    // The first start from this place on the user's own folders registers the bridge with the
+    // browsers it finds (Phase 12, subphase 12D; D174): once per data folder and bridge, after
+    // the host made the folder and holds it, so that a second engine on the same folder, which
+    // ends at once above, registers nothing.
+    if let Some(registrar) = first_start {
+        let first = crate::registering::register_at_first_start(&registrar, &data_dir);
+        if !first.done_before {
+            tracing::info!(
+                registered = ?first.registered,
+                skipped = ?first.skipped,
+                failed = ?first.failed,
+                bridge = %registrar.program().display(),
+                "the first start from this place: the bridge registered with the browsers found"
+            );
+        }
+    }
     // The endpoint is driven on a runtime of this thread's: one thread serves the doors, and
     // what is heavy is the engine's own runtime's.
     let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {

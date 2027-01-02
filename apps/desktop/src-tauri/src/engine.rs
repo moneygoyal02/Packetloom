@@ -80,6 +80,17 @@ impl EngineLink {
         Ok(Self::new(names, folders.map(Path::to_path_buf), true))
     }
 
+    /// The same link, which starts nothing: for a launch that is to end an engine left at work
+    /// and never to start one (`--quit --now` with no program running; Phase 12, subphase 12D).
+    ///
+    /// # Errors
+    ///
+    /// As [`EngineLink::for_run`].
+    pub fn reaching(folders: Option<&Path>) -> io::Result<Self> {
+        let names = endpoint_names(brand::IDENTIFIER, folders.map(run_suffix).as_deref())?;
+        Ok(Self::new(names, folders.map(Path::to_path_buf), false))
+    }
+
     /// A link to the endpoint `names`, which starts the engine when `may_start` and nothing
     /// serves there.
     pub fn new(names: EndpointNames, folders: Option<PathBuf>, may_start: bool) -> Self {
@@ -243,32 +254,34 @@ impl EngineLink {
 
     /// Waits for the engine to end after it was asked to shut down: for the process this
     /// shell started, until it has ended; for an engine another program started, until its
-    /// endpoint answers no more. Bounded by the grace the engine gives its downloads.
+    /// endpoint answers no more. Bounded by the grace the engine gives its downloads. Returns
+    /// whether it ended within that.
     ///
     /// The process waited for is the one that was asked, taken out of its place here: were
     /// another put there meanwhile, the wait would be for the wrong one (which nothing does
     /// once the quit has begun, since [`EngineLink::shutting_down`] holds every start).
-    pub fn wait_for_the_end(&self) {
+    pub fn wait_for_the_end(&self) -> bool {
         let mut asked = lock(&self.process).take();
         let patience = Instant::now() + SHUTDOWN_PATIENCE;
-        loop {
+        let ended = loop {
             let ended = match asked.as_mut() {
                 Some(started) => started.has_ended().is_some(),
                 None => !self.names_answer(),
             };
             if ended {
-                break;
+                break true;
             }
             if Instant::now() >= patience {
                 tracing::warn!(
                     process = asked.as_ref().map(Started::id),
                     "the engine did not end in time after it was asked to shut down"
                 );
-                break;
+                break false;
             }
             std::thread::sleep(Duration::from_millis(50));
-        }
+        };
         self.reachable.store(false, Ordering::SeqCst);
+        ended
     }
 
     /// Whether anything serves the main door at this moment, asked on a runtime of a moment's

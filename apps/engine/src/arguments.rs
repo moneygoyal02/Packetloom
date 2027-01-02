@@ -17,6 +17,8 @@
 //!                           [--proxy-bypass <list>]
 //! packetloom-engine serve --data-dir <folder>
 //! packetloom-engine run [--folders <folder>]
+//! packetloom-engine register-browsers [--browser <name>]... [--folders <folder>]
+//! packetloom-engine unregister-browsers [--browser <name>]... [--folders <folder>]
 //! ```
 //!
 //! A build for measurements reads six more options of `download` and of `resume`, which a plain
@@ -27,6 +29,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use download_engine::{BypassList, ConflictPolicy, Mode, Proxy, ProxySetting, Sha256Digest};
+use platform_services::browsers::Browser;
 
 /// The text printed for `--help`, and after a mistake in the command line.
 pub const USAGE: &str = "\
@@ -37,6 +40,8 @@ Usage:
   packetloom-engine inspect <url> [--events text|json] [--proxy ...] [--proxy-bypass ...]
   packetloom-engine serve --data-dir <folder>
   packetloom-engine run [--folders <folder>]
+  packetloom-engine register-browsers [--browser <name>]... [--folders <folder>]
+  packetloom-engine unregister-browsers [--browser <name>]... [--folders <folder>]
   packetloom-engine --help | --version
 
 Options of `download`:
@@ -137,6 +142,27 @@ Options of `resume`:
   log is `logs/engine.log` beside the desktop program's own. It ends with 0 when it ended in
   order, and with 1 when it could not start: another engine holds the folder or the endpoint,
   the folder is inside one that a cloud client synchronises, or the system refused something.
+  The first time it runs on the user's own folders with the bridge beside it from a place, it
+  registers the bridge with the browsers it finds, once per data folder and bridge, and says
+  so in its log: the registration of a copy that no installer of the user's registered.
+
+`register-browsers`, `unregister-browsers`:
+  The registration of the bridge beside this program with the browsers of this user, as the
+  Browsers page makes it and takes it back, without the service, the database or the
+  endpoint: an installer's door to the same registrar, and a person's before a package is
+  purged or a bundle is trashed. For every browser, or for the ones named, one line says what
+  became of it: registered, removed, skipped where no sign of the browser is found for this
+  user, or failed with the system's words. Registering writes the manifests of Windows below
+  the data folder and tells each browser where they are; elsewhere it writes the manifest
+  into the browser's own folder. Removing takes them back; a browser that has none is no
+  failure.
+  --browser <name>         chrome, edge, brave or firefox; more than once for several.
+                           Without it, every browser.
+  --folders <folder>       As for `run`: the manifests of Windows go below that folder's data
+                           folder, for a run that keeps to one.
+  They end with 0 where nothing failed (a browser skipped is no failure), with 1 where a
+  browser failed or the bridge is not beside this program, and with 2 for a command line
+  that is wrong.
 
 Exit codes:
   0  completed (or skipped, by the policy the user chose)
@@ -274,6 +300,16 @@ pub enum Command {
         /// `--folders`, handed on.
         folders: Option<PathBuf>,
     },
+    /// The registration of the bridge with the browsers of the user, made or taken back,
+    /// without the service (Phase 12, subphase 12D; `registering.rs`).
+    Browsers {
+        /// `register-browsers` (true) or `unregister-browsers` (false).
+        register: bool,
+        /// The browsers named with `--browser`; empty for every browser.
+        browsers: Vec<Browser>,
+        /// The folder a run keeps to, as for `run`.
+        folders: Option<PathBuf>,
+    },
     Help,
     Version,
 }
@@ -312,6 +348,8 @@ pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Command, Usa
         "inspect" => parse_inspect(words),
         "serve" => parse_serve(words),
         "run" => parse_run(words),
+        "register-browsers" => parse_browsers(words, true),
+        "unregister-browsers" => parse_browsers(words, false),
         other => usage(format!("`{other}` is not a command")),
     }
 }
@@ -675,13 +713,56 @@ fn parse_run(words: impl Iterator<Item = String>) -> Result<Command, UsageError>
     if let Some(extra) = found.positional.first() {
         return usage(format!("`{extra}`: `run` takes options only"));
     }
-    let folders = match found.take("folders")? {
-        Some(folder) if folder.is_empty() => return usage("`--folders` needs a folder"),
-        Some(folder) => Some(PathBuf::from(folder)),
-        None => None,
-    };
+    let folders = the_folders(&mut found)?;
     found.nothing_left()?;
     Ok(Command::Run { folders })
+}
+
+/// `--folders`, as `run` and the two commands of the browsers take it.
+fn the_folders(found: &mut Found) -> Result<Option<PathBuf>, UsageError> {
+    match found.take("folders")? {
+        Some(folder) if folder.is_empty() => usage("`--folders` needs a folder"),
+        Some(folder) => Ok(Some(PathBuf::from(folder))),
+        None => Ok(None),
+    }
+}
+
+/// `register-browsers` and `unregister-browsers` take the browsers named with `--browser`, the
+/// folder of a run that keeps to one, and nothing else.
+fn parse_browsers(words: impl Iterator<Item = String>, register: bool) -> Result<Command, UsageError> {
+    let command = if register {
+        "register-browsers"
+    } else {
+        "unregister-browsers"
+    };
+    let mut found = gather(words, &[])?;
+    if let Some(extra) = found.positional.first() {
+        return usage(format!("`{extra}`: `{command}` takes options only"));
+    }
+    let mut browsers = Vec::new();
+    for name in found.take_all("browser") {
+        let browser = match name.as_str() {
+            "chrome" => Browser::Chrome,
+            "edge" => Browser::Edge,
+            "brave" => Browser::Brave,
+            "firefox" => Browser::Firefox,
+            other => {
+                return usage(format!(
+                    "`--browser {other}`: the browsers are chrome, edge, brave and firefox"
+                ));
+            }
+        };
+        if !browsers.contains(&browser) {
+            browsers.push(browser);
+        }
+    }
+    let folders = the_folders(&mut found)?;
+    found.nothing_left()?;
+    Ok(Command::Browsers {
+        register,
+        browsers,
+        folders,
+    })
 }
 
 /// The certificate authorities named with `--trust-root`, each as the hexadecimal digits of its
@@ -1452,6 +1533,54 @@ mod tests {
             "served at the local endpoint",
             "logs/engine.log",
             "by itself when nobody is connected",
+            "registers the bridge with the browsers it finds, once per data folder and bridge",
+        ] {
+            assert!(USAGE.contains(said), "{said}");
+        }
+    }
+
+    #[test]
+    fn the_two_commands_of_the_browsers_take_the_browsers_named_and_the_folder_of_a_run() {
+        assert_eq!(
+            parse(words("register-browsers")),
+            Ok(Command::Browsers {
+                register: true,
+                browsers: Vec::new(),
+                folders: None
+            })
+        );
+        assert_eq!(
+            parse(words(
+                "unregister-browsers --browser edge --browser chrome --browser edge --folders a-run"
+            )),
+            Ok(Command::Browsers {
+                register: false,
+                browsers: vec![Browser::Edge, Browser::Chrome],
+                folders: Some(PathBuf::from("a-run"))
+            })
+        );
+        assert_eq!(
+            parse(words("register-browsers --browser=firefox")),
+            Ok(Command::Browsers {
+                register: true,
+                browsers: vec![Browser::Firefox],
+                folders: None
+            })
+        );
+        assert!(mistake("register-browsers --browser opera").contains("chrome, edge, brave and firefox"));
+        assert!(mistake("register-browsers chrome").contains("options only"));
+        assert!(mistake("unregister-browsers --folders=").contains("needs a folder"));
+        assert!(mistake("register-browsers --data-dir d").contains("is not an option of this command"));
+    }
+
+    #[test]
+    fn the_usage_text_says_what_the_two_commands_of_the_browsers_are() {
+        for said in [
+            "packetloom-engine register-browsers [--browser <name>]... [--folders <folder>]",
+            "packetloom-engine unregister-browsers [--browser <name>]... [--folders <folder>]",
+            "an installer's door to the same registrar",
+            "chrome, edge, brave or firefox",
+            "a browser skipped is no failure",
         ] {
             assert!(USAGE.contains(said), "{said}");
         }

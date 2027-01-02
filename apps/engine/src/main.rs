@@ -11,10 +11,13 @@
 //! speaking the engine's protocol on standard input and output (`serve.rs`). There a decision
 //! is answered, as every request is, in the protocol. And `run` is that service as the engine
 //! process of the desktop program, on the program's own folders and at the local endpoint
-//! (`running.rs`; Phase 7): the program the shell starts beside itself.
+//! (`running.rs`; Phase 7): the program the shell starts beside itself. `register-browsers` and
+//! `unregister-browsers` make and take back the registration of the bridge with the browsers of
+//! the user without the service (`registering.rs`; Phase 12): the installer's door.
 
 mod arguments;
 mod output;
+mod registering;
 mod run;
 mod running;
 mod serve;
@@ -65,6 +68,15 @@ fn main() -> ExitCode {
         // (Phase 7). This thread drives the endpoint and waits for the service to end.
         Command::Run { folders } => {
             return ExitCode::from(running::run(folders.as_deref()));
+        }
+        // The registration of the bridge with the browsers, made or taken back, without the
+        // service (Phase 12, subphase 12D): an installer's door, and a person's.
+        Command::Browsers {
+            register,
+            browsers,
+            folders,
+        } => {
+            return ExitCode::from(registering::run(*register, browsers, folders.as_deref()));
         }
         Command::Download(_) | Command::Resume(_) | Command::List { .. } | Command::Inspect { .. } => {}
     }

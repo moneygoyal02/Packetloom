@@ -224,7 +224,7 @@ impl Bridge {
                 process = link.started_process(),
                 "the engine was asked to shut down, and the program waits for it"
             );
-            link.wait_for_the_end();
+            let _ended_in_time = link.wait_for_the_end();
         }
     }
 
@@ -284,6 +284,49 @@ fn encode(response: &ResponseEnvelope) -> Value {
             "error": { "code": "internal", "message": "the response could not be encoded", "retryable": false },
         })
     })
+}
+
+/// What a launch that found no program running made of an engine at the endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EngineEnd {
+    /// Nothing answered at the endpoint: no engine was left at work.
+    NothingServed,
+    /// The engine was asked to shut down in order and ended.
+    Ended,
+    /// The engine was asked and had not ended within the grace it gives its downloads.
+    StillThere,
+}
+
+/// Ends an engine left at work at the endpoint of `link` (D117: a quit that kept it
+/// downloading), for `--quit --now` with no program running (Phase 12, subphase 12D): asked to
+/// shut down in order, every download at work paused and queued again, and waited for. The link
+/// starts nothing, whatever it finds.
+///
+/// This blocks, as the quit of a running program does; it is called from the thread that
+/// starts the program, before anything else is set up.
+pub fn end_an_engine_left_at_work(link: &EngineLink) -> EngineEnd {
+    link.shutting_down();
+    let asked = tauri::async_runtime::block_on(async {
+        let client = link.session().await?;
+        handshake(&client).await?;
+        ask(
+            &client,
+            2,
+            method::ENGINE_SHUTDOWN,
+            &json!({ "mode": ShutdownMode::PauseAll }),
+        )
+        .await
+    });
+    match asked {
+        None => EngineEnd::NothingServed,
+        Some(_) => {
+            if link.wait_for_the_end() {
+                EngineEnd::Ended
+            } else {
+                EngineEnd::StillThere
+            }
+        }
+    }
 }
 
 /// Locks a mutex whose data stays valid even if another thread panicked while holding it.
@@ -666,5 +709,31 @@ mod tests {
             assert!(link.session().await.is_some());
         });
         engine.end();
+    }
+
+    /// `--quit --now` with no program running (Phase 12, subphase 12D): an engine left at work
+    /// at the endpoint is asked to shut down in order and waited for; nothing is started.
+    #[test]
+    fn a_launch_that_finds_no_program_ends_an_engine_left_at_work_and_starts_none() {
+        let folder = test_support::scratch_dir();
+        let mut engine = TestEngine::start(folder.path());
+        let link = engine.link();
+        let began = std::time::Instant::now();
+        assert_eq!(end_an_engine_left_at_work(&link), EngineEnd::Ended);
+        assert!(began.elapsed() < Duration::from_secs(30), "{:?}", began.elapsed());
+        assert!(link.is_shutting_down());
+        assert!(!link.is_reachable());
+        // Gone: nothing serves the doors any more, and the link starts nothing.
+        tauri::async_runtime::block_on(async {
+            assert!(link.session().await.is_none());
+        });
+        assert_eq!(link.starts(), 0);
+        engine.end();
+
+        // With nothing at the endpoint, there is nothing to end, and it says so at once.
+        let names = crate::engine::EngineLink::new(engine.names.clone(), None, false);
+        let began = std::time::Instant::now();
+        assert_eq!(end_an_engine_left_at_work(&names), EngineEnd::NothingServed);
+        assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
     }
 }

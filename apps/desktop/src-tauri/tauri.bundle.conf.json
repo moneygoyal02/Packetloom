@@ -9,6 +9,11 @@
     "resources": {
       "../../browser-extension/dist": "extensions"
     },
-    "licenseFile": "../../../target/release/bundle-input/LICENSE.txt"
+    "licenseFile": "../../../target/release/bundle-input/LICENSE.txt",
+    "windows": {
+      "nsis": {
+        "installerHooks": "installer-hooks.nsh"
+      }
+    }
   }
 }

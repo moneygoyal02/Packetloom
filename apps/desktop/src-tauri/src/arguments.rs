@@ -26,8 +26,14 @@ pub enum Action {
     /// Show the window. This is what starting the program normally does.
     #[default]
     Show,
-    /// Ask the running program to quit.
+    /// Ask the running program to quit: with downloads at work it asks its question first.
     Quit,
+    /// `--quit --now`: quit without the question, the engine taken down in order with every
+    /// download at work paused and queued again, for an installer that replaces the programs
+    /// (Phase 12, subphase 12D; docs/roadmap.md, row 25 of section 2.1; D93, point 5). With
+    /// nothing of the program running, an engine left at work at the user's endpoint is asked
+    /// to end as well.
+    QuitNow,
 }
 
 /// Why a launch does nothing at all, and ends with [`REFUSED_EXIT_CODE`].
@@ -104,9 +110,19 @@ impl Launch {
     pub fn parse(arguments: impl IntoIterator<Item = String>, diagnostics_allowed: bool) -> Self {
         let mut launch = Self::default();
         let mut arguments = arguments.into_iter();
+        // `--now` means something with `--quit` alone, in either order.
+        let mut now = false;
         while let Some(argument) = arguments.next() {
             match argument.as_str() {
-                "--quit" => launch.action = Action::Quit,
+                "--quit" => {
+                    launch.action = if now { Action::QuitNow } else { Action::Quit };
+                }
+                "--now" => {
+                    now = true;
+                    if launch.action == Action::Quit {
+                        launch.action = Action::QuitNow;
+                    }
+                }
                 // Each diagnostic argument takes a value, which is consumed even when diagnostics
                 // are off, so that the value is never read as an argument of its own.
                 "--timing-report" => {
@@ -233,6 +249,24 @@ mod tests {
         assert_eq!(parse(&["--quit"], false).action, Action::Quit);
         assert_eq!(parse(&["--show", "--quit"], false).action, Action::Quit);
         assert_eq!(parse(&["--quit", "--show"], false).action, Action::Quit);
+    }
+
+    #[test]
+    fn the_quit_that_does_not_ask_needs_both_words_in_either_order() {
+        assert_eq!(parse(&["--quit", "--now"], false).action, Action::QuitNow);
+        assert_eq!(parse(&["--now", "--quit"], false).action, Action::QuitNow);
+        assert_eq!(
+            parse(&["--show", "--now", "--quit"], false).action,
+            Action::QuitNow
+        );
+        // `--now` alone asks for nothing; it is no diagnostic argument either, and needs no switch.
+        assert_eq!(parse(&["--now"], false).action, Action::Show);
+        assert_eq!(parse(&["--quit", "--now"], true).action, Action::QuitNow);
+        // The value of a diagnostic argument is never read as the word.
+        assert_eq!(
+            parse(&["--quit", "--timing-report", "--now"], false).action,
+            Action::Quit
+        );
     }
 
     #[test]

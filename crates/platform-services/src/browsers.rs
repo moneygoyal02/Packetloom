@@ -359,8 +359,9 @@ fn program_named_by(manifest: &Path) -> Option<PathBuf> {
 }
 
 /// Whether two paths are the same, as the system that keeps them compares names: Windows
-/// without regard to the case of a letter.
-fn same_path(one: &Path, other: &Path) -> bool {
+/// without regard to the case of a letter. For the mark of a first start as well
+/// (`apps/engine`, `registering.rs`), which names the bridge by its path.
+pub fn same_path(one: &Path, other: &Path) -> bool {
     if cfg!(windows) {
         one.to_string_lossy().to_lowercase() == other.to_string_lossy().to_lowercase()
     } else {

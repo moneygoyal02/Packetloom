@@ -21,6 +21,57 @@ const CONFIGURATION: &str = "apps/desktop/src-tauri/tauri.conf.json";
 /// into the whole configuration, so it may hold nothing but `bundle`: a policy or a capability
 /// changed through it would be read by nobody.
 const BUNDLE_CONFIGURATION: &str = "apps/desktop/src-tauri/tauri.bundle.conf.json";
+/// The hooks of the NSIS installer of Windows (Phase 12, subphase 12D), which the bundler's
+/// file names as `bundle.windows.nsis.installerHooks`.
+const INSTALLER_HOOKS: &str = "apps/desktop/src-tauri/installer-hooks.nsh";
+/// The name the bundler's file gives the hooks, relative to the shell's folder.
+const INSTALLER_HOOKS_NAME: &str = "installer-hooks.nsh";
+/// The macros the hooks file may define: the four the template inserts, and the one of its own
+/// the two `PRE` hooks share.
+const HOOK_MACROS: &[&str] = &[
+    "NSIS_HOOK_PREINSTALL",
+    "NSIS_HOOK_POSTINSTALL",
+    "NSIS_HOOK_PREUNINSTALL",
+    "NSIS_HOOK_POSTUNINSTALL",
+    "PACKETLOOM_QUIT_AND_WAIT",
+];
+/// The four the template inserts, each defined once.
+const TEMPLATE_HOOKS: &[&str] = &[
+    "NSIS_HOOK_PREINSTALL",
+    "NSIS_HOOK_POSTINSTALL",
+    "NSIS_HOOK_PREUNINSTALL",
+    "NSIS_HOOK_POSTUNINSTALL",
+];
+/// The programs the hooks may name: the desktop program, by the template's name for it, and
+/// the engine beside it, which carries the registration.
+const HOOK_PROGRAMS: &[&str] = &["${MAINBINARYNAME}.exe", "packetloom-engine.exe"];
+/// What the hooks may start a program with: only from the folder of the installation.
+const HOOK_PROGRAM_FOLDER: &str = "\"$INSTDIR\\";
+/// The one key the hooks may remove, and the key above it where it holds nothing else.
+const HOOK_KEYS: &[&str] = &[
+    "DeleteRegKey HKCU \"${MANUPRODUCTKEY}\"",
+    "DeleteRegKey /ifempty HKCU \"${MANUKEY}\"",
+];
+/// Words of NSIS that touch files, keys or programs beyond what the hooks are for: none of them
+/// may appear (`DeleteRegKey` is held to `HOOK_KEYS` apart).
+const HOOK_FORBIDDEN: &[&str] = &[
+    "Delete ",
+    "RMDir",
+    "DeleteRegValue",
+    "WriteReg",
+    "ExecWait",
+    "ExecShell",
+    "Exec ",
+    "CopyFiles",
+    "Rename",
+    "SetShellVarContext",
+    "$LOCALAPPDATA",
+    "$APPDATA",
+    "$PROFILE",
+    "$DOCUMENTS",
+    "KillProcess",
+    "RequestExecutionLevel",
+];
 /// What a file merged into the configuration by a script may hold at its top.
 const BUNDLE_KEYS: &[&str] = &["$schema", "bundle"];
 const CAPABILITIES: &str = "apps/desktop/src-tauri/capabilities/";
@@ -213,6 +264,90 @@ pub fn configuration(workspace: &Workspace) -> Check {
         POLICY.len()
     ));
     check
+}
+
+/// The hooks of the NSIS installer do what they are written for and nothing else: the four
+/// macros of the template (with the one of their own), the two programs of the installation
+/// started from its folder, the one key of the template removed, and nothing of the user's
+/// files or keys touched; and the bundler's file names them.
+pub fn installer_hooks(workspace: &Workspace) -> Check {
+    let mut check =
+        Check::new("the installer's hooks start the two programs and remove the one key, and nothing else");
+    match workspace.read(INSTALLER_HOOKS) {
+        Some(hooks) => {
+            for problem in installer_hooks_problems(&hooks) {
+                check.problem(format!("{INSTALLER_HOOKS}: {problem}"));
+            }
+        }
+        None => check.problem(format!("{INSTALLER_HOOKS} is missing")),
+    }
+    if let Some(bundle) = read_json(workspace, BUNDLE_CONFIGURATION, &mut check) {
+        let named = bundle["bundle"]["windows"]["nsis"]["installerHooks"].as_str();
+        if named != Some(INSTALLER_HOOKS_NAME) {
+            check.problem(format!(
+                "{BUNDLE_CONFIGURATION}: `bundle.windows.nsis.installerHooks` is {named:?}; it must name {INSTALLER_HOOKS_NAME}"
+            ));
+        }
+    }
+    check.note(format!(
+        "{} macros, {} programs, {} keys",
+        TEMPLATE_HOOKS.len(),
+        HOOK_PROGRAMS.len(),
+        HOOK_KEYS.len()
+    ));
+    check
+}
+
+/// What is wrong with the hooks file. Empty when nothing is. Comments (`;` to the end of the
+/// line) are not read.
+fn installer_hooks_problems(hooks: &str) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut defined: Vec<&str> = Vec::new();
+    for (index, raw) in hooks.lines().enumerate() {
+        let line = raw.split(';').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let number = index + 1;
+        if let Some(name) = line.strip_prefix("!macro ") {
+            let name = name.split_whitespace().next().unwrap_or("");
+            if !HOOK_MACROS.contains(&name) {
+                problems.push(format!(
+                    "line {number}: the macro `{name}` is not one of the template's hooks"
+                ));
+            }
+            defined.push(name);
+        }
+        for program in line.split(['"', '\'', ' ']).filter(|word| word.ends_with(".exe")) {
+            let program = program.rsplit('\\').next().unwrap_or(program);
+            if !HOOK_PROGRAMS.contains(&program) {
+                problems.push(format!(
+                    "line {number}: the program `{program}` is not one of the two the hooks may name"
+                ));
+            }
+        }
+        if line.contains("nsExec::") && !line.contains(HOOK_PROGRAM_FOLDER) {
+            problems.push(format!(
+                "line {number}: a program is started from somewhere other than the folder of the installation"
+            ));
+        }
+        if line.starts_with("DeleteRegKey") && !HOOK_KEYS.contains(&line) {
+            problems.push(format!("line {number}: `{line}` removes a key the hooks may not"));
+        }
+        for word in HOOK_FORBIDDEN {
+            if line.contains(word) {
+                problems.push(format!("line {number}: `{}` is not for the hooks", word.trim()));
+            }
+        }
+    }
+    for hook in TEMPLATE_HOOKS {
+        match defined.iter().filter(|name| name == &hook).count() {
+            1 => {}
+            0 => problems.push(format!("the macro `{hook}` is not defined")),
+            many => problems.push(format!("the macro `{hook}` is defined {many} times")),
+        }
+    }
+    problems
 }
 
 /// The WebView is created in one place, and that place starts it without a route to the network.
@@ -856,6 +991,84 @@ mod tests {
 
     fn commands() -> Vec<String> {
         vec!["engine_request".to_owned(), "shell_diagnostics".to_owned()]
+    }
+
+    const GOOD_HOOKS: &str = r#"; the hooks
+!include "LogicLib.nsh"
+!macro PACKETLOOM_QUIT_AND_WAIT
+  ${If} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+    nsExec::ExecToLog '"$INSTDIR\${MAINBINARYNAME}.exe" --quit --now'
+    Pop $0
+    nsis_tauri_utils::FindProcessCurrentUser "packetloom-engine.exe"
+    Pop $3
+  ${EndIf}
+!macroend
+!macro NSIS_HOOK_PREINSTALL
+  !insertmacro PACKETLOOM_QUIT_AND_WAIT
+!macroend
+!macro NSIS_HOOK_POSTINSTALL
+  nsExec::ExecToLog '"$INSTDIR\packetloom-engine.exe" register-browsers'
+  Pop $0
+!macroend
+!macro NSIS_HOOK_PREUNINSTALL
+  !insertmacro PACKETLOOM_QUIT_AND_WAIT
+  nsExec::ExecToLog '"$INSTDIR\packetloom-engine.exe" unregister-browsers'
+  Pop $0
+!macroend
+!macro NSIS_HOOK_POSTUNINSTALL
+  ${If} $UpdateMode <> 1
+    DeleteRegKey HKCU "${MANUPRODUCTKEY}"
+    DeleteRegKey /ifempty HKCU "${MANUKEY}"
+  ${EndIf}
+!macroend
+"#;
+
+    #[test]
+    fn the_installers_hooks_are_held_to_the_four_macros_the_two_programs_and_the_one_key() {
+        assert_eq!(installer_hooks_problems(GOOD_HOOKS), Vec::<String>::new());
+
+        let problems = |changed: &str| installer_hooks_problems(changed).join("\n");
+        // A fifth macro, and one of the four missing.
+        let fifth = GOOD_HOOKS.replace("!macro NSIS_HOOK_POSTUNINSTALL", "!macro NSIS_HOOK_PREFINISHPAGE");
+        let said = problems(&fifth);
+        assert!(
+            said.contains("`NSIS_HOOK_PREFINISHPAGE` is not one of the template's hooks"),
+            "{said}"
+        );
+        assert!(
+            said.contains("`NSIS_HOOK_POSTUNINSTALL` is not defined"),
+            "{said}"
+        );
+        // A third program, and one started from elsewhere.
+        let other = GOOD_HOOKS.replace(
+            r#"packetloom-engine.exe" register-browsers"#,
+            r#"packetloom-cli.exe" status"#,
+        );
+        assert!(problems(&other).contains("`packetloom-cli.exe` is not one of the two"));
+        let elsewhere = GOOD_HOOKS.replace(
+            r#"'"$INSTDIR\packetloom-engine.exe" register-browsers'"#,
+            r#"'"$TEMP\packetloom-engine.exe" register-browsers'"#,
+        );
+        assert!(problems(&elsewhere).contains("somewhere other than the folder of the installation"));
+        // Another key, and the user's files.
+        let key = GOOD_HOOKS.replace(
+            r#"DeleteRegKey HKCU "${MANUPRODUCTKEY}""#,
+            r#"DeleteRegKey HKCU "Software\Google""#,
+        );
+        assert!(problems(&key).contains("removes a key the hooks may not"));
+        let files = GOOD_HOOKS.replace("Pop $3", r#"RMDir /r "$LOCALAPPDATA\in.moneygoyal.packetloom""#);
+        let said = problems(&files);
+        assert!(said.contains("`RMDir` is not for the hooks"), "{said}");
+        assert!(said.contains("`$LOCALAPPDATA` is not for the hooks"), "{said}");
+        // A word in a comment is no word of the hooks.
+        let commented = GOOD_HOOKS.replace("; the hooks", "; RMDir is never used, and $APPDATA never named");
+        assert_eq!(installer_hooks_problems(&commented), Vec::<String>::new());
+        // The same macro twice.
+        let twice = GOOD_HOOKS.replace(
+            "!macro NSIS_HOOK_PREINSTALL\n  !insertmacro PACKETLOOM_QUIT_AND_WAIT\n!macroend",
+            "!macro NSIS_HOOK_PREINSTALL\n!macroend\n!macro NSIS_HOOK_PREINSTALL\n!macroend",
+        );
+        assert!(problems(&twice).contains("`NSIS_HOOK_PREINSTALL` is defined 2 times"));
     }
 
     #[test]

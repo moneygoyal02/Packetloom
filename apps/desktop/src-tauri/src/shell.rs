@@ -276,10 +276,20 @@ pub fn context<R: Runtime>() -> tauri::Context<R> {
 /// Reached only by the first running instance; a later launch is handled by [`second_launch`].
 fn start<R: Runtime>(app: &mut App<R>, launch: &Launch, environment: &Judgement, clock: Clock) {
     let handle = app.handle().clone();
-    if launch.action == Action::Quit {
-        // Nothing else is running, so there is nothing to quit and nothing to start.
-        handle.exit(0);
-        return;
+    match launch.action {
+        Action::Quit => {
+            // Nothing else is running, so there is nothing to quit and nothing to start.
+            handle.exit(0);
+            return;
+        }
+        Action::QuitNow => {
+            // Nothing of the program is running; an engine may be, left at work by a quit that
+            // kept it downloading (D117). An installer that is about to replace the programs
+            // asks for its end as well: in order, its downloads paused and queued again.
+            handle.exit(i32::from(end_what_is_left_at_work(launch.folders.as_deref())));
+            return;
+        }
+        Action::Show => {}
     }
 
     // Where this run keeps its files: where the system says, or below the folder it was given
@@ -327,6 +337,39 @@ fn start<R: Runtime>(app: &mut App<R>, launch: &Launch, environment: &Judgement,
         state.timeline.mark(Moment::EngineReady);
     }
     window::show(&handle);
+}
+
+/// `--quit --now` with no program running: an engine left at work at the endpoint of this run
+/// is asked to shut down in order and waited for (Phase 12, subphase 12D). The exit code of
+/// the launch: 0 with nothing at the endpoint or an engine that ended, 1 with one that did not
+/// end within the grace it gives its downloads. Said on the standard error, where an
+/// installer's log reads it; this launch keeps no log of its own.
+fn end_what_is_left_at_work(folders: Option<&Path>) -> u8 {
+    let link = match EngineLink::reaching(folders) {
+        Ok(link) => link,
+        Err(error) => {
+            eprintln!("packetloom: the engine's endpoint could not be named: {error}");
+            return 1;
+        }
+    };
+    match crate::bridge::end_an_engine_left_at_work(&link) {
+        crate::bridge::EngineEnd::NothingServed => {
+            eprintln!("packetloom: nothing was running");
+            0
+        }
+        crate::bridge::EngineEnd::Ended => {
+            eprintln!(
+                "packetloom: nothing of the program was running; the engine at its endpoint was asked to end in order, and ended"
+            );
+            0
+        }
+        crate::bridge::EngineEnd::StillThere => {
+            eprintln!(
+                "packetloom: the engine at its endpoint was asked to end in order and did not end in time"
+            );
+            1
+        }
+    }
 }
 
 /// The link to the engine of this run, which names the endpoint by the folder the run keeps to.
@@ -687,8 +730,26 @@ fn second_launch<R: Runtime>(app: &AppHandle<R>, arguments: Vec<String>) {
     let launch = Launch::parse(arguments.into_iter().skip(1), false);
     match launch.action {
         Action::Quit => request_quit(app),
+        Action::QuitNow => quit_now(app),
         Action::Show => show_later(app),
     }
+}
+
+/// `--quit --now` handed to the running program (Phase 12, subphase 12D; D93, point 5): the
+/// program quits without its question, whatever is at work, and takes the engine down in order
+/// as every quit does (`Bridge::shut_down`: every download at work paused and queued again, the
+/// records whole), never leaving it at work. For an installer that replaces the programs; the
+/// tray's Quit, the close button and a plain `--quit` keep the question.
+fn quit_now<R: Runtime>(app: &AppHandle<R>) {
+    let state = app.state::<ShellState>();
+    // A question that stands is answered by this word: the page's answer, should it come,
+    // finds no question.
+    lock(&state.questions).dismiss();
+    tracing::info!("the program was asked to quit now, without the question: the engine ends with it");
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        quit(&app);
+    });
 }
 
 /// Brings the window to the front when the thread that runs the windows is free for it, and not
@@ -740,6 +801,12 @@ struct Questions {
 }
 
 impl Questions {
+    /// The question that stands is withdrawn: the quit that does not ask came (`quit_now`), and
+    /// an answer to it, should one come from the page, finds no question.
+    fn dismiss(&mut self) {
+        self.waiting = None;
+    }
+
     fn take(&mut self, ticket: u64, answer: Decision) -> Result<(), String> {
         let question = self
             .waiting
@@ -1073,6 +1140,18 @@ mod tests {
         });
         assert!(questions.take(3, Decision::Keep).is_ok());
         assert!(questions.take(3, Decision::Keep).is_err());
+
+        // The quit that does not ask withdraws the question that stands (Phase 12, subphase
+        // 12D): an answer that comes afterwards finds none.
+        questions.waiting = Some(Question {
+            ticket: 4,
+            active: Some(2),
+            tray: true,
+            background: false,
+        });
+        questions.dismiss();
+        assert!(questions.waiting.is_none());
+        assert!(questions.take(4, Decision::Quit).is_err());
     }
 
     #[test]

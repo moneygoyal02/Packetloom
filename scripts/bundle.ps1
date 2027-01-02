@@ -293,19 +293,22 @@ $bundleFolder = if ($Version -ne "") { Join-Path $release "bundle-next" } else {
 $made = @(Get-ChildItem -LiteralPath $bundleFolder -Recurse -File -ErrorAction SilentlyContinue |
     Where-Object { $_.Extension -in ".exe", ".msi", ".deb", ".AppImage", ".rpm", ".dmg" -and $_.FullName -notmatch '[\\/]bundle(-next)?[\\/](nsis|msi)[\\/].*[\\/]' -and $_.FullName -notmatch '[\\/]tools[\\/]' })
 $apps = @(Get-ChildItem -LiteralPath $bundleFolder -Directory -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "*.app" })
+# Each with its SHA-256, so that what a person runs can be compared with what the run built
+# (docs/installation.md, section 5; the bundles are unsigned until D172, point A, is taken up).
 $lines = @()
 foreach ($file in $made) {
-    $lines += ("| {0} | {1} bytes ({2} MiB) |" -f $file.FullName.Substring($root.Length + 1).Replace("\", "/"), $file.Length.ToString("N0", [Globalization.CultureInfo]::InvariantCulture), ($file.Length / 1MB).ToString("N1", [Globalization.CultureInfo]::InvariantCulture))
+    $digest = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    $lines += ("| {0} | {1} bytes ({2} MiB) | {3} |" -f $file.FullName.Substring($root.Length + 1).Replace("\", "/"), $file.Length.ToString("N0", [Globalization.CultureInfo]::InvariantCulture), ($file.Length / 1MB).ToString("N1", [Globalization.CultureInfo]::InvariantCulture), $digest)
 }
 foreach ($app in $apps) {
     $size = (Get-ChildItem -LiteralPath $app.FullName -Recurse -File | Measure-Object -Property Length -Sum).Sum
-    $lines += ("| {0} | {1} bytes ({2} MiB), the bundle |" -f $app.FullName.Substring($root.Length + 1).Replace("\", "/"), ([long]$size).ToString("N0", [Globalization.CultureInfo]::InvariantCulture), ($size / 1MB).ToString("N1", [Globalization.CultureInfo]::InvariantCulture))
+    $lines += ("| {0} | {1} bytes ({2} MiB), the bundle | (a folder) |" -f $app.FullName.Substring($root.Length + 1).Replace("\", "/"), ([long]$size).ToString("N0", [Globalization.CultureInfo]::InvariantCulture), ($size / 1MB).ToString("N1", [Globalization.CultureInfo]::InvariantCulture))
 }
 Write-Host ""
 Write-Host "bundle  made:"
 foreach ($line in $lines) { Write-Host ("        " + $line) }
 if ($env:GITHUB_STEP_SUMMARY) {
-    $summary = @("### Bundles", "", "| Bundle | Size |", "|---|---|") + $lines + @("")
+    $summary = @("### Bundles", "", "| Bundle | Size | SHA-256 |", "|---|---|---|") + $lines + @("")
     [IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, ($summary -join "`n"), (New-Object System.Text.UTF8Encoding($false)))
 }
 if ($lines.Count -eq 0) {
