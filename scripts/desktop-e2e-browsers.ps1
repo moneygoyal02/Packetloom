@@ -71,8 +71,10 @@
         is the active tab, is clicked through the debugging protocol; the extension's script
         reads the page, and the window comes to the front with the Media dialog, the page in its
         field and the addresses of the media listed; nothing is added.
-      - When the program has quit, every key of the user's hive this run wrote is gone, what was
-        there before is as it was, and the application's folder of the user is as it was.
+      - When the program has quit, every key of the user's hive this run wrote is gone, taken
+        back by the run as it went (the end puts back what a run that stopped early left, and
+        says so), what was there before is as it was, and the application's folder of the user
+        is as it was.
 
     The menu of the browser is not driven: no key is pressed and the pointer is not moved by
     this script. Google Chrome no longer loads an unpacked extension from the command line and
@@ -259,7 +261,9 @@ function Set-HostKey {
 }
 
 # Puts the user's hive back as it was before the run: our host's key as it was, or gone; and a
-# key of the hosts that the run made and that holds nothing, gone. Says what it did.
+# key of the hosts that the run made and that holds nothing, gone. Says what it did. The net
+# under a run that stopped early: a run that went to its end put each vendor's keys back as soon
+# as it was done with them (Restore-VendorKeysNow), and leaves nothing here.
 function Restore-Hive {
     param([Parameter(Mandatory)]$Before)
     $done = New-Object System.Collections.Generic.List[string]
@@ -344,6 +348,26 @@ function Restore-VendorKeys {
     }
 }
 
+# Whether the keys of one vendor are as Get-HiveState read them before the run (`Before`): the
+# key of the hosts there or not, our host's key with its value or not, and the other hosts. What
+# a browser that ran keeps of its own below the key of the vendor is the browser's and is not
+# compared here (the check at the end says it).
+function Test-VendorAsBefore {
+    param([Parameter(Mandatory)][string]$Vendor, [Parameter(Mandatory)]$Before)
+    $was = $Before[$Vendor]
+    $now = (Get-HiveState)[$Vendor]
+    return ($was.HostsKey -eq $now.HostsKey -and "$($was.Own)" -eq "$($now.Own)" -and $was.Others -eq $now.Others)
+}
+
+# Puts back what is below the key of one vendor as soon as the run is done with it
+# (Restore-VendorKeys), and says what it did, for the check that follows: the hive is as it was
+# by the run's own hand, and Restore-Hive at the end has nothing left to put back.
+function Restore-VendorKeysNow {
+    param([Parameter(Mandatory)][string]$Vendor, [Parameter(Mandatory)]$Before)
+    $done = New-Object System.Collections.Generic.List[string]
+    Restore-VendorKeys -Vendor $Vendor -Was $Before[$Vendor] -Done $done
+    return $(if ($done.Count -gt 0) { $done -join "; " } else { "nothing to put back" })
+}
 
 # Hands one message to a bridge as a browser does, with the extension's origin as its caller,
 # and returns what it answered: its exit code, the answer read as JSON, and what it wrote to its
@@ -1239,6 +1263,12 @@ try {
         Add-Check $checks "$label's registration is removed from the page: the key and the manifest are gone, and the hosts of other programs beside it are as they were" (
             $null -ne $removed -and $null -eq $after[$vendor].Own -and -not (Test-Path -LiteralPath $manifestPath) -and
             $after[$vendor].Others -eq $before[$vendor].Others) "before: $(Format-HiveState $before); after: $(Format-HiveState $after)"
+        # The key of the hosts stays when a registration is removed (D129: it may have been the
+        # user's); where the run's registration made it, the run takes it back now, empty, and
+        # a key of our host the user had before the run is put back.
+        $putBack = Restore-VendorKeysNow -Vendor $vendor -Before $hiveBefore
+        Add-Check $checks "the keys of $vendor are as they were before the run, once the run is done with $label's registration" (
+            Test-VendorAsBefore -Vendor $vendor -Before $hiveBefore) "put back: $putBack"
     }
 
     # The server of this run is on this machine: the user's rule lets captures through to it.
@@ -1329,6 +1359,7 @@ try {
             if ($null -ne $browser) {
                 Stop-TestBrowser -Browser $browser
             }
+            $null = Restore-VendorKeysNow -Vendor $script:Vendors[$one.Name] -Before $hiveBefore
             continue
         }
 
@@ -1602,6 +1633,12 @@ try {
         Stop-TestBrowser -Browser $browser
         $left = @(Get-TestBrowserProcesses -Browser $browser).Count
         Add-Check $checks "${label} is ended, it alone: no process of its profile is left" ($left -eq 0) "left: $left"
+        # The key the run wrote for the browser goes with it, and the key of the hosts where the
+        # run made it: the hive is as it was for the vendor, with nothing left for the end.
+        $vendorOfOne = $script:Vendors[$one.Name]
+        $putBack = Restore-VendorKeysNow -Vendor $vendorOfOne -Before $hiveBefore
+        Add-Check $checks "${label}: the key the run wrote for it is taken back with the browser, and the keys of $vendorOfOne are as they were before the run" (
+            Test-VendorAsBefore -Vendor $vendorOfOne -Before $hiveBefore) "put back: $putBack"
     }
 
     # --- Links a browser offers -------------------------------------------------------------------
@@ -1704,8 +1741,8 @@ foreach ($name in $hiveBefore.Keys) {
         }
     }
 }
-Add-Check $checks "the user's hive is as it was before the run: no key of our host that was not there, no key of the tests, and the hosts of other programs as they were" (
-    $same -and -not $hiveAfter["tests"].HostsKey) "after: $(Format-HiveState $hiveAfter); put back: $(if ($hiveRestored.Count -gt 0) { $hiveRestored -join '; ' } else { 'nothing was left to put back' })$(if ($theBrowsers) { "; written by a browser that ran, and left: $($theBrowsers -join '; ')" })"
+Add-Check $checks "the user's hive is as it was before the run, by the run's own hand: no key of our host that was not there, no key of the tests, the hosts of other programs as they were, and nothing left for the end to put back" (
+    $same -and -not $hiveAfter["tests"].HostsKey -and $hiveRestored.Count -eq 0) "after: $(Format-HiveState $hiveAfter); put back at the end: $(if ($hiveRestored.Count -gt 0) { $hiveRestored -join '; ' } else { 'nothing was left to put back' })$(if ($theBrowsers) { "; written by a browser that ran, and left: $($theBrowsers -join '; ')" })"
 Add-OwnFolderCheck $checks $ownBefore
 
 $exitCode = Complete-CheckList $checks "end-to-end test with the browsers"

@@ -4,7 +4,8 @@
 //! Browsers page makes it and takes it back (`browsers.register`, `browsers.unregister`), without
 //! the service, the database or the endpoint. An installer's door to the same registrar: the NSIS
 //! installer of Windows calls the two from its hooks, and a person calls them by hand before a
-//! package is purged or a bundle is trashed.
+//! package is purged or a bundle is trashed. On the user's own folders the taking back leaves
+//! no folder the registration alone had made ([`remove_empty_folders_of`]).
 //!
 //! And the registration at the first start ([`register_at_first_start`]): where no installer of
 //! the user's own registers (the `.deb`, the `.rpm`, the AppImage, the `.dmg`, the MSI; D174's
@@ -15,6 +16,7 @@
 use std::io::Write;
 use std::path::Path;
 
+use platform_services::AppPaths;
 use platform_services::browsers::{Browser, Registrar, same_path};
 
 use crate::run::{EXIT_COMPLETED, EXIT_FAILED};
@@ -125,7 +127,27 @@ pub fn run(register: bool, browsers: &[Browser], folders: Option<&Path>) -> u8 {
     };
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
-    apply(register, &browsers_of_this_copy.registrar, &chosen, &mut out)
+    let code = apply(register, &browsers_of_this_copy.registrar, &chosen, &mut out);
+    if !register && layout.of_the_user {
+        remove_empty_folders_of(&layout.paths);
+    }
+    code
+}
+
+/// What `unregister-browsers` leaves where the registration was all the application had
+/// written for this user: nothing. The folder of the manifests goes with the last manifest
+/// (`Registrar::unregister`); above it the folder of the data, and above that the folder of the
+/// application's own where the layout has one (Windows; `AppPaths::own_folder`), which
+/// `register-browsers` made on its way to the manifests, each removed from the lowest up and
+/// only where it holds nothing: `remove_dir` removes no folder that holds anything, and one that
+/// is not there is passed. The user's data, where there is any, keeps its folder and the folders
+/// above it. For the uninstaller, which calls the command on the user's own folders (the hooks
+/// of the NSIS installer; ci #154 read the two empty folders left on the runner); a run on a
+/// given folder leaves the folder it was given as it is.
+pub fn remove_empty_folders_of(paths: &AppPaths) {
+    for folder in std::iter::once(paths.data_dir.as_path()).chain(paths.own_folder()) {
+        let _ = std::fs::remove_dir(folder);
+    }
 }
 
 /// What a first start did.
@@ -184,25 +206,26 @@ mod tests {
 
     use super::*;
 
-    /// A registrar of a test's own: a bridge below the test's folder, and the places of the
-    /// test (folders of its own, and on Windows a key of its own in the user's hive).
-    fn a_registrar(root: &Path, places: &TestPlaces, bridge_there: bool) -> Registrar {
+    /// A host of a test's own: a bridge below the test's folder, there or not.
+    fn a_host(root: &Path, bridge_there: bool) -> Host {
         let bridge = root.join("program").join("the-bridge");
         if bridge_there {
             std::fs::create_dir_all(bridge.parent().unwrap()).unwrap();
             std::fs::write(&bridge, b"a program").unwrap();
         }
-        Registrar::new(
-            Host {
-                name: "in.example.tests".to_owned(),
-                description: "A test".to_owned(),
-                program: bridge,
-                chromium_origins: vec!["chrome-extension://abcdefghijklmnopabcdefghijklmnop/".to_owned()],
-                firefox_ids: vec!["tests@example.org".to_owned()],
-            },
-            places.places(),
-        )
-        .unwrap()
+        Host {
+            name: "in.example.tests".to_owned(),
+            description: "A test".to_owned(),
+            program: bridge,
+            chromium_origins: vec!["chrome-extension://abcdefghijklmnopabcdefghijklmnop/".to_owned()],
+            firefox_ids: vec!["tests@example.org".to_owned()],
+        }
+    }
+
+    /// A registrar of a test's own: a bridge below the test's folder, and the places of the
+    /// test (folders of its own, and on Windows a key of its own in the user's hive).
+    fn a_registrar(root: &Path, places: &TestPlaces, bridge_there: bool) -> Registrar {
+        Registrar::new(a_host(root, bridge_there), places.places()).unwrap()
     }
 
     fn lines_of(register: bool, registrar: &Registrar, browsers: &[Browser]) -> (u8, Vec<String>) {
@@ -320,6 +343,64 @@ mod tests {
                 .trim(),
             moved.program().to_string_lossy()
         );
+        // Taken back at the end: a test leaves no registration below its key of the user's
+        // hive (`TestPlaces`; the key this test left on the Windows runner was read by the
+        // end-to-end script with the browsers in ci #154).
+        moved.unregister(Browser::Firefox).unwrap();
+        assert!(!moved.state(Browser::Firefox).unwrap().registered);
+    }
+
+    /// The folders of a copy whose registration was all it wrote, as the uninstaller of Windows
+    /// finds them: the application's own folder, the data below it, the manifests below that,
+    /// all made by the registration. The signs of the browser and the bridge lie outside.
+    fn an_install_only_tree(root: &Path) -> (TestPlaces, Registrar, AppPaths) {
+        let own = root.join("in.example.tests");
+        let paths = platform_services::paths::layout_below(&own);
+        let places = TestPlaces::below(root);
+        places.put_there(Browser::Edge).unwrap();
+        let mut of_the_copy = places.places();
+        of_the_copy.manifests = paths.data_dir.join("browsers");
+        let registrar = Registrar::new(a_host(root, true), of_the_copy).unwrap();
+        assert!(!own.exists());
+        assert_eq!(lines_of(true, &registrar, &[Browser::Edge]).0, EXIT_COMPLETED);
+        assert!(registrar.state(Browser::Edge).unwrap().registered);
+        // On Windows the manifest is below the folder of the data, which the registration made
+        // on its way; on the other systems it is in the browser's folder, and the folder of the
+        // data, made here and empty, gives the removal the same tree on every system.
+        std::fs::create_dir_all(&paths.data_dir).unwrap();
+        (places, registrar, paths)
+    }
+
+    #[test]
+    fn taking_the_registration_back_leaves_no_folder_where_the_registration_was_all_there_was() {
+        let scratch = scratch_dir();
+        let (_places, registrar, paths) = an_install_only_tree(scratch.path());
+
+        assert_eq!(lines_of(false, &registrar, &Browser::ALL).0, EXIT_COMPLETED);
+        remove_empty_folders_of(&paths);
+
+        assert!(!paths.data_dir.exists());
+        assert!(!paths.own_folder().unwrap().exists());
+        assert!(scratch.path().is_dir());
+        // Once more, with nothing there: nothing happens.
+        remove_empty_folders_of(&paths);
+    }
+
+    #[test]
+    fn taking_the_registration_back_keeps_the_folder_of_the_data_where_the_user_has_any() {
+        let scratch = scratch_dir();
+        let (_places, registrar, paths) = an_install_only_tree(scratch.path());
+        std::fs::write(paths.database_file(), b"the user's downloads").unwrap();
+
+        assert_eq!(lines_of(false, &registrar, &Browser::ALL).0, EXIT_COMPLETED);
+        remove_empty_folders_of(&paths);
+
+        assert!(!paths.data_dir.join("browsers").exists());
+        assert_eq!(
+            std::fs::read(paths.database_file()).unwrap(),
+            b"the user's downloads"
+        );
+        assert!(paths.own_folder().unwrap().is_dir());
     }
 
     #[test]

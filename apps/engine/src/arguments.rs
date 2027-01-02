@@ -154,8 +154,8 @@ Options of `resume`:
   became of it: registered, removed, skipped where no sign of the browser is found for this
   user, or failed with the system's words. Registering writes the manifests of Windows below
   the data folder and tells each browser where they are; elsewhere it writes the manifest
-  into the browser's own folder. Removing takes them back; a browser that has none is no
-  failure.
+  into the browser's own folder. Removing takes them back, and on the user's own folders the
+  folders that held nothing but them; a browser that has none is no failure.
   --browser <name>         chrome, edge, brave or firefox; more than once for several.
                            Without it, every browser.
   --folders <folder>       As for `run`: the manifests of Windows go below that folder's data

@@ -524,7 +524,8 @@ pub mod testing {
 
     /// The places of one test: folders below a folder of the test's, and on Windows a key of
     /// the test's own in the user's hive, so that no key of a browser is read or written.
-    /// What a registration leaves below that key is removed when this is let go of.
+    /// What a registration leaves below that key is removed when this is let go of; a test
+    /// takes back what it registered first, or fails then.
     #[derive(Debug)]
     pub struct TestPlaces {
         places: Places,
@@ -594,7 +595,12 @@ pub mod testing {
         fn drop(&mut self) {
             // The keys of the vendors, which the first registration made on its way to its
             // own, from the lowest up; then the test's key, and the key of the tests where no
-            // other test has one below it.
+            // other test has one below it. A test that ends with a registration below its key
+            // fails here, unless it is failing already: the key of the host holds every key
+            // above it up (none is removed with keys below it), and the key of the tests would
+            // outlive the run, which the end-to-end script with the browsers refuses when it
+            // reads the user's hive before its own run (ci #154 on the Windows runner, where
+            // the one test that left a registration ran before the script).
             #[cfg(windows)]
             {
                 let software = &self.places.software_key;
@@ -609,8 +615,15 @@ pub mod testing {
                         }
                     }
                 }
-                let _ = crate::windows::delete_user_registry_key(software);
+                let own = crate::windows::delete_user_registry_key(software);
                 let _ = crate::windows::delete_user_registry_key(KEY_OF_THE_TESTS);
+                if let Err(error) = own
+                    && !std::thread::panicking()
+                {
+                    panic!(
+                        "the test ended with a registration below its key of the user's hive, {software}, which could not be removed: {error}"
+                    );
+                }
             }
         }
     }

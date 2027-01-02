@@ -67,6 +67,18 @@ impl AppPaths {
         self.data_dir.join(Self::THUMBNAILS_FOLDER_NAME)
     }
 
+    /// The folder of the application's own that holds its three, where the layout has one: on
+    /// Windows the application's folder below the local application data (`layout_windows`),
+    /// and below a folder a run was given that folder (`layout_below`). None on macOS and Linux,
+    /// where the three lie in folders of the system's, beside those of other applications. Read
+    /// by what takes the application's last file away (`unregister-browsers` of the engine,
+    /// called by the uninstaller of Windows), which removes the folder only where it holds
+    /// nothing.
+    pub fn own_folder(&self) -> Option<&Path> {
+        let above = self.data_dir.parent()?;
+        (self.logs_dir.parent() == Some(above) && self.cache_dir.parent() == Some(above)).then_some(above)
+    }
+
     /// Creates the folder for partial files, for the current user only where the system has such a
     /// setting, and returns it.
     ///
@@ -211,6 +223,8 @@ mod tests {
         // The key of the stored credentials lies beside the database, in the same folder.
         assert_eq!(paths.key_file(), root.join("data").join("secrets.key"));
         assert!(!paths.data_dir.to_string_lossy().contains("Roaming"));
+        // The application's own folder, which holds the three.
+        assert_eq!(paths.own_folder(), Some(root.as_path()));
     }
 
     #[test]
@@ -229,6 +243,7 @@ mod tests {
         }
         // Naming the folders makes none of them.
         assert!(!root.exists());
+        assert_eq!(paths.own_folder(), Some(root.as_path()));
         // It is how the folders of Windows are laid out, below the folder named after the application.
         assert_eq!(
             layout_windows(scratch.path(), &AppIdentity::new("a.run").unwrap()),
@@ -252,6 +267,8 @@ mod tests {
             paths.cache_dir,
             Path::new("/Users/someone/Library/Caches/org.example.app")
         );
+        // The three lie in the Library's folders: none of the application's own holds them.
+        assert_eq!(paths.own_folder(), None);
     }
 
     #[test]
@@ -272,6 +289,7 @@ mod tests {
             Path::new("/home/someone/.local/state/org.example.app/logs")
         );
         assert_eq!(paths.cache_dir, Path::new("/home/someone/.cache/org.example.app"));
+        assert_eq!(paths.own_folder(), None);
     }
 
     #[test]
