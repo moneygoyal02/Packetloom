@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- Reading (i) of Phase 12, subphase 12C (docs/phase-12-plan.md, section 4.4; docs/roadmap.md, D172,
+       point J): the App Sandbox with the network. For the desktop program (Contents/MacOS/packetloom)
+       alone: the engine beside it is signed with sandbox-inherit.entitlements, the client and the
+       bridge with no entitlements (scripts/sign-app.sh). A reading on the runner with the signature of
+       nobody; what the product ships is D173's. -->
+  <key>com.apple.security.app-sandbox</key>
+  <true/>
+  <!-- Outgoing connections: the WebView's own processes, which take the program's network
+       entitlements, and the engine, a child of this process, which downloads. The one key reading (ii)
+       leaves out. -->
+  <key>com.apple.security.network.client</key>
+  <true/>
+  <!-- The folder the user chooses for downloads, through the system's own dialog (the powerbox): what
+       the user picks becomes reachable for this process. Whether the engine, a child, inherits the grant
+       of a folder the shell's dialog picked is a reading of the owner's checklist, not of the runner; a
+       grant outlives the process only with a security-scoped bookmark, which nothing in the product
+       keeps today (docs/roadmap.md, D173). -->
+  <key>com.apple.security.files.user-selected.read-write</key>
+  <true/>
+  <!-- The user's Downloads folder, the engine's default when the user chose none. -->
+  <key>com.apple.security.files.downloads.read-write</key>
+  <true/>
+  <!-- Not in this reading, said so that the absence is a choice: no network.server (the engine listens
+       on a Unix socket, which is a file, not a port), no app group (it needs a team identifier: the
+       owner's Developer ID, D172, point A), no temporary exception. -->
+</dict>
+</plist>

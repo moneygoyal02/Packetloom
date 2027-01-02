@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- Reading (ii) of Phase 12, subphase 12C: the same sandbox as sandbox-with-net.entitlements
+       without com.apple.security.network.client, the diagnostic probe of docs/roadmap.md, D167, point 8,
+       and of Apple's FB6993802: whether the page still loads from the bundled scheme, whether the four
+       dataless preconnects of WebKit vanish, and whether the engine, a child of the shell, is cut off
+       with the page (a child has no more than its parent). Not a shape the product ships; a reading. -->
+  <key>com.apple.security.app-sandbox</key>
+  <true/>
+  <key>com.apple.security.files.user-selected.read-write</key>
+  <true/>
+  <key>com.apple.security.files.downloads.read-write</key>
+  <true/>
+</dict>
+</plist>

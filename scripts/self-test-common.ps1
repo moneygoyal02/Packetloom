@@ -78,8 +78,17 @@ function Get-CliPath {
 }
 
 # --- The folder of a script's runs ------------------------------------------------------------------
+#
+# Below `target/tmp/self-test-runs`, or below the folder the environment names
+# (DLM_RUN_FOLDERS_ROOT): the App Sandbox's readings of Phase 12 (subphase 12C;
+# scripts/sandbox-probe.ps1) keep the runs of the sandboxed bundle inside its container, since
+# the sandbox refuses the program a folder anywhere else.
 
-$script:RunFoldersRoot = Join-Path $script:RepositoryRoot "target" "tmp" "self-test-runs"
+$script:RunFoldersRoot = if ([string]::IsNullOrEmpty($env:DLM_RUN_FOLDERS_ROOT)) {
+    Join-Path $script:RepositoryRoot "target" "tmp" "self-test-runs"
+} else {
+    $env:DLM_RUN_FOLDERS_ROOT
+}
 $script:RunFolders = $null
 
 function New-RunFolders {
@@ -130,6 +139,12 @@ function Remove-RunFolders {
 # persistent data store (`WebKit`, `HTTPStorages`) and the cookie file the system's own HTTP
 # library keeps beside the latter; a window of the program opened on the runner says there what
 # it leaves behind (Phase 11, subphase 11E; D166).
+#
+# A reading of the App Sandbox (Phase 12, subphase 12C; DLM_SANDBOX_READING set to 1 by
+# scripts/sandbox-probe.ps1) adds the container the system keeps for the sandboxed bundle,
+# `~/Library/Containers/<identifier>/Data`, as a ninth place on macOS: listed, never judged, since
+# the sandboxed program writes there by design (its home is the container's), and the eight
+# places of the user's own `~/Library` are judged as on every run.
 
 function Get-OwnFolders {
     $userHome = [Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
@@ -159,25 +174,38 @@ function Get-OwnFolders {
     )
 }
 
+# The places that are listed and not judged: the container of the sandboxed bundle on macOS,
+# during a reading of the App Sandbox alone (above). Empty elsewhere and otherwise.
+function Get-ListedFolders {
+    if ($script:OnMacOs -and $env:DLM_SANDBOX_READING -eq "1") {
+        $userHome = [Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
+        return @((Join-Path $userHome "Library" "Containers" $script:Identifier "Data"))
+    }
+    return @()
+}
+
 # What the application's own folders look like: for each, whether it is there and, by the path
 # of each file below it, its length and when it was last written. A place that is a file and not
-# a folder (the preferences file on macOS) is one entry, by its own name.
+# a folder (the preferences file on macOS) is one entry, by its own name. The places that are
+# listed and not judged are read the same way and marked so.
 function Get-OwnFolderState {
     $state = @{}
-    foreach ($folder in Get-OwnFolders) {
+    $listed = @(Get-ListedFolders)
+    foreach ($folder in @(Get-OwnFolders) + $listed) {
+        $judged = $listed -notcontains $folder
         $files = @{}
         if (Test-Path -LiteralPath $folder -PathType Leaf) {
             $file = Get-Item -LiteralPath $folder -Force
             $files[$file.Name] = "$($file.Length) bytes, written $($file.LastWriteTimeUtc.ToString('o'))"
-            $state[$folder] = [pscustomobject]@{ There = $true; IsFile = $true; Files = $files }
+            $state[$folder] = [pscustomobject]@{ There = $true; IsFile = $true; Files = $files; Judged = $judged }
         } elseif (Test-Path -LiteralPath $folder) {
             foreach ($file in @(Get-ChildItem -LiteralPath $folder -Recurse -File -Force -ErrorAction SilentlyContinue)) {
                 $relative = $file.FullName.Substring($folder.Length).TrimStart([char]'\', [char]'/')
                 $files[$relative] = "$($file.Length) bytes, written $($file.LastWriteTimeUtc.ToString('o'))"
             }
-            $state[$folder] = [pscustomobject]@{ There = $true; IsFile = $false; Files = $files }
+            $state[$folder] = [pscustomobject]@{ There = $true; IsFile = $false; Files = $files; Judged = $judged }
         } else {
-            $state[$folder] = [pscustomobject]@{ There = $false; IsFile = $false; Files = $files }
+            $state[$folder] = [pscustomobject]@{ There = $false; IsFile = $false; Files = $files; Judged = $judged }
         }
     }
     return $state
@@ -185,17 +213,19 @@ function Get-OwnFolderState {
 
 # Checks that the application's own folders are as they were: each is named, with what changed
 # below it, file by file, so that a run of the workflow says at once what a run of the program
-# left in the folders of the user.
+# left in the folders of the user. A place that is listed and not judged (the container of a
+# sandbox reading) is printed with what changed below it, the first lines of many, and fails
+# nothing.
 function Add-OwnFolderCheck {
     param([Parameter(Mandatory)]$List, [Parameter(Mandatory)]$Before)
     $after = Get-OwnFolderState
     $changed = @()
+    $listed = @()
     $said = @()
     foreach ($folder in @($Before.Keys | Sort-Object)) {
         $was = $Before[$folder]
         $is = $after[$folder]
         $kind = if ($was.IsFile -or $is.IsFile) { "file" } else { "folder" }
-        $said += "$folder (" + $(if (-not $was.There) { "not there" } elseif ($was.IsFile) { "there" } else { "there, $($was.Files.Count) files" }) + ")"
         $differences = @()
         if ($was.There -ne $is.There) {
             $differences += $(if ($is.There) { "the $kind was made" } else { "the $kind is gone" })
@@ -217,6 +247,18 @@ function Add-OwnFolderCheck {
                 $differences += "removed: $path"
             }
         }
+        if (-not $was.Judged) {
+            $listed += "$folder (listed, not judged: " + $(if (-not $was.There) { "not there before" } else { "there before, $($was.Files.Count) files" }) + "; " + $(
+                if ($differences.Count -eq 0) { "nothing changed below it)" } else { "$($differences.Count) changes below it)" })
+            foreach ($difference in @($differences | Select-Object -First 25)) {
+                $listed += "    $difference"
+            }
+            if ($differences.Count -gt 25) {
+                $listed += "    ... and $($differences.Count - 25) more"
+            }
+            continue
+        }
+        $said += "$folder (" + $(if (-not $was.There) { "not there" } elseif ($was.IsFile) { "there" } else { "there, $($was.Files.Count) files" }) + ")"
         if ($differences.Count -gt 0) {
             $changed += "$folder`: $($differences -join '; ')"
         }
@@ -224,6 +266,9 @@ function Add-OwnFolderCheck {
     Add-Check $List "the application's own folders of the user are as they were before this run" ($changed.Count -eq 0) $(
         if ($changed.Count -eq 0) { $said -join "; " } else { $changed -join " | " })
     foreach ($line in $changed) {
+        Write-Host "        $(Hide-UserFolder $line)"
+    }
+    foreach ($line in $listed) {
         Write-Host "        $(Hide-UserFolder $line)"
     }
 }

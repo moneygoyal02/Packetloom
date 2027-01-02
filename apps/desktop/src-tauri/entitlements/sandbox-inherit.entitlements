@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- The engine beside the program (Contents/MacOS/packetloom-engine), started by the sandboxed shell
+       (Phase 12, subphase 12C): a child of a sandboxed process carries exactly these two entitlements
+       and no other, and runs inside its parent's sandbox and container. Not for the client and the
+       bridge: the client is started by a person or a script outside the sandbox, the bridge by the
+       browser, and a program with `inherit` and no sandboxed parent is a reading of its own, not made
+       here (scripts/sign-app.sh signs the two with no entitlements). -->
+  <key>com.apple.security.app-sandbox</key>
+  <true/>
+  <key>com.apple.security.inherit</key>
+  <true/>
+</dict>
+</plist>

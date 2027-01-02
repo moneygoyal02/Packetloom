@@ -62,6 +62,10 @@ on:
         description: "Kills in each part of the kill loop. Empty: the numbers of the plans, 320 in all"
         type: string
         default: ""
+      sandbox_probe:
+        description: "Also read the App Sandbox of macOS in its two readings, with and without the network entitlement, against the bundle of the run (Phase 12, subphase 12C; about ten minutes of the macOS job)"
+        type: boolean
+        default: false
 
 # The jobs only read the repository. Nothing is published or deployed; the uploads are the
 # folders of a soak that failed in the job `stress` (Phase 11, subphase 11H) and the bundles each
@@ -657,7 +661,10 @@ jobs:
     if: github.event_name == 'workflow_dispatch'
     # macOS 15 on Apple silicon. The image of macOS 14 was retired on 2026-11-02.
     runs-on: macos-15
-    timeout-minutes: 60
+    # Sixty minutes held the job with the bundles and the install check (45 m 39 s at ci #152);
+    # the App Sandbox's two readings, when they are asked for, take about ten more, and their
+    # own step has a cap of its own below.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v6
@@ -823,6 +830,35 @@ jobs:
         with:
           name: bundles-macos
           path: target/release/bundle/dmg/*.dmg
+          if-no-files-found: warn
+          retention-days: 7
+      # The App Sandbox measured (Phase 12, subphase 12C; docs/phase-12-plan.md, section 4.4;
+      # docs/roadmap.md, D172, point J), when the box `sandbox_probe` is ticked: the bundle the
+      # step Bundles made (target/release/bundle/macos/Packetloom.app, kept as it was by the build
+      # of the next version), copied and signed with the signature of nobody and the entitlements
+      # of one reading, then read twice: with com.apple.security.network.client, and without it,
+      # the diagnostic probe of FB6993802 (scripts/sandbox-probe.ps1: where the files land, whether
+      # the page loads and the engine binds its door, whether the client from outside reaches it,
+      # the self-driven smoke test and the isolation self-test against the signed copy with their
+      # runs inside the container). A reading, not a gate: what it finds is written on the summary
+      # page and decided as D173; the job is judged by its other steps, so this one alone may
+      # fail without failing the job, and has a cap of its own. Both readings run whatever the
+      # first found. The readings and the logs each start kept are uploaded with the run.
+      - name: The App Sandbox, two readings
+        if: ${{ !cancelled() && inputs.sandbox_probe }}
+        continue-on-error: true
+        timeout-minutes: 25
+        shell: bash
+        run: |
+          failed=0
+          pwsh -NoProfile -File scripts/sandbox-probe.ps1 -Reading with-net -Patience 8 || failed=1
+          pwsh -NoProfile -File scripts/sandbox-probe.ps1 -Reading no-net -Patience 8 || failed=1
+          exit "$failed"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && inputs.sandbox_probe }}
+        with:
+          name: sandbox-readings-macos
+          path: target/tmp/self-test-runs/sandbox-probe-*/readings/**
           if-no-files-found: warn
           retention-days: 7
       # The summary page of a run shows, without the log, which tests failed and what they said:

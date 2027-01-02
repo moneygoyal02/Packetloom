@@ -9,8 +9,9 @@
     macOS the bundle and the .dmg. The three programs beside the desktop program (the engine, the
     command-line client and the bridge) go in as sidecars, named with the target triple as the
     bundler wants them, and the unpacked packages of the extension as resources; the licence the
-    installers show is the two licences of the repository, one after the other, since either may
-    be chosen. Nothing is signed (D172, point A); the updater's artefacts are not made (12G); the
+    installers of Windows and the packages of Linux show is the two licences of the repository, one
+    after the other, since either may be chosen, and the image of macOS shows none (D174: the
+    bundler would make it the image's agreement). Nothing is signed (D172, point A); the updater's artefacts are not made (12G); the
     main program is not patched with the bundle's kind (`--no-binary-patching`), so that the
     program in target/release stays the one the audits and the tests read.
 
@@ -53,6 +54,7 @@ param(
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $onWindows = [System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::Windows)
+$onMacOs = [System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::OSX)
 $suffix = if ($onWindows) { ".exe" } else { "" }
 $release = if ($Release -ne "") { $Release } else { Join-Path $root "target" "release" }
 $tauriFolder = Join-Path $root "apps" "desktop" "src-tauri"
@@ -154,6 +156,28 @@ function Test-BundlesRestored {
     return $missing
 }
 
+# --- The bundler's configuration on macOS: without the licence file ------------------------------
+#
+# Tauri's bundler hands `bundle.licenseFile` to the image of macOS as its agreement, which Finder
+# shows as a sheet before the image opens and `hdiutil attach` asks for on its standard input
+# (ci #151, the third dispatch of Phase 12): an image of a program under MIT or Apache-2.0 has no
+# reason to show one. So on macOS the bundler is given the tracked configuration without that one
+# key, written here for the build; the installers of Windows and the packages of Linux keep it
+# (docs/roadmap.md, D174, the second amendment). The tracked file stays as it is, and with it the
+# rule of `check-architecture` that holds it to `bundle` and nothing else.
+
+# Writes `Source` (tauri.bundle.conf.json) to `Destination` without `bundle.licenseFile`, and
+# returns the names of the keys the written `bundle` holds.
+function New-MacOsBundleConfig {
+    param([Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)][string]$Destination)
+    $configuration = Get-Content -LiteralPath $Source -Raw | ConvertFrom-Json
+    if ($null -eq $configuration.bundle) { throw "$Source holds no bundle section" }
+    $configuration.bundle.PSObject.Properties.Remove("licenseFile")
+    $null = New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Destination)
+    [IO.File]::WriteAllText($Destination, (($configuration | ConvertTo-Json -Depth 10) + "`n"), (New-Object System.Text.UTF8Encoding($false)))
+    return @($configuration.bundle.PSObject.Properties | ForEach-Object { $_.Name })
+}
+
 if ($FunctionsOnly) { return }
 
 if ($Version -eq "next") {
@@ -206,7 +230,14 @@ $licence = @(
 ) -join "`n"
 [IO.File]::WriteAllText((Join-Path $bundleInput "LICENSE.txt"), $licence, (New-Object System.Text.UTF8Encoding($false)))
 
-$arguments = @("--filter", "@dlm/desktop", "tauri", "build", "--ci", "--no-binary-patching", "--config", (Join-Path $tauriFolder "tauri.bundle.conf.json"))
+$bundleConfig = Join-Path $tauriFolder "tauri.bundle.conf.json"
+if ($onMacOs) {
+    $derived = Join-Path $bundleInput "tauri.bundle.macos.json"
+    $keys = @(New-MacOsBundleConfig -Source $bundleConfig -Destination $derived)
+    Say ("the bundler's configuration for macOS written without the licence file (bundle: {0})" -f ($keys -join ", "))
+    $bundleConfig = $derived
+}
+$arguments = @("--filter", "@dlm/desktop", "tauri", "build", "--ci", "--no-binary-patching", "--config", $bundleConfig)
 if ($Version -ne "") {
     $versionFile = Join-Path $bundleInput "version.json"
     [IO.File]::WriteAllText($versionFile, ('{{ "version": "{0}" }}' -f $Version), (New-Object System.Text.UTF8Encoding($false)))
